@@ -30,7 +30,7 @@ const visit = async (button, name, click) => {
   page.on('response', r => { if (r.status() >= 400) faults.push(`${name}: ${r.status()} ${r.url()}`); });
   await page.goto(site);
   await page.getByRole('link', { name: button }).first().click();
-  await page.waitForURL(/\.html/);
+  await page.waitForURL(u => u.pathname !== '/'); // the host may leave out .html
   const shot = () => page.screenshot();
   let first;
   const drawn = await until(60, async () => (await look(first = await shot())).colours > 500);
