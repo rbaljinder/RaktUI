@@ -1,0 +1,172 @@
+/// A paragraph whose look changes on the way: a name in bold, a file's kind on its chip.
+namespace rakt
+
+/// Some of a paragraph's words, spaces included, in one look.
+pub struct Run {
+    pub said: str
+    pub part: rakt.PartId
+    /// On the part's own box, as `code` draws it, which a line never breaks inside.
+    pub chip: bool = false
+    /// A small round mark at the chip's start.
+    pub dot: Option<rakt.PartId> = .None
+    /// How far over the middle of its line it stands: a line's words share a baseline, and beside a chip that is not where
+    /// the middle would put them.
+    pub lift: f32 = 0.0
+    /// How far under the line's top a chip stands, where it hangs on the words' baseline and makes the line taller below.
+    pub drop: Option<f32> = .None
+    /// The chip's box hangs over the line's edges, where they are, and stretches nothing.
+    pub over: bool = false
+    /// The mark where words are still arriving, after the last of them: the part's own size, blinking.
+    pub caret: bool = false
+}
+
+/// A piece of one run on one line.
+struct RichBit { run: u64, said: str }
+
+/// Draws the runs one after another, breaking lines at spaces and after hyphens to the width it is given, and wherever a run has a line break.
+/// `p` gives the line height, which a taller chip stretches, and where the lines stand; every run should be of its size.
+pub fn rich<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, p: rakt.Part, runs: [Run]) {
+    let room = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let lines = rich_lines(runs, room) { said, i =>
+        let q = t.part(runs[i].part)
+        if runs[i].caret { return q.margin.left + q.w }
+        v.measure_text(said, q.font()) + (if runs[i].chip { q.margin.left + q.insets().left + q.insets().right + rich_dot(t, runs[i]) } else { 0.0 })
+    }
+    let all = ""
+    for r in runs { all.push(r.said) }
+    v.stack(key, ui.Box {}) { v =>
+        v.describe(0u8, all)
+        v.col("lines", ui.Box {}) { v =>
+            for n in 0..lines.len() {
+                let tall = p.line()
+                let hung = false
+                for bit in lines[n] {
+                    let q = t.part(runs[bit.run].part)
+                    if !runs[bit.run].chip { continue }
+                    let h = q.h + (runs[bit.run].drop ?? 0.0)
+                    if h > tall && !runs[bit.run].over { tall = h }
+                    if runs[bit.run].drop is .Some(_) { hung = true }
+                }
+                v.row_ix(n, ui.Box { h: .Fixed { pt: tall }, align: if hung { .Start } else { .Center }, justify: if p.center { .Center } else { .Start } }) { v =>
+                    for i in 0..lines[n].len() {
+                        let bit = lines[n][i]
+                        let q = t.part(runs[bit.run].part)
+                        if runs[bit.run].caret { rich_caret(mut v, q) } else if runs[bit.run].chip {
+                            v.col("hung$i", ui.Box { w: .Hug, pad: ui.Insets { left: q.margin.left, right: 0.0, top: runs[bit.run].drop ?? 0.0, bottom: 0.0 } }) { v =>
+                                rakt.box(mut v, t, "chip", q, .Row, ui.Box { w: .Hug, h: .Fixed { pt: q.h }, align: .Center }) { v =>
+                                    if runs[bit.run].dot is .Some(mark) && t.part(mark).present { dot(mut v, "dot", t.part(mark)) }
+                                    rakt.text(mut v, "t", q, bit.said)
+                                }
+                            }
+                        } else {
+                            // The room it is lifted by, at both ends of a box that stands in the middle.
+                            let off = runs[bit.run].lift * 2.0
+                            let pad = ui.Insets { left: 0.0, right: 0.0, top: ui.nonneg_f32(-off), bottom: ui.nonneg_f32(off) }
+                            let one = rakt.Part { lead: p.line() - pad.top - pad.bottom, center: false, ..q.to_owned() }
+                            v.col("bit$i", ui.Box { w: .Hug, pad }) { v => rakt.text(mut v, "t", one, bit.said) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn rich_caret<Msg>(mut v: ui.View<Msg>, p: rakt.Part) {
+    v.row("caret", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.margin.left, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+        v.canvas("mark", ui.Size { w: p.w, h: p.h }) { c, _ =>
+            c.line(ui.canvas.Pt.new(p.w / 2.0, 0.0), ui.canvas.Pt.new(p.w / 2.0, p.h), ui.canvas.StrokeStyle { width: p.w, ink: p.bg ?? p.fg, drift: ui.canvas.Drift.Blink { period_ns: 1_000_000_000 } })
+        }
+    }
+    v.decorative()
+}
+
+/// How much of a chip its mark takes.
+fn rich_dot(t: rakt.Theme, r: Run) -> f32 {
+    match r.dot {
+        .Some(mark) if t.part(mark).present => t.part(mark).w + t.part(r.part).gap
+        _ => 0.0
+    }
+}
+
+/// The runs in lines at most `room` wide, by `wide(words, run)`. A word that runs on into the next run stays with it.
+fn rich_lines(runs: [Run], room: f32, wide: |str, u64| -> f32) -> Vec<Vec<RichBit>> {
+    let lines: Vec<Vec<RichBit>> = []
+    let line: Vec<RichBit> = []
+    let used: f32 = 0.0
+    // The word being read, which may cross from one run into the next, and the space before it.
+    let word: Vec<RichBit> = []
+    let word_w: f32 = 0.0
+    for r in 0..runs.len() {
+        let said = runs[r].said
+        let at: u64 = 0
+        if runs[r].caret {
+            word_w += wide("", r)
+            word.push(RichBit { run: r, said: "" })
+        }
+        while at < said.len() {
+            let to = at
+            if runs[r].chip { to = said.len() } else {
+                while to < said.len() && said.byte(to) != ' ' && said.byte(to) != '\n' { to += 1 }
+            }
+            // A line may end after a hyphen that joins a word to what is before it.
+            for i in at + 1..to { if !runs[r].chip && said.byte(i - 1) == '-' && i - 1 > at && (rich_letter(said.byte(i - 2)) || (said.byte(i - 2) >= '0' && said.byte(i - 2) <= '9')) && rich_letter(said.byte(i)) { to = i; break } }
+            if to > at {
+                let one = said[at..to].clone()
+                word_w += wide(one, r)
+                word.push(RichBit { run: r, said: one })
+                at = to
+            }
+            if at < said.len() {
+                rich_take(mut lines, mut line, mut used, mut word, mut word_w, runs, room, wide)
+                if said.byte(at) != ' ' && said.byte(at) != '\n' { continue }
+                if said.byte(at) == '\n' {
+                    lines.push(line.clone())
+                    line = []
+                    used = 0.0
+                } else {
+                    rich_push(mut line, RichBit { run: r, said: " " })
+                    used += wide(" ", r)
+                }
+                at += 1
+            }
+        }
+    }
+    rich_take(mut lines, mut line, mut used, mut word, mut word_w, runs, room, wide)
+    if line.len() > 0 { lines.push(line) }
+    lines
+}
+
+fn rich_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b >= 128 }
+
+/// Puts the word read so far on the line, or on a new one where it does not fit.
+fn rich_take(mut lines: Vec<Vec<RichBit>>, mut line: Vec<RichBit>, mut used: f32, mut word: Vec<RichBit>, mut word_w: f32, runs: [Run], room: f32, wide: |str, u64| -> f32) {
+    // Letters stand closer to each other across a space than on their own, so a line that seems too long is measured whole.
+    let over = used > 0.0 && used + word_w > room + 0.01
+    if over {
+        let all = line.clone()
+        for bit in word { rich_push(mut all, bit.clone()) }
+        let whole: f32 = 0.0
+        for bit in all { whole += wide(bit.said, bit.run) }
+        // A browser rounds each run up to the next of its own small steps.
+        over = whole > room - 0.06
+    }
+    if over {
+        // The space the line broke at is not part of what is centred.
+        let last = line.len() - 1
+        if !runs[line[last].run].chip && line[last].said.ends_with(" ") { line[last].said = line[last].said[0..line[last].said.len() - 1].clone() }
+        lines.push(line.clone())
+        line = []
+        used = 0.0
+    }
+    for bit in word { rich_push(mut line, bit) }
+    used += word_w
+    word = []
+    word_w = 0.0
+}
+
+/// Adds words to a line, to the piece at its end where that is of the same run.
+fn rich_push(mut line: Vec<RichBit>, bit: RichBit) {
+    let n = line.len()
+    if n > 0 && line[n - 1].run == bit.run { line[n - 1].said.push(bit.said) } else { line.push(bit.clone()) }
+}

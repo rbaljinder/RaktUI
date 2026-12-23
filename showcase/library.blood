@@ -1,0 +1,104 @@
+/// RaktUI as Bloodpanel's library: a theme to draw with, what the stories to play with keep, and what the gallery's cells were
+/// set to.
+namespace showcase
+
+/// The ground kept around a story, and around a cell that does not take a window of its own.
+const EDGE: f32 = 24.0
+
+pub struct Rakt {
+    theme: rakt.Theme
+    stage: gallery.Stage
+    plays: Plays = Plays {}
+    /// The controls as the story on show has them, for its tables to be laid out again in another look.
+    now: bloodpanel.Values = bloodpanel.Values {}
+    /// The revision of the theme the window has the faces of.
+    worn: u64 = 0
+    /// The cells that have a window to themselves.
+    solo: Set<str>
+}
+
+/// Readies a window for the look worn: its faces, its pictures and its pixel grid. True when the look has changed.
+pub fn Rakt.ready(mut s: Rakt, mut window: ui.Window, room: bloodpanel.Room) -> bool needs { ui.WindowHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    s.theme.change()?
+    // Pictures belong to the window they were handed to, so a new one is given a theme that still has them all.
+    if room.fresh { s.theme = rakt.Theme.load(s.theme.assets, s.theme.look, s.theme.palette, s.theme.mode)? }
+    let changed = room.fresh || s.theme.rev != s.worn
+    if changed {
+        s.worn = s.theme.rev
+        s.theme.register(mut window)
+        gallery.hang(s.theme.assets, mut s.theme)?
+        let _ = window.set_theme(if s.theme.mode == .Dark { .Dark } else { .Light })
+        // The rows of a table are as high as the look has them.
+        s.plays.open(s.theme, s.now, false)
+    }
+    let other = s.theme.on_dots(mut window, room.size.w)
+    s.theme.upload(mut window) || changed || other
+}
+
+/// Whether the tables of the look last asked for are still to come, as they may be in a browser.
+pub fn Rakt.awaits(s: Rakt) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match s.theme.asked { .Some(want) => !std.sys.Fs.exists("${s.theme.assets}/themes/${want.0}-${want.2.name()}/tokens.txt")?, .None => false }
+}
+
+/// An app that does nothing with what it is sent: to give a control the keyboard is no message of the story's.
+@derive(Copy)
+struct Quiet {}
+
+impl ui.App<Msg> for Quiet {
+    fn draw(_q: Quiet, mut _v: ui.View<Msg>) {}
+    fn on(mut _q: Quiet, _msg: Msg, mut _cmds: ui.Cmds<Msg>) {}
+}
+
+/// Whether story `id` is one of the gallery's cells: `tables/cells/plain`.
+fn cell_of(id: str) -> Option<(str, str)> {
+    let at = std.text.split_once(id, "/$CELLS/") catch { NotFound {} => return .None }
+    .Some((at.before.clone(), at.after.clone()))
+}
+
+const CELLS: str = "cells"
+
+impl bloodpanel.Library<Msg> for Rakt {
+    fn open(mut s: Rakt, now: bloodpanel.Values, anew: bool) {
+        s.now = now.clone()
+        s.plays.open(s.theme, now, anew)
+    }
+
+    fn draw(s: Rakt, now: bloodpanel.Values, mut v: ui.View<Msg>) {
+        v.stack("ground", ui.Box { style: v.style(ui.Style { bg: s.theme.part(rakt.parts.tokens.GROUND).bg }), w: .Fill, h: .Fill }) { v =>
+            let .Some(cell) = cell_of(now.story) else {
+                s.plays.draw(s.theme, now, mut v)
+                return
+            }
+            let solo = s.solo.contains(now.story)
+            v.stack("cell", ui.Box { h: .Fill, pad: if solo { ui.Insets.zero() } else { ui.Insets.all(EDGE) } }) { v =>
+                v.scope("cell", { move msg => Msg.Cell { msg } }) { v => gallery.draw_cell(mut v, s.theme, s.stage, cell.0, cell.1) }
+            }
+        }
+    }
+
+    fn on(mut s: Rakt, mut now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        if msg is .Cell { msg: sent } { s.stage.take(sent) } else { s.plays.on(mut s.theme, mut now, msg, mut cmds) }
+        s.now = now.clone()
+    }
+
+    fn dress(mut s: Rakt, axis: str, option: str) {
+        let want = s.theme.asked.clone() ?? (s.theme.look.clone(), s.theme.palette.clone(), s.theme.mode)
+        match axis {
+            "look" => { want.0 = option.clone() }
+            "palette" => { want.1 = option.clone() }
+            _ => { want.2 = if option == "dark" { .Dark } else { .Light } }
+        }
+        s.theme.ask(want.0, want.1, want.2)
+    }
+
+    fn settle(mut s: Rakt, mut w: ui.Scene<Msg>) -> bool {
+        if s.theme.motion is .Still { w.prefer(.Instant) }
+        let moved = s.theme.follow(w)
+        if s.theme.scroll(mut w) { moved = true }
+        let .Some(id) = s.theme.refocus(w) else { return moved }
+        w.input(mut Quiet {}, .Focus { id })
+        true
+    }
+
+    fn waits(s: Rakt) -> bool { s.theme.waits() }
+}

@@ -1,0 +1,161 @@
+/// A checklist, a tour, a feed and a composer take what someone does to them.
+namespace rakt.workflows_tests
+
+enum Msg { Wrote(rakt.ComposerEvent), Fed(rakt.ActivityEvent) }
+
+const MATES: [rakt.Mate; 2] = [rakt.Mate { name: "Priya Shah", handle: "priya", role: "Finance" }, rakt.Mate { name: "Tomas Berg", handle: "tomas", role: "Support" }]
+
+struct Desk { t: rakt.Theme, feed: bool, state: rakt.ComposerState = rakt.ComposerState {}, said: Vec<str> = [], offering: Option<u64> = .None, items: Vec<rakt.ActivityItem> = [] }
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Wrote(ev) => {
+            if s.state.take(MATES, ev) is .Some(words) { s.said.push(words) }
+            if ev is .Mention || ev is .Pick { .. } { cmds.focus(rakt.composer_input(ui.key("all"), "box")) }
+        }
+        .Fed(ev) => match ev {
+            .Offer { item } => s.offering = if s.offering == .Some(item) { .None } else { .Some(item) }
+            .React { item, emoji } => {
+                rakt.toggle_reaction(mut s.items[item].reactions, emoji)
+                s.offering = .None
+            }
+            .File { .. } => ()
+        }
+    }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    v.stack("all", ui.Box { pad: ui.Insets { left: 10.0, top: 300.0, right: 10.0, bottom: 0.0 } }) { v =>
+        if s.feed { rakt.activity_feed(mut v, s.t, "feed", "Activity", s.items, rakt.FeedSpec { offering: s.offering }) { move ev => Msg.Fed(move ev) } }
+        else { rakt.comment_composer(mut v, s.t, "box", MATES, s.state, rakt.ComposerSpec {}) { move ev => Msg.Wrote(move ev) } }
+    }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(256u64, 600.0, 700.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        a.w.invalidate()
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+        if s.t.refocus(a.w) is .Some(id) { a.w.input_with(mut s, .Focus { id }, draw, on) }
+    }
+}
+
+fn press(mut a: Stand, mut s: Desk, id: ui.Id) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    a.w.input_with(mut s, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    a.w.input_with(mut s, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) {
+    a.w.input_with(mut s, .Key { key: move k }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn write(mut a: Stand, mut s: Desk, text: str) {
+    a.w.input_with(mut s, .Commit { text: text.clone() }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn desk(feed: bool) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, feed }
+}
+
+test "@ lists people, the keys choose one, and Command with Enter sends" {
+    provide { std.sys.Host } {
+        let s = desk(false)?
+        let a = stand(mut s)
+        press(mut a, mut s, rakt.composer_input(ui.key("all"), "box"))
+        write(mut a, mut s, "Thanks @")
+        assert s.state.shown(MATES) == [0, 1]
+        key(mut a, mut s, .Down)
+        assert s.state.lit == 1
+        write(mut a, mut s, "pri")
+        assert s.state.shown(MATES) == [0] && s.state.lit == 0
+        key(mut a, mut s, .Enter)
+        assert s.state.draft.text == "Thanks @priya "
+        write(mut a, mut s, "for this")
+        a.w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, draw, on)
+        settle(mut a, mut s)
+        assert s.said == ["Thanks @priya for this"] && s.state.busy
+        s.state.answer(false)
+        assert s.state.draft.text == "Thanks @priya for this" && !s.state.busy
+        let _ = s.state.take(MATES, .Send)
+        s.state.answer(true)
+        assert s.state.draft.text == ""
+    }
+}
+
+test "the list of people closes on Escape until the next letter, and never opens inside a word" {
+    let s = rakt.ComposerState { draft: rakt.Draft.of("Hi @tom") }
+    assert s.shown(MATES) == [1]
+    let _ = s.take(MATES, .Close)
+    assert s.shown(MATES).len() == 0
+    let _ = s.take(MATES, .Write(rakt.Draft.of("Hi @toma")))
+    assert s.shown(MATES) == [1]
+    let _ = s.take(MATES, .Write(rakt.Draft.of("ada@to")))
+    assert s.shown(MATES).len() == 0
+    let _ = s.take(MATES, .Mention)
+    assert s.draft.text == "ada@to @" && s.shown(MATES).len() == 2
+}
+
+test "a comment's button offers reactions, and one press adds or takes back" {
+    provide { std.sys.Host } {
+        let s = desk(true)?
+        s.items = [rakt.ActivityItem { who: "Priya Shah", when: "9:02", did: "marked as", target: "Paid" }, rakt.ActivityItem { who: "Priya Shah", when: "10:32", body: "Sent." }]
+        let a = stand(mut s)
+        let feed = ui.key("all").child("feed")
+        let r = a.w.rect_of(feed) ?? ui.Rect.zero()
+        assert r.h > 100.0
+        s.offering = .Some(1)
+        settle(mut a, mut s)
+        key(mut a, mut s, .Escape)
+        assert s.offering == .None
+        // Pressed, the button offers them, and the first one over it is the thumb: a press there leaves it.
+        s.offering = .Some(1)
+        settle(mut a, mut s)
+        let emoji = feed.child("offer").child("across").child("down").child("window").child("at").child("panel").child("panel").child("in").child(rakt.EMOJI[0])
+        press(mut a, mut s, emoji)
+        assert s.items[1].reactions.len() == 1 && s.offering == .None
+    }
+}
+
+test "reactions count up and down, and one nobody leaves is gone" {
+    let all: Vec<rakt.Reaction> = [rakt.Reaction { emoji: "a", count: 2, mine: true }, rakt.Reaction { emoji: "b" }]
+    rakt.toggle_reaction(mut all, "a")
+    assert all[0].count == 1 && !all[0].mine
+    rakt.toggle_reaction(mut all, "b")
+    assert all[1].count == 2 && all[1].mine
+    rakt.toggle_reaction(mut all, "c")
+    assert all.len() == 3 && all[2].mine && all[2].count == 1
+    rakt.toggle_reaction(mut all, "c")
+    assert all.len() == 2
+}
+
+test "a checklist opens at the first step left, and a tour ends finished or skipped" {
+    let steps: Vec<rakt.SetupStep> = [rakt.SetupStep { title: "a", done: true }, rakt.SetupStep { title: "b" }]
+    let s = rakt.ChecklistState.of(steps)
+    assert s.open == .Some(1)
+    s.take(mut steps, .Begin { ix: 1 })
+    assert steps[1].done
+    s.take(mut steps, .Unfold { ix: 1 })
+    assert s.open == .None
+    let tour = rakt.TourState {}
+    assert tour.take(2, .Next) == .None && tour.at == 1
+    assert tour.take(2, .Go { ix: 5 }) == .None && tour.at == 1
+    assert tour.take(2, .Next) == .Some(.Finished) && !tour.open
+    assert tour.take(2, .Restart) == .None && tour.at == 0
+    assert tour.take(2, .Skip) == .Some(.Skipped)
+}

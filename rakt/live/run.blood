@@ -1,0 +1,123 @@
+/// The window loop of an app that keeps its records elsewhere. What `on` asks for is worked on beside the window, which never
+/// waits for it, and what comes of it is a message on the window's own thread.
+namespace rakt.live
+
+/// How many things are worked on at once.
+const HANDS: u64 = 4
+
+/// A want on its way to the hands that work on it, and what stops it once nobody waits for it.
+struct Job<Want> { no: u64, want: Want, stop: std.tasks.CancelSource }
+
+fn Job.drop<Want>(move j: Job<Want>) {
+    let Job { stop, .. } = move j
+    stop.close()
+}
+
+/// An answer, by the number of its want.
+struct Answer<Got> { no: u64, got: Result<Got, str> }
+
+struct Stop { no: u64, by: std.tasks.CancelSource }
+
+/// Opens a window wearing `t` and runs `app` in it until it closes; `first` is the first message it gets. `work` does
+/// what was wanted on another thread. The services it needs are best provided inside it, where they need not be shareable. Reads
+/// still under way when the window closes are given up; writes that were asked for are still made. Returns 0, or 2 when no window could be opened or
+/// there is no other thread to work on.
+pub fn run<S: rakt.LiveApp<Msg, Want, Got>, Msg: std.Clone, Want: std.Clone + std.Portable + std.Shareable, Got: std.Portable + std.Shareable>(
+    title: str, width: f32, height: f32, move t: rakt.Theme, move app: S, move first: Msg,
+    mode: ui.SurfaceMode = .Standard {}, work: |Want| -> Result<Got, str> from {},
+) -> u8 needs { ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    let o: rakt.Opened<rakt.Asking<S, Want, Got>, Msg> = rakt.Opened.new(title, width, height, move t, rakt.Asking<S, Want, Got> { app: move app }, mode)
+    if !o.sh.is_open() { return 2u8 }
+    let jobs = std.sync.Channel.new<Job<Want>>(0)
+    let answers = std.sync.Channel.new<Answer<Got>>(0)
+    let window = std.perf.thread_id()
+    let idle = std.sync.Atomic.new<u64>(0)
+    let out = 0u8
+    scope {
+        let hands: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..HANDS {
+            hands.push_linear(fork {
+                // Without threads to spare a task runs where it was begun, which here is the window's.
+                if std.perf.thread_id() == window { let _ = idle.fetch_add(1, .AcqRel) } else {
+                    loop {
+                        let job = jobs.recv() catch { std.sync.ChannelClosed { .. } => break }
+                        let Job { no, want, stop } = move job
+                        carry(no, want, stop, answers, work)
+                        stop.close()
+                    }
+                }
+            })
+        }
+        if idle.load(.Acquire) == HANDS {
+            o.sh.close()
+            out = 2u8
+        } else { tend(mut o, move first, jobs, answers) }
+        jobs.close()
+        for h in move hands { std.tasks.Task.join_ok(move h) }
+    }
+    jobs.close_drain { move j => Job.drop(move j) }
+    answers.release()
+    out
+}
+
+/// Works on one want until it is answered or given up, when whatever `work` still waits for is let go.
+fn carry<Want: std.Portable + std.Shareable, Got: std.Portable + std.Shareable>(no: u64, want: Want, stop: std.tasks.CancelSource, answers: std.sync.Channel<Answer<Got>>, work: |Want| -> Result<Got, str> from {}) needs { std.tasks.Tasks } {
+    scope {
+        let all = std.tasks.scope_token()
+        let watch = fork {
+            stop.token().wait()
+            all.cancel()
+        }
+        let _ = answers.try_send(Answer { no, got: work(want) })
+        stop.cancel()
+        watch.join_ok()
+    }
+}
+
+/// Turns the window until it closes, and then waits for the writes that are left.
+fn tend<S: rakt.LiveApp<Msg, Want, Got>, Msg: std.Clone, Want: std.Clone + std.Portable + std.Shareable, Got: std.Portable + std.Shareable>(
+    mut o: rakt.Opened<rakt.Asking<S, Want, Got>, Msg>, move first: Msg, jobs: std.sync.Channel<Job<Want>>, answers: std.sync.Channel<Answer<Got>>,
+) needs { ui.WindowHost, std.sys.Fs } {
+    ui.dispatch(mut o.scene, mut o.app, first)
+    let stops: Vec<Stop> = Vec.new_linear<Stop>()
+    let open = true
+    loop {
+        if open && !o.turn() {
+            open = false
+            o.sh.close()
+        }
+        if !open && !o.app.app.wants.close() { break }
+        for no in o.app.app.wants.take_stopped() { for s in stops { if s.no == no { s.by.cancel() } } }
+        while o.app.app.wants.start(ui.WindowHost.now_ns()) is .Some(begun) {
+            let rakt.Started { no, want } = move begun
+            let by = std.tasks.CancelSource.new()
+            let sent = jobs.try_send(Job { no, want: move want, stop: by.share() })
+            if move sent is .Err(back) { match move back { .Full { item } => Job.drop(move item), .Closed { item } => Job.drop(move item) } }
+            stops.push_linear(Stop { no, by: move by })
+        }
+        while answers.recv_timeout(if open { 0 } else { 50_000_000 }) is .Ok(a) {
+            let Answer { no, got } = move a
+            forget(mut stops, no)
+            if o.app.app.wants.answer(no) is .Some(want) && open {
+                let msg: Msg = rakt.LiveApp.came<S>(want, got)
+                ui.dispatch(mut o.scene, mut o.app, msg)
+            }
+        }
+    }
+    for s in stops { s.by.cancel() }
+    Vec.drain_with(move stops) { move s => Stop.drop(move s) }
+}
+
+fn Stop.drop(move s: Stop) {
+    let Stop { by, .. } = move s
+    by.close()
+}
+
+fn forget(mut stops: Vec<Stop>, no: u64) {
+    for i in 0..stops.len() {
+        if stops[i].no == no {
+            Stop.drop(stops.swap_remove(i) catch { std.NotFound { .. } => return })
+            return
+        }
+    }
+}

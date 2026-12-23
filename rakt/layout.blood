@@ -1,0 +1,440 @@
+/// How things stand beside and under each other: the distances mistri's looks keep, and the few shapes made of them.
+/// Plain rows and columns are the toolkit's own `v.row` and `v.col`, with `t.gap` between; `flow` is a row that wraps.
+namespace rakt
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum Gap { Tight, Field, Section, None, Xs, Sm, Md, Lg, Xl }
+
+fn Gap.ix(g: Gap) -> u64 { match g { .Tight => 0, .Field => 1, .Section => 2, .None => 3, .Xs => 4, .Sm => 5, .Md => 6, .Lg => 7, .Xl => 8 } }
+
+/// The distance between things in a row or a column.
+pub fn Theme.gap(t: rakt.Theme, gap: Gap) -> f32 { t.part(rakt.parts.layout.GAP_TIGHT.plus(gap.ix())).row_gap }
+
+/// The room inside a box, and between the columns of a grid: a wider scale than `gap` from `.Md` up.
+pub fn Theme.pad(t: rakt.Theme, gap: Gap) -> f32 {
+    let ix = gap.ix()
+    if ix < 3 { t.gap(gap) } else { t.part(rakt.parts.layout.BOX_PAD_NONE.plus(ix - 3)).pad.top }
+}
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum PlateGround { None, Raised, Surface, Lifted, Inset }
+
+/// A plain box: a ground, a padding, a border, corners.
+@derive(Copy)
+pub struct PlateSpec {
+    pub ground: PlateGround = .None
+    pub pad: Gap = .None
+    pub ruled: bool = false
+    pub corner: PlateCorner = .Square
+    pub w: ui.Sizing = .Fill
+}
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum PlateCorner { Square, Sm, Md, Lg, Xl }
+
+/// Holds what `body` draws, one thing under another.
+@inline
+pub fn plate<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: PlateSpec, body: |mut ui.View<Msg>| -> ()) {
+    let p = plate_part(t, spec)
+    let d = rakt.open(mut v, t, key, p, .Col, ui.Box { w: spec.w }, rakt.Wear {})
+    body(mut v)
+    rakt.close(mut v, move d, p, rakt.Wear {})
+}
+
+fn plate_part(t: rakt.Theme, spec: PlateSpec) -> rakt.Part {
+    let ground: rakt.Part = t.part(rakt.parts.layout.BOX_NONE.plus(match spec.ground { .None => 0, .Raised => 1, .Surface => 2, .Lifted => 3, .Inset => 4 })).to_owned()
+    let edge = t.part(rakt.parts.layout.BOX_ROUND_NONE.plus(match spec.corner { .Square => 0, .Sm => 1, .Md => 2, .Lg => 3, .Xl => 4 }))
+    let pad = ui.Insets.all(t.pad(spec.pad))
+    rakt.Part { pad, edge: if spec.ruled { edge.edge } else { ui.Insets.zero() }, ink: edge.ink, radii: edge.radii, ..ground }
+}
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum PageWidth { Sm, Md, Lg, Xl, Xxl, Full }
+
+/// Keeps what `body` draws to a readable width, in the middle of the room there is.
+@inline
+pub fn container<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, width: PageWidth, padded: bool, body: |mut ui.View<Msg>| -> ()) {
+    let p = t.part(rakt.parts.layout.CONTAINER_SM.plus(match width { .Sm => 0, .Md => 1, .Lg => 2, .Xl => 3, .Xxl => 4, .Full => 5 }))
+    let row = v.open_row(key, ui.Box { justify: .Center })
+    let room = if width == .Full { ui.Box { pad: if padded { p.pad } else { ui.Insets.zero() } } } else { ui.Box { max_w: p.w, pad: if padded { p.pad } else { ui.Insets.zero() } } }
+    let inner = v.open_col("in", room)
+    body(mut v)
+    v.end(move inner)
+    v.end(move row)
+}
+
+/// How many columns at least `least` wide fit in `w`, for `count` things: never more than there are things.
+pub fn columns_in(w: f32, least: f32, gap: f32, count: u64) -> u64 {
+    if !(least > 0.0) || count == 0 { return 1 }
+    let fit = ((w + gap) / (least + gap)).to_u64()
+    if fit < 1 { 1 } else if fit > count { count } else { fit }
+}
+
+@derive(Copy)
+pub struct GridSpec {
+    pub columns: u64 = 2
+    /// Given, there are as many columns as fit with each at least this wide, and `columns` is not read.
+    pub least: f32 = 0.0
+    pub gap: Gap = .Md
+    /// How the things in a row line up.
+    pub align: ui.Align = .Start
+}
+
+/// `count` things in equal columns; `each` draws one. One that is `h: .Fill` is as high as its row, and each keeps the
+/// keyboard when the number of columns changes.
+@inline
+pub fn grid<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: GridSpec, count: u64, each: |mut ui.View<Msg>, u64| -> ()) {
+    let space = if spec.least > 0.0 { t.gap(spec.gap) } else { t.pad(spec.gap) }
+    let w = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let n = if spec.least > 0.0 { columns_in(w, spec.least, space, count) } else if spec.columns < 1 { 1 } else { spec.columns }
+    let whole = v.open_stack(key, ui.Box {})
+    let tracks = [ui.GridTrack.fr(1.0) for _i in 0..n]
+    let all = v.open_grid("all", ui.Box { gap: space }, tracks)
+    let justify: ui.Justify = match spec.align { .Center => .Center, .End => .End, _ => .Start }
+    for i in 0..count {
+        let one = v.open_col("c$i", ui.Box { h: .Fill, justify })
+        each(mut v, i)
+        v.end(move one)
+    }
+    v.end(move all)
+    v.end(move whole)
+}
+
+@derive(Copy)
+pub struct FlowSpec {
+    pub gap: Gap = .Field
+    /// How the things on one line stand to each other.
+    pub align: ui.Align = .Center
+    /// Where a line stands that does not fill its room.
+    pub justify: ui.Justify = .Start
+}
+
+/// `count` things beside each other, each as wide as it is, going on to another line where there is no room. `each` draws
+/// one. A thing keeps the keyboard when it moves to another line.
+@inline
+pub fn flow<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: FlowSpec, count: u64, each: |mut ui.View<Msg>, u64| -> ()) {
+    let id = v.scope_id().child(key)
+    let room = match t.size_of(id) { .Some(s) => s.0, .None => v.width() }
+    let all = id.child("all")
+    let sizes: Vec<(f32, f32)> = []
+    for i in 0..count { sizes.push(t.size_of(all.child("p$i").child("c$i")) ?? (0.0, 0.0)) }
+    // Lines of fields stand nearer than the fields on one.
+    let at = flow_places(sizes, room, t.gap(spec.gap), t.gap(if spec.gap == .Field { .Md } else { spec.gap }), spec)
+    let whole = v.open_stack(key, ui.Box {})
+    let lines = v.open_stack("all", ui.Box { w: .Fixed { pt: room } })
+    for i in 0..count {
+        // Each has the whole room wherever it stands, or one near the end would be measured narrower than it is.
+        let place = v.open_col("p$i", ui.Box { w: .Fixed { pt: at[i].0 + room }, pad: ui.Insets { left: at[i].0, top: at[i].1, right: 0.0, bottom: 0.0 } })
+        let one = v.open_stack("c$i", ui.Box { w: .Hug })
+        each(mut v, i)
+        v.end(move one)
+        v.end(move place)
+    }
+    v.end(move lines)
+    v.end(move whole)
+}
+
+/// Where each of `sizes` stands in lines no wider than `room`, `gap` apart on a line and `under` between lines.
+pub fn flow_places(sizes: [(f32, f32)], room: f32, gap: f32, under: f32, spec: FlowSpec) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = []
+    let from: u64 = 0
+    let y: f32 = 0.0
+    while from < sizes.len() {
+        let to = from + 1
+        let wide = sizes[from].0
+        let high = sizes[from].1
+        // A hair over is what sums of fractions come to, not a thing that does not fit.
+        while to < sizes.len() && wide + gap + sizes[to].0 <= room + 0.1 {
+            wide += gap + sizes[to].0
+            if sizes[to].1 > high { high = sizes[to].1 }
+            to += 1
+        }
+        let left = if room > wide { room - wide } else { 0.0 }
+        let n = (to - from).to_f32()
+        let (lead, more): (f32, f32) = match spec.justify {
+            .Start => (0.0, 0.0),
+            .Center => (left / 2.0, 0.0),
+            .End => (left, 0.0),
+            .SpaceBetween => (0.0, if to - from > 1 { left / (n - 1.0) } else { 0.0 }),
+            .SpaceAround => (left / n / 2.0, left / n),
+            .SpaceEvenly => (left / (n + 1.0), left / (n + 1.0)),
+        }
+        let x: f32 = lead
+        for i in from..to {
+            let down = match spec.align { .Center => (high - sizes[i].1) / 2.0, .End => high - sizes[i].1, _ => 0.0 }
+            out.push((x, y + down))
+            x += sizes[i].0 + gap + more
+        }
+        y += high + under
+        from = to
+    }
+    out
+}
+
+/// The two parts of `beside` and `split`.
+@derive(Copy, Eq, Show)
+pub enum PagePart { Main, Side }
+
+@derive(Copy)
+pub struct BesideSpec {
+    pub rail: f32 = 320.0
+    /// The rail stands before the main part instead of after it.
+    pub first: bool = false
+    /// Narrower than this, the rail goes under the main part.
+    pub stack_below: f32 = 704.0
+    /// Both as high as the higher one, for what is `h: .Fill` or a `tall` card in them.
+    pub even: bool = false
+    pub gap: Option<Gap> = .None
+}
+
+/// A main part and a rail beside it, or under it where there is no room. `part` draws the one it is asked for.
+@inline
+pub fn beside<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: BesideSpec, part: |mut ui.View<Msg>, PagePart| -> ()) {
+    let gap = if spec.gap is .Some(g) { t.gap(g) } else { t.part(rakt.parts.layout.BESIDE).gap }
+    let w = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let narrow = w < spec.stack_below
+    let whole = v.open_stack(key, ui.Box {})
+    let all = open_parts(mut v, "all", gap, narrow)
+    for i in 0..2 {
+        let which = nth_part(i, spec.first)
+        let one = v.open_col("p$i", ui.Box { h: if spec.even && !narrow { .Fill } else { .Hug }, ..part_box(which, narrow, spec.rail) })
+        part(mut v, which)
+        v.end(move one)
+    }
+    v.end(move all)
+    v.end(move whole)
+}
+
+fn open_parts<Msg>(mut v: ui.View<Msg>, key: str, gap: f32, narrow: bool) -> ui.Group {
+    if narrow { v.open_col(key, ui.Box { gap }) } else { v.open_row(key, ui.Box { gap, align: .Start }) }
+}
+
+fn nth_part(i: u64, side_first: bool) -> PagePart { if (i == 0) == side_first { .Side } else { .Main } }
+
+fn part_box(which: PagePart, narrow: bool, side: f32) -> ui.Box { if which == .Main || narrow { ui.Box {} } else { ui.Box { w: .Fixed { pt: side } } } }
+
+@derive(Copy)
+pub struct SplitSpec {
+    pub side: f32 = 280.0
+    /// The side stands after the main part.
+    pub last: bool = false
+    pub gap: Gap = .Lg
+    /// The side stays in sight while the page scrolls past it, `top` points under the page's edge, and scrolls inside
+    /// itself where it is higher than the page shows.
+    pub stays: bool = true
+    pub top: f32 = 24.0
+    /// Where there is no room for two the side goes over the main part, instead of being left to a drawer.
+    pub stacks: bool = false
+}
+
+/// True where the window is too narrow for `split` to stand in two. It then draws only the main part, unless it `stacks`:
+/// give the page a `split_bar` over it and show the side in a `drawer`.
+pub fn split_narrow<Msg>(mut v: ui.View<Msg>) -> bool { v.width() <= 860.0 }
+
+/// A page in two: a side of filters or links, and the main part. `part` draws the one it is asked for.
+@inline
+pub fn split<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: SplitSpec, part: |mut ui.View<Msg>, PagePart| -> ()) {
+    let narrow = split_narrow(mut v)
+    let whole = v.open_stack(key, ui.Box {})
+    let stay = split_stay(v, t, spec, narrow)
+    let host = v.open_stack("stays", ui.Box {})
+    let all = open_parts(mut v, "all", t.pad(spec.gap), narrow)
+    for i in 0..2 {
+        let which = nth_part(i, !spec.last)
+        if narrow && which == .Side && !spec.stacks { continue }
+        let side = which == .Side
+        let place = v.open_col("p$i", ui.Box { pad: ui.Insets { left: 0.0, top: if side { stay.down } else { 0.0 }, right: 0.0, bottom: 0.0 }, ..part_box(which, narrow, spec.side) })
+        // One key for both, so that what is in it keeps the keyboard when it begins to scroll.
+        let view_ = if side && stay.room > 0.0 { v.open_scroll("view", ui.Box { h: .Fixed { pt: stay.room } }) } else { v.open_stack("view", ui.Box {}) }
+        let size = v.open_stack("size", ui.Box {})
+        let one = v.open_col("in", ui.Box {})
+        part(mut v, which)
+        v.end(move one)
+        v.end(move size)
+        v.end(move view_)
+        v.end(move place)
+    }
+    v.end(move all)
+    v.end(move host)
+    v.end(move whole)
+}
+
+/// What `split` keyed `key` in `scope` draws a part's things in, for `reading`.
+pub fn split_part_id(scope: ui.Id, key: str, spec: SplitSpec, which: PagePart) -> ui.Id {
+    split_place(scope.child(key), if (which == .Side) == spec.last { 1 } else { 0 }).child("in")
+}
+
+fn split_place(whole: ui.Id, i: u64) -> ui.Id { whole.child("stays").child("all").child("p$i").child("view").child("size") }
+
+/// How far down the side is, and how high the box it scrolls in, 0 where it need not.
+@derive(Copy)
+struct Stay { down: f32 = 0.0, room: f32 = 0.0 }
+
+fn split_stay<Msg>(v: ui.View<Msg>, t: rakt.Theme, spec: SplitSpec, narrow: bool) -> Stay {
+    if narrow || !spec.stays { return Stay {} }
+    let id = v.scope_id()
+    let .Some(page) = scrolls_in(v, t) else { return Stay {} }
+    let .Some(host) = t.place_of(id.child("stays")) else { return Stay {} }
+    let (_, side) = t.size_of(split_place(id, if spec.last { 1 } else { 0 })) ?? (0.0, 0.0)
+    let (_, main) = t.size_of(split_place(id, if spec.last { 0 } else { 1 })) ?? (0.0, 0.0)
+    let most = ui.nonneg_f32(page.h - spec.top * 2.0)
+    let room = if side > most && main > most { most } else { 0.0 }
+    Stay { down: stay_at(page.y + spec.top - host.y, main - (if room > 0.0 { room } else { side })), room }
+}
+
+/// How far down its place a thing stands that wants to be `want` points down and has `most` to go.
+fn stay_at(want: f32, most: f32) -> f32 { if !(want > 0.0) || !(most > 0.0) { 0.0 } else if want > most { most } else { want } }
+
+/// Where the scrolling page stands that what is being drawn is in.
+fn scrolls_in<Msg>(v: ui.View<Msg>, t: rakt.Theme) -> Option<ui.Rect> {
+    let n = v.open.len()
+    while n > 0 {
+        n -= 1
+        let i = v.open[n].to_u64()
+        if v.decl.kind[i] is ui.engine.Kind.Scroll { return t.place_of(v.decl.id[i]) }
+    }
+    .None
+}
+
+/// What `body` draws and under it a bar `foot` draws, which stays in sight at the page's foot while the page goes on past
+/// it: a form and its `form_actions` with `sticky`.
+@inline
+pub fn with_foot<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> ()) {
+    let whole = v.open_stack(key, ui.Box {})
+    let at = v.scope_id().child("stays")
+    let (_, long) = t.size_of(at.child("page").child("cut").child("body")) ?? (0.0, 0.0)
+    let (wide, high) = t.size_of(at.child("down").child("foot")) ?? (0.0, 0.0)
+    let down = if scrolls_in(v, t) is .Some(page) && t.place_of(at) is .Some(host) { stay_at(page.y + page.h - high - host.y, long) } else { long }
+    let host = v.open_stack("stays", ui.Box { h: if long > 0.0 { .Fixed { pt: long + high } } else { .Hug } })
+    // Cut off where the bar begins, so that nothing under it can be pressed, with room on the other sides for rings and shadows.
+    let page = v.open_col("page", ui.Box { h: if long > 0.0 { .Fixed { pt: down } } else { .Hug }, align: .Center, justify: .End })
+    let cut = v.open_col("cut", if long > 0.0 {
+        ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fixed { pt: wide + ROUND * 2.0 }, h: .Fixed { pt: down + ROUND }, pad: ui.Insets { left: ROUND, top: ROUND, right: ROUND, bottom: 0.0 } }
+    } else { ui.Box {} })
+    let long_ = v.open_stack("body", ui.Box {})
+    let all = v.open_col("in", ui.Box {})
+    body(mut v)
+    v.end(move all)
+    v.end(move long_)
+    v.end(move cut)
+    v.end(move page)
+    let place = v.open_col("down", ui.Box { pad: ui.Insets { left: 0.0, top: down, right: 0.0, bottom: 0.0 } })
+    let bar = v.open_stack("foot", ui.Box {})
+    foot(mut v)
+    v.end(move bar)
+    v.end(move place)
+    v.end(move host)
+    v.end(move whole)
+}
+
+/// How far a ring or a shadow reaches out of what is cut off at a page's foot.
+const ROUND: f32 = 24.0
+
+/// A place as high as what is left of the page under where it begins, and no lower than `least`: for a list with its
+/// detail, for panes, for whatever scrolls inside itself and ends its page. `body` is told how large it is.
+@inline
+pub fn fill_page<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, least: f32, body: |mut ui.View<Msg>, f32, f32| -> ()) {
+    let room = page_left(mut v, t, v.scope_id().child(key))
+    let h = if room > least { room } else { least }
+    let whole = v.open_stack(key, ui.Box { h: .Fixed { pt: h } })
+    body(mut v, (match t.size_of(v.scope_id()) { .Some(s) => s.0, .None => v.width() }), h)
+    v.end(move whole)
+}
+
+/// From where `id` begins to the end of what the page shows, less the padding of all it stands in.
+fn page_left<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, id: ui.Id) -> f32 {
+    let foot: f32 = 0.0
+    let end = v.height()
+    let up: f32 = 0.0
+    let n = v.open.len()
+    while n > 0 {
+        n -= 1
+        let i = v.open[n].to_u64()
+        let pad = v.decl.pad_of(i)
+        foot += pad.bottom
+        if v.decl.kind[i] is ui.engine.Kind.Scroll {
+            if t.place_of(v.decl.id[i]) is .Some(page) {
+                end = page.y + page.h
+                // Its first thing says how far it has scrolled.
+                if t.place_of(v.decl.id[i + 1]) is .Some(first) { up = page.y + pad.top - first.y }
+            }
+            break
+        }
+    }
+    let top = match t.place_of(id) { .Some(p) => p.y + up, .None => end }
+    ui.nonneg_f32((end - foot - top).floor())
+}
+
+/// A place that tells `body` how wide it is, for what changes with its own room and not with the window's.
+@inline
+pub fn measured<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, body: |mut ui.View<Msg>, f32| -> ()) {
+    let w = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let whole = v.open_stack(key, ui.Box {})
+    body(mut v, w)
+    v.end(move whole)
+}
+
+/// Which of the sections keyed `keys` in `scope` is being read on a page that scrolls, for the links beside them. `asked` is
+/// the one a link was pressed for last: a short one at the end never comes to the top, and is the one meant all the same.
+pub fn reading<Msg>(v: ui.View<Msg>, t: rakt.Theme, scope: ui.Id, keys: [str], asked: u64) -> u64 {
+    let .Some(page) = scrolls_in(v, t) else { return asked }
+    let places = [t.place_of(scope.child(k)) ?? ui.Rect.zero() for k in keys]
+    section_read(places, page, asked)
+}
+
+/// How far under the page's edge a section begins to be the one that is read.
+const READ_FROM: f32 = 96.0
+
+fn section_read(places: [ui.Rect], page: ui.Rect, asked: u64) -> u64 {
+    if places.len == 0 { return asked }
+    let last = places[places.len - 1]
+    let ended = last.y + last.h <= page.y + page.h
+    if asked < places.len {
+        let y = places[asked].y
+        if y >= page.y && y <= page.y + (if ended { page.h } else { READ_FROM }) { return asked }
+    }
+    let at: u64 = 0
+    for i in 0..places.len { if places[i].y <= page.y + READ_FROM { at = i } }
+    at
+}
+
+/// The button that opens a narrow page's side, with how many of its choices are set.
+pub fn split_bar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, count: u64, move open: Msg) {
+    let n = t.part(rakt.parts.layout.SPLIT_COUNT)
+    // A small secondary button with the count after its words.
+    let skin = rakt.parts.button.FACE_PRIMARY_XS.plus(5)
+    let look = rakt.Wear { radii: .Some(t.part(rakt.parts.button.PILL).radii) }
+    let said = if count > 0 { "$label $count" } else { label.clone() }
+    rakt.press(mut v, t, key, skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, said, 0u8, look, move open) { v, p, _ =>
+        rakt.icon(mut v, "lead", rakt.icons.SLIDERS, 16.0, p.fg)
+        rakt.text(mut v, "label", p, label)
+        if count > 0 {
+            v.row("slot", ui.Box { w: .Hug, pad: ui.Insets { left: n.margin.left, right: 0.0, top: 0.0, bottom: 0.0 } }) { v =>
+                rakt.box(mut v, t, "n", n, .Row, ui.Box { w: .Hug, h: .Fixed { pt: n.h }, min_w: n.h, align: .Center, justify: .Center }) { v => rakt.text(mut v, "t", n, "$count") }
+            }
+        }
+    }
+}
+
+/// A line across, one point thick.
+pub fn separator<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str) {
+    let p = t.part(rakt.parts.layout.SEPARATOR)
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: p.bg }), w: .Fill, h: .Fixed { pt: p.h } })
+    v.decorative()
+}
+
+/// A line down between things in a row, as tall as the row.
+pub fn separator_tall<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str) {
+    let p = t.part(rakt.parts.layout.SEPARATOR_TALL)
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: p.bg }), w: .Fixed { pt: p.w }, h: .Fill })
+    v.decorative()
+}
+
+/// A line across with a word in the middle of it: "or".
+pub fn separator_label<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str) {
+    v.row(key, ui.Box { align: .Center, gap: t.part(rakt.parts.layout.SEPARATOR_ROW).gap }) { v =>
+        separator(mut v, t, "before")
+        rakt.text(mut v, "label", t.part(rakt.parts.layout.SEPARATOR_LABEL), label)
+        separator(mut v, t, "after")
+    }
+}

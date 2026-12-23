@@ -1,0 +1,367 @@
+/// What happened, what is wrong, and how long it takes.
+namespace showcase.feedback
+
+pub struct State {
+    gone: bool = false
+    toasts: rakt.Toasts = rakt.Toasts.new()
+    ticking: bool = false
+    value: f64 = 35.0
+    steps: Vec<rakt.SetupStep> = setup()
+    list: rakt.ChecklistState = rakt.ChecklistState.of(setup())
+    tour: rakt.TourState = rakt.TourState {}
+    action: rakt.ConfirmedAction = rakt.ConfirmedAction {}
+    said: str = ""
+}
+
+@derive(Show)
+pub enum Msg {
+    Dismiss
+    Pressed
+    Toast { kind: rakt.ToastKind }
+    Answer { id: u64, act: rakt.ToastAct }
+    Tick
+    Loaded { id: u64 }
+    List(rakt.ChecklistEvent)
+    Tour(rakt.TourEvent)
+    Save
+    Saved { run: u64 }
+    More
+}
+
+pub fn stories() -> Vec<bloodpanel.Story> {
+    [alert_story(), toast_story(), empty_story(), progress_story(), waiting_story(), skeleton_story(), why_story(), action_story(), checklist_story(), tour_story()]
+}
+
+pub fn open(mut s: State, _t: rakt.Theme, now: bloodpanel.Values, anew: bool) {
+    if !anew { return }
+    s = State {}
+    // One is up already, for the story to show what it is about.
+    if now.story == "feedback/toast" { let _ = s.toasts.show(toast_of(now, .Good)) }
+}
+
+/// How often the toasts are told the time.
+const TICK: u64 = 250
+
+pub fn on(mut s: State, mut _t: rakt.Theme, mut now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Dismiss => { s.gone = true }
+        .Pressed => { s.gone = false }
+        .Toast { kind } => {
+            let id = s.toasts.show(toast_of(now, kind))
+            if kind is .Loading { cmds.after(std.time.millis(2500), .Loaded { id }) }
+        }
+        .Loaded { id } => s.toasts.turn(id, rakt.Toast { kind: .Good, title: "The quote is sent" })
+        .Answer { id, act } => {
+            s.said = match act { .Act => "Undone.", _ => "" }
+            s.toasts.drop(id)
+        }
+        .Tick => {
+            s.ticking = false
+            let _ = s.toasts.pass(TICK)
+        }
+        .List(ev) => s.list.take(mut s.steps, ev)
+        .Tour(ev) => { let _ = s.tour.take(TOUR.len(), ev) }
+        .Save => { if s.action.begin() is .Some(run) { cmds.after(std.time.millis(1200), .Saved { run }) } }
+        .Saved { run } => {
+            if !now.on("fails") { let _ = s.action.confirm(run) }
+            else { let _ = s.action.refuse(run, rakt.ActionFailure { status: .Some(409) }) }
+        }
+        .More => { s.value = if s.value >= 100.0 { 0.0 } else { std.f64.min(s.value + 15.0, 100.0) } }
+    }
+    if s.toasts.len() > 0 && !s.ticking {
+        s.ticking = true
+        cmds.after(std.time.millis(TICK.to_i64()), .Tick)
+    }
+}
+
+fn toast_of(now: bloodpanel.Values, kind: rakt.ToastKind) -> rakt.Toast {
+    let title = match kind {
+        .Plain => now.text("title")
+        .Info => "The crane is free from two"
+        .Good => "Saved"
+        .Warning => "Wind from the west after noon"
+        .Error => "The quote was not sent"
+        .Loading => "Sending the quote"
+    }
+    rakt.Toast { kind, title, said: if kind is .Loading { "" } else { now.text("said") }, action: now.text("action"), stay_ms: if now.on("stays") { 0 } else { 5000 } }
+}
+
+fn setup() -> Vec<rakt.SetupStep> {
+    [
+        rakt.SetupStep { title: "Name your yard", said: "It stands on every quote and invoice.", time: "1 min", action: "Name it", done: true }
+        rakt.SetupStep { title: "Add a boat", said: "With its length and its draught, for the slip to be right.", time: "3 min", action: "Add a boat" }
+        rakt.SetupStep { title: "Invite your people", said: "They see the jobs they lead.", time: "2 min", action: "Invite" }
+        rakt.SetupStep { title: "Book the first job", said: "The plan fills itself from the jobs.", time: "2 min", action: "Book" }
+    ]
+}
+
+const TOUR: Vec<rakt.TourStep> = [
+    rakt.TourStep { title: "The week at a glance", said: "Every job stands on the day it is due. Drag one to another day to move it.", badge: "Plan" }
+    rakt.TourStep { title: "Who is free", said: "The bars beside the names fill as hours are booked.", badge: "People" }, rakt.TourStep { title: "Find anything", said: "Boats, people and jobs, by any part of their name.", shortcut: "mod+k" }
+]
+
+pub fn draw(s: State, t: rakt.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
+    match now.story {
+        "feedback/alert" => showcase.middle(mut v, 560.0) { v =>
+            if s.gone {
+                v.row("again", ui.Box { justify: .Center }) { v => rakt.button(mut v, t, "back", "Show it again", rakt.ButtonSpec { size: .Sm }, .Pressed) }
+                return
+            }
+            let spec = rakt.CalloutSpec { tone: showcase.tone_of(now), title: now.text("title"), said: now.text("said"), bare: now.on("bare") }
+            let shut: Option<Msg> = if now.on("dismissible") { .Some(.Dismiss) } else { .None }
+            if now.on("actions") {
+                rakt.callout_with(mut v, t, "alert", spec, move shut) { v => rakt.button(mut v, t, "act", "Look at the plan", rakt.ButtonSpec { size: .Sm }, .Pressed) }
+            } else { rakt.callout(mut v, t, "alert", spec, move shut) }
+        }
+        "feedback/toast" => showcase.page(mut v) { v =>
+            v.row("acts", ui.Box { gap: 8.0 }) { v =>
+                for i in 0..ui.Choice.count<rakt.ToastKind>() {
+                    let kind = ui.Choice.from_index<rakt.ToastKind>(i) ?? .Plain
+                    rakt.button(mut v, t, "kind$i", ui.Choice.label<rakt.ToastKind>(i), rakt.ButtonSpec { size: .Sm }, .Toast { kind })
+                }
+            }
+            if s.said.len() > 0 { showcase.note(mut v, t, s.said) }
+            rakt.toast_region(mut v, t, "toasts", s.toasts) { id, act => .Answer { id, act } }
+        }
+        "feedback/empty-state" => showcase.middle(mut v, 560.0) { v =>
+            let spec = rakt.EmptyStateSpec { title: now.text("title"), said: now.text("said"), icon: if now.on("icon") { rakt.icons.BOAT } else { "" }, compact: now.on("compact") }
+            if now.on("actions") {
+                rakt.empty_state_with(mut v, t, "empty", spec) { v => rakt.button(mut v, t, "new", "Book a job", rakt.ButtonSpec { variant: .Primary, size: .Sm, leading: rakt.icons.PLUS }, .Pressed) }
+            } else { rakt.empty_state(mut v, t, "empty", spec) }
+        }
+        "feedback/progress" => showcase.middle(mut v, 420.0) { v =>
+            let done = s.value
+            let spec = rakt.MeterSpec { tone: showcase.tone_of(now), size: showcase.size_of(now), label: now.text("label"), shown: if now.on("shown") { "${done.to_i64()}%" } else { "" }, waiting: now.on("waiting") }
+            rakt.meter(mut v, t, "bar", done, spec)
+            v.row("acts", ui.Box { justify: .Center }) { v => rakt.button(mut v, t, "more", if done >= 100.0 { "Start over" } else { "A little more" }, rakt.ButtonSpec { size: .Sm }, .More) }
+        }
+        "feedback/waiting" => showcase.middle(mut v, 520.0) { v => rakt.waiting(mut v, t, "wait", now.pick<rakt.WaitingShape>("shape") ?? .Lines, now.number("lines").to_u64()) }
+        "feedback/skeleton" => showcase.middle(mut v, 420.0) { v =>
+            rakt.skeleton_card(mut v, t, "bones", rakt.SkeletonCardSpec { head: now.on("head"), avatar: now.on("avatar"), lines: now.number("lines").to_u64(), foot: now.on("foot") })
+        }
+        "feedback/why-not" => showcase.centre(mut v) { v =>
+            rakt.why_not(mut v, t, "why", now.text("reason"), now.on("beside")) { v => rakt.button(mut v, t, "launch", "Launch", rakt.ButtonSpec { variant: .Primary, disabled: true }, .Pressed) }
+        }
+        "feedback/confirmed-action" => showcase.centre(mut v) { v =>
+            rakt.button(mut v, t, "save", "Save changes", rakt.ButtonSpec { variant: .Primary, loading: s.action.pending() }, .Save)
+            rakt.words(mut v, t, "said", s.action.said(), rakt.WordsSpec { ink: if s.action.status is .Failed { .Tone(.Critical) } else { .Muted } })
+        }
+        "feedback/checklist" => showcase.middle(mut v, 620.0) { v =>
+            if s.list.gone { showcase.note(mut v, t, "It was sent away. The arrow beside the size of the story starts it again.") }
+            else { rakt.checklist(mut v, t, "setup", now.text("title"), now.text("lead"), s.steps, s.list) { ev => .List(ev) } }
+        }
+        _ => showcase.centre(mut v) { v =>
+            let anchor = v.scope_id().child("plan")
+            rakt.button(mut v, t, "plan", "This week", rakt.ButtonSpec { leading: rakt.icons.CALENDAR }, .Tour(.Restart))
+            if s.tour.open { rakt.spotlight_tour_at(mut v, t, "tour", anchor, TOUR, s.tour, rakt.AnchorSpec { along: .Center, gap: 10.0 }) { ev => .Tour(ev) } }
+        }
+    }
+}
+
+fn alert_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/alert"
+        title: "Alert"
+        about: "What happened, what it means, and what to do about it."
+        w: 660.0
+        h: 220.0
+        controls: [
+            bloodpanel.choice_of("tone", rakt.Tone.Warning)
+            bloodpanel.text("title", "The slip is booked twice on Friday")
+            bloodpanel.text("said", "Moth Lantern and Grey Wager are both to be lifted at nine.")
+            bloodpanel.toggle("actions", true)
+            bloodpanel.toggle("bare", false)
+            bloodpanel.toggle("dismissible", true)
+        ]
+        source: """
+            rakt.callout_with(mut v, t, "slip", rakt.CalloutSpec {
+                tone: .{tone}
+                title: "{title}"
+                said: "{said}"
+                bare: {bare}
+            }, .Some(.Dismiss)) { v =>
+                rakt.button(mut v, t, "act", "Look at the plan", rakt.ButtonSpec { size: .Sm }, .ShowPlan)
+            }
+            """
+        notes: "It stands on the page it is about for as long as it is true. For what has just been done and needs no answer, use a toast.\n\n`rakt.callout` is the same without buttons, and without a dismissal it stays."
+    }
+}
+
+fn toast_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/toast"
+        title: "Toast"
+        about: "Word of something that was just done, which goes away by itself."
+        w: 860.0
+        h: 420.0
+        controls: [bloodpanel.text("title", "Moved to Friday"), bloodpanel.text("said", "Refit the wheelhouse"), bloodpanel.text("action", "Undo"), bloodpanel.toggle("stays", false)]
+        source: """
+            // In `draw`, once, over everything else:
+            rakt.toast_region(mut v, t, "toasts", s.toasts) { id, act => .Toast { id, act } }
+
+            // In `on`: show one, and tell them the time while there are any.
+            let _ = s.toasts.show(rakt.Toast { kind: .Good, title: "{title}", said: "{said}", action: "{action}" })
+            let _ = s.toasts.pass(250)
+            """
+        notes: "Press a kind to have one of it. Never say in a toast what somebody has to act on: it may be gone before it is read.\n\nOffer to undo rather than ask before. One that is loading turns into another when the work is done."
+    }
+}
+
+fn empty_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/empty-state"
+        title: "Empty state"
+        about: "What to say where there is nothing yet, or nothing left."
+        w: 660.0
+        h: 340.0
+        controls: [
+            bloodpanel.text("title", "No jobs this week")
+            bloodpanel.text("said", "Book one, and it shows here on the day it is due.")
+            bloodpanel.toggle("icon", true)
+            bloodpanel.toggle("actions", true)
+            bloodpanel.toggle("compact", false)
+        ]
+        source: """
+            rakt.empty_state_with(mut v, t, "none", rakt.EmptyStateSpec { title: "{title}", said: "{said}", icon: rakt.icons.BOAT, compact: {compact} }) { v =>
+                rakt.button(mut v, t, "new", "Book a job", rakt.ButtonSpec { variant: .Primary, size: .Sm }, .NewJob)
+            }
+            """
+        notes: "Say why it is empty and what fills it. An empty search wants other words than a page nobody has used yet."
+    }
+}
+
+fn progress_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/progress"
+        title: "Progress"
+        about: "How much of something is done, or used up."
+        w: 520.0
+        h: 180.0
+        controls: [
+            bloodpanel.text("label", "Uploading pictures")
+            bloodpanel.choice_of("tone", rakt.Tone.Accent)
+            bloodpanel.choice_of("size", rakt.ControlSize.Md)
+            bloodpanel.toggle("shown", true)
+            bloodpanel.toggle("waiting", false)
+        ]
+        source: """
+            rakt.meter(mut v, t, "upload", s.done, rakt.MeterSpec {
+                label: "{label}"
+                tone: .{tone}
+                size: .{size}
+                shown: "35%"
+                waiting: {waiting}
+            })
+            """
+        notes: "For what takes longer than a few seconds, or a share of a whole such as the berths that are taken. While nobody knows how long it will be, it is `waiting`."
+    }
+}
+
+fn waiting_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/waiting"
+        title: "Waiting"
+        about: "The shape of what is on its way, drawn in grey."
+        w: 620.0
+        h: 300.0
+        still: true
+        controls: [bloodpanel.choice_of("shape", rakt.WaitingShape.Table), bloodpanel.number("lines", 4.0, 1.0, 8.0, 1.0)]
+        source: """
+            if s.jobs is .None { rakt.waiting(mut v, t, "jobs", .{shape}, {lines}) }
+            """
+        notes: "For the first second or two of a page. Draw as many lines as you expect, so that nothing moves when they come."
+    }
+}
+
+fn skeleton_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/skeleton"
+        title: "Skeleton"
+        about: "Grey bones to build the shape of a card that is still to come."
+        w: 520.0
+        h: 300.0
+        still: true
+        controls: [bloodpanel.toggle("head", true), bloodpanel.toggle("avatar", true), bloodpanel.number("lines", 3.0, 1.0, 6.0, 1.0), bloodpanel.toggle("foot", true)]
+        source: """
+            rakt.skeleton_card(mut v, t, "job", rakt.SkeletonCardSpec { head: {head}, avatar: {avatar}, lines: {lines}, foot: {foot} })
+            """
+        notes: "`rakt.skeleton` is one bone of any size, and `rakt.skeleton_text` a few lines of them, for shapes of your own."
+    }
+}
+
+fn why_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/why-not"
+        title: "Why not"
+        about: "The reason a control cannot be used, at the control."
+        w: 520.0
+        h: 200.0
+        still: true
+        controls: [bloodpanel.text("reason", "The paint needs a day to dry."), bloodpanel.toggle("beside", false)]
+        source: """
+            rakt.why_not(mut v, t, "why", "{reason}", {beside}) { v =>
+                rakt.button(mut v, t, "launch", "Launch", rakt.ButtonSpec { disabled: true }, .Launch)
+            }
+            """
+        notes: "Point at the button. A greyed button that does not say why sends people looking. With `beside` the reason is there to read, which a finger needs."
+    }
+}
+
+fn action_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/confirmed-action"
+        title: "Confirmed action"
+        about: "Something that is only done once the server has said so."
+        w: 520.0
+        h: 200.0
+        controls: [bloodpanel.toggle("fails", false)]
+        source: """
+            rakt.button(mut v, t, "save", "Save changes", rakt.ButtonSpec { variant: .Primary, loading: s.save.pending() }, .Save)
+            rakt.words(mut v, t, "said", s.save.said(), rakt.WordsSpec { ink: .Muted })
+
+            // In `on`: a second press while one is out does nothing.
+            if s.save.begin() is .Some(run) { send(run) }
+            // When the answer comes:
+            if ok { let _ = s.save.confirm(run) } else { let _ = s.save.refuse(run, failure) }
+            """
+        notes: "It keeps what is being done apart from what was done, and has words for what went wrong: turn `fails` on and save. Late answers to an earlier press are passed over."
+    }
+}
+
+fn checklist_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/checklist"
+        title: "Setup checklist"
+        about: "What there is to set up, ticked off as it is done."
+        w: 720.0
+        h: 480.0
+        controls: [bloodpanel.text("title", "Set up your yard"), bloodpanel.text("lead", "A few minutes, in any order.")]
+        source: """
+            rakt.checklist(mut v, t, "setup", "{title}", "{lead}", s.steps, s.list) { ev => .Setup(ev) }
+
+            // In `on`:
+            s.list.take(mut s.steps, ev)
+            """
+        notes: "For the first days with an app. It can be folded and sent away: nobody should have to finish it."
+    }
+}
+
+fn tour_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/tour"
+        title: "Tour"
+        about: "A few cards that point at what is new, one after another."
+        w: 640.0
+        h: 420.0
+        source: """
+            let plan = v.scope_id().child("plan")
+            if s.tour.open {
+                rakt.spotlight_tour_at(mut v, t, "tour", plan, STEPS, s.tour, rakt.AnchorSpec { along: .Center }) { ev => .Tour(ev) }
+            }
+
+            // In `on`:
+            let _ = s.tour.take(STEPS.len(), ev)
+            """
+        notes: "Three cards at most, for what somebody would not find alone. Press the button to begin again."
+    }
+}

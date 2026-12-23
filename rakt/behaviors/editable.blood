@@ -1,0 +1,226 @@
+/// Values edited where they stand, one of them at a time: a record's facts, a table's cells. The values are one stop of the Tab
+/// key and arrows go through them; Enter, F2, typing or a press starts one. In its field Enter keeps what was typed, Tab keeps
+/// it and goes on to the next value, and Escape puts the old one back.
+namespace rakt
+
+pub struct EditableValue {
+    pub id: u64
+    pub name: str
+    /// What it says, and what its field starts with.
+    pub text: str
+    /// Read and walked to, but not edited.
+    pub fixed: bool = false
+}
+
+/// What the app keeps besides the values.
+pub struct EditableState {
+    /// The value the keys are on.
+    pub at: Option<u64> = .None
+    pub over: Option<u64> = .None
+    pub edit: Option<EditableEdit> = .None
+    /// Where the last event takes the keyboard: give it to `live.aim` after `take`.
+    pub goal: ui.Id = ui.Id.none()
+    kept: Option<EditableEdit> = .None
+}
+
+/// A value whose field is open.
+@derive(Eq)
+pub struct EditableEdit {
+    pub id: u64
+    pub text: str
+    was: str
+    field: ui.Id
+}
+
+@derive(Copy)
+pub struct EditableSpec {
+    pub way: Way = .Down
+    /// One press starts an edit; else it takes two, and one goes to the value.
+    pub press: bool = false
+}
+
+pub enum EditableEvent {
+    At { id: u64 }
+    Over { id: Option<u64> }
+    /// A field opens.
+    Start { edit: EditableEdit }
+    Type { text: str }
+    /// What was typed in the field of `id` is kept, and `next` opens, if there is one.
+    Keep { id: u64, next: Option<EditableEdit>, goal: ui.Id }
+    Back { goal: ui.Id }
+}
+
+@derive(Eq)
+pub enum EditableChange {
+    /// `text` is what it is to say, unless the app calls `refuse`. Not told of a value left as it was.
+    Kept { id: u64, text: str }
+}
+
+/// Follows an event and says what it asks of the app, which does it, does something else or leaves it.
+pub fn EditableState.take(mut s: EditableState, move ev: EditableEvent) -> Option<EditableChange> {
+    s.goal = ui.Id.none()
+    match move ev {
+        .At { id } => { s.at = .Some(id) }
+        .Over { id } => { s.over = id }
+        .Start { edit } => s.open(edit)
+        .Type { text } => { if s.edit is .Some(e) { s.edit = .Some(EditableEdit { text: move text, ..e.clone() }) } }
+        .Keep { id, next, goal } => {
+            if !(s.edit is .Some(e) && e.id == id) { return .None }
+            s.kept = std.mem.replace(mut s.edit, .None)
+            s.goal = goal
+            if next is .Some(e) { s.open(e) }
+            if s.kept is .Some(e) && e.text != e.was { return .Some(.Kept { id, text: e.text.clone() }) }
+        }
+        .Back { goal } => {
+            s.goal = goal
+            s.edit = .None
+        }
+    }
+    .None
+}
+
+fn EditableState.open(mut s: EditableState, e: EditableEdit) {
+    s.at = .Some(e.id)
+    s.goal = e.field
+    s.edit = .Some(e.clone())
+}
+
+/// Opens the field that was just kept again, with what was typed in it: call it on `Kept` to turn that down.
+pub fn EditableState.refuse(mut s: EditableState) {
+    let .Some(e) = std.mem.replace(mut s.kept, .None) else { return }
+    s.open(e)
+}
+
+/// The values as they are to be drawn.
+pub struct EditableGroup {
+    key: str
+    root: ui.Id
+    name: str
+    values: Vec<EditableValue>
+    state: EditableState
+    spec: EditableSpec
+    pub order: Vec<u64>
+    ix: u64
+    at: Option<u64>
+}
+
+/// The values `key` of this scope. Draw them with `editable`.
+pub fn editable_group<Msg>(v: ui.View<Msg>, live: rakt.Live, key: str, name: str, values: Vec<EditableValue>, state: EditableState, spec: EditableSpec) -> EditableGroup {
+    let root = v.scope_id().child(key)
+    let g = EditableGroup { key: key.clone(), root, name: name.clone(), values: values.clone(), state: state.clone(), spec, order: [x.id for x in values], ix: 0, at: .None }
+    for i in 0..values.len() { if state.at == .Some(values[i].id) { g.ix = i } }
+    if live.focus == root && values.len() > 0 { g.at = .Some(values[g.ix].id) }
+    g
+}
+
+/// Where `open`, an `editable_field` stands in place of the words.
+pub fn EditableGroup.stance(g: EditableGroup, id: u64) -> Stance {
+    let shut = false
+    for x in g.values { if x.id == id { shut = x.fixed } }
+    standing(id, g.at, g.state.over).with(OPEN, g.state.edit is .Some(e) && e.id == id).with(SHUT, shut)
+}
+
+fn EditableGroup.said(g: EditableGroup) -> str { if g.values.len() == 0 { g.name.clone() } else { "${g.name}: ${g.values[g.ix].name}, ${g.values[g.ix].text}" } }
+
+fn EditableGroup.start(g: EditableGroup, i: u64, text: str) -> EditableEvent { .Start { edit: g.edit_of(i, text) } }
+
+fn EditableGroup.edit_of(g: EditableGroup, i: u64, text: str) -> EditableEdit {
+    let x = g.values[i]
+    EditableEdit { id: x.id, text: text.clone(), was: x.text.clone(), field: part_id(g.root, "input", x.id).child("field") }
+}
+
+/// The box the values stand in. `body` draws each in an `editable_item`.
+@inline
+pub fn editable<Msg>(mut v: ui.View<Msg>, live: rakt.Live, g: EditableGroup, b: ui.Box, send: |move EditableEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = group_open(mut v, g.key, b, g.said(), 0u8)
+    body(mut v)
+    editable_close(mut v, move box, live, g) { move ev => send(move ev) }
+}
+
+fn editable_close<Msg>(mut v: ui.View<Msg>, move box: Heard, live: rakt.Live, g: EditableGroup, send: |move EditableEvent| -> Msg) {
+    group_close(mut v, move box, send(if g.values.len() > 0 && !g.values[g.ix].fixed { g.start(g.ix, g.values[g.ix].text) } else { EditableEvent.Over { id: .None } }))
+    v.on_input { move e => answered(editable_heard(e, live, g), send) }
+}
+
+/// Draws a value.
+@inline
+pub fn editable_item<Msg>(mut v: ui.View<Msg>, g: EditableGroup, id: u64, b: ui.Box, body: |mut ui.View<Msg>, Stance| -> ()) {
+    let it = g.stance(id)
+    let part = part_open(mut v, part_id(g.root, "item", id), b, "", it.flags())
+    body(mut v, it)
+    v.end(move part)
+}
+
+/// The field of the value that is being edited, in its `editable_value`.
+pub fn editable_field<Msg>(mut v: ui.View<Msg>, g: EditableGroup, spec: ui.FieldSpec, send: |move EditableEvent| -> Msg) {
+    let .Some(e) = g.state.edit else { return }
+    let name = ""
+    for x in g.values { if x.id == e.id { name = "Edit ${x.name}" } }
+    let part = part_open(mut v, part_id(g.root, "input", e.id), ui.Box { w: spec.w, h: spec.h }, "", 0u8)
+    v.field("field", name, e.text, spec) { move text => send(.Type { text: move text }) }
+    v.on_key(.Enter, ui.Mods {}, send(.Keep { id: e.id, next: .None, goal: g.root }))
+    v.on_key(.Escape, ui.Mods {}, send(.Back { goal: g.root }))
+    // With no value to go on to, Tab is the page's.
+    if g.beside(e.id, true) is .Some(i) { v.on_key(.Tab, ui.Mods {}, send(.Keep { id: e.id, next: .Some(g.edit_of(i, g.values[i].text)), goal: ui.Id.none() })) }
+    if g.beside(e.id, false) is .Some(i) { v.on_key(.Tab, ui.Mods { shift: true }, send(.Keep { id: e.id, next: .Some(g.edit_of(i, g.values[i].text)), goal: ui.Id.none() })) }
+    v.on_input { move ev => if ev.kind is .Blur { .Send(send(.Keep { id: e.id, next: .None, goal: ui.Id.none() })) } else { .Pass } }
+    v.end(move part)
+}
+
+fn EditableGroup.beside(g: EditableGroup, id: u64, on: bool) -> Option<u64> {
+    let last: Option<u64> = .None
+    let past = false
+    for i in 0..g.values.len() {
+        if g.values[i].id == id {
+            if !on { return last }
+            past = true
+        } else if !g.values[i].fixed {
+            if past { return .Some(i) }
+            last = .Some(i)
+        }
+    }
+    .None
+}
+
+fn editable_heard(e: ui.InputEvent, live: rakt.Live, g: EditableGroup) -> ui.Reply<EditableEvent> {
+    let s = g.state
+    let at = g.ix
+    let values = g.values
+    let ids = g.order
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    match e.kind {
+        .Down { button, clicks } if button is .Left => {
+            let .Some(id) = part_under(live, g.root, "item", ids, x, y) else { return .Take }
+            let i = place_in(ids, id) ?? 0
+            if !values[i].fixed && !g.spec.press && clicks > 1u32 { return .Send(g.start(i, values[i].text)) }
+            .Send(.At { id })
+        }
+        .Up { .. } => {
+            if !g.spec.press || at >= ids.len() || values[at].fixed || part_under(live, g.root, "item", ids, x, y) != .Some(ids[at]) { return .Pass }
+            .Send(g.start(at, values[at].text))
+        }
+        .Move => {
+            let over = part_under(live, g.root, "item", ids, x, y)
+            if over == s.over { .Pass } else { .Send(.Over { id: over }) }
+        }
+        .Leave => if s.over is .Some(_) { .Send(.Over { id: .None }) } else { .Pass }
+        .Key { key, repeat } => {
+            if at >= ids.len() || !bare(e.mods) { return .Pass }
+            let columns = if g.spec.way == .Grid { part_columns(live, g.root, "item", ids) } else { 1 }
+            if way_key(g.spec.way, key, at, ids.len(), columns) is .Some(to) { return .Send(.At { id: ids[to] }) }
+            if values[at].fixed { return .Pass }
+            if key is .Enter || key is .Space || (key is .F { n } && n == 2u8) { return if repeat { .Take } else { .Send(g.start(at, values[at].text)) } }
+            if key is .Backspace || key is .Delete { return .Send(g.start(at, "")) }
+            editable_typed(e, g)
+        }
+        .Text { .. } => editable_typed(e, g)
+        _ => .Pass
+    }
+}
+
+/// Typing over a value starts its field with what was typed.
+fn editable_typed(e: ui.InputEvent, g: EditableGroup) -> ui.Reply<EditableEvent> {
+    let text = typed_text(e)
+    if text.len() == 0 || g.values.len() == 0 || g.values[g.ix].fixed { return .Pass }
+    .Send(g.start(g.ix, text))
+}

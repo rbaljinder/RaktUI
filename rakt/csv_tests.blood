@@ -1,0 +1,235 @@
+/// The reading of a CSV file, held to the files that once broke mistri's.
+namespace rakt.csv_tests
+
+fn field(key: str, label: str, kind: rakt.CsvKind, required: bool) -> rakt.CsvField { rakt.CsvField { key: key.clone(), label: label.clone(), kind, required } }
+
+test "the separator is read off the first line, outside quotes" {
+    let semis = rakt.parse_csv("name;amount\nAna;1,5")
+    assert semis.delimiter == ';' && semis.headers == ["name", "amount"] && semis.rows[0] == ["Ana", "1,5"]
+    let tabs = rakt.parse_csv("name\tamount\nAna\t2")
+    assert tabs.delimiter == '\t' && tabs.rows[0] == ["Ana", "2"]
+    let commas = rakt.parse_csv("name,note\nAna,\"a;b\"")
+    assert commas.delimiter == ',' && commas.rows[0] == ["Ana", "a;b"]
+}
+
+test "a quote that never closes stops the reading at its line and keeps the rows before it" {
+    let p = rakt.parse_csv("name,note\nAna,fine\nBen,\"unfinished\nCy,lost\nDee,lost")
+    assert p.stopped == 3 && p.problem.contains("Line 3") && p.rows.len() == 1 && p.rows[0] == ["Ana", "fine"]
+}
+
+test "quotes hold separators, breaks and quotes, and an inch mark is no quote" {
+    let p = rakt.parse_csv("size,part\r\n5\" pipe,elbow\r\n6\" pipe,\"tee, \"\"big\"\"\r\nand long\"\r\n\r\n,\r\n7")
+    assert p.problem == "" && p.rows.len() == 3
+    assert p.rows[0] == ["5\" pipe", "elbow"]
+    assert p.rows[1] == ["6\" pipe", "tee, \"big\"\nand long"]
+    assert p.rows[2] == ["7", ""]
+}
+
+test "a file without words has no columns, and a column without a name gets one" {
+    assert rakt.parse_csv("  \n ").headers.len() == 0
+    assert rakt.parse_csv("\u{FEFF}a,,c\n1,2,3").headers == ["a", "Column 2", "c"]
+}
+
+test "numbers are read without guessing" {
+    assert rakt.csv_number("1,5") == .Number(1.5)
+    assert rakt.csv_number("1,234,567") == .Number(1234567.0)
+    assert rakt.csv_number("$$1,234.50") == .Number(1234.5)
+    assert rakt.csv_number("1.234,56") == .Number(1234.56)
+    assert rakt.csv_number("-12 %") == .Number(-12.0)
+    assert rakt.csv_number("1,234") == .Ambiguous("1,234")
+    assert rakt.csv_number("9007199254740993") == .TooLarge("9007199254740993")
+    for bad in ["1,2,3", "abc", "", "1,2345,678", "12,", "-"] { assert rakt.csv_number(bad) == .Invalid }
+}
+
+test "money sheds its currency and counts brackets as owed" {
+    assert rakt.csv_money("USD 1,234.50") == .Number(1234.5)
+    assert rakt.csv_money("12.50 eur") == .Number(12.5)
+    assert rakt.csv_money("($$40)") == .Number(-40.0)
+    assert rakt.csv_money("€") == .Invalid
+}
+
+test "a header is matched by its words, never by its letters" {
+    let paid = field("paid_amount", "Paid amount", .Money, false)
+    assert rakt.header_similarity("id", paid) == 0
+    assert rakt.header_similarity("Paid Amount", paid) == 100
+    assert rakt.header_similarity("amount", paid) >= 55
+    assert rakt.header_similarity("E-mail", field("email", "Email", .Email, false)) == 100
+    assert rakt.header_similarity("renewalDate", field("renewal_date", "Renewal date", .Date, false)) == 100
+    assert rakt.header_similarity("Organization", field("company", "Company", .Words, false)) == 90
+}
+
+test "the best name takes the field, and no field is given twice" {
+    let fields: Vec<rakt.CsvField> = [field("email", "Email", .Email, true), field("name", "Name", .Words, true)]
+    let got = rakt.csv_match(["mail", "email", "notes", "Full name"], fields)
+    assert got[0] is .None && got[1] == .Some(0) && got[2] is .None && got[3] == .Some(1)
+}
+
+test "a cell says what is wrong with it" {
+    let (none, empty) = rakt.csv_read(" ", field("n", "Name", .Words, true))
+    assert none == .Empty && empty == "Required field \"Name\" is empty"
+    let (yes, fine) = rakt.csv_read("Yes", field("f", "Active", .Flag, false))
+    assert yes == .Flag(true) && fine == ""
+    let tier = rakt.CsvField { key: "t", label: "Tier", kind: .OneOf, options: ["Gold", "Silver"] }
+    let (gold, right) = rakt.csv_read("gold", tier)
+    assert gold == .Words("Gold") && right == ""
+    let (_, wrong) = rakt.csv_read("tin", tier)
+    assert wrong == "Invalid value \"tin\" for \"Tier\" (expected one of: Gold, Silver)"
+    let (kept, twice) = rakt.csv_read("1,234", field("a", "Amount", .Money, false))
+    assert kept == .Words("1,234") && twice.contains("two ways")
+}
+
+test "addresses and dates are checked" {
+    let mail = field("e", "Email", .Email, false)
+    let day = field("d", "Date", .Date, false)
+    let url = field("u", "Site", .Url, false)
+    for good in ["ada@example.com", "a.b@mail.example.com"] { assert rakt.csv_read(good, mail).1 == "" }
+    for bad in ["ada", "@example.com", "ada@com", "a@b@c.d", "a da@example.com", "ada@example."] { assert rakt.csv_read(bad, mail).1 != "" }
+    for good in ["2026-03-14", "2026-03-14T09:30:00Z", "3/14/2026", "14 Mar 2026", "March 14, 2026", "2024-02-29"] { assert rakt.csv_read(good, day).1 == "" }
+    for bad in ["soon", "2026", "2026-13-01", "2026-02-30", "14/3/2026", "Smarch 3, 2026"] { assert rakt.csv_read(bad, day).1 != "" }
+    assert rakt.csv_read("https://example.com/a", url).1 == ""
+    assert rakt.csv_read("ftp://example.com", url).1 != "" && rakt.csv_read("example", url).1 != ""
+}
+
+const FILE: str = "Invoice #,Email,Amount\nINV-1,ada@example.com,12\nINV-2,ben.example.com,\nINV-3,cy@example.com,\"1,234\""
+
+fn schema() -> Vec<rakt.CsvField> { [field("number", "Invoice #", .Words, true), field("email", "Email", .Email, true), field("amount", "Amount", .Money, false)] }
+
+fn did(mut s: rakt.CsvWizard, move ev: rakt.CsvEvent) -> Option<rakt.CsvAsk> { s.take(schema(), FILE, move ev) }
+
+fn mapped(mut s: rakt.CsvWizard, column: u64, ix: u64) { let _ = did(mut s, .Map(rakt.Picked { state: rakt.ListState { nth: column }, pick: .Option { ix } })) }
+
+test "the wizard goes on only from a file it can read and with every needed field given once" {
+    let s = rakt.CsvWizard.of("name,note\nAna,\"open", schema())
+    let _ = did(mut s, .Step { ix: 1 })
+    assert s.step == 0 && !s.has_rows()
+    let _ = did(mut s, .Sample)
+    assert s.file == "sample.csv" && s.mapping == [.Some(0), .Some(1), .Some(2)]
+    let _ = did(mut s, .Step { ix: 1 })
+    assert s.step == 1
+    mapped(mut s, 1, 0)
+    assert s.missing(schema()) == "Email" && !s.is_mapped(schema())
+    let _ = did(mut s, .Step { ix: 2 })
+    assert s.step == 1
+    mapped(mut s, 1, 2)
+    mapped(mut s, 2, 2)
+    assert s.doubled(schema()) == "Email" && !s.is_mapped(schema())
+    let _ = did(mut s, .Match)
+    let _ = did(mut s, .Step { ix: 2 })
+    assert s.step == 2 && s.rows.len() == 3
+}
+
+test "rows with something wrong are counted, and left out unless they are asked for" {
+    let s = rakt.CsvWizard.of(FILE, schema())
+    let _ = did(mut s, .Step { ix: 2 })
+    assert s.flaws() == (2, 2) && s.count() == 1
+    let _ = did(mut s, .Skip)
+    assert s.count() == 3
+    let _ = did(mut s, .Skip)
+    match did(mut s, .Commit) {
+        .Some(.Commit(out)) => {
+            assert out.records.len() == 1 && out.rows == [1] && out.skipped == 2 && out.valid == 1
+            assert out.fields == ["number", "email", "amount"] && out.mapping[0] == ("Invoice #", "number")
+        }
+        _ => assert false
+    }
+    assert s.done is .Some(_)
+    let _ = did(mut s, .Again)
+    assert s.step == 0 && s.text.text == "" && s.done is .None
+}
+
+test "a plan is asked for, shown, applied, and forgotten when the rows change" {
+    let s = rakt.CsvWizard.of(FILE, schema())
+    let _ = did(mut s, .Step { ix: 2 })
+    assert did(mut s, .Apply) is .None
+    assert did(mut s, .Plan) is .Some(.Plan(_)) && s.busy
+    assert did(mut s, .Plan) is .None
+    s.failed("The server is away.")
+    assert !s.busy && s.problem == "The server is away."
+    let _ = did(mut s, .Plan)
+    s.planned([rakt.CsvPlanned { row: 1, deed: .Create }])
+    assert s.problem == "" && s.plan is .Some(_)
+    let _ = did(mut s, .Skip)
+    assert s.plan is .None
+    let _ = did(mut s, .Plan)
+    s.planned([rakt.CsvPlanned { row: 1, deed: .Create }])
+    assert did(mut s, .Apply) is .Some(.Apply(_))
+    s.applied(schema())
+    assert s.done is .Some(_)
+}
+
+test "a mapping someone corrected survives an edit of the rows, not of the header" {
+    let s = rakt.CsvWizard.of(FILE, schema())
+    mapped(mut s, 2, 0)
+    let _ = did(mut s, .Write(rakt.Draft.of("$FILE\nINV-4,di@example.com,3")))
+    assert s.mapping[2] is .None && s.parsed.rows.len() == 4
+    let _ = did(mut s, .Write(rakt.Draft.of("Email,Invoice #\na@example.com,1")))
+    assert s.mapping == [.Some(1), .Some(0)]
+}
+
+test "a workbook opens at its first sheet with rows, and an unreadable one says so" {
+    let s = rakt.CsvWizard {}
+    s.open_sheets("book.xlsx", [rakt.CsvSheet { name: "Cover", rows: 0, csv: "" }, rakt.CsvSheet { name: "Data", rows: 3, csv: FILE }], schema())
+    assert s.sheet == 1 && s.parsed.rows.len() == 3
+    let _ = did(mut s, .Sheet(rakt.Picked { state: rakt.ListState {}, pick: .Option { ix: 0 } }))
+    assert s.sheet == 0 && !s.has_rows() && s.file == "book.xlsx"
+    s.unread("The file is damaged.")
+    assert s.unread == "The file is damaged." && s.sheets.len() == 0
+}
+
+test "columns share what is over by how wide they are" {
+    let own: Vec<f32> = [100.0, 50.0, 50.0]
+    let grow: Vec<bool> = [true, false, true]
+    assert rakt.csv_widths(own, grow, 350.0) == [200.0, 50.0, 100.0]
+    assert rakt.csv_widths(own, grow, 150.0) == own
+}
+
+// ---- drawn ----
+
+enum Msg { Did(rakt.CsvEvent) }
+
+struct Desk { t: rakt.Theme, s: rakt.CsvWizard, asks: Vec<rakt.CsvAsk> = [] }
+
+fn on(mut d: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Did(ev) => { if did(mut d.s, move ev) is .Some(ask) { d.asks.push(move ask) } } }
+    cmds
+}
+
+fn draw(d: Desk, mut v: ui.View<Msg>) { rakt.csv_wizard(mut v, d.t, "all", schema(), d.s, rakt.CsvSpec { samples: true }) { move ev => Msg.Did(move ev) } }
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn settle(mut a: Stand, mut d: Desk) {
+    for _ in 0..5 {
+        a.w.invalidate()
+        let _ = a.w.step_with(d, mut a.sh, ui.OutlineText {}, draw)
+        let _ = d.t.follow(a.w)
+        if d.t.refocus(a.w) is .Some(id) { a.w.input_with(mut d, .Focus { id }, draw, on) }
+    }
+}
+
+fn press(mut a: Stand, mut d: Desk, id: ui.Id) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    a.w.input_with(mut d, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    a.w.input_with(mut d, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    settle(mut a, mut d)
+}
+
+test "the buttons lead from a sample to the rows that are kept" {
+    provide { std.sys.Host } {
+        let d = Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, s: rakt.CsvWizard.of("", schema()) }
+        let w = ui.Scene.open<Msg>(1024u64, 900.0, 900.0)
+        w.prefer(.Instant)
+        let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+        settle(mut a, mut d)
+        let page = ui.key("all").child("in").child("page")
+        press(mut a, mut d, page.child("bar").child("line").child("acts").child("row").child("sample"))
+        assert d.s.has_rows()
+        press(mut a, mut d, page.child("foot").child("in").child("go"))
+        assert d.s.step == 1
+        press(mut a, mut d, page.child("foot").child("in").child("end").child("go"))
+        assert d.s.step == 2
+        press(mut a, mut d, page.child("foot").child("in").child("commit"))
+        assert d.asks.len() == 1 && d.asks[0] is .Commit(done) && done.rows.len() == 1
+    }
+}

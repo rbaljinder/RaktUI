@@ -1,0 +1,438 @@
+/// Where a chart puts things and how it says a figure, with no drawing in it: round levels for an axis, bands for bars,
+/// which labels have room, the curve through points, a ring's arcs, and the words for a number.
+namespace rakt
+
+// Words
+
+/// How many characters a budget counts in `s`: UTF-16 units, as mistri's does.
+fn chart_len(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b & 0xC0) != 0x80 { n += if b >= 0xF0 { 2 } else { 1 } }
+    }
+    n
+}
+
+/// `x` with exactly `places` decimals.
+fn chart_fixed(x: f64, places: u64) -> str {
+    let scale = std.f64.pow(10.0, places.to_f64())
+    let all = std.f64.round(x.abs() * scale).to_u64()
+    let unit = scale.to_u64()
+    let sign = if x < 0.0 && all > 0 { "-" } else { "" }
+    if places == 0 { return "$sign$all" }
+    let rest = "${all % unit}"
+    while rest.len() < places { rest = "0$rest" }
+    "$sign${all / unit}.$rest"
+}
+
+/// `x` in as few digits as say it: `12`, `0.5`.
+fn chart_plain(x: f64) -> str {
+    if x == std.f64.floor(x) && x.abs() < 1.0e15 { return chart_fixed(x, 0) }
+    "$x"
+}
+
+const CHART_UNITS: [str; 5] = ["", "K", "M", "B", "T"]
+
+/// `12K`, `1.2M`: at most one decimal.
+pub fn compact_number(x: f64) -> str {
+    let v = x.abs()
+    let unit: u64 = 0
+    // What rounds up to a thousand of a unit is one of the next.
+    while unit < 4 && std.f64.round(v * 10.0) / 10.0 >= 1000.0 {
+        v = v / 1000.0
+        unit += 1
+    }
+    let tenths = std.f64.round(v * 10.0)
+    let figure = if v < 10000.0 { chart_plain(tenths / 10.0) } else { grouped_amount(v, 0) }
+    "${if x < 0.0 && tenths > 0.0 { "-" } else { "" }}$figure${CHART_UNITS[unit]}"
+}
+
+/// A figure in a chart's own words: grouped, at most one decimal, compact from ten thousand up.
+pub fn chart_number(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "0" }
+    if x.abs() >= 10000.0 { compact_number(x) } else { grouped_amount(x, 1) }
+}
+
+/// Dollars, with cents only where there are some.
+pub fn chart_money(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "0" }
+    let sign = if x < 0.0 { "-" } else { "" }
+    let v = x.abs()
+    if v == std.f64.floor(v) { return "$sign$$${grouped_amount(v, 0)}" }
+    let said = chart_fixed(v, 2)
+    "$sign$$${grouped_amount(std.f64.floor(std.f64.round(v * 100.0) / 100.0), 0)}${said[said.len() - 3..said.len()]}"
+}
+
+pub fn chart_percent(x: f64) -> str { if std.f64.is_finite(x) { "${grouped_amount(x, 1)}%" } else { "0" } }
+
+/// At most two decimals, never compact: a breakdown's own words.
+pub fn chart_exact(x: f64) -> str { if std.f64.is_finite(x) { grouped_amount(x, 2) } else { "0" } }
+
+/// A plotted value read from text: where it stands, and its digits when a number cannot hold them.
+pub struct ChartReading { pub value: Option<f64>, pub exact: str = "" }
+
+fn chart_decimal(s: str) -> bool {
+    let i: u64 = if s.starts_with("-") { 1 } else { 0 }
+    let whole: u64 = 0
+    let parts: u64 = 0
+    let points: u64 = 0
+    while i < s.len() {
+        let b = s.byte(i)
+        if b == '.' && points == 0 { points = 1 }
+        else if b < '0' || b > '9' { return false }
+        else if points == 0 { whole += 1 } else { parts += 1 }
+        i += 1
+    }
+    whole > 0 && (points == 0 || parts > 0)
+}
+
+/// Reads a value as a chart does: nothing, or what is no number, is absent rather than nought.
+pub fn read_chart_value(raw: str) -> ChartReading {
+    let s = raw.trim()
+    if s.len() == 0 { return ChartReading { value: .None } }
+    let got: Option<f64> = try { .Some(std.num.parse_f64(s)?) } catch { std.Malformed { .. } => .None }
+    let .Some(value) = got else { return ChartReading { value: .None } }
+    if !std.f64.is_finite(value) { return ChartReading { value: .None } }
+    if !chart_decimal(s) { return ChartReading { value: .Some(value) } }
+    let digits: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= '0' && b <= '9' && (digits > 0 || b != '0') { digits += 1 }
+    }
+    let lossy = if s.contains(".") { digits > 15 } else { value.abs() > 9007199254740991.0 }
+    ChartReading { value: .Some(value), exact: if lossy { s.clone() } else { "" } }
+}
+
+/// Digits too many for a number, in thousands.
+pub fn group_digits(exact: str) -> str {
+    let from: u64 = if exact.starts_with("-") { 1 } else { 0 }
+    let to = from
+    while to < exact.len() && exact.byte(to) != '.' { to += 1 }
+    let out = exact[0..from]
+    for i in from..to {
+        if i > from && (to - i) % 3 == 0 { out = "$out," }
+        out = "$out${exact[i..i + 1]}"
+    }
+    "$out${exact[to..exact.len()]}"
+}
+
+/// A shorter way to say an axis's levels where `say` is a number between fixed words: the compact form between whatever
+/// it writes before and after the digits of the largest.
+struct CompactAround { before: str, after: str }
+
+/// `words` are the largest level's.
+fn compact_around(words: str) -> CompactAround {
+    let from: u64 = if words.starts_with("-") { 1 } else if words.starts_with("−") { 3 } else { 0 }
+    let first = from
+    while first < words.len() && !chart_digit(words.byte(first)) { first += 1 }
+    if first == words.len() { return CompactAround { before: "", after: "" } }
+    let last = words.len()
+    while !chart_digit(words.byte(last - 1)) { last -= 1 }
+    let before = words[from..first]
+    let after = words[last..words.len()]
+    CompactAround { before: if chart_len(before) <= 4 { before.clone() } else { "" }, after: if chart_len(after) <= 4 { after.clone() } else { "" } }
+}
+
+fn chart_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+fn CompactAround.say(c: CompactAround, tick: f64) -> str { "${if tick < 0.0 { "−" } else { "" }}${c.before}${compact_number(tick.abs())}${c.after}" }
+
+// Levels
+
+/// The levels an axis is ruled at: round numbers that cover the figures.
+pub struct NiceScale { pub min: f64, pub max: f64, pub step: f64, pub levels: Vec<f64> }
+
+fn unit_scale() -> NiceScale { NiceScale { min: 0.0, max: 1.0, step: 1.0, levels: [0.0, 1.0] } }
+
+fn nice_step(span: f64, intervals: u64) -> f64 {
+    let raw = span / (if intervals > 1 { intervals.to_f64() } else { 1.0 })
+    if !(raw > 0.0) || !std.f64.is_finite(raw) { return 1.0 }
+    let power = std.f64.pow(10.0, std.f64.floor(std.f64.log10(raw)))
+    let off = raw / power
+    power * (if off >= std.f64.sqrt(50.0) { 10.0 } else if off >= std.f64.sqrt(10.0) { 5.0 } else if off >= std.f64.sqrt(2.0) { 2.0 } else { 1.0 })
+}
+
+/// `x` to `places` decimals, so that 0.1 + 0.2 is said 0.3.
+fn nice_round(x: f64, places: f64) -> f64 {
+    let k = std.f64.pow(10.0, places)
+    std.f64.round(x * k) / k
+}
+
+/// The round steps of a time taken, in seconds.
+pub const DURATION_STEPS: [f64; 15] = [
+    60.0, 300.0, 900.0, 1800.0, 3600.0, 7200.0, 10800.0, 21600.0, 43200.0, 86400.0, 172800.0, 259200.0, 604800.0, 1209600.0, 2592000.0,
+]
+
+/// Round levels over `low` to `high`, a one, two or five of a power of ten apart; a flat range is given a step of room above
+/// it. `steps`, where given, are the only steps the axis may take, the one that covers the range most closely in two to four.
+pub fn nice_scale(low: f64, high: f64, intervals: u64, steps: [f64]) -> NiceScale {
+    let least = if low < high { low } else { high }
+    let most = if low < high { high } else { low }
+    if !std.f64.is_finite(least) || !std.f64.is_finite(most) { return unit_scale() }
+    if steps.len() > 0 && high > low {
+        let best: Option<(f64, f64, f64)> = .None
+        for i in 0..steps.len() {
+            let step = steps[i]
+            let lo = std.f64.floor(low / step) * step
+            let hi = std.f64.ceil(high / step) * step
+            let count = std.f64.round((hi - lo) / step)
+            if count < 2.0 || count > 4.0 { continue }
+            let closer = match best { .Some(b) => hi - lo < b.1 - b.0, .None => true }
+            if closer { best = .Some((lo, hi, step)) }
+        }
+        if best is .Some(b) {
+            let levels: Vec<f64> = []
+            for i in 0..std.f64.round((b.1 - b.0) / b.2).to_u64() + 1 { levels.push(b.0 + i.to_f64() * b.2) }
+            return NiceScale { min: b.0, max: b.1, step: b.2, levels }
+        }
+    }
+    if least == most {
+        if most == 0.0 { return unit_scale() }
+        let step = nice_step(most.abs(), 1)
+        return nice_scale(if least < 0.0 { least } else { 0.0 }, if most > 0.0 { most } else { step }, intervals, [])
+    }
+    let step = nice_step(most - least, intervals)
+    let fine = 1.0 - std.f64.floor(std.f64.log10(step))
+    let places = if fine > 0.0 { fine } else { 0.0 }
+    let min = nice_round(std.f64.floor(least / step) * step, places)
+    let max = nice_round(std.f64.ceil(most / step) * step, places)
+    let levels: Vec<f64> = []
+    let i: u64 = 0
+    let v = min
+    while v <= max + step / 2.0 && i < 50 {
+        levels.push(v)
+        i += 1
+        v = nice_round(min + step * i.to_f64(), places)
+    }
+    NiceScale { min, max, step, levels }
+}
+
+/// A value axis over figures from `low` to `high`. Zero is always on it: a bar's length and an area's fill are read from it.
+pub fn value_scale(low: f64, high: f64, intervals: u64) -> NiceScale {
+    nice_scale(if low < 0.0 { low } else { 0.0 }, if high > 0.0 { high } else { 0.0 }, intervals, [])
+}
+
+/// How far up the scale `v` stands, 0 to 1.
+pub fn NiceScale.share(s: NiceScale, v: f64) -> f64 {
+    let span = s.max - s.min
+    (v - s.min) / (if span == 0.0 { 1.0 } else { span })
+}
+
+// Places
+
+/// Where point `i` of `n` stands along `length` from `start`: end to end, a lone one in the middle.
+fn point_along(i: u64, n: u64, start: f64, length: f64) -> f64 {
+    start + (if n > 1 { i.to_f64() * length / (n - 1).to_f64() } else { length / 2.0 })
+}
+
+/// The point nearest to `at` along the same run.
+fn nearest_point(at: f64, n: u64, start: f64, length: f64) -> u64 {
+    if n <= 1 || !(length > 0.0) || !std.f64.is_finite(at) { return 0 }
+    let i = std.f64.floor((at - start) / length * (n - 1).to_f64() + 0.5)
+    if i <= 0.0 { 0 } else if i >= (n - 1).to_f64() { n - 1 } else { i.to_u64() }
+}
+
+/// A run of equal bands, one a category, with a bar of a share of the band in the middle of each.
+@derive(Copy)
+struct Bands { start: f64, band: f64, bar: f64 }
+
+fn bands_along(n: u64, start: f64, length: f64, share: f64) -> Bands {
+    let band = length / (if n > 0 { n.to_f64() } else { 1.0 })
+    Bands { start, band, bar: band * share }
+}
+
+fn Bands.mid(b: Bands, i: u64) -> f64 { b.start + b.band * (i.to_f64() + 0.5) }
+
+fn Bands.bar_start(b: Bands, i: u64) -> f64 { b.start + b.band * i.to_f64() + (b.band - b.bar) / 2.0 }
+
+@derive(Copy, Eq, Show)
+enum AxisAnchor { Start, Middle, End }
+
+/// One axis label chosen to be drawn.
+@derive(Copy, Eq, Show)
+struct AxisMark { index: u64, anchor: AxisAnchor }
+
+/// About the width of a character of axis text, which a chart is laid out by before any is drawn.
+const AXIS_CHAR: f64 = 7.2
+
+@derive(Copy)
+struct AxisPlace { mark: AxisMark, left: f64, right: f64 }
+
+/// Label `i` where `x` puts it: in the middle of its point, or held at the drawing's edge.
+fn axis_place(labels: Vec<str>, i: u64, x: f64, lo: f64, hi: f64) -> AxisPlace {
+    let w = chart_len(labels[i]).to_f64() * AXIS_CHAR
+    let several = labels.len() > 1
+    if several && x - w / 2.0 < lo { return AxisPlace { mark: AxisMark { index: i, anchor: .Start }, left: x, right: x + w } }
+    if several && x + w / 2.0 > hi { return AxisPlace { mark: AxisMark { index: i, anchor: .End }, left: x - w, right: x } }
+    AxisPlace { mark: AxisMark { index: i, anchor: .Middle }, left: x - w / 2.0, right: x + w / 2.0 }
+}
+
+/// Which labels along an axis are named: every one when they fit, otherwise every second, third and so on, and always the
+/// last, the one before it giving way when they would meet.
+fn pick_axis_labels(labels: Vec<str>, xs: Vec<f64>, lo: f64, hi: f64) -> Vec<AxisMark> {
+    let n = labels.len()
+    if n == 0 { return [] }
+    let last = n - 1
+    let gap: f64 = 10.0
+    let end = axis_place(labels, last, xs[last], lo, hi)
+    for stride in 1..(if last > 1 { last } else { 1 }) + 1 {
+        let placed: Vec<AxisPlace> = []
+        let clear = true
+        let i: u64 = 0
+        while i < last && clear {
+            let next = axis_place(labels, i, xs[i], lo, hi)
+            if placed.len() > 0 { clear = next.left - placed[placed.len() - 1].right >= gap }
+            placed.push(next)
+            i += stride
+        }
+        if !clear { continue }
+        if placed.len() > 1 && end.left - placed[placed.len() - 1].right < gap { placed.truncate(placed.len() - 1) }
+        if placed.len() == 0 || end.left - placed[placed.len() - 1].right >= gap {
+            let out: Vec<AxisMark> = [p.mark for p in placed]
+            out.push(end.mark)
+            return out
+        }
+    }
+    [end.mark]
+}
+
+/// The room a value axis's labels take beside the plot, and the words of each level.
+struct Gutter { pad: f64, words: Vec<str> }
+
+/// As wide as the widest label, never under 46 nor over about a quarter of the chart: past that the labels are said short.
+fn value_gutter(ticks: Vec<f64>, say: |f64| -> str, width: f64) -> Gutter {
+    let quarter = std.f64.round(width * 0.24)
+    let most: f64 = if quarter > 88.0 { 88.0 } else if quarter < 46.0 { 46.0 } else { quarter }
+    let words: Vec<str> = [say(x) for x in ticks]
+    let full = gutter_need(words)
+    if full <= most { return Gutter { pad: if full > 46.0 { full } else { 46.0 }, words } }
+    let most_tick: f64 = 0.0
+    for x in ticks { if x.abs() > most_tick { most_tick = x.abs() } }
+    let short = compact_around(say(most_tick))
+    let brief: Vec<str> = [short.say(x) for x in ticks]
+    let need = gutter_need(brief)
+    Gutter { pad: if need > most { most } else if need < 46.0 { 46.0 } else { need }, words: brief }
+}
+
+fn gutter_need(words: Vec<str>) -> f64 {
+    let most: u64 = 0
+    for w in words { if chart_len(w) > most { most = chart_len(w) } }
+    std.f64.ceil(most.to_f64() * AXIS_CHAR) + 10.0
+}
+
+/// `text` cut to `most` characters, the last one a mark that says so.
+fn chart_cut(text: str, most: u64) -> str {
+    if most <= 1 || chart_len(text) <= most { return text.clone() }
+    let keep = most - 1
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < text.len() {
+        if (text.byte(i) & 0xC0) != 0x80 {
+            if n == keep { break }
+            n += 1
+        }
+        i += 1
+    }
+    while i > 0 && text.byte(i - 1) == ' ' { i -= 1 }
+    "${text[0..i]}…"
+}
+
+/// Where a key takes the reader among `n` stops: it stops at the ends. `.None` for a key that is not a step.
+fn chart_step(key: ui.KeyIn, now: Option<u64>, n: u64) -> Option<u64> {
+    if n == 0 { return .None }
+    let last = n - 1
+    match key {
+        .Right | .Down => .Some(match now { .None => 0, .Some(i) => if i < last { i + 1 } else { last } })
+        .Left | .Up => .Some(match now { .None => last, .Some(i) => if i > 0 { i - 1 } else { 0 } })
+        .Home => .Some(0)
+        .End => .Some(last)
+        _ => .None
+    }
+}
+
+// Shapes
+
+/// The slope of a smooth line at each of its points: a monotone cubic (Fritsch and Carlson), which never says a value the
+/// points did not reach.
+fn monotone(pts: Vec<(f64, f64)>) -> Vec<f64> {
+    let n = pts.len()
+    let s: Vec<f64> = []
+    for i in 0..n - 1 {
+        let dx = pts[i + 1].0 - pts[i].0
+        s.push((pts[i + 1].1 - pts[i].1) / (if dx == 0.0 { 1.0 } else { dx }))
+    }
+    let m: Vec<f64> = []
+    for i in 0..n {
+        m.push(if i == 0 { s[0] } else if i == n - 1 { s[n - 2] } else if s[i - 1] * s[i] <= 0.0 { 0.0 } else { (s[i - 1] + s[i]) / 2.0 })
+    }
+    for i in 0..n - 1 {
+        if s[i] == 0.0 {
+            m[i] = 0.0
+            m[i + 1] = 0.0
+            continue
+        }
+        let a = m[i] / s[i]
+        let b = m[i + 1] / s[i]
+        let h = a * a + b * b
+        if h > 9.0 {
+            let k = 3.0 / std.f64.sqrt(h)
+            m[i] = k * a * s[i]
+            m[i + 1] = k * b * s[i]
+        }
+    }
+    m
+}
+
+/// One slice of a ring: its share of the whole, where it starts and how long it is drawn.
+@derive(Copy)
+struct RingArc { share: f64, start: f64, length: f64 }
+
+/// How a whole divides round a ring `around` long. A slice too thin to spare the gap keeps its whole arc.
+fn ring_arcs(values: Vec<f64>, around: f64, gap: f64) -> Vec<RingArc> {
+    let whole: f64 = 0.0
+    for x in values { if std.f64.is_finite(x) && x > 0.0 { whole += x } }
+    let start: f64 = 0.0
+    let out: Vec<RingArc> = []
+    for x in values {
+        let share = if whole > 0.0 && std.f64.is_finite(x) && x > 0.0 { x / whole } else { 0.0 }
+        let sweep = around * share
+        out.push(RingArc { share, start, length: if sweep > gap * 2.0 { sweep - gap } else { sweep } })
+        start += sweep
+    }
+    out
+}
+
+// Export
+
+fn csv_cell(s: str) -> str {
+    if !s.contains("\"") && !s.contains(",") && !s.contains("\n") && !s.contains("\r") { return s.clone() }
+    let inside = s.replace("\"", "\"\"")
+    "\"$inside\""
+}
+
+fn csv_line(cells: Vec<str>) -> str {
+    let out = ""
+    for i in 0..cells.len() { out = "$out${if i > 0 { "," } else { "" }}${csv_cell(cells[i])}" }
+    out
+}
+
+/// A table as CSV text (RFC 4180): its head, then its rows.
+pub fn csv_text(head: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let out = csv_line(head)
+    for row in rows { out = "$out\r\n${csv_line(row)}" }
+    out
+}
+
+/// A chart's figures as CSV text, a row a label and a column a series. An absent reading is an empty cell.
+pub fn chart_csv(first: str, labels: Vec<str>, series: Vec<rakt.ChartSeries>) -> str {
+    let head: Vec<str> = [first.clone()]
+    for s in series { head.push(s.label.clone()) }
+    let rows: Vec<Vec<str>> = []
+    for i in 0..labels.len() {
+        let row: Vec<str> = [labels[i].clone()]
+        for s in series { row.push(match s.at(i) { .Some(x) => chart_plain(x), .None => "" }) }
+        rows.push(row)
+    }
+    csv_text(head, rows)
+}

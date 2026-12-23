@@ -1,0 +1,308 @@
+/// Cards carried between lists, and up and down in them: dragged, or taken up with Space, moved with the arrows and put down
+/// with Space again; Escape puts one back. All the lists together are one stop of the Tab key.
+namespace rakt
+
+pub struct TransferList {
+    pub id: u64
+    pub name: str
+    pub members: Vec<Member>
+    /// Members of any list that this one does not take.
+    pub refuses: Vec<u64> = []
+}
+
+/// What the app keeps besides the lists, which are its own.
+pub struct TransferState {
+    /// The member the keys are on.
+    pub at: Option<u64> = .None
+    pub over: Option<u64> = .None
+    pub carry: Option<TransferCarry> = .None
+    seek: Seek = Seek {}
+}
+
+@derive(Copy, Eq)
+pub struct TransferCarry {
+    pub id: u64
+    /// The list and the place in it that it would be put down in; no list while the pointer is on none that takes it.
+    pub list: Option<u64>
+    pub to: u64
+    /// None while the keys carry it.
+    pub hand: Option<Hand> = .None
+    /// It can be pressed but not carried off.
+    pub fixed: bool = false
+}
+
+@derive(Copy)
+pub struct TransferSpec {
+    /// Dragged by its `transfer_handle` only. The keys are the same.
+    pub by_handle: bool = false
+}
+
+pub enum TransferEvent {
+    /// The keys go to a member.
+    At { id: u64, said: str = "", time: u64 = 0 }
+    Over { id: Option<u64> }
+    /// Taken hold of, `list` and `to` being where it stands.
+    Take { id: u64, list: u64, to: u64, hand: Option<Hand>, fixed: bool }
+    /// It would be put down there now.
+    Carry { list: Option<u64>, to: u64, hand: Option<Hand> }
+    /// Let go; it stands as the `from`th of `list` in the app's.
+    Drop { list: u64, from: u64 }
+    Back
+    Press { id: u64 }
+}
+
+@derive(Eq)
+pub enum TransferChange {
+    /// Taken out of `list` it goes into `into` as the `to`th.
+    Moved { id: u64, list: u64, from: u64, into: u64, to: u64, by: By }
+    /// Pressed, or Enter on it.
+    Pressed { id: u64 }
+}
+
+/// The member that is on its way, if one is.
+pub fn TransferState.carried(s: TransferState) -> Option<TransferCarry> {
+    let .Some(c) = s.carry else { return .None }
+    if c.hand is .Some(h) && !h.far { .None } else { .Some(c) }
+}
+
+/// Follows an event and says what it asks of the app, which does it, does something else or leaves it.
+pub fn TransferState.take(mut s: TransferState, move ev: TransferEvent) -> Option<TransferChange> {
+    match move ev {
+        .At { id, said, time } => {
+            s.at = .Some(id)
+            s.seek = Seek { said: move said, at: time }
+        }
+        .Over { id } => { s.over = id }
+        .Take { id, list, to, hand, fixed } => {
+            s.at = .Some(id)
+            s.carry = .Some(TransferCarry { id, list: .Some(list), to, hand, fixed })
+        }
+        .Carry { list, to, hand } => { if s.carry is .Some(c) { s.carry = .Some(TransferCarry { list, to, hand, ..c }) } }
+        .Drop { list, from } => {
+            let .Some(c) = s.carry else { return .None }
+            s.carry = .None
+            if c.hand is .Some(h) && !h.far { return .Some(.Pressed { id: c.id }) }
+            let .Some(into) = c.list else { return .None }
+            if into != list || c.to != from { return .Some(.Moved { id: c.id, list, from, into, to: c.to, by: if c.hand is .Some(_) { .Pointer } else { .Keys } }) }
+        }
+        .Back => { s.carry = .None }
+        .Press { id } => return .Some(.Pressed { id })
+    }
+    .None
+}
+
+/// The lists as they are to be drawn.
+pub struct TransferGroup {
+    key: str
+    root: ui.Id
+    name: str
+    lists: Vec<TransferList>
+    state: TransferState
+    spec: TransferSpec
+    pub carry: Option<TransferCarry>
+    /// The list, by its place, and the place in it that the keys are on, and the member while they show.
+    ix: (u64, u64)
+    at: Option<u64>
+}
+
+/// The lists `key` of this scope, in the order they stand in from left to right. Draw them with `transfer`.
+pub fn transfer_group<Msg>(v: ui.View<Msg>, live: rakt.Live, key: str, name: str, lists: Vec<TransferList>, state: TransferState, spec: TransferSpec) -> TransferGroup {
+    let root = v.scope_id().child(key)
+    let ix = transfer_first(lists)
+    if state.at is .Some(id) && transfer_home(lists, id) is .Some(h) { ix = h }
+    let carry = state.carried()
+    if carry is .Some(c) && transfer_home(lists, c.id) is .None { carry = .None }
+    TransferGroup { key: key.clone(), root, name: name.clone(), lists: lists.clone(), state: state.clone(), spec, carry, ix, at: if live.focus == root { transfer_one(lists, ix) } else { .None } }
+}
+
+pub fn TransferGroup.stance(g: TransferGroup, id: u64) -> Stance { standing(id, g.at, g.state.over).with(CARRIED, g.carry is .Some(c) && c.id == id) }
+
+/// How a list stands: `over` when what is on its way would be put down in it, `takes` when it could be and `shut` when not.
+pub fn TransferGroup.lane(g: TransferGroup, list: u64) -> Stance {
+    let .Some(c) = g.carry else { return Stance { bits: 0 } }
+    let takes = false
+    for l in 0..g.lists.len() { if g.lists[l].id == list { takes = transfer_takes(g.lists[l], c.id) || (transfer_home(g.lists, c.id) is .Some(h) && h.0 == l) } }
+    Stance { bits: 0 }.with(OVER, c.list == .Some(list)).with(TAKES, takes).with(SHUT, !takes)
+}
+
+/// A list's members in order, the one on its way where it would be put down.
+pub fn TransferGroup.order(g: TransferGroup, list: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for l in g.lists { if l.id == list { ids = [m.id for m in l.members] } }
+    let .Some(c) = g.carry else { return ids }
+    // Over no list that takes it, it stands where it came from.
+    if c.list is .None { return ids }
+    let rest: Vec<u64> = [x for x in ids if x != c.id]
+    if c.list == .Some(list) { with_carried(rest, c.id, c.to) } else { rest }
+}
+
+fn transfer_takes(l: TransferList, id: u64) -> bool { place_in(l.refuses, id) is .None }
+
+/// Which list a member is in, by the list's place, and its place there.
+fn transfer_home(lists: Vec<TransferList>, id: u64) -> Option<(u64, u64)> {
+    for l in 0..lists.len() { for i in 0..lists[l].members.len() { if lists[l].members[i].id == id { return .Some((l, i)) } } }
+    .None
+}
+
+fn transfer_one(lists: Vec<TransferList>, at: (u64, u64)) -> Option<u64> {
+    if at.0 < lists.len() && at.1 < lists[at.0].members.len() { .Some(lists[at.0].members[at.1].id) } else { .None }
+}
+
+fn transfer_first(lists: Vec<TransferList>) -> (u64, u64) {
+    for l in 0..lists.len() { if lists[l].members.len() > 0 { return (l, 0) } }
+    (0, 0)
+}
+
+/// The member the pointer carries, and its hold: `if g.lifted() is .Some((id, hand))`, draw it once more in `rakt.afloat`.
+pub fn TransferGroup.lifted(g: TransferGroup) -> Option<(u64, Hand)> { if g.carry is .Some(c) && c.hand is .Some(h) { .Some((c.id, h)) } else { .None } }
+
+fn TransferGroup.said(g: TransferGroup) -> str {
+    let (l, i) = g.ix
+    if l >= g.lists.len() || i >= g.lists[l].members.len() { return g.name.clone() }
+    let who = "${g.name}: ${g.lists[l].members[i].name}"
+    let .Some(c) = g.carry else { return "$who, ${g.lists[l].name}, ${i + 1} of ${g.lists[l].members.len()}" }
+    for x in g.lists { if c.list == .Some(x.id) { return "$who, ${x.name}, place ${c.to + 1}, picked up" } }
+    "$who, picked up"
+}
+
+/// The box the lists stand in. `body` draws each in a `transfer_list`.
+@inline
+pub fn transfer<Msg>(mut v: ui.View<Msg>, live: rakt.Live, g: TransferGroup, b: ui.Box, send: |move TransferEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = group_open(mut v, g.key, b, g.said(), 0u8)
+    body(mut v)
+    transfer_close(mut v, move box, live, g) { move ev => send(move ev) }
+}
+
+fn transfer_close<Msg>(mut v: ui.View<Msg>, move box: Heard, live: rakt.Live, g: TransferGroup, send: |move TransferEvent| -> Msg) {
+    group_close(mut v, move box, send(match transfer_one(g.lists, g.ix) { .Some(id) => TransferEvent.Press { id }, .None => TransferEvent.Back }))
+    v.on_input { move e => answered(transfer_heard(e, live, g), send) }
+}
+
+/// Draws a list and in it its members in the group's order, each in a `transfer_item`. All of the box takes what is dropped on
+/// it, so an empty one has to have a size.
+@inline
+pub fn transfer_list<Msg>(mut v: ui.View<Msg>, g: TransferGroup, list: u64, b: ui.Box, body: |mut ui.View<Msg>, Stance| -> ()) {
+    let part = part_open(mut v, part_id(g.root, "list", list), b, "", 0u8)
+    body(mut v, g.lane(list))
+    v.end(move part)
+}
+
+/// Draws a member in its list.
+@inline
+pub fn transfer_item<Msg>(mut v: ui.View<Msg>, g: TransferGroup, id: u64, b: ui.Box, body: |mut ui.View<Msg>, Stance| -> ()) {
+    let it = g.stance(id)
+    let part = part_open(mut v, part_id(g.root, "item", id), b, match transfer_home(g.lists, id) { .Some(h) => g.lists[h.0].members[h.1].name.clone(), .None => "" }, it.flags())
+    body(mut v, it)
+    v.end(move part)
+}
+
+/// What a member is dragged by, somewhere in its `transfer_item`.
+@inline
+pub fn transfer_handle<Msg>(mut v: ui.View<Msg>, g: TransferGroup, id: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let part = handle_open(mut v, part_id(g.root, "handle", id), b)
+    body(mut v)
+    v.end(move part)
+}
+
+fn transfer_heard(e: ui.InputEvent, live: rakt.Live, g: TransferGroup) -> ui.Reply<TransferEvent> {
+    let s = g.state
+    let lists = g.lists
+    let root = g.root
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    let ids: Vec<u64> = []
+    for l in lists { for m in l.members { ids.push(m.id) } }
+    match e.kind {
+        .Down { button, clicks: _ } if button is .Left => {
+            let .Some(id) = part_under(live, root, "item", ids, x, y) else { return .Take }
+            let .Some((l, to)) = transfer_home(lists, id) else { return .Take }
+            if lists[l].members[to].disabled { return .Take }
+            let handle = live.place_of(part_id(root, "handle", id))
+            let hand = Hand { x, y, from_x: x, from_y: y, rect: live.place_of(part_id(root, "item", id)) ?? ui.Rect.zero() }
+            .Send(.Take { id, list: lists[l].id, to, hand: .Some(hand), fixed: g.spec.by_handle && !(handle is .Some(r) && r.contains(x, y)) })
+        }
+        .Move => {
+            if s.carry is .Some(c) && c.hand is .Some(h) {
+                if c.fixed { return .Pass }
+                let next = h.to(x, y)
+                return if next.far { .Send(transfer_over(live, root, lists, c, next)) } else { .Pass }
+            }
+            let over = part_under(live, root, "item", ids, x, y)
+            if over == s.over { .Pass } else { .Send(.Over { id: over }) }
+        }
+        .Up { .. } => if s.carry is .Some(c) && c.hand is .Some(_) { transfer_drop(lists, c) } else { .Pass }
+        .Cancel => if s.carry is .Some(_) { .Send(.Back) } else { .Pass }
+        .Blur => if s.carry is .Some(c) && c.hand is .None { .Send(.Back) } else { .Pass }
+        .Leave => if s.over is .Some(_) { .Send(.Over { id: .None }) } else { .Pass }
+        .Key { key, repeat } => transfer_key(key, repeat, e, lists, g.ix, s)
+        .Text { .. } => transfer_walked(e, lists, g.ix, s)
+        _ => .Pass
+    }
+}
+
+fn transfer_drop(lists: Vec<TransferList>, c: TransferCarry) -> ui.Reply<TransferEvent> {
+    match transfer_home(lists, c.id) { .Some((l, from)) => .Send(.Drop { list: lists[l].id, from }), .None => .Send(.Back) }
+}
+
+/// Where a dragged one would be put down with the pointer at `hand`.
+fn transfer_over(live: rakt.Live, root: ui.Id, lists: Vec<TransferList>, c: TransferCarry, hand: Hand) -> TransferEvent {
+    let home = match transfer_home(lists, c.id) { .Some(h) => h.0, .None => lists.len() }
+    for l in 0..lists.len() {
+        let r = live.place_of(part_id(root, "list", lists[l].id)) ?? ui.Rect.zero()
+        if !r.contains(hand.x, hand.y) || (l != home && !transfer_takes(lists[l], c.id)) { continue }
+        let rest: Vec<u64> = [m.id for m in lists[l].members if m.id != c.id]
+        return .Carry { list: .Some(lists[l].id), to: part_gap(live, root, "item", rest, .Down, hand.x, hand.y), hand: .Some(hand) }
+    }
+    .Carry { list: .None, to: c.to, hand: .Some(hand) }
+}
+
+fn transfer_key(key: ui.KeyIn, repeat: bool, e: ui.InputEvent, lists: Vec<TransferList>, at: (u64, u64), s: TransferState) -> ui.Reply<TransferEvent> {
+    if at.0 >= lists.len() || at.1 >= lists[at.0].members.len() || !bare(e.mods) { return .Pass }
+    if s.carry is .Some(c) {
+        if key is .Escape { return .Send(.Back) }
+        if key is .Tab { return .Pass }
+        if c.hand is .Some(_) { return .Take }
+        if key is .Space | .Enter { return if repeat { .Take } else { transfer_drop(lists, c) } }
+        return transfer_carried(key, lists, at.0, c)
+    }
+    let m = lists[at.0].members[at.1]
+    if key is .Enter { return if repeat || m.disabled { .Take } else { .Send(.Press { id: m.id }) } }
+    if key is .Space && !spaces(e, lists[at.0].members, at.1, s.seek) {
+        return if repeat || m.disabled { .Take } else { .Send(.Take { id: m.id, list: lists[at.0].id, to: at.1, hand: .None, fixed: false }) }
+    }
+    if key is .Left | .Right {
+        // The next list that has anything in it.
+        let l = transfer_beside(lists, at.0, key is .Right) { l => l.members.len() > 0 } ?? at.0
+        let n = lists[l].members.len()
+        return .Send(.At { id: lists[l].members[if at.1 < n { at.1 } else { n - 1 }].id })
+    }
+    transfer_walked(e, lists, at, s)
+}
+
+fn transfer_carried(key: ui.KeyIn, lists: Vec<TransferList>, home: u64, c: TransferCarry) -> ui.Reply<TransferEvent> {
+    let now = home
+    for l in 0..lists.len() { if c.list == .Some(lists[l].id) { now = l } }
+    if key is .Left | .Right {
+        let l = transfer_beside(lists, now, key is .Right) { l => l.id == lists[home].id || transfer_takes(l, c.id) } ?? now
+        let most = transfer_room(lists, l, home) - 1
+        return .Send(.Carry { list: .Some(lists[l].id), to: if c.to < most { c.to } else { most }, hand: .None })
+    }
+    match way_key(.Down, key, c.to, transfer_room(lists, now, home), 1) { .Some(to) => .Send(.Carry { list: .Some(lists[now].id), to, hand: .None }), .None => .Take }
+}
+
+/// How many places there are in a list for the one that is carried.
+fn transfer_room(lists: Vec<TransferList>, l: u64, home: u64) -> u64 { lists[l].members.len() + (if l == home { 0 } else { 1 }) }
+
+fn transfer_beside(lists: Vec<TransferList>, from: u64, on: bool, fits: |TransferList| -> bool) -> Option<u64> {
+    let l = from.to_i64()
+    loop {
+        l += if on { 1 } else { -1 }
+        if l < 0 || l >= lists.len().to_i64() { return .None }
+        if fits(lists[l.to_u64()]) { return .Some(l.to_u64()) }
+    }
+}
+
+fn transfer_walked(e: ui.InputEvent, lists: Vec<TransferList>, at: (u64, u64), s: TransferState) -> ui.Reply<TransferEvent> {
+    if at.0 >= lists.len() { return .Pass }
+    let members = lists[at.0].members
+    answered(walked(e, members, at.1, .Down, 1, s.seek)) { move w => TransferEvent.At { id: members[w.to].id, said: w.said.clone(), time: w.time } }
+}

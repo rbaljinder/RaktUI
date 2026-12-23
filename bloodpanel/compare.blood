@@ -1,0 +1,75 @@
+/// The comparison: a story beside a picture of how it should look, and where the two are apart.
+namespace bloodpanel
+
+/// What the canvas shows of a story that has a reference.
+@derive(Copy, Eq, Show, ui.Choice)
+enum Against { Story, Reference, Difference }
+
+/// A picture of a whole story, red first, from the top.
+struct Picture { w: u64, h: u64, rgba: Vec<u8> }
+
+/// How far one of red, green and blue has to be off, of 255, to count. Below it lies antialiasing nobody can point at.
+const VISIBLE: u64 = 24
+
+/// The picture in the file at `path`; none where there is no such file, or no picture in it that can be read.
+fn picture_at(path: str) -> Option<Picture> needs { std.sys.Fs } {
+    if path.len() == 0 { return .None }
+    try {
+        if !std.sys.Fs.exists(path)? { return .None }
+        read_bitmap(std.sys.Fs.read(path)?)
+    } catch { std.sys.IoError { .. } => .None }
+}
+
+/// Reads a BMP file of 24 bits to a pixel, uncompressed and from the bottom up, as nearly every tool writes them.
+fn read_bitmap(file: Vec<u8>) -> Option<Picture> {
+    if file.len() < 54 || file[0] != 'B' || file[1] != 'M' { return .None }
+    let start = bitmap_number(file, 10)
+    let w = bitmap_number(file, 18)
+    let h = bitmap_number(file, 22)
+    if file[28] != 24 || bitmap_number(file, 30) != 0 || w == 0 || h == 0 || w > 32768 || h > 32768 { return .None }
+    let line = (w * 3 + 3) / 4 * 4
+    if file.len() < start + line * h { return .None }
+    let rgba = Vec.zeroed_u8(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let from = start + (h - 1 - y) * line + x * 3
+            let to = (y * w + x) * 4
+            rgba[to] = file[from + 2]
+            rgba[to + 1] = file[from + 1]
+            rgba[to + 2] = file[from]
+            rgba[to + 3] = 255
+        }
+    }
+    .Some(Picture { w, h, rgba: move rgba })
+}
+
+priv fn bitmap_number(file: Vec<u8>, at: u64) -> u64 requires at + 4 <= file.len() {
+    file[at].to_u64() | file[at + 1].to_u64() << 8 | file[at + 2].to_u64() << 16 | file[at + 3].to_u64() << 24
+}
+
+/// Turns `story`, blue first and `w` by `h`, into what `seen` asks for: the reference, or the story paled with what is off in
+/// red. Returns the share of its pixels that are visibly off.
+fn Picture.against(p: Picture, mut story: Vec<u8>, w: u64, h: u64, seen: Against) -> f32 requires w > 0 && h > 0 && story.len() >= w * h * 4 {
+    let off: u64 = 0
+    for y in 0..h {
+        for x in 0..w {
+            let to = (y * w + x) * 4
+            let from = (y * p.h / h * p.w + x * p.w / w) * 4
+            let far: u64 = 0
+            for c in 0..3 {
+                let a = story[to + c].to_u64()
+                let b = p.rgba[from + 2 - c].to_u64()
+                far = std.num.max(far, if a > b { a - b } else { b - a })
+            }
+            if far > VISIBLE { off += 1 }
+            for c in 0..3 {
+                match seen {
+                    .Story => ()
+                    .Reference => { story[to + c] = p.rgba[from + 2 - c] }
+                    .Difference => { story[to + c] = if far > VISIBLE { if c == 2 { 214 } else { 20 } } else { 255 - (255 - story[to + c]) / 5 } }
+                }
+            }
+        }
+    }
+    off.to_f32() / (w * h).to_f32()
+}

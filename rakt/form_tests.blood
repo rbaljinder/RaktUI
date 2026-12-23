@@ -1,0 +1,285 @@
+/// Forms send themselves on Enter, their bars press what they say, and the sign in card minds which attempt is under way.
+namespace rakt.form_tests
+
+enum Msg { Said(str), Go, Back, Signed(rakt.SignInEvent), Seats(str), Shift(u64), Plan(u64), View(u64), Agree, Note(rakt.Draft) }
+
+struct Desk { t: rakt.Theme, kind: str, off: bool = false, text: str = "", went: u64 = 0, backs: u64 = 0, state: rakt.SignInState = rakt.SignInState {}, asks: Vec<rakt.SignInAsk> = [], seats: str = "4", shift: Option<u64> = .None, plan: u64 = 2, view: u64 = 0, agree: bool = false, note: rakt.Draft = rakt.Draft {} }
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Said(text) => { s.text = text.clone() }
+        .Go => {
+            s.went += 1
+            // The box a field is in stands for the control in it.
+            if s.shift is .None && s.kind == "long" { cmds.focus(ui.key("all").child("shift")) }
+        }
+        .Back => s.backs += 1
+        .Seats(text) => { s.seats = text.clone() }
+        .Shift(i) => { s.shift = .Some(i) }
+        .Plan(i) => { s.plan = i }
+        .View(i) => { s.view = i }
+        .Agree => { s.agree = !s.agree }
+        .Note(d) => { s.note = d.clone() }
+        .Signed(ev) => {
+            if s.state.take(ev) is .Some(ask) { s.asks.push(ask) }
+            if rakt.sign_in_missing(ui.key("card"), s.state) is .Some(id) { cmds.focus(id) }
+        }
+    }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    match s.kind {
+        "form" => v.col("all", ui.Box {}) { v =>
+            rakt.form(mut v, Msg.Go) { v =>
+                rakt.text_field(mut v, t, "name", rakt.FieldFrame { label: "Name" }, s.text, rakt.TextFieldSpec {}) { move text => Msg.Said(text) }
+                rakt.action_bar(mut v, t, "bar", rakt.ActionBarSpec { disabled: s.off }, .Some(.Back), .Go)
+            }
+        }
+        "long" => v.scroll("all", ui.Box {}) { v =>
+            rakt.form(mut v, Msg.Go) { v =>
+                rakt.input(mut v, t, "name", "Name", s.text, rakt.InputSpec { clearable: true }) { move text => Msg.Said(text) }
+                rakt.number_input(mut v, t, "seats", "Seats", s.seats, rakt.NumberSpec {}) { move text => Msg.Seats(text) }
+                rakt.radio_group(mut v, t, "shift", SHIFTS(), s.shift, rakt.ChoiceGroupSpec { label: "Shift" }) { i => Msg.Shift(i) }
+                rakt.choice_cards(mut v, t, "plan", SHIFTS(), { i => s.plan == i }, rakt.ChoiceCardsSpec { label: "Plan" }) { i => Msg.Plan(i) }
+                rakt.segmented_control(mut v, t, "view", "View", [rakt.Segment { label: "Day" }, rakt.Segment { label: "Week" }], .Some(s.view), rakt.SegmentedSpec {}) { i => Msg.View(i) }
+                rakt.checkbox(mut v, t, "agree", "Agree", if s.agree { .On } else { .Off }, rakt.CheckboxSpec {}, Msg.Agree)
+                rakt.area(mut v, t, "note", "Note", s.note, false, rakt.TextAreaSpec {}) { move d => Msg.Note(move d) }
+                rakt.button(mut v, t, "go", "Send", rakt.ButtonSpec {}, Msg.Go)
+            }
+        }
+        "short" => v.scroll("all", ui.Box {}) { v => rakt.button(mut v, t, "go", "Send", rakt.ButtonSpec {}, Msg.Go) }
+        _ => rakt.sign_in_card(mut v, t, "card", s.state, rakt.SignInSpec { resends: true }) { move ev => Msg.Signed(move ev) }
+    }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(256u64, 460.0, if s.kind == "long" { 300.0 } else { 700.0 })
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+        let _ = a.w.pull_back()
+        if s.t.refocus(a.w) is .Some(id) { a.w.input_with(mut s, .Focus { id }, draw, on) }
+    }
+}
+
+fn press(mut a: Stand, mut s: Desk, id: ui.Id) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    a.w.input_with(mut s, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    a.w.input_with(mut s, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) {
+    a.w.input_with(mut s, .Key { key: move k }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn write(mut a: Stand, mut s: Desk, text: str) {
+    a.w.input_with(mut s, .Commit { text: text.clone() }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn desk(kind: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone() }
+}
+
+test "Enter in a field sends the form, and a button's Enter is its own" {
+    provide { std.sys.Host } {
+        let s = desk("form")?
+        let a = stand(mut s)
+        press(mut a, mut s, rakt.text_field_id(ui.key("all"), "name"))
+        write(mut a, mut s, "Ada")
+        assert s.text == "Ada" && s.went == 0
+        key(mut a, mut s, .Enter)
+        assert s.went == 1 && s.backs == 0
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.went == 1 && s.backs == 1
+    }
+}
+
+test "a bar that cannot go on still goes back" {
+    provide { std.sys.Host } {
+        let s = desk("form")?
+        s.off = true
+        let a = stand(mut s)
+        let bar = ui.key("all").child("bar").child("in")
+        press(mut a, mut s, bar.child("go"))
+        press(mut a, mut s, bar.child("back"))
+        assert s.went == 0 && s.backs == 1
+    }
+}
+
+test "signing in asks for what is missing, puts the keyboard there, and then sends both" {
+    provide { std.sys.Host } {
+        let s = desk("card")?
+        let a = stand(mut s)
+        let form = ui.key("card").child("in").child("form")
+        press(mut a, mut s, form.child("go"))
+        assert s.asks.len() == 0 && s.state.problem == "Enter your email address and password to sign in."
+        write(mut a, mut s, "ada@example.com")
+        assert s.state.email == "ada@example.com" && s.state.problem == ""
+        key(mut a, mut s, .Enter)
+        assert s.asks.len() == 0
+        write(mut a, mut s, "horse")
+        assert s.state.password == "horse"
+        key(mut a, mut s, .Enter)
+        assert s.asks.len() == 1 && s.asks[0] == .Password { email: "ada@example.com", password: "horse", remember: true }
+        // Under way: nothing more is sent until it is answered.
+        key(mut a, mut s, .Enter)
+        assert s.asks.len() == 1
+        s.state.answer(s.state.attempt, rakt.SignInOutcome { ok: .Some(false) })
+        assert s.state.problem == "Sign-in failed. Check your email address and password, then try again."
+    }
+}
+
+test "a second factor asks for the code, and an answer to a left attempt is dropped" {
+    let s = rakt.SignInState { email: " ada@example.com ", password: "horse" }
+    assert s.take(.Submit) is .Some(_)
+    s.answer(s.attempt, rakt.SignInOutcome { wants_code: true })
+    assert s.mode == .Code && s.password == "" && s.pending == .None
+    assert s.take(.Submit) is .None
+    assert s.problem == "Enter the 6-digit verification code."
+    let _ = s.take(.Code("123456"))
+    assert s.take(.Submit) == .Some(.Code { code: "123456", email: "ada@example.com" })
+    let left = s.attempt
+    let _ = s.take(.Mode(.Password))
+    s.answer(left, rakt.SignInOutcome { ok: .Some(true) })
+    assert s.banner == .None && s.mode == .Password
+    assert s.take(.Forgot) == .Some(.Reset { email: "ada@example.com" })
+    s.answer(s.attempt, rakt.SignInOutcome {})
+    assert s.reset_sent
+}
+
+test "a link is sent, sent again, and taken back" {
+    let s = rakt.SignInState { mode: .MagicLink }
+    assert s.take(.Submit) is .None
+    assert s.problem == "Enter your email address to receive a sign-in link."
+    let _ = s.take(.Email("ada@example.com"))
+    assert s.take(.Submit) == .Some(.MagicLink { email: "ada@example.com" })
+    s.answer(s.attempt, rakt.SignInOutcome {})
+    assert s.link_sent && s.take(.Resend) is .Some(_) && s.take(.Resend) is .None
+    let _ = s.take(.Again)
+    assert !s.link_sent
+}
+
+test "consent grants what is required and what was not turned down, in order" {
+    let scopes = [rakt.Scope { id: "a", label: "A" }, rakt.Scope { id: "b", label: "B", required: false }, rakt.Scope { id: "c", label: "C", required: false, granted: false }]
+    let s = rakt.ConsentState.of(scopes)
+    assert s.granted(scopes) == ["a", "b"]
+    s.flip(scopes[0])
+    s.flip(scopes[1])
+    s.flip(scopes[2])
+    assert s.granted(scopes) == ["a", "c"]
+    assert rakt.monogram("Northstar Ops") == "NO" && rakt.monogram("Compass") == "CO" && rakt.monogram(" ") == "WS"
+}
+
+fn SHIFTS() -> Vec<rakt.Choice> { [rakt.Choice { label: "Early", disabled: true }, rakt.Choice { label: "Late" }, rakt.Choice { label: "Night" }] }
+
+/// What the focused control is called.
+fn has(a: Stand) -> str {
+    let tree = a.w.a11y.curr
+    for n in tree.nodes {
+        if n.id != a.w.focused() { continue }
+        let (at, len) = if n.label_len > 0 { (n.label_at, n.label_len) } else { (n.value_at, n.value_len) }
+        return std.text.from_utf8_lossy(tree.bytes[at.to_u64()..(at + len).to_u64()])
+    }
+    ""
+}
+
+test "Tab goes through a form as it reads, a group is one stop, and what is out of sight comes into view" {
+    provide { std.sys.Host } {
+        let s = desk("long")?
+        s.text = "Ada"
+        let a = stand(mut s)
+        let seen = ""
+        for _ in 0..9 {
+            key(mut a, mut s, .Tab)
+            seen.push(has(a))
+            seen.push(" ")
+            let r = a.w.rect_of(a.w.focused()) ?? ui.Rect.zero()
+            assert r.h > 0.0 && r.y >= 0.0 && r.y + r.h <= 300.0
+        }
+        assert seen == "Name Seats Late Night Day Agree Note Send Name "
+    }
+}
+
+test "the keyboard goes to the control in a box that is out of sight, and a page that gets shorter is not left scrolled" {
+    provide { std.sys.Host } {
+        let s = desk("long")?
+        let a = stand(mut s)
+        for _ in 0..8 { key(mut a, mut s, .Tab) }
+        let all = ui.key("all")
+        let down = a.w.scroll_of(all)
+        key(mut a, mut s, .Enter)
+        assert s.went == 1 && has(a) == "Late"
+        assert down > 0.0 && a.w.scroll_of(all) < down
+        a.w.input_with(mut s, .Wheel { x: 100.0, y: 100.0, dy: 900.0 }, draw, on)
+        settle(mut a, mut s)
+        assert a.w.scroll_of(all) >= down
+        s.kind = "short"
+        a.w.invalidate()
+        settle(mut a, mut s)
+        assert a.w.scroll_of(all) == 0.0
+    }
+}
+
+test "arrows choose within a group and the keyboard goes along, and Ctrl+Enter sends from a text area" {
+    provide { std.sys.Host } {
+        let s = desk("long")?
+        let a = stand(mut s)
+        for _ in 0..3 { key(mut a, mut s, .Tab) }
+        // Early cannot be chosen, and the group goes round.
+        key(mut a, mut s, .Down)
+        assert s.shift == .Some(1) && has(a) == "Late"
+        key(mut a, mut s, .Down)
+        assert s.shift == .Some(2) && has(a) == "Night"
+        key(mut a, mut s, .Down)
+        assert s.shift == .Some(1) && has(a) == "Late"
+        key(mut a, mut s, .Tab)
+        assert has(a) == "Night"
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Right)
+        assert s.view == 1 && has(a) == "Week"
+        for _ in 0..2 { key(mut a, mut s, .Tab) }
+        assert has(a) == "Note"
+        write(mut a, mut s, "Hi")
+        key(mut a, mut s, .Enter)
+        assert s.went == 0 && s.note.text == "Hi\n"
+        a.w.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, draw, on)
+        assert s.went == 1 && s.note.text == "Hi\n"
+    }
+}
+
+test "a problem is said once its field is left, goes as it is right, and all are said on sending" {
+    let form = ui.key("form")
+    let email = rakt.Problem { at: form.child("email"), said: "Not an address." }
+    let name = rakt.Problem { at: form.child("name"), said: "Say your name." }
+    let c = rakt.Checks {}
+    // Typing the first time.
+    c.edited([name.clone(), email.clone()])
+    assert c.says(email.at) == ""
+    c.left([email.at.child("box"), email.at, form], [name.clone(), email.clone()])
+    assert c.says(email.at) == "Not an address." && c.says(name.at) == ""
+    c.edited([name.clone(), rakt.Problem { said: "No name before the @.", ..email.clone() }])
+    assert c.says(email.at) == "No name before the @."
+    c.edited([name.clone()])
+    assert c.says(email.at) == ""
+    // Wrong again before it is left: not said yet.
+    c.edited([name.clone(), email.clone()])
+    assert c.says(email.at) == ""
+    assert c.sent([name.clone(), email.clone()]) == .Some(name.at) && c.says(email.at).len() > 0 && c.says(name.at).len() > 0
+    assert c.sent([]) is .None && c.shown.len() == 0
+}

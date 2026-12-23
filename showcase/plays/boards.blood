@@ -1,0 +1,235 @@
+/// Lists to look through, and boards to carry cards on.
+namespace showcase.boards
+
+pub struct State {
+    jobs: Vec<showcase.Job> = []
+    board: rakt.BoardState = rakt.BoardState {}
+    split: rakt.SplitState = rakt.SplitState {}
+    chosen: Option<u64> = .None
+    folded: Vec<bool> = [false, false, false]
+}
+
+@derive(Show)
+pub enum Msg {
+    Board(rakt.BoardEvent)
+    Split(rakt.SplitEvent)
+    Choose { ix: u64 }
+    Close
+    Finish { ix: u64 }
+}
+
+pub fn stories() -> Vec<bloodpanel.Story> { [board_story(), items_story(), split_story(), pane_story()] }
+
+const JOBS: u64 = 11
+
+pub fn open(mut s: State, _t: rakt.Theme, now: bloodpanel.Values, anew: bool) {
+    if !anew { return }
+    s = State { jobs: showcase.jobs(JOBS) }
+    s.split.chosen = .Some(0)
+    if now.story == "boards/split-pane" { s.chosen = .Some(0) }
+    s.board.lanes = [[i for i in 0..JOBS if s.jobs[i].stage == stage] for stage in showcase.STAGES]
+}
+
+pub fn on(mut s: State, mut t: rakt.Theme, mut now: bloodpanel.Values, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Board(ev) => {
+            match s.board.take(ev.clone()) {
+                .Open { card } => { s.chosen = .Some(card) }
+                .Moved { card, to, .. } => { s.jobs[card].stage = showcase.STAGES[to] }
+                .Create { lane, said } => {
+                    let ix = s.jobs.len()
+                    s.jobs.push(showcase.Job { title: said.clone(), stage: showcase.STAGES[lane], urgent: false, ..showcase.job(ix + 20) })
+                    s.board.put(ix, lane, s.board.lanes[lane].len())
+                }
+                .Rename { card, said } => { s.jobs[card].title = said.clone() }
+                .Nothing => ()
+            }
+            t.aim(s.board.aimed())
+        }
+        .Split(ev) => s.split.take(split_spec(now), ev.clone())
+        .Choose { ix } => { s.chosen = .Some(ix) }
+        .Close => { s.chosen = .None }
+        .Finish { ix } => { s.jobs[ix].stage = .Done }
+    }
+}
+
+fn split_spec(now: bloodpanel.Values) -> rakt.SplitViewSpec {
+    if now.story != "boards/split-view" { return rakt.SplitViewSpec {} }
+    rakt.SplitViewSpec { label: "Jobs", title: now.text("title"), searchable: now.on("searchable"), tall: 400.0 }
+}
+
+pub fn draw(s: State, t: rakt.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
+    match now.story {
+        "boards/board" => showcase.page(mut v) { v => board(mut v, t, s, now) }
+        "boards/item-list" => showcase.middle(mut v, 620.0) { v => items(mut v, t, s, now) }
+        "boards/split-view" => showcase.page(mut v) { v =>
+            let all: Vec<rakt.SplitItem> = [rakt.SplitItem { title: j.title.clone(), code: j.code(), meta: j.due(), under: j.boat.clone(), badge: if now.on("badges") { j.stage.said() } else { "" }, tone: j.stage.tone(), unread: now.on("unread") && j.urgent } for j in s.jobs]
+            rakt.split_view(mut v, t, "jobs", all, s.split, split_spec(now), { move ev => .Split(move ev) }) { v, move piece =>
+                if piece is .Detail && s.split.chosen is .Some(ix) { detail(mut v, t, s.jobs[ix], ix) }
+            }
+        }
+        _ => showcase.page(mut v) { v =>
+            let spec = rakt.SplitPaneSpec { label: "Jobs", title: if s.chosen is .Some(ix) { s.jobs[ix].code() } else { "Job" }, open: s.chosen is .Some(_), compact: now.on("compact"), closes: now.on("closes"), none: now.text("none") }
+            rakt.split_pane(mut v, t, "jobs", spec, .Close) { v, move piece => paned(mut v, t, s, piece) }
+        }
+    }
+}
+
+fn paned(mut v: ui.View<Msg>, t: rakt.Theme, s: State, piece: rakt.SplitPiece) {
+    match piece {
+        .List => {
+            let list = rakt.ItemsSpec { lead: .Dot, bordered: false }
+            rakt.item_list(mut v, t, "list", list) { v =>
+                for i in 0..6 {
+                    let j = s.jobs[i]
+                    rakt.item_press(mut v, t, list.at(i, 6), rakt.Item { title: j.title.clone(), note: j.boat.clone(), meta: j.due(), tone: j.stage.tone(), selected: s.chosen == .Some(i) }, .Choose { ix: i }) { _ => }
+                }
+            }
+        }
+        .Detail => if s.chosen is .Some(ix) { detail(mut v, t, s.jobs[ix], ix) }
+        .Actions => ()
+    }
+}
+
+fn detail(mut v: ui.View<Msg>, t: rakt.Theme, j: showcase.Job, ix: u64) {
+    v.col("detail", ui.Box { gap: 16.0 }) { v =>
+        rakt.heading(mut v, t, "title", .Sm, j.title)
+        rakt.facts(mut v, t, "facts", [rakt.Fact { label: "Boat", value: j.boat.clone() }, rakt.Fact { label: "Lead", value: j.lead.clone() }, rakt.Fact { label: "Due", value: j.due() }, rakt.Fact { label: "Value", value: showcase.pounds(j.value), tabular: true }], rakt.FactsSpec {}) { _, _ => .Choose { ix } }
+        v.row("acts", ui.Box { gap: 8.0, align: .Center }) { v =>
+            rakt.badge(mut v, t, "stage", j.stage.said(), rakt.BadgeSpec { tone: j.stage.tone(), dot: true })
+            if j.stage != .Done { rakt.button(mut v, t, "done", "Mark as done", rakt.ButtonSpec { size: .Sm }, .Finish { ix }) }
+        }
+    }
+}
+
+fn board(mut v: ui.View<Msg>, t: rakt.Theme, s: State, now: bloodpanel.Values) {
+    let limit = now.number("limit").to_u64()
+    let lanes: Vec<rakt.BoardLane> = [rakt.BoardLane { name: x.said(), tone: x.tone(), limit: if x == .InYard { limit } else { 0 }, unit: if now.on("hours") { "h" } else { "" } } for x in showcase.STAGES]
+    let cards: Vec<rakt.BoardCard> = [
+        rakt.BoardCard {
+            title: j.title.clone()
+            code: j.code()
+            said: j.boat.clone()
+            priority: if j.urgent { .Urgent } else { .None }
+            who: j.lead.clone()
+            due: j.due()
+            overdue: j.stage != .Done && j.day < 6
+            metric: if now.on("hours") { .Some(j.hours.to_f64()) } else { .None }
+        }
+        for j in s.jobs
+    ]
+    let spec = rakt.BoardSpec {
+        label: "Jobs by stage", layout: now.pick<rakt.BoardLayout>("layout") ?? .Compact, read_only: now.on("read_only"), pressable: true, creates: now.on("creates"), renames: now.on("renames"), chosen: s.chosen, tall: 330.0
+        none: now.text("none")
+    }
+    // A full lane takes no more cards.
+    rakt.kanban_board(mut v, t, "board", lanes, cards, s.board, spec, { _, to => to != 1 || limit == 0 || s.board.lanes[1].len() < limit }, { move ev => .Board(move ev) }) { _, move _ => }
+}
+
+fn items(mut v: ui.View<Msg>, t: rakt.Theme, s: State, now: bloodpanel.Values) {
+    let list = rakt.ItemsSpec { lead: now.pick<rakt.ItemLead>("lead") ?? .Dot, bordered: now.on("bordered"), divided: now.on("divided"), compact: now.on("compact") }
+    rakt.item_list(mut v, t, "jobs", list) { v =>
+        for i in 0..6 {
+            if now.on("groups") && i % 3 == 0 { rakt.item_group_head(mut v, t, "group$i", if i == 0 { "This week" } else { "Next week" }, "3", i == 0) }
+            let j = s.jobs[i]
+            let item = rakt.Item { title: j.title.clone(), note: "${j.code()} · ${j.boat}", meta: j.due(), icon: rakt.icons.WRENCH, tone: j.stage.tone(), selected: s.chosen == .Some(i) }
+            rakt.item_press(mut v, t, if now.on("groups") { list.at_in_group(i, 6) } else { list.at(i, 6) }, item, .Choose { ix: i }) { v =>
+                if now.on("acts") && j.stage != .Done { rakt.icon_button(mut v, t, "done$i", "Mark as done", rakt.icons.CHECK, rakt.ButtonSpec { size: .Sm, variant: .Ghost }, .Finish { ix: i }) }
+            }
+        }
+    }
+}
+
+fn board_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "boards/board"
+        title: "Board"
+        about: "Cards in lanes, carried from one stage to the next."
+        w: 1100.0
+        h: 500.0
+        controls: [
+            bloodpanel.choice_of("layout", rakt.BoardLayout.Compact), bloodpanel.toggle("creates", true), bloodpanel.toggle("renames", true), bloodpanel.toggle("hours", true), bloodpanel.number("limit", 4.0, 0.0, 8.0, 1.0)
+            bloodpanel.toggle("read_only", false), bloodpanel.text("none", "Nothing here")
+        ]
+        source: """
+            // The app keeps a rakt.BoardState, which has the cards of each lane in order.
+            rakt.kanban_board(mut v, t, "jobs", lanes(), cards(s.jobs), s.board, rakt.BoardSpec {
+                label: "Jobs by stage"
+                layout: .{layout}
+                pressable: true
+                creates: {creates}
+                renames: {renames}
+                read_only: {read_only}
+            }, { card, to => s.fits(card, to) }, { move ev => .Board(move ev) }) { _, move _ => }
+
+            // In `on`:
+            match s.board.take(ev) {
+                .Moved { card, to, .. } => { s.jobs[card].stage = STAGES[to] }
+                .Create { lane, said } => s.add_job(lane, said)
+                .Rename { card, said } => { s.jobs[card].title = said }
+                _ => ()
+            }
+            """
+        notes: "For work that goes through a few stages, where everybody should see what is stuck. A lane may have a limit, and takes no more than that: the yard has `limit` places here.\n\nDrag a card, or put the keyboard on it, press Space, carry it with the arrow keys and press Space again. Escape puts it back. F2 writes its title anew."
+    }
+}
+
+fn items_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "boards/item-list"
+        title: "Item list"
+        about: "Rows with a title, a line under it and something at the end."
+        w: 720.0
+        h: 480.0
+        controls: [
+            bloodpanel.choice_of("lead", rakt.ItemLead.Dot), bloodpanel.toggle("groups", false), bloodpanel.toggle("acts", true), bloodpanel.toggle("bordered", true), bloodpanel.toggle("divided", true), bloodpanel.toggle("compact", false)
+        ]
+        source: """
+            let list = rakt.ItemsSpec { lead: .{lead}, bordered: {bordered}, divided: {divided}, compact: {compact} }
+            rakt.item_list(mut v, t, "jobs", list) { v =>
+                for i in 0..s.jobs.len() {
+                    let item = rakt.Item { title: s.jobs[i].title.clone(), note: s.jobs[i].boat.clone(), meta: s.jobs[i].due() }
+                    rakt.item_press(mut v, t, list.at(i, s.jobs.len()), item, .Open { ix: i }) { v => acts(mut v, t, i) }
+                }
+            }
+            """
+        notes: "For things people read by their name. As soon as they compare two figures of them, it is a table.\n\n`rakt.item_row` is a row that is only read."
+    }
+}
+
+fn split_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "boards/split-view"
+        title: "Split view"
+        about: "A list, and what is chosen in it beside it."
+        w: 1040.0
+        h: 470.0
+        controls: [bloodpanel.text("title", "Jobs"), bloodpanel.toggle("searchable", true), bloodpanel.toggle("badges", true), bloodpanel.toggle("unread", true)]
+        source: """
+            rakt.split_view(mut v, t, "jobs", items(s.jobs), s.split, rakt.SplitViewSpec { label: "Jobs", title: "{title}", searchable: {searchable} }, { move ev => .Split(move ev) }) { v, move piece =>
+                if piece is .Detail && s.split.chosen is .Some(ix) { job(mut v, t, s.jobs[ix]) }
+            }
+
+            // In `on`:
+            s.split.take(spec, ev)
+            """
+        notes: "For going through many things one after another, such as messages. In a narrow window it shows the list, or the thing with a way back.\n\nUp and Down go through the list and show each. The line between the two can be dragged."
+    }
+}
+
+fn pane_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "boards/split-pane"
+        title: "List and record"
+        about: "A list of your own and a pane beside it that opens for a record."
+        w: 1040.0
+        h: 470.0
+        controls: [bloodpanel.toggle("compact", false), bloodpanel.toggle("closes", true), bloodpanel.text("none", "Choose a job to see more of it.")]
+        source: """
+            rakt.split_pane(mut v, t, "jobs", rakt.SplitPaneSpec { label: "Jobs", title: job.code, open: s.job is .Some(_), compact: {compact}, closes: {closes}, none: "{none}" }, .Close) { v, move piece =>
+                match piece { .List => jobs(mut v, t, s), .Detail => job(mut v, t, s), .Actions => () }
+            }
+            """
+        notes: "As the split view, for a list that is drawn by the app."
+    }
+}

@@ -1,0 +1,534 @@
+/// The behaviours on one page, one at a time, worked by the pointer and by the keys as an app would have them.
+namespace rakt.behaviors_tests
+
+enum Msg {
+    Rove { ev: rakt.RoveEvent }
+    Transfer { ev: rakt.TransferEvent }
+    Spans { ev: rakt.SpansEvent }
+    Scrub { ev: rakt.ScrubEvent }
+    Days { ev: rakt.DaysEvent }
+    Pick { ev: rakt.PickEvent }
+    Editable { ev: rakt.EditableEvent }
+    Turns { ev: rakt.TurnsEvent }
+    Popup { ev: rakt.PopupEvent }
+    Other
+}
+
+@derive(Copy, Eq)
+enum Shown { Rove, Transfer, Spans, Scrub, Days, Pick, Editable, Turns, Popup }
+
+struct Page {
+    live: rakt.Live
+    shown: Shown
+    /// What the app was told, in short.
+    told: Vec<str> = []
+    rove: rakt.RoveState = rakt.RoveState {}
+    round: rakt.RoveSpec = rakt.RoveSpec { way: .Across, round: true }
+    transfer: rakt.TransferState = rakt.TransferState {}
+    lists: Vec<Vec<u64>> = [[1, 2, 3], [], [4]]
+    spans: rakt.SpansState = rakt.SpansState {}
+    shifts: Vec<rakt.SpansSpan> = []
+    scrub: rakt.ScrubState = rakt.ScrubState {}
+    track: rakt.ScrubSpec = rakt.ScrubSpec { count: 10 }
+    days: rakt.DaysState = rakt.DaysState {}
+    pick: rakt.PickState = rakt.PickState {}
+    follow: bool = true
+    picked: Option<u64> = .None
+    editable: rakt.EditableState = rakt.EditableState {}
+    values: Vec<str> = ["Oslo", "Bergen", "Molde"]
+    turns: rakt.TurnsState = rakt.TurnsState {}
+    finished: Vec<u64> = []
+    popup: rakt.PopupState = rakt.PopupState {}
+}
+
+fn people() -> Vec<rakt.Member> { [rakt.Member { id: 1, name: "Anna" }, rakt.Member { id: 2, name: "Ben", disabled: true }, rakt.Member { id: 3, name: "Cleo" }] }
+
+fn day(iso: str) -> i64 { rakt.date_of(iso) ?? 0 }
+
+fn shift(id: u64, track: u64, start: f64, end: f64) -> rakt.SpansSpan { rakt.SpansSpan { id, name: "Shift $id", track, start, end } }
+
+fn crew() -> rakt.SpansSpec { rakt.SpansSpec { min: 8.0, max: 18.0, step: 1.0, walls: [rakt.SpansWall { from: 12.0, to: 13.0 }] } }
+
+fn cell(w: f32, h: f32) -> ui.Box { ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } } }
+
+fn draw(s: Page, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { w: .Fixed { pt: 640.0 }, h: .Fixed { pt: 480.0 }, pad: ui.Insets.all(20.0) }) { v =>
+        match s.shown {
+            .Rove => tools(s, mut v)
+            .Transfer => board(s, mut v)
+            .Spans => crew_plan(s, mut v)
+            .Scrub => {
+                let g = rakt.scrub_group(v, s.live, "it", "Visits", "", s.scrub, s.track)
+                rakt.scrub(mut v, s.live, g, cell(100.0, 30.0), { move ev => .Scrub { ev: move ev } }) { _v => }
+            }
+            .Days => month(s, mut v)
+            .Pick => mail(s, mut v)
+            .Editable => record(s, mut v)
+            .Turns => {
+                let g = rakt.turns_group(v, s.live, "it", "Requests", people(), s.finished, s.turns, rakt.TurnsSpec {})
+                rakt.turns(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Turns { ev: move ev } }) { v => if g.finish() is .Some(ev) { v.button("done", "Done", .Turns { ev }) } }
+            }
+            .Popup => {
+                rakt.popup(mut v, s.live, "it", cell(80.0, 30.0), "More", s.popup, { move ev => .Popup { ev: move ev } }) { _v, _it => }
+                rakt.popup_panel(mut v, s.live, "it", s.popup, rakt.AnchorSpec {}, { move ev => .Popup { ev: move ev } }) { v => v.button("inside", "Inside", .Other) }
+            }
+        }
+        v.button("after", "After", .Other)
+    }
+}
+
+fn tools(s: Page, mut v: ui.View<Msg>) {
+    let g = rakt.rove_group(v, s.live, "it", "Tools", people(), s.rove, s.round)
+    rakt.rove(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Rove { ev: move ev } }) { v =>
+        v.row("row", ui.Box { h: .Hug }) { v => for id in g.order { rakt.rove_item(mut v, g, id, cell(50.0, 30.0)) { _v, _it => } } }
+    }
+}
+
+fn crew_plan(s: Page, mut v: ui.View<Msg>) {
+    let g = rakt.spans_group(v, s.live, "it", "Crew", [1, 2, 3], s.shifts, s.spans, crew())
+    rakt.spans(mut v, s.live, g, cell(500.0, 90.0), { move ev => .Spans { ev: move ev } }) { v =>
+        v.col("tracks", ui.Box {}) { v =>
+            for t in 1..4 { rakt.spans_track(mut v, g, t, cell(500.0, 30.0)) { v => for id in g.order(t) { rakt.spans_item(mut v, g, id) { _v, _it => } } } }
+        }
+    }
+}
+
+fn month(s: Page, mut v: ui.View<Msg>) {
+    let g = rakt.days_group(v, s.live, "it", "Day", day("2025-06-12"), s.days, rakt.DaysSpec { max: .Some(day("2025-08-31")), shut: [day("2025-06-13")] })
+    rakt.days(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Days { ev: move ev } }) { v =>
+        v.col("weeks", ui.Box { h: .Hug }) { v =>
+            for w in 0..g.weeks.len() { v.row_ix(w, ui.Box { h: .Hug }) { v => for i in 0..7 { rakt.days_item(mut v, g, g.weeks[w] + i.to_i64(), cell(30.0, 20.0)) { _v, _it => } } } }
+        }
+    }
+}
+
+fn record(s: Page, mut v: ui.View<Msg>) {
+    let g = rakt.editable_group(v, s.live, "it", "Facts", facts(s), s.editable, rakt.EditableSpec {})
+    rakt.editable(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Editable { ev: move ev } }) { v =>
+        v.col("rows", ui.Box { h: .Hug }) { v =>
+            for id in g.order {
+                rakt.editable_item(mut v, g, id, cell(200.0, 30.0)) { v, it => if it.open() { rakt.editable_field(mut v, g, ui.FieldSpec {}) { move ev => .Editable { ev: move ev } } } }
+            }
+        }
+    }
+}
+
+fn board(s: Page, mut v: ui.View<Msg>) {
+    let lists: Vec<rakt.TransferList> = []
+    for i in 0..3 { lists.push(rakt.TransferList { id: i, name: "List $i", members: [rakt.Member { id, name: "Card $id" } for id in s.lists[i]], refuses: if i == 1 { [2] } else { [] } }) }
+    let g = rakt.transfer_group(v, s.live, "it", "Board", lists, s.transfer, rakt.TransferSpec {})
+    rakt.transfer(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Transfer { ev: move ev } }) { v =>
+        v.row("lists", ui.Box { h: .Hug }) { v =>
+            for i in 0..3 {
+                rakt.transfer_list(mut v, g, i, cell(100.0, 200.0)) { v, _it =>
+                    v.col("cards", ui.Box {}) { v => for id in g.order(i) { rakt.transfer_item(mut v, g, id, cell(100.0, 40.0)) { _v, _it => } } }
+                }
+            }
+        }
+        if g.lifted() is .Some((_, hand)) { rakt.afloat(mut v, s.live, hand) { _v => } }
+    }
+}
+
+fn mail(s: Page, mut v: ui.View<Msg>) {
+    let g = rakt.pick_group(v, s.live, "it", "Mail", people(), s.picked, s.pick, rakt.PickSpec { follow: s.follow, pane: v.scope_id().child("pane") })
+    rakt.pick(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Pick { ev: move ev } }) { v =>
+        v.col("rows", ui.Box { h: .Hug }) { v => for id in g.order { rakt.pick_item(mut v, g, id, cell(200.0, 30.0)) { _v, _it => } } }
+    }
+    if s.picked is .Some(_) { rakt.pick_pane(mut v, "pane", cell(200.0, 100.0), "Letter", v.scope_id().child("it"), { move ev => .Pick { ev: move ev } }) { _v => } }
+}
+
+fn facts(s: Page) -> Vec<rakt.EditableValue> {
+    let out: Vec<rakt.EditableValue> = []
+    for i in 0..s.values.len() { out.push(rakt.EditableValue { id: i, name: "Fact $i", text: s.values[i].clone(), fixed: i == 1 }) }
+    out
+}
+
+fn on(mut s: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Rove { ev } => match s.rove.take(move ev) {
+            .Some(.Reached { id }) => s.told.push("at $id")
+            .Some(.Pressed { id }) => s.told.push("press $id")
+            .None => ()
+        }
+        .Transfer { ev } => match s.transfer.take(move ev) {
+            .Some(.Moved { id, list, from: _, into, to, by: _ }) => {
+                s.lists[list] = [x for x in s.lists[list] if x != id]
+                s.lists[into].push(id)
+                rakt.moved(mut s.lists[into], s.lists[into].len() - 1, to)
+                s.told.push("$id to $into.$to")
+            }
+            .Some(.Pressed { id }) => s.told.push("press $id")
+            .None => ()
+        }
+        .Spans { ev } => match s.spans.take(move ev) {
+            .Some(.Moved { span, by: _ }) => {
+                s.told.push("${span.id} on ${span.track} ${span.start.to_i64()}-${span.end.to_i64()}")
+                for i in 0..s.shifts.len() { if s.shifts[i].id == span.id { s.shifts[i] = span.clone() } }
+            }
+            .Some(.Pressed { id }) => s.told.push("press $id")
+            .None => ()
+        }
+        .Scrub { ev } => match s.scrub.take(move ev) {
+            .Some(.Read { at, by: _ }) => s.told.push(match at { .Some(i) => "read $i", .None => "read none" })
+            .Some(.Pressed { at }) => s.told.push("press $at")
+            .None => ()
+        }
+        .Days { ev } => match s.days.take(move ev) {
+            .Some(.Turned { month }) => s.told.push(rakt.month_name(month))
+            .Some(.Pressed { day }) => s.told.push(rakt.date_iso(day))
+            .None => ()
+        }
+        .Pick { ev } => {
+            match s.pick.take(move ev) {
+                .Some(.Picked { id }) => { s.picked = .Some(id) }
+                .Some(.Left) => { if !s.follow { s.picked = .None } }
+                .None => ()
+            }
+            s.live.aim(s.pick.goal)
+        }
+        .Editable { ev } => {
+            if s.editable.take(move ev) is .Some(.Kept { id, text }) {
+                // An empty value is refused, and its field stays.
+                if text.len() == 0 { s.editable.refuse() } else { s.values[id] = text.clone() }
+                s.told.push("$id is $text")
+            }
+            s.live.aim(s.editable.goal)
+        }
+        .Turns { ev } => match s.turns.take(move ev) {
+            .Some(.Reached { id }) => s.told.push("at $id")
+            .Some(.Finished { id }) => s.finished.push(id)
+            .Some(.Pressed { id }) => s.told.push("press $id")
+            .None => ()
+        }
+        .Popup { ev } => match s.popup.take(move ev) {
+            .Some(.Opened) => s.told.push("open")
+            .Some(.Closed) => s.told.push("closed")
+            .None => ()
+        }
+        .Other => s.told.push("other")
+    }
+    cmds
+}
+
+struct Bench { w: ui.Scene<Msg>, sh: ui.Window, page: Page }
+
+fn bench(move page: Page) -> Bench {
+    let w = ui.Scene.open<Msg>(2048u64, 640.0, 480.0)
+    w.prefer(.Instant)
+    let b = Bench { w: move w, sh: ui.Window.headless(.Light), page: move page }
+    b.settle()
+    b
+}
+
+fn show(shown: Shown) -> Page { Page { live: rakt.Live.new(), shown } }
+
+fn Bench.settle(mut b: Bench) {
+    for _ in 0..6 {
+        let _ = b.w.step_with(b.page, mut b.sh, ui.OutlineText {}, draw)
+        let moved = b.page.live.follow(b.w)
+        if b.page.live.refocus(b.w) is .Some(id) {
+            b.w.input_with(mut b.page, .Focus { id }, draw, on)
+            continue
+        }
+        if !moved { break }
+        b.w.invalidate()
+    }
+}
+
+fn Bench.send(mut b: Bench, ev: ui.Input) {
+    b.w.input_with(mut b.page, ev, draw, on)
+    b.settle()
+}
+
+fn Bench.key(mut b: Bench, key: ui.KeyIn) { b.send(.Key { key }) }
+
+fn Bench.keys(mut b: Bench, keys: [ui.KeyIn]) { for k in keys { b.key(k) } }
+
+fn Bench.write(mut b: Bench, text: str) { for ch in text.chars() { b.key(.Char { ch }) } }
+
+fn Bench.start(mut b: Bench) { b.send(.Focus { id: it() }) }
+
+/// The pointer goes down on a part, `x` and `y` into it, and on by `dx` and `dy` in two steps.
+fn Bench.drag(mut b: Bench, part: ui.Id, x: f32, y: f32, dx: f32, dy: f32) {
+    let r = b.w.rect_of(part) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    b.send(.Down { x: r.x + x, y: r.y + y })
+    if dx != 0.0 || dy != 0.0 {
+        b.send(.Move { x: r.x + x + dx / 2.0, y: r.y + y + dy / 2.0 })
+        b.send(.Move { x: r.x + x + dx, y: r.y + y + dy })
+    }
+}
+
+fn Bench.press(mut b: Bench, part: ui.Id) {
+    let r = b.w.rect_of(part) ?? ui.Rect.zero()
+    b.drag(part, 5.0, 5.0, 0.0, 0.0)
+    b.send(.Up { x: r.x + 5.0, y: r.y + 5.0 })
+}
+
+fn Bench.up(mut b: Bench) { b.send(.Up { x: 0.0, y: 0.0 }) }
+
+fn Bench.said(mut b: Bench, words: str) -> bool {
+    let last = b.page.told.pop() ?? "nothing"
+    last == words
+}
+
+fn it() -> ui.Id { ui.key("page").child("it") }
+
+fn part(name: str, i: u64) -> ui.Id { it().child(name).index(i) }
+
+test "rove: a bar is one stop, arrows go round it, and one that is off is not pressed" {
+    let b = bench(show(.Rove))
+    b.key(.Tab)
+    assert b.w.focused() == it()
+    b.key(.Left)
+    assert b.said("at 3")
+    b.keys([.Right, .Right])
+    assert b.said("at 2")
+    b.key(.Enter)
+    assert b.said("at 1")
+    b.write("c")
+    b.key(.Space)
+    assert b.said("press 3")
+    b.press(part("item", 1))
+    assert b.said("press 1")
+    b.press(part("item", 2))
+    assert b.said("at 2")
+    b.key(.Tab)
+    assert b.w.focused() == ui.key("page").child("after")
+}
+
+test "transfer: the pointer carries a card to an empty list, and nowhere that does not take it" {
+    let b = bench(show(.Transfer))
+    b.drag(part("item", 1), 10.0, 10.0, 100.0, 100.0)
+    assert b.page.transfer.carried() is .Some(c) && c.list == .Some(1) && c.to == 0
+    b.up()
+    assert b.said("1 to 1.0") && b.page.lists[1] == [1]
+    b.drag(part("item", 2), 10.0, 10.0, 100.0, 0.0)
+    assert b.page.transfer.carried() is .Some(c) && c.list is .None
+    b.up()
+    assert b.said("nothing") && b.page.lists[0] == [2, 3]
+    b.drag(part("item", 3), 10.0, 10.0, 200.0, 0.0)
+    b.up()
+    assert b.said("3 to 2.1")
+    b.press(part("item", 2))
+    assert b.said("press 2")
+}
+
+test "transfer: Space takes a card up, arrows go up, down and across, past a list that does not take it" {
+    let b = bench(show(.Transfer))
+    b.start()
+    b.keys([.Down, .Space, .Right])
+    assert b.page.transfer.carried() is .Some(c) && c.list == .Some(2) && c.to == 1
+    b.keys([.Up, .Space])
+    assert b.said("2 to 2.0") && b.page.lists[2] == [2, 4]
+    b.keys([.Space, .Left, .Down, .Escape])
+    assert b.said("nothing") && b.page.lists[2] == [2, 4]
+    b.key(.Left)
+    assert b.page.transfer.at == .Some(1)
+    b.keys([.Right, .Enter])
+    assert b.said("press 2")
+}
+
+test "spans: a stretch is carried by a step, lengthened by its end, and not put down in a wall" {
+    let b = bench(Page { shifts: [shift(1, 1, 8.0, 10.0), shift(2, 2, 13.0, 15.0)], ..show(.Spans) })
+    // 50 points to the hour.
+    assert b.w.rect_of(part("item", 2)) is .Some(r) && r.x == 270.0 && (r.w - 100.0).abs() < 0.01
+    b.drag(part("item", 1), 50.0, 10.0, 60.0, 30.0)
+    b.up()
+    assert b.said("1 on 2 9-11")
+    b.drag(part("item", 2), 98.0, 10.0, 100.0, 0.0)
+    b.up()
+    assert b.said("2 on 2 13-17")
+    b.drag(part("item", 1), 50.0, 10.0, 100.0, 0.0)
+    assert b.page.spans.carry is .Some(c) && c.shut
+    b.up()
+    assert b.said("nothing")
+    b.press(part("item", 1))
+    assert b.said("press 1")
+}
+
+test "spans: the keys do all of it" {
+    let b = bench(Page { shifts: [shift(1, 1, 8.0, 10.0), shift(2, 2, 13.0, 15.0)], ..show(.Spans) })
+    b.start()
+    b.keys([.Space, .Right, .Down, .Space])
+    assert b.said("1 on 2 9-11")
+    // Through the wall and out of it again.
+    b.keys([.Space, .Right, .Right, .Space])
+    assert b.said("nothing")
+    b.keys([.Space, .Right, .Right, .Right, .Right, .Enter])
+    assert b.said("1 on 2 13-15")
+    b.keys([.Space, .Left, .Escape])
+    assert b.said("nothing")
+    b.send(.Key { key: .Right, mods: ui.Mods { opt: true, shift: true } })
+    assert b.said("1 on 2 13-16")
+    b.keys([.Right, .Enter])
+    assert b.said("press 2")
+}
+
+test "scrub: read where the pointer passes, and by the keys" {
+    let b = bench(show(.Scrub))
+    b.send(.Move { x: 55.0, y: 30.0 })
+    assert b.said("read 3")
+    b.send(.Move { x: 300.0, y: 300.0 })
+    assert b.said("read none")
+    b.start()
+    b.key(.Right)
+    assert b.said("read 3")
+    b.keys([.Right, .Enter])
+    assert b.said("press 4")
+    b.key(.End)
+    assert b.said("read 9")
+    b.key(.Escape)
+    assert b.said("read none")
+}
+
+test "scrub: a slider is set only while it is held" {
+    let b = bench(Page { track: rakt.ScrubSpec { count: 11, ends: true, hold: true }, ..show(.Scrub) })
+    b.send(.Move { x: 55.0, y: 30.0 })
+    assert b.said("nothing")
+    b.drag(it(), 20.0, 10.0, 200.0, 0.0)
+    assert b.said("read 10") && b.said("read 10") == false
+    b.up()
+    assert b.said("press 10") && b.page.scrub.at == .Some(10)
+    b.key(.Down)
+    assert b.said("read 9")
+}
+
+test "days: the keys turn the month, stop at the last day, and pass over one that is shut" {
+    let b = bench(show(.Days))
+    b.start()
+    b.keys([.Right, .Enter])
+    assert b.said("nothing")
+    b.keys([.Down, .Enter])
+    assert b.said("2025-06-20")
+    b.keys([.Home, .Enter])
+    assert b.said("2025-06-15")
+    b.key(.PageDown)
+    assert b.said("July 2025")
+    b.keys([.PageDown, .PageDown, .Enter])
+    assert b.said("2025-08-31")
+    b.press(it().child("day").index(day("2025-08-05").to_u64()))
+    assert b.said("2025-08-05")
+    assert rakt.month_weeks(rakt.date_month(day("2025-06-12")), true, false).len() == 6 && rakt.month_weeks(rakt.date_month(day("2025-02-12")), false, false).len() == 5
+}
+
+test "pick: with both in view the list picks as it goes, Enter goes in and Escape comes back" {
+    let b = bench(show(.Pick))
+    b.start()
+    b.keys([.Down, .Down])
+    assert b.page.picked == .Some(3)
+    b.key(.Enter)
+    assert b.w.focused() == ui.key("page").child("pane")
+    b.key(.Escape)
+    assert b.w.focused() == it() && b.page.picked == .Some(3)
+}
+
+test "pick: with one in view a press goes in, and coming back unpicks" {
+    let b = bench(Page { follow: false, ..show(.Pick) })
+    b.start()
+    b.keys([.Down, .Down])
+    assert b.page.picked is .None
+    b.press(part("item", 1))
+    assert b.page.picked == .Some(1) && b.w.focused() == ui.key("page").child("pane")
+    b.key(.Escape)
+    assert b.page.picked is .None && b.w.focused() == it() && b.page.pick.at == .Some(1)
+}
+
+fn input(i: u64) -> ui.Id { part("input", i).child("field") }
+
+test "editable: Enter starts and keeps, Tab goes on past a fixed one, Escape puts back" {
+    let b = bench(show(.Editable))
+    b.start()
+    b.key(.Enter)
+    assert b.w.focused() == input(0)
+    b.write("X")
+    b.key(.Tab)
+    assert b.page.values[0].contains("X") && b.page.values[0].len() == 5
+    assert b.w.focused() == input(2) && b.page.editable.edit is .Some(e) && e.text == "Molde"
+    b.write("Y")
+    b.key(.Escape)
+    assert b.w.focused() == it() && b.page.values[2] == "Molde" && b.page.editable.edit is .None
+    b.page.told.clear()
+    b.keys([.Enter, .Enter])
+    assert b.said("nothing") && b.w.focused() == it()
+}
+
+test "editable: typing writes over, and what the app refuses stays open" {
+    let b = bench(show(.Editable))
+    b.start()
+    b.key(.Backspace)
+    assert b.page.editable.edit is .Some(e) && e.text == ""
+    b.key(.Enter)
+    assert b.w.focused() == input(0) && b.page.editable.edit is .Some(_) && b.page.values[0] == "Oslo"
+    b.write("Bodo")
+    b.key(.Enter)
+    assert b.page.values[0] == "Bodo"
+    b.keys([.Down, .Enter])
+    assert b.page.editable.edit is .None
+}
+
+test "turns: arrows go through them, and a finished one gives its place to the next" {
+    let b = bench(show(.Turns))
+    b.start()
+    b.key(.Left)
+    assert b.said("nothing")
+    b.key(.Right)
+    assert b.said("at 2")
+    b.press(it().child("done"))
+    assert b.page.finished == [2] && b.page.turns.at == .Some(3)
+    b.press(it().child("done"))
+    assert b.page.turns.at == .Some(1)
+    b.press(it().child("done"))
+    assert b.page.finished == [2, 3, 1] && b.page.turns.at is .None
+    assert b.w.rect_of(it().child("done")) is .None
+}
+
+test "popup: opens by key and press, closes by Escape and a press outside, and the focus comes back" {
+    let b = bench(show(.Popup))
+    b.start()
+    b.key(.Down)
+    assert b.said("open") && b.w.focused().is_none()
+    b.key(.Tab)
+    b.key(.Escape)
+    assert b.said("closed") && b.w.focused() == it()
+    b.press(it())
+    assert b.page.popup.open
+    b.send(.Down { x: 500.0, y: 400.0 })
+    b.send(.Up { x: 500.0, y: 400.0 })
+    assert b.said("closed")
+    assert b.w.focused() == it()
+}
+
+fn toolbars(s: Page, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { pad: ui.Insets.all(20.0) }) { v =>
+        let g = rakt.rove_group(v, s.live, "it", "Tools", people(), s.rove, s.round)
+        rakt.rove(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Rove { ev: move ev } }) { v =>
+            v.row("row", ui.Box { h: .Hug }) { v =>
+                for id in g.order {
+                    rakt.rove_item(mut v, g, id, cell(50.0, 30.0)) { v, _it =>
+                        v.button("more", "More", .Other)
+                        v.tab_skip()
+                        v.stack("grip", cell(10.0, 10.0)) { _v => }
+                        v.on_input { move _e => .Pass }
+                        v.tab_skip()
+                    }
+                }
+            }
+        }
+        v.button("after", "After", .Other)
+    }
+}
+
+test "what is skipped in a member is no stop of its own, a button or what hears the pointer" {
+    let w = ui.Scene.open<Msg>(2048u64, 640.0, 480.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let page = show(.Rove)
+    let _ = w.step_with(page, mut sh, ui.OutlineText {}, toolbars)
+    w.input_with(mut page, .Key { key: .Tab }, toolbars, on)
+    assert w.focused() == it()
+    w.input_with(mut page, .Key { key: .Tab }, toolbars, on)
+    assert w.focused() == ui.key("page").child("after")
+    w.input_with(mut page, .Key { key: .Tab, mods: ui.Mods { shift: true } }, toolbars, on)
+    assert w.focused() == it()
+}

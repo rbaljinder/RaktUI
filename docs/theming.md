@@ -1,0 +1,172 @@
+# Theming
+
+A window wears a look, a palette and a mode. The look decides everything but the colour of the accent: type, corners, lines,
+shadows, spacing, how a table or a menu is drawn. The palette is the accent and what is mixed from it.
+
+```blood
+let t = rakt.Theme.load("assets", "lumen", "cobalt", .Light)?
+```
+
+`rakt.LOOKS` and `rakt.PALETTES` name what comes with the library. From an app's `on`, `t.ask(look, palette, mode)` changes
+clothes before the next frame, `t.density` how large everything is, and `t.motion = .Still` has nothing move.
+
+There are three ways to make it yours: one colour, a look written in Blood, and one part.
+
+## One colour
+
+Where a palette's name goes, a colour goes too:
+
+```blood
+let t = rakt.Theme.load("assets", "lumen", "#2d4fd6", .Light)?
+```
+
+By day the accent is the colour as you wrote it. By night it is lit until it reads on a dark panel, as mistri does it. Hover and
+press shades, tints, rings, links and a chart's first series follow. Nothing has to be built, so a customer's own colour can
+come out of a database and be worn a moment later.
+
+What was picked by hand and not mixed, such as the later series of a chart, comes from the palette nearest to your colour. The
+library knows the difference from its tables: they hold every shade in 14 palettes, so how far a shade follows the accent can be
+read off them (`rakt/core/brand.blood`).
+
+## A look written in Blood
+
+A look is a small type that says where it starts from and what differs:
+
+```blood
+/// A shipping office: pale blue paper, square corners, a serif for what is a title.
+pub struct Harbor {}
+
+impl rakt.Look for Harbor {
+    fn card(x: Harbor) -> rakt.LookCard {
+        rakt.LookCard { id: "harbor", label: "Harbor", base: "lumen", hues: [rakt.Hue { name: "tide", like: "teal" }] }
+    }
+
+    fn tokens(x: Harbor, mut d: rakt.LookTokens) {
+        if d.mode == .Light { d.ground = 0xf2f6f7 } else { d.surface = 0x1a2529 }
+        if d.palette == "tide" { d.accent = if d.mode == .Light { 0x006976 } else { 0x85d6dc } }
+        d.radius = 3.0
+        d.radius_field = 3.0
+        d.control = 32.0
+        d.weights = rakt.Weights { regular: 400.0, medium: 550.0 }
+        d.families = rakt.Families { heading: "newsreader" }
+        d.lift_card = .Some([rakt.shade(0x000000, 0.08, 1.0, 2.0)])
+    }
+
+    fn parts(x: Harbor, mut s: rakt.Dress) {
+        s.state(rakt.parts.button.FACE_GHOST_MD, .Hover) { p => p.underline = true }
+    }
+}
+```
+
+Everything not said is the base's. The compiler checks the names, and an editor lists them: `rakt.LookTokens` holds the colours,
+corners, heights, spaces, sizes, weights, families and shadows a look is made of, with what each is for.
+
+**`tokens`** runs once for each palette and mode. The tokens hold what the base has there, so change what you want and leave the
+rest. Every part of every component follows: a button's hover shade, the ring round a field, the lead of a table's row, in 5000
+parts and not only in those you thought of. Your own palettes come first; `like` names the one of the base's that yours is
+nearest to, for the few colours no token says. The fifteen others work too, and so does any "#2d4fd6".
+
+**`parts`** runs after that, and changes single parts by name, those of `rakt.parts`:
+
+| | |
+|---|---|
+| `s.part(id) { p => ... }` | a part in every state it has; `s.run(id, n)` for a series |
+| `s.state(id, .Hover) { p => ... }` | one state alone |
+| `s.cut(id) { c => ... }` | the family, weight and features its letters are cut from |
+| `s.every { p, c => ... }` | every part: a grid all of it stands on, one face for all |
+| `s.get(id)`, `s.behind(id)`, `s.tokens` | what a part is now, what it lies on, and the tokens it came from |
+
+`rakt.over(ground, ink, 0.08)` lays one colour on another, `rakt.shade` is one shadow of a list; one with no blur and a spread of
+0.5 is a hairline.
+
+**`manner`** says how things are drawn that are not boxes of so many points. Ticks can be written instead of drawn, a bar can be
+made of characters, a card's title can stand in its frame:
+
+```blood
+    fn manner(x: Harbor) -> rakt.Manner {
+        rakt.Manner { cell_w: 8.0, cell_h: 18.0, check: ["[ ]", "[x]", "[-]"], meter_full: "█", meter_left: "░", title_in_line: true }
+    }
+```
+
+With it goes `p.rule`: a border as wide as a character cell with a `.Single`, `.Double` or `.Heavy` line through its middle, for a
+part or for one of its states. A component that can be drawn in more ways than one asks `t.manner`; to add a recipe, give
+`rakt.Manner` a field that says by default what is done now, and ask for it where the thing is drawn.
+
+To wear it, put it into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces:
+
+    blood run looks.main harbor
+    python3 tools/fonts.py --only-add
+
+It takes seconds and neither a browser nor node. The look is then a folder like any other, for `Theme.load`, `tools/pack.py`, the
+gallery and the browser build. While you work on it you can skip the files and ask for the theme itself:
+
+```blood
+let t = rakt.dress(looks.Harbor {}, "assets", "tide", .Light)?
+```
+
+A look can start from any that has roots, in `assets/roots`: `lumen` and `mono`. They say what each number of each part hangs on,
+and were measured in a browser once; `node tools/extract.mjs --roots --look parlor` measures another. `looks/vein.blood` is a whole
+look made this way.
+
+## A theme file of mistri's
+
+If you have one already, it works as it is:
+
+```ts
+import { defineTheme } from '@mistriwork/mistri/app';
+
+export const harbor = defineTheme({
+  id: 'harbor',
+  label: 'Harbor',
+  extends: 'lumen',
+  colors: {
+    light: { accent: '#006976', ink: '#202c30' },
+    dark: { accent: '#85d6dc', surface: '#1a2529', ink: '#ecf4f4' },
+  },
+  shape: { radius: { control: '3px', field: '3px' } },
+  type: { font: { heading: 'Newsreader, serif' } },
+  recipes: { tabs: 'pill', status: 'dot' },
+});
+```
+
+Say only what differs from the look you start from; mistri's own guide lists every key. Then, from a checkout of this repository
+with mistri beside it:
+
+    node tools/extract.mjs --theme ../app/theme.ts
+    python3 tools/pack.py ../app/assets harbor
+
+The first dresses mistri's real components in your theme, reads what every part comes to, and cuts the fonts it names. The second
+copies what your app ships. It is worn like any other, and its palettes are `default` and those the theme lists:
+
+```blood
+let t = rakt.Theme.load("assets", "harbor", "default", .Light)?
+```
+
+A theme file may export several themes. To use a font the library does not have, export its files beside them:
+
+```ts
+export const fonts = { Recoleta: { 400: './Recoleta-Regular.ttf', 700: './Recoleta-Bold.ttf' } };
+```
+
+Check that the font's licence lets you ship it with an app.
+
+To see your theme beside mistri's drawing of it, area by area:
+
+    node tools/compare.mjs button --theme ../app/theme.ts --look harbor --palette default
+
+## One part
+
+What a look says of a part is a plain value, `rakt.Part`. Take it, change what you like and draw with it:
+
+```blood
+let card = rakt.Part { bg: .Some(ui.Color.from_rgb(0xfff4d6, 1.0)), ..t.part(rakt.parts.display.CARD).clone() }
+rakt.box(mut v, t, "note", card, .Col, ui.Box {}) { v => rakt.text(mut v, "said", card, "Back on Monday") }
+```
+
+To build a component of your own, start from the behaviours, which bring the keyboard, the pointer and what a screen reader is
+told, and draw it as you like.
+
+## What does not carry over
+
+A theme's `stylesheet` is not read, and neither are `type.faces`: export `fonts` instead. mistri's checks of a theme (contrast,
+tones that read alike) run in mistri: `npx mistri check`.

@@ -1,0 +1,266 @@
+/// What the layouts keep while the window changes and the page scrolls.
+namespace rakt.layout_page_tests
+
+enum Msg { Said { ix: u64, text: str }, Dragged(rakt.PaneAct), Pressed }
+
+struct Desk {
+    t: rakt.Theme
+    kind: str
+    said: Vec<str>
+    tall: f32 = 900.0
+    panes: rakt.Panes
+    presses: u64 = 0
+}
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Said { ix, text } => { s.said[ix] = text.clone() }
+        .Dragged(act) => { s.panes.take(act) }
+        .Pressed => { s.presses += 1 }
+    }
+    cmds
+}
+
+fn entry(mut v: ui.View<Msg>, s: Desk, i: u64) {
+    v.col("wide", ui.Box { w: .Fixed { pt: 150.0 } }) { v => rakt.input(mut v, s.t, "say", "Say", s.said[i], rakt.InputSpec {}) { move text => .Said { ix: i, text } } }
+}
+
+fn block(mut v: ui.View<Msg>, key: str, h: f32) { v.rect(key, ui.Box { h: .Fixed { pt: h } }) }
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    v.scroll("page", ui.Box { h: .Fill }) { v =>
+        v.col("all", ui.Box { h: .Hug }) { v =>
+            match s.kind {
+                "flow" => rakt.flow(mut v, t, "c", rakt.FlowSpec {}, 3) { v, i => entry(mut v, s, i) }
+                "grid" => rakt.grid(mut v, t, "c", rakt.GridSpec { least: 160.0 }, 3) { v, i => entry(mut v, s, i) }
+                "form" => rakt.form_columns(mut v, t, "c", rakt.FormColumnsSpec {}, 3) { v, i => entry(mut v, s, i) }
+                "split" => {
+                    block(mut v, "over", 100.0)
+                    rakt.split(mut v, t, "c", rakt.SplitSpec { stacks: true }) { v, part =>
+                        if part == .Main { block(mut v, "long", 2000.0) } else {
+                            entry(mut v, s, 0)
+                            block(mut v, "side", s.tall - 40.0)
+                        }
+                    }
+                }
+                "foot" => {
+                    rakt.with_foot(mut v, t, "c", { v =>
+                        for i in 0..3 { v.col("f$i", ui.Box {}) { v =>
+                            block(mut v, "gap", 300.0)
+                            entry(mut v, s, i)
+                        } }
+                    }) { v =>
+                        rakt.form_actions(mut v, t, "acts", rakt.FormActionsSpec { sticky: true }) { v => rakt.button(mut v, t, "go", "Go", rakt.ButtonSpec {}, .Pressed) }
+                    }
+                    block(mut v, "under", 500.0)
+                }
+                "fill" => {
+                    block(mut v, "over", 120.0)
+                    rakt.fill_page(mut v, t, "c", 200.0) { v, _, h => block(mut v, "in", h) }
+                }
+                _ => rakt.fill_page(mut v, t, "c", 200.0) { v, _, _ => rakt.resizable(mut v, t, "panes", s.panes, rakt.PanesSpec {}, { a => .Dragged(a) }) { v, i => block(mut v, "p$i", 40.0) } }
+            }
+        }
+    }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn desk(kind: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone(), said: ["", "", ""], panes: rakt.Panes.new([1.0, 1.0]) }
+}
+
+fn stand(mut s: Desk, wide: f32) -> Stand {
+    let w = ui.Scene.open<Msg>(256u64, wide, 600.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let a = Stand { w: move w, sh: move sh }
+    settle(mut a, mut s)
+    a
+}
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..6 {
+        let _ = s.t.scroll(mut a.w)
+        a.w.invalidate()
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+    }
+}
+
+fn give(mut a: Stand, mut s: Desk, x: ui.Input) {
+    a.w.input_with(mut s, x, draw, on)
+    settle(mut a, mut s)
+}
+
+fn place(a: Stand, id: ui.Id) -> ui.Rect { a.w.rect_of(id) ?? ui.Rect { x: -1.0, y: -1.0, w: 0.0, h: 0.0 } }
+
+fn press(mut a: Stand, mut s: Desk, r: ui.Rect) {
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    give(mut a, mut s, .Down { x, y })
+    give(mut a, mut s, .Up { x, y })
+}
+
+fn wheel(mut a: Stand, mut s: Desk, dy: f32) { give(mut a, mut s, .Wheel { x: 600.0, y: 300.0, dy }) }
+
+fn at() -> ui.Id { ui.key("page").child("all").child("c") }
+
+fn keeps(kind: str, cell: ui.Id, wide: f32, narrow: f32) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let s = desk(kind)?
+    let a = stand(mut s, wide)
+    let was = place(a, cell)
+    press(mut a, mut s, was)
+    let held = a.w.focused()
+    assert !held.is_none()
+    give(mut a, mut s, .Commit { text: "a" })
+    give(mut a, mut s, .Resize { width: narrow, height: 600.0 })
+    let now = place(a, cell)
+    assert now.y > was.y + 10.0
+    assert a.w.focused() == held
+    give(mut a, mut s, .Commit { text: "b" })
+    assert s.said[1] == "ab"
+}
+
+test "a field that a wrapping row moves to another line keeps the keyboard" { provide { std.sys.Host } { keeps("flow", at().child("all").child("p1").child("c1").child("wide"), 500.0, 200.0)? } }
+
+test "a field in a grid keeps the keyboard when there are fewer columns" { provide { std.sys.Host } { keeps("grid", at().child("all").child("c1").child("wide"), 500.0, 200.0)? } }
+
+test "a field in a form's columns keeps the keyboard when there are fewer" { provide { std.sys.Host } { keeps("form", at().index(1).child("wide"), 700.0, 400.0)? } }
+
+test "what comes back onto a line of a wrapping row is as wide as it was" {
+    provide { std.sys.Host } {
+        let s = desk("flow")?
+        let a = stand(mut s, 500.0)
+        let third = at().child("all").child("p2").child("c2")
+        let was = place(a, third)
+        assert was.w == 150.0
+        give(mut a, mut s, .Resize { width: 200.0, height: 600.0 })
+        assert place(a, third).x == 0.0
+        give(mut a, mut s, .Resize { width: 500.0, height: 600.0 })
+        let now = place(a, third)
+        assert now.x == was.x && now.y == was.y && now.w == was.w
+    }
+}
+
+fn side() -> ui.Id { rakt.split_part_id(ui.key("page").child("all"), "c", rakt.SplitSpec { stacks: true }, .Side) }
+
+test "a page's side stays in sight, and ends with the main part" {
+    provide { std.sys.Host } {
+        let s = desk("split")?
+        s.tall = 200.0
+        let a = stand(mut s, 1000.0)
+        assert place(a, side()).y == 100.0
+        wheel(mut a, mut s, 50.0)
+        assert place(a, side()).y == 50.0
+        wheel(mut a, mut s, 700.0)
+        assert place(a, side()).y == 24.0
+        wheel(mut a, mut s, 5000.0)
+        let r = place(a, side())
+        assert r.y + r.h <= 600.0 && r.y == 24.0
+        wheel(mut a, mut s, -5000.0)
+        assert place(a, side()).y == 100.0
+    }
+}
+
+test "a side higher than the page scrolls inside itself, and is over the main part where there is no room" {
+    provide { std.sys.Host } {
+        let s = desk("split")?
+        let a = stand(mut s, 1000.0)
+        wheel(mut a, mut s, 700.0)
+        let r = place(a, side())
+        assert r.y == 24.0 && r.h > 600.0
+        // Over the side the wheel is the side's.
+        give(mut a, mut s, .Wheel { x: 100.0, y: 300.0, dy: 60.0 })
+        assert place(a, side()).y == -36.0
+        give(mut a, mut s, .Resize { width: 700.0, height: 600.0 })
+        let main = rakt.split_part_id(ui.key("page").child("all"), "c", rakt.SplitSpec { stacks: true }, .Main)
+        assert place(a, main).y > place(a, side()).y + 800.0
+    }
+}
+
+test "a bar at the foot stays in sight, stops where its page ends, and nothing under it is pressed" {
+    provide { std.sys.Host } {
+        let s = desk("foot")?
+        let a = stand(mut s, 1000.0)
+        let bar = at().child("stays").child("down").child("foot")
+        let r = place(a, bar)
+        assert r.h > 20.0 && r.y + r.h == 600.0
+        // The second field is under the bar.
+        wheel(mut a, mut s, 60.0)
+        let under = place(a, at().child("stays").child("page").child("cut").child("body").child("in").child("f1").child("wide"))
+        assert under.y < 600.0 && under.y + under.h > r.y + 10.0
+        press(mut a, mut s, ui.Rect { x: under.x, y: r.y + 5.0, w: under.w, h: 10.0 })
+        assert a.w.focused().is_none() && s.presses == 0
+        wheel(mut a, mut s, 5000.0)
+        let end = place(a, bar)
+        assert end.y + end.h < 600.0
+        // The last field is over the bar and not under it.
+        let last = place(a, at().child("stays").child("page").child("cut").child("body").child("in").child("f2").child("wide"))
+        assert last.y + last.h <= end.y + 0.5
+    }
+}
+
+test "Tab goes from the last field to the bar's button, and not to the bar" {
+    provide { std.sys.Host } {
+        let s = desk("foot")?
+        let a = stand(mut s, 1000.0)
+        let last = at().child("stays").child("page").child("cut").child("body").child("in").child("f2").child("wide")
+        wheel(mut a, mut s, 5000.0)
+        press(mut a, mut s, place(a, last))
+        give(mut a, mut s, .Key { key: .Tab })
+        let on_it = place(a, a.w.focused())
+        let bar = place(a, at().child("stays").child("down").child("foot"))
+        assert on_it.w > 0.0 && on_it.w < 200.0 && on_it.y >= bar.y
+        give(mut a, mut s, .Key { key: .Enter })
+        assert s.presses == 1
+    }
+}
+
+test "what fills the page ends with it, and is no lower than its least" {
+    provide { std.sys.Host } {
+        let s = desk("fill")?
+        let a = stand(mut s, 1000.0)
+        let r = place(a, at())
+        assert r.y == 120.0 && r.h == 480.0
+        give(mut a, mut s, .Resize { width: 1000.0, height: 250.0 })
+        assert place(a, at()).h == 200.0
+        // Scrolled, it is as high as before.
+        wheel(mut a, mut s, 40.0)
+        assert place(a, at()).h == 200.0
+        give(mut a, mut s, .Resize { width: 1000.0, height: 500.0 })
+        assert place(a, at()).h == 380.0
+    }
+}
+
+test "a page shows what it is asked for" {
+    provide { std.sys.Host } {
+        let s = desk("foot")?
+        let a = stand(mut s, 1000.0)
+        s.t.show("f1")
+        settle(mut a, mut s)
+        assert place(a, at().child("stays").child("page").child("cut").child("body").child("in").child("f1")).y == 24.0
+    }
+}
+
+fn sections(first: f32) -> Vec<ui.Rect> { [ui.Rect { x: 0.0, y: first + i.to_f32() * 300.0, w: 100.0, h: 280.0 } for i in 0..4] }
+
+test "the section that is read is the one at the page's top, or the one asked for where the page has ended" {
+    let page = ui.Rect { x: 0.0, y: 50.0, w: 100.0, h: 500.0 }
+    assert rakt.section_read(sections(70.0), page, 0) == 0
+    assert rakt.section_read(sections(-240.0), page, 0) == 1
+    // The page has ended with the last two in sight: whichever was asked for.
+    assert rakt.section_read(sections(-640.0), page, 3) == 3
+    assert rakt.section_read(sections(-640.0), page, 2) == 2
+    assert rakt.section_read(sections(-640.0), page, 0) == 2
+}
+
+test "panes keep their own least shares, and Home and End go to them" {
+    let p = rakt.Panes.new([1.0, 1.0])
+    p.leasts = [0.3, 0.2]
+    p.take(rakt.PaneAct.Step { bar: 0, by: -1.0 })
+    assert (p.shares[0] - 0.3).abs() < 0.001
+    p.take(rakt.PaneAct.Step { bar: 0, by: 1.0 })
+    assert (p.shares[0] - 0.8).abs() < 0.001
+}

@@ -1,0 +1,283 @@
+/// Work on a document with others: a plan to agree to, changes to weigh, talk beside it, and slides.
+namespace showcase.workspace
+
+pub struct State {
+    plan: rakt.PlanState = rakt.PlanState { steps: [] }
+    items: Vec<rakt.ProposalItem> = []
+    busy: Vec<u64> = []
+    active: Option<u64> = .None
+    talk: Vec<rakt.TalkMessage> = []
+    words: rakt.TalkState = rakt.TalkState {}
+    slides: Vec<rakt.DeckSlide> = []
+    notes: Vec<rakt.Draft> = []
+    at: u64 = 0
+    deck: rakt.DeckState = rakt.DeckState {}
+    ticking: bool = false
+    made: u64 = 0
+}
+
+@derive(Show)
+pub enum Msg {
+    Plan(rakt.PlanEvent)
+    Applied { step: u64 }
+    Change(rakt.ProposalEvent)
+    Decided { ix: u64, yes: bool }
+    Talk(rakt.TalkEvent)
+    Heard
+    Deck(rakt.DeckEvent)
+}
+
+pub fn stories() -> Vec<bloodpanel.Story> { [deck_story(), plan_story(), changes_story(), talk_story(), presence_story()] }
+
+const PAGES: [str; 5] = ["A year in the yard", "Boats we lifted", "What the winter cost", "Three things to mend", "Thank you"]
+const SAID: [str; 5] = ["Quillhaven Boatyard, spring 2031", "Thirty one boats, and one twice", "Oak, paint and one long night", "The crane, the sill and the kettle", "The kettle first"]
+
+fn steps() -> Vec<rakt.PlanStep> {
+    [
+        rakt.PlanStep { id: "move", title: "Move the lift to Thursday", why: "The tide is higher then, and the slip is empty.", changes: [rakt.PlanChange { field: "Lift", before: "20 May", after: "22 May" }] }
+        rakt.PlanStep { id: "lead", title: "Give it to Bram", why: "Orla is on the hatch until Friday.", changes: [rakt.PlanChange { field: "Lead", before: "Orla Quince", after: "Bram Tilloway" }, rakt.PlanChange { field: "Hours", before: "6", after: "8" }] }
+        rakt.PlanStep { id: "tell", title: "Tell the owner", why: "She asked for two days of notice.", changes: [rakt.PlanChange { field: "Letter", before: "Not sent", after: "Sent" }] }
+    ]
+}
+
+fn changes() -> Vec<rakt.ProposalItem> {
+    [
+        rakt.ProposalItem { id: "p1", original: "The slip is let by the week.", replacement: "The slip is let by the week, from Monday to Sunday.", proposer: "Orla Quince", created: "12 May, 9:15", summary: "Two people came on a Wednesday.", anchor: "Letting the slip" }
+        rakt.ProposalItem { id: "p2", status: .Stale, original: "The crane lifts twenty tonnes.", replacement: "The crane lifts thirty tonnes.", proposer: "Bram Tilloway", created: "11 May, 16:40", reason: "The paragraph has been changed since.", anchor: "The crane" }
+        rakt.ProposalItem { id: "p3", status: .Accepted, original: "No fires.", replacement: "No fires in the shed.", proposer: "Sunniva Pell", created: "9 May, 11:00", reviewer: "Ines Thackeray", decided: "9 May, 14:22", reason: "The kettle needs one." }
+    ]
+}
+
+fn talked() -> Vec<rakt.TalkMessage> {
+    [
+        rakt.TalkMessage { id: "a", author: "Ines Thackeray", time: "9:02", text: "The owner wants the hatch a hand lower. @Orla Quince does it still clear the wheel?", acts: ["Resolve"] }
+        rakt.TalkMessage { id: "b", author: "Orla Quince", time: "9:40", text: "By a finger.", parent: "a" }, rakt.TalkMessage { id: "c", author: "Bram Tilloway", time: "10:15", text: "The lamp above it has to go, though.", acts: ["Resolve"] }
+    ]
+}
+
+pub fn open(mut s: State, _t: rakt.Theme, now: bloodpanel.Values, anew: bool) {
+    if !anew { return }
+    s = State { items: changes(), talk: talked(), slides: [rakt.DeckSlide { id: "s$i", title: PAGES[i].clone() } for i in 0..5] }
+    s.plan = rakt.PlanState { steps: steps() }
+    s.notes = [rakt.Draft.of(if i == 0 { "Thank everybody by name." } else { "" }) for i in 0..5]
+    let _ = now.story
+}
+
+fn deck_of(s: State, now: bloodpanel.Values) -> rakt.DeckSpec {
+    let writes = !now.on("read_only")
+    rakt.DeckSpec {
+        label: "Slides", adds: writes, moves: writes, reorders: writes, duplicates: writes, deletes: writes, writes, read_only: !writes, presents: now.on("presents"), aspect: now.pick<rakt.DeckAspect>("aspect") ?? .Wide
+        notes: if now.on("notes") && s.at < s.notes.len() { .Some(s.notes[s.at].clone()) } else { .None }
+    }
+}
+
+/// `all` with `one` put in at `at`.
+fn with<T: std.Clone>(all: Vec<T>, at: u64, one: T) -> Vec<T> {
+    let out: Vec<T> = []
+    for i in 0..all.len() + 1 {
+        if i == at { out.push(one.clone()) }
+        if i < all.len() { out.push(all[i].clone()) }
+    }
+    out
+}
+
+/// The slide at `from` goes to `to`, and is the one that shows.
+fn State.shift(mut s: State, from: u64, to: u64) {
+    if from >= s.slides.len() || to >= s.slides.len() || from == to { return }
+    let slide = s.slides[from].clone()
+    let note = s.notes[from].clone()
+    s.slides = with([s.slides[i].clone() for i in 0..s.slides.len() if i != from], to, slide)
+    s.notes = with([s.notes[i].clone() for i in 0..s.notes.len() if i != from], to, note)
+    s.at = to
+}
+
+fn State.put(mut s: State, at: u64, title: str) {
+    s.made += 1
+    s.slides = with(s.slides, at, rakt.DeckSlide { id: "n${s.made}", title: title.clone() })
+    s.notes = with(s.notes, at, rakt.Draft {})
+    s.at = at
+}
+
+pub fn on(mut s: State, mut _t: rakt.Theme, mut now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Plan(ev) => if s.plan.take(ev) is .Some(step) { cmds.after(std.time.millis(900), .Applied { step }) }
+        // The letter cannot go out the first time.
+        .Applied { step } => {
+            let refused = step == 2 && s.plan.log.len() == 2
+            s.plan.answer(!refused, if refused { "The post is shut. Try again." } else { "Done." })
+        }
+        .Change(ev) => match ev {
+            .Accept { ix } => {
+                s.busy.push(ix)
+                cmds.after(std.time.millis(700), .Decided { ix, yes: true })
+            }
+            .Reject { ix } => {
+                s.busy.push(ix)
+                cmds.after(std.time.millis(700), .Decided { ix, yes: false })
+            }
+            .Select { ix } => { s.active = .Some(ix) }
+            .Extra { .. } => ()
+        }
+        .Decided { ix, yes } => {
+            s.busy = [n for n in s.busy if n != ix]
+            s.items[ix].status = if yes { .Accepted } else { .Rejected }
+            s.items[ix].reviewer = "Ines Thackeray"
+            s.items[ix].decided = "Now"
+        }
+        .Talk(ev) => {
+            if ev is .Act { message, .. } {
+                let done = !s.talk[message].resolved
+                s.talk[message].resolved = done
+                s.talk[message].acts = [if done { "Open again" } else { "Resolve" }]
+                return
+            }
+            if s.words.take(showcase.PEOPLE, ev.clone()) is .Some(sent) {
+                s.made += 1
+                s.talk.push(rakt.TalkMessage { id: "t${s.made}", author: "Ines Thackeray", time: "Now", text: sent.text.clone(), acts: ["Resolve"] })
+                cmds.after(std.time.millis(600), .Heard)
+            }
+        }
+        .Heard => s.words.answer(true)
+        .Deck(ev) => {
+            if ev is .Tick { s.ticking = false }
+            match s.deck.take(s.slides, s.at, deck_of(s, now), ev.clone()) {
+                .Some(.Add) => s.put(s.slides.len(), "New slide")
+                .Some(.Show(ix)) => { s.at = ix }
+                .Some(.Move { ix, up }) => s.shift(ix, if up && ix > 0 { ix - 1 } else if up { 0 } else { ix + 1 })
+                .Some(.Reorder { from, to }) => s.shift(from, to)
+                .Some(.Duplicate(ix)) => s.put(ix + 1, s.slides[ix].title.clone())
+                .Some(.Delete(ix)) => {
+                    s.slides = [s.slides[i].clone() for i in 0..s.slides.len() if i != ix]
+                    s.notes = [s.notes[i].clone() for i in 0..s.notes.len() if i != ix]
+                    if s.at >= s.slides.len() && s.at > 0 { s.at -= 1 }
+                }
+                .Some(.Notes(d)) => { s.notes[s.at] = d.clone() }
+                .Some(.Tool(_)) | .None => ()
+            }
+            if deck_focus(mut s) is .Some(id) { cmds.focus(id) }
+            if s.deck.presenter && !s.ticking {
+                s.ticking = true
+                cmds.after(std.time.millis(rakt.DECK_EVERY.to_i64()), .Deck(.Tick))
+            }
+        }
+    }
+}
+
+fn deck_focus(mut s: State) -> Option<ui.Id> { rakt.deck_focus(mut s.deck, showcase.stand(), "deck", s.slides, s.at) }
+
+pub fn draw(s: State, t: rakt.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
+    match now.story {
+        "workspace/deck" => showcase.page(mut v) { v => rakt.deck_stage(mut v, t, "deck", s.slides, s.at, s.deck, deck_of(s, now), { move ev => .Deck(move ev) }) { v, move piece => slide(mut v, t, s, piece) } }
+        "workspace/plan-review" => showcase.middle(mut v, 640.0) { v => rakt.plan_review(mut v, t, "plan", now.text("title"), s.plan) { ev => .Plan(ev) } }
+        "workspace/changes" => v.scroll(showcase.PAGE, ui.Box { h: .Fill, pad: ui.Insets.all(24.0) }) { v =>
+            let spec = rakt.ProposalReviewSpec { title: now.text("title"), reviews: now.on("reviews"), selects: now.on("selects"), compact: now.on("compact"), active: s.active, busy: s.busy.clone() }
+            rakt.proposal_review(mut v, t, "changes", s.items, spec) { ev => .Change(ev) }
+        }
+        "workspace/discussion" => showcase.long(mut v, 620.0) { v => rakt.discussion(mut v, t, "talk", s.talk, showcase.PEOPLE, s.words, rakt.TalkSpec { faces: now.on("faces"), read_only: now.on("read_only"), headless: now.on("headless") }) { move ev => .Talk(move ev) } }
+        _ => showcase.centre(mut v) { v =>
+            let n = now.number("people").to_u64()
+            let peers: Vec<rakt.Peer> = [rakt.Peer { id: "p$i", name: showcase.PEOPLE[i].clone(), record: "Q-201", editing: i == 0 && now.on("editing") } for i in 0..n]
+            rakt.presence_line(mut v, t, "here", peers, now.on("offline"), rakt.PeerWords {})
+        }
+    }
+}
+
+fn slide(mut v: ui.View<Msg>, t: rakt.Theme, s: State, piece: rakt.DeckPiece) {
+    let ix = match piece { .Slide { ix } => ix, .Thumb { ix } => ix, _ => return }
+    v.col("slide", ui.Box { h: .Fill, justify: .Center, gap: 12.0, pad: ui.Insets.all(40.0) }) { v =>
+        rakt.heading(mut v, t, "title", .Lg, s.slides[ix].title)
+        for i in 0..5 { if PAGES[i] == s.slides[ix].title { rakt.words(mut v, t, "said", SAID[i], rakt.WordsSpec { size: .Lg, ink: .Muted, fit: .Wrap }) } }
+    }
+}
+
+fn deck_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "workspace/deck"
+        title: "Slides"
+        about: "A deck to put in order, write notes to and present."
+        w: 1080.0
+        h: 680.0
+        controls: [bloodpanel.toggle("notes", true), bloodpanel.toggle("presents", true), bloodpanel.choice_of("aspect", rakt.DeckAspect.Wide), bloodpanel.toggle("read_only", false)]
+        source: """
+            rakt.deck_stage(mut v, t, "deck", s.slides, s.at, s.deck, rakt.DeckSpec { label: "Slides", adds: true, reorders: true, presents: {presents}, aspect: .{aspect} }, { move ev => .Deck(move ev) }) { v, move piece => slide(mut v, t, s, piece) }
+
+            // In `on`:
+            match s.deck.take(s.slides, s.at, spec, ev) {
+                .Some(.Show(ix)) => { s.at = ix }
+                .Some(.Reorder { from, to }) => s.move_slide(from, to)
+                _ => ()
+            }
+            """
+        notes: "Drag a slide to another place in the strip. Presenting, the arrow keys go on and back, B makes the screen dark and Escape ends it. The presenter's view has the next slide, the notes and a clock."
+    }
+}
+
+fn plan_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "workspace/plan-review"
+        title: "Plan review"
+        about: "Several changes that belong together, agreed to one at a time."
+        w: 740.0
+        h: 560.0
+        controls: [bloodpanel.text("title", "Lift the Bess Harrow earlier")]
+        source: """
+            rakt.plan_review(mut v, t, "plan", "{title}", s.plan) { ev => .Plan(ev) }
+
+            // In `on`:
+            if s.plan.take(ev) is .Some(step) { s.apply(step) }
+            // and once it is done, or not:
+            s.plan.answer(worked, "Done.")
+            """
+        notes: "The next step is only asked for when the one before it has worked. Here the last is refused once."
+    }
+}
+
+fn changes_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "workspace/changes"
+        title: "Suggested changes"
+        about: "What others would change in a text, to accept or refuse."
+        w: 860.0
+        h: 700.0
+        controls: [bloodpanel.text("title", "Rules of the yard"), bloodpanel.toggle("reviews", true), bloodpanel.toggle("selects", true), bloodpanel.toggle("compact", false)]
+        source: """
+            rakt.proposal_review(mut v, t, "changes", s.changes, rakt.ProposalReviewSpec { title: "{title}", reviews: {reviews}, selects: {selects}, compact: {compact}, busy: s.busy.clone() }) { ev => .Change(ev) }
+            """
+        notes: "One whose words have been changed meanwhile is outdated, and cannot be taken over blindly."
+    }
+}
+
+fn talk_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "workspace/discussion"
+        title: "Discussion"
+        about: "Messages about one thing, and answers to them."
+        w: 720.0
+        h: 560.0
+        controls: [bloodpanel.toggle("faces", true), bloodpanel.toggle("headless", false), bloodpanel.toggle("read_only", false)]
+        source: """
+            rakt.discussion(mut v, t, "talk", s.messages, s.names, s.words, rakt.TalkSpec { faces: {faces}, read_only: {read_only} }) { move ev => .Talk(move ev) }
+
+            // In `on`:
+            if s.words.take(s.names, ev) is .Some(sent) { s.send(sent) }
+            // and once it is there:
+            s.words.answer(true)
+            """
+        notes: "Type `@` to call somebody. What is written stays if it cannot be sent."
+    }
+}
+
+fn presence_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "workspace/presence"
+        title: "Presence"
+        about: "Who else has this open, and who is changing it."
+        w: 520.0
+        h: 130.0
+        still: true
+        controls: [bloodpanel.number("people", 2.0, 0.0, 4.0, 1.0), bloodpanel.toggle("editing", true), bloodpanel.toggle("offline", false)]
+        source: """
+            rakt.presence_line(mut v, t, "here", s.peers, s.offline, rakt.PeerWords {})
+            """
+    }
+}

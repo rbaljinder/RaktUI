@@ -1,0 +1,144 @@
+/// A site's or an app's menu along the top: links, and entries that open a panel of links.
+namespace rakt
+
+pub struct MenuLink {
+    pub label: str
+    pub description: str = ""
+    /// An icon from `rakt.icons`; empty for none.
+    pub icon: str = ""
+    pub current: bool = false
+}
+
+pub struct MenuEntry {
+    pub label: str
+    pub icon: str = ""
+    /// The links of its panel. Without any the entry is a link itself.
+    pub links: Vec<MenuLink> = []
+    pub current: bool = false
+    pub disabled: bool = false
+}
+
+/// What someone asked of the menu.
+@derive(Copy, Eq, Show)
+pub enum MenuAsk {
+    Open { entry: u64 }
+    Close
+    /// An entry without a panel was pressed.
+    Go { entry: u64 }
+    /// A link in an entry's panel was pressed.
+    Follow { entry: u64, link: u64 }
+}
+
+/// The least width of a link in a panel.
+const MENU_CARD_LEAST: f32 = 192.0
+
+/// The menu, with the panel of the `open`th entry under it.
+pub fn navigation_menu<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, entries: [MenuEntry], open: Option<u64>, ask: |MenuAsk| -> Msg) {
+    let list = t.part(rakt.parts.navigation.MENU_LIST)
+    v.row(key, ui.Box { h: .Hug, gap: list.gap, align: .Center }) { v =>
+        v.describe(0u8, name)
+        for i in 0..entries.len() {
+            v.stack_ix(i, ui.Box { w: .Hug, h: .Hug }) { v =>
+                let shown = open == .Some(i) && !entries[i].disabled
+                if entries[i].links.len() > 0 {
+                    menu_trigger(mut v, t, entries[i], shown, ask(if shown { .Close } else { .Open { entry: i } }))
+                    if shown { menu_panel(mut v, t, entries, i, ask) }
+                } else {
+                    menu_link(mut v, t, entries[i], ask(.Go { entry: i }))
+                }
+            }
+        }
+    }
+}
+
+fn menu_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, e: MenuEntry) {
+    if e.icon.len() > 0 {
+        let g = t.part(rakt.parts.navigation.MENU_ICON)
+        // Beside a panel's name the icon stands on the words' line, a little low; beside a link's it is centred.
+        let low = if e.links.len() > 0 { g.y } else { (p.line() - g.w) / 2.0 }
+        v.col("mark", ui.Box { w: .Fixed { pt: g.w }, h: .Fixed { pt: p.line() }, pad: ui.Insets { left: 0.0, top: low, right: 0.0, bottom: 0.0 } }) { v => rakt.icon(mut v, "icon", e.icon, g.w, p.fg) }
+    }
+    rakt.text(mut v, "label", p, e.label)
+}
+
+fn menu_trigger<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, e: MenuEntry, shown: bool, move msg: Msg) {
+    let skin = if e.disabled { rakt.parts.navigation.MENU_TRIGGER_HELD } else if shown { rakt.parts.navigation.MENU_OPEN_TRIGGER } else { rakt.parts.navigation.MENU_TRIGGER }
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    if e.disabled {
+        let _ = move msg
+        rakt.hold(mut v, t, "entry", skin, b, e.label, rakt.Wear {}) { v, p =>
+            menu_words(mut v, t, p, e)
+            menu_caret(mut v, t.part(rakt.parts.navigation.MENU_CARET), false)
+        }
+    } else {
+        rakt.press(mut v, t, "entry", skin, b, e.label, if shown { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, move msg) { v, p, state =>
+            menu_words(mut v, t, p, e)
+            menu_caret(mut v, t.part_in(if shown { rakt.parts.navigation.MENU_OPEN_CARET } else { rakt.parts.navigation.MENU_CARET }, state), shown)
+        }
+    }
+}
+
+fn menu_caret<Msg>(mut v: ui.View<Msg>, p: rakt.Part, up: bool) {
+    rakt.icon(mut v, "caret", if up { rakt.icons.CARET_UP } else { rakt.icons.CARET_DOWN }, p.w, p.fg)
+    v.decorative()
+}
+
+fn menu_link<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, e: MenuEntry, move msg: Msg) {
+    let skin = if e.current { rakt.parts.navigation.MENU_LINK_ON } else { rakt.parts.navigation.MENU_LINK }
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    if e.disabled {
+        let _ = move msg
+        rakt.hold(mut v, t, "entry", skin, b, e.label, rakt.Wear {}) { v, p => menu_words(mut v, t, p, e) }
+    } else {
+        rakt.press(mut v, t, "entry", skin, b, e.label, if e.current { ui.SELECTED } else { 0u8 }, rakt.Wear {}, move msg) { v, p, _ => menu_words(mut v, t, p, e) }
+    }
+}
+
+fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], entry: u64, ask: |MenuAsk| -> Msg) {
+    let p = t.part(rakt.parts.navigation.MENU_PANEL)
+    let anchor = v.scope_id().child("entry")
+    rakt.anchored(mut v, t, "panel", anchor, rakt.AnchorSpec { gap: 6.0 }, ask(.Close)) { v, move _room =>
+        let d = rakt.open(mut v, t, "box", p, .Col, ui.Box { w: .Hug, h: .Hug }, rakt.Wear {})
+        menu_grid(mut v, t, entries, entry, ask)
+        rakt.close(mut v, move d, p, rakt.Wear {})
+    }
+}
+
+fn menu_grid<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], entry: u64, ask: |MenuAsk| -> Msg) {
+    let grid = t.part(rakt.parts.navigation.MENU_GRID)
+    let n = entries[entry].links.len()
+    let pad = ui.Insets { left: grid.x + grid.pad.left, top: grid.y + grid.pad.top, right: grid.x + grid.pad.right, bottom: grid.y + grid.pad.bottom }
+    v.col("grid", ui.Box { w: .Hug, h: .Hug, gap: grid.gap, pad }) { v =>
+        for r in 0..((n + 1) / 2) {
+            v.row_ix(r, ui.Box { w: .Hug, h: .Hug, gap: grid.gap, align: .Start }) { v =>
+                for c in 0..2 {
+                    let i = r * 2 + c
+                    v.stack_ix(c, ui.Box { w: .Fixed { pt: MENU_CARD_LEAST }, h: .Hug }) { v =>
+                        if i < n { menu_card(mut v, t, entries[entry].links[i], ask(.Follow { entry, link: i })) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn menu_card<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, link: MenuLink, move msg: Msg) {
+    let skin = if link.current { rakt.parts.navigation.MENU_CARD_ON } else { rakt.parts.navigation.MENU_CARD }
+    rakt.press(mut v, t, "card", skin, ui.Box { w: .Fill, h: .Hug, min_h: t.part(rakt.parts.navigation.MENU_CARD_PLAIN).h }, link.label, if link.current { ui.SELECTED } else { 0u8 }, rakt.Wear {}, move msg) { v, p, _ =>
+        v.col("all", ui.Box { w: .Fill, h: .Hug, gap: p.gap }) { v =>
+            if link.icon.len() > 0 {
+                let mark = t.part(rakt.parts.navigation.MENU_CARD_ICON)
+                v.col("mark", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: t.part(rakt.parts.navigation.MENU_CARD_MARK).margin.top, right: 0.0, bottom: 0.0 } }) { v =>
+                    rakt.icon(mut v, "icon", link.icon, mark.w, mark.fg)
+                }
+            }
+            v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: t.part(rakt.parts.navigation.MENU_CARD_COPY).row_gap }) { v =>
+                rakt.prose(mut v, "title", t.part(rakt.parts.navigation.MENU_CARD_TITLE), link.label)
+                if link.description.len() > 0 {
+                    let told = t.part(rakt.parts.navigation.MENU_CARD_TOLD)
+                    v.col("told", ui.Box { w: .Fill, h: .Hug, min_h: told.line() }) { v => rakt.prose(mut v, "words", told, link.description) }
+                }
+            }
+        }
+    }
+}

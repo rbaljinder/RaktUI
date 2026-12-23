@@ -1,0 +1,152 @@
+/// Coming in: signing in, being asked in, letting a program in.
+namespace showcase.auth
+
+pub struct State {
+    card: rakt.SignInState = rakt.SignInState { email: "ines@quillhaven.example" }
+    /// What an answer under way is for.
+    how: rakt.SignInOutcome = rakt.SignInOutcome {}
+    done: bool = false
+    invite: rakt.Answered = .Waiting
+    consent: rakt.Answered = .Waiting
+    refused: rakt.ConsentState = rakt.ConsentState {}
+}
+
+@derive(Show)
+pub enum Msg {
+    SignIn(rakt.SignInEvent)
+    Answer { attempt: u64 }
+    Invite { yes: bool }
+    Consent(rakt.ConsentEvent)
+    Again
+}
+
+pub fn stories() -> Vec<bloodpanel.Story> { [sign_in_story(), invite_story(), consent_story()] }
+
+fn scopes() -> Vec<rakt.Scope> {
+    [
+        rakt.Scope { id: "read", label: "Read the jobs", said: "See boats, jobs and who is on them." }, rakt.Scope { id: "write", label: "Change the hours", said: "Book hours and change those that are booked.", elevated: true, required: false }
+        rakt.Scope { id: "tides", label: "Read the tide table", required: false, granted: false }
+    ]
+}
+
+pub fn open(mut s: State, _t: rakt.Theme, now: bloodpanel.Values, anew: bool) {
+    if anew { s = State { refused: rakt.ConsentState.of(scopes()) } }
+    if now.story == "auth/sign-in" && now.pick<rakt.SignInMode>("mode") is .Some(mode) && mode != s.card.mode { let _ = s.card.take(.Mode(mode)) }
+}
+
+fn sign_in_of(now: bloodpanel.Values) -> rakt.SignInSpec {
+    rakt.SignInSpec {
+        title: now.text("title")
+        subtitle: now.text("subtitle")
+        mark: rakt.icons.BOAT
+        providers: if now.on("providers") { [rakt.SignInProvider { label: "Continue with the yard's account" }] } else { [] }
+        note: now.text("note")
+        resends: true
+    }
+}
+
+pub fn on(mut s: State, mut _t: rakt.Theme, mut now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .SignIn(ev) => {
+            if ev is .Mode(mode) { now.set_at("mode", ui.Choice.index(mode)) }
+            let Some(ask) = s.card.take(ev.clone()) else { return }
+            s.how = match ask {
+                .Password { password, .. } => if password == "lantern" { rakt.SignInOutcome { ok: .Some(true) } } else { rakt.SignInOutcome { ok: .Some(false), error: "That is not the password. In here it is lantern." } }
+                .Code { code, .. } => if code == "123456" { rakt.SignInOutcome { ok: .Some(true) } } else { rakt.SignInOutcome { ok: .Some(false), error: "That is not the code. In here it is 123456." } }
+                .Provider { .. } => return
+                _ => rakt.SignInOutcome { ok: .Some(true) }
+            }
+            s.done = s.how.ok == .Some(true) && (ask is .Password { .. } || ask is .Code { .. } || ask is .Passkey { .. })
+            cmds.after(std.time.millis(900), .Answer { attempt: s.card.attempt })
+        }
+        .Answer { attempt } => s.card.answer(attempt, s.how)
+        .Invite { yes } => { s.invite = if yes { .Yes } else { .No } }
+        .Consent(ev) => match ev {
+            .Flip { ix } => s.refused.flip(scopes()[ix])
+            .Allow => { s.consent = .Yes }
+            .Deny => { s.consent = .No }
+            .Switch => ()
+        }
+        .Again => { s = State { refused: rakt.ConsentState.of(scopes()) } }
+    }
+}
+
+pub fn draw(s: State, t: rakt.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
+    showcase.long(mut v, if now.story == "auth/sign-in" { 420.0 } else { 520.0 }) { v => card(mut v, t, s, now) }
+}
+
+fn card(mut v: ui.View<Msg>, t: rakt.Theme, s: State, now: bloodpanel.Values) {
+    match now.story {
+        "auth/sign-in" => rakt.sign_in_card(mut v, t, "card", s.card, sign_in_of(now)) { move ev => .SignIn(move ev) }
+        "auth/invite" => rakt.invite_card(mut v, t, "card", showcase.YARD, now.text("inviter"), rakt.InviteSpec {
+            plan: "Boats and slips", slug: "quillhaven.example", email: "ines@quillhaven.example", role: now.text("role"), count: .Some(8), members: [p.clone() for p in showcase.PEOPLE], expires: now.text("expires"), note: now.text("note"), answered: s.invite
+        }) { yes => .Invite { yes } }
+        _ => rakt.consent_card(mut v, t, "card", now.text("app"), "Ines Thackeray", "ines@quillhaven.example", scopes(), s.refused, rakt.ConsentSpec {
+            vendor: "Tern Instruments", kind: "Tide clock", verified: now.on("verified"), workspace: showcase.YARD, redirect: "https://clock.example/back", note: now.text("note"), answered: s.consent
+        }) { ev => .Consent(ev) }
+    }
+    if s.invite != .Waiting || s.consent != .Waiting { v.row("again", ui.Box { justify: .Center }) { v => rakt.button(mut v, t, "b", "Once more", rakt.ButtonSpec { size: .Sm, variant: .Ghost }, .Again) } }
+}
+
+fn sign_in_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "auth/sign-in"
+        title: "Sign in"
+        about: "A card to come in by: with a password, a link by mail, a passkey or a code."
+        w: 520.0
+        h: 640.0
+        controls: [
+            bloodpanel.choice_of("mode", rakt.SignInMode.Password), bloodpanel.text("title", "Welcome back"), bloodpanel.text("subtitle", "To the yard's books"), bloodpanel.toggle("providers", true)
+            bloodpanel.text("note", "Ask the office if you have lost your key.")
+        ]
+        source: """
+            rakt.sign_in_card(mut v, t, "card", s.card, rakt.SignInSpec { title: "{title}", subtitle: "{subtitle}", note: "{note}", resends: true }) { move ev => .SignIn(move ev) }
+
+            // In `on`:
+            match s.card.take(ev) {
+                .Some(.Password { email, password, remember }) => s.sign_in(email, password, remember)
+                .Some(.MagicLink { email }) => s.send_link(email)
+                _ => ()
+            }
+            // and with the answer:
+            s.card.answer(attempt, rakt.SignInOutcome { ok: .Some(false), error: "Wrong password." })
+            """
+        notes: "The password in here is `lantern`, and the code 123456; anything else shows what goes wrong. An answer that comes after somebody has gone back is dropped."
+    }
+}
+
+fn invite_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "auth/invite"
+        title: "Invitation"
+        about: "Who asks somebody in, where to, and as what."
+        w: 620.0
+        h: 620.0
+        controls: [bloodpanel.text("inviter", "Orla Quince"), bloodpanel.text("role", "Rigger"), bloodpanel.text("expires", "Good for 6 days"), bloodpanel.text("note", "Come and help us with the Moth Lantern.")]
+        source: """
+            rakt.invite_card(mut v, t, "card", yard.name, "{inviter}", rakt.InviteSpec { role: "{role}", expires: "{expires}", note: "{note}", answered: s.answered }) { yes => .Answer { yes } }
+            """
+    }
+}
+
+fn consent_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "auth/consent"
+        title: "Consent"
+        about: "What a program asks to be allowed, and a yes or a no."
+        w: 620.0
+        h: 700.0
+        controls: [bloodpanel.text("app", "Tide Clock"), bloodpanel.toggle("verified", true), bloodpanel.text("note", "It never sees your password. Take this back at any time.")]
+        source: """
+            rakt.consent_card(mut v, t, "card", "{app}", me.name, me.email, scopes(), s.refused, rakt.ConsentSpec { verified: {verified}, note: "{note}", answered: s.answered }) { ev => .Consent(ev) }
+
+            // In `on`:
+            match ev {
+                .Flip { ix } => s.refused.flip(scopes()[ix])
+                .Allow => s.allow(s.refused.granted(scopes()))
+                _ => ()
+            }
+            """
+        notes: "Permissions that can be refused by themselves have a box. One that reaches far says so."
+    }
+}

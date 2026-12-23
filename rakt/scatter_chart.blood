@@ -1,0 +1,131 @@
+/// Points on two measures, and a third where they have a size.
+namespace rakt
+
+pub struct ScatterPoint {
+    pub x: f64
+    pub y: f64
+    pub label: str = ""
+    /// Points of one group share a colour.
+    pub group: str = ""
+    pub size: Option<f64> = .None
+    pub color: Option<ui.Color> = .None
+}
+
+pub struct ScatterSpec {
+    pub height: f32 = 240.0
+    pub width: f32 = 0.0
+    pub grid: bool = true
+    pub x_name: str = "X"
+    pub y_name: str = "Y"
+    pub format_x: fn(f64) -> str = rakt.chart_words()
+    pub format_y: fn(f64) -> str = rakt.chart_words()
+    pub base: Option<ui.Color> = .None
+}
+
+/// A dot for each point. `send` says what reading one sends, by its place in `points`, and what pressing one does.
+pub fn scatter_chart<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, points: Vec<rakt.ScatterPoint>, state: rakt.ChartState, spec: rakt.ScatterSpec, send: |rakt.ChartEvent| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let h = spec.height
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill }, h: .Fixed { pt: h } }) { v =>
+        let run = scatter_layout(points, spec, w.to_f64(), h.to_f64())
+        let id = v.scope_id().child("plot")
+        let plot = v.open_stack("plot", ui.Box.fixed(w, h))
+        v.describe(0u8, scatter_said(name, points, spec))
+        paint_chart(mut v, t, "marks", w, h, scatter_marks(t, run, points, state, spec))
+        plot_ring(mut v, t, id, w, h)
+        let fx = spec.format_x
+        let fy = spec.format_y
+        if state.hover is .Some(i) && i < points.len() {
+            let q = points[i]
+            let lines: Vec<TipLine> = [TipLine { ink: .None, name: spec.x_name.clone(), figure: fx(q.x) }, TipLine { ink: .None, name: spec.y_name.clone(), figure: fy(q.y) }]
+            let left = std.f64.min(w.to_f64() - 140.0, std.f64.max(12.0, run.dots[i].x + 10.0))
+            chart_tip(mut v, t, TipAt { x: left.to_f32(), y: CHART_TOP.to_f32() + 4.0 }, 0.0, if q.label.len() > 0 { q.label.clone() } else { "${spec.x_name}: ${fx(q.x)}" }, lines, .None, true)
+        }
+        v.end(move plot)
+        let dots = run.dots
+        let n = points.len()
+        marks_input(mut v, n, state.hover, { x, y => scatter_hit(dots, x, y) }) { e => send(e) }
+    }
+}
+
+@derive(Copy)
+struct ScatterDot { x: f64, y: f64, r: f64 }
+
+struct ScatterLayout { plot: ChartPlot, x: NiceScale, words: Vec<str>, dots: Vec<ScatterDot> }
+
+/// The dot under a place, the last drawn first.
+fn scatter_hit(dots: Vec<ScatterDot>, x: f64, y: f64) -> Option<u64> {
+    let i = dots.len()
+    while i > 0 {
+        i -= 1
+        let r = dots[i].r + 0.75
+        let dx = x - dots[i].x
+        let dy = y - dots[i].y
+        if dx * dx + dy * dy <= r * r { return .Some(i) }
+    }
+    .None
+}
+
+fn scatter_layout(points: Vec<rakt.ScatterPoint>, spec: rakt.ScatterSpec, w: f64, h: f64) -> ScatterLayout {
+    let x0: f64 = 0.0
+    let x1: f64 = 10.0
+    let y0: f64 = 0.0
+    let y1: f64 = 10.0
+    let least: Option<f64> = .None
+    let most: f64 = 0.0
+    for p in points {
+        if std.f64.is_finite(p.x) {
+            x0 = std.f64.min(x0, p.x)
+            x1 = std.f64.max(x1, p.x)
+        }
+        if std.f64.is_finite(p.y) {
+            y0 = std.f64.min(y0, p.y)
+            y1 = std.f64.max(y1, p.y)
+        }
+        if p.size is .Some(s) && std.f64.is_finite(s) {
+            most = if least is .None { s } else { std.f64.max(most, s) }
+            least = .Some(match least { .Some(x) => std.f64.min(x, s), .None => s })
+        }
+    }
+    let x = value_scale(x0, x1, 4)
+    let y = value_scale(y0, y1, 4)
+    let fy = spec.format_y
+    let gutter = value_gutter(y.levels, { a => fy(a) }, w)
+    let plot = ChartPlot { w, h, left: gutter.pad, wide: room_left(w, gutter.pad + 18.0), tall: room_left(h, CHART_TOP + CHART_FOOT), y: move y, right: .None }
+    let dots: Vec<ScatterDot> = []
+    let low = least ?? 1.0
+    for p in points {
+        let r = match p.size { .Some(s) => 4.0 + (s - low) / std.f64.max(1.0e-9, most - low) * 10.0, .None => 5.0 }
+        dots.push(ScatterDot { x: plot.left + x.share(p.x) * plot.wide, y: plot.at(p.y), r })
+    }
+    ScatterLayout { plot: move plot, x: move x, words: gutter.words, dots }
+}
+
+fn scatter_marks(t: rakt.Theme, run: ScatterLayout, points: Vec<rakt.ScatterPoint>, state: rakt.ChartState, spec: rakt.ScatterSpec) -> Vec<ChartMark> {
+    let out: Vec<ChartMark> = []
+    let p = run.plot
+    let base = spec.base ?? t.ground()
+    value_axis(mut out, t, p, run.words, [], rakt.ChartSpec { grid: spec.grid, base: spec.base }, false, true)
+    let fx = spec.format_x
+    for x in run.x.levels { axis_words(mut out, t, fx(x), p.left + run.x.share(x) * p.wide, p.h - 6.0, .Middle) }
+    let groups: Vec<str> = []
+    for i in 0..points.len() {
+        let g: u64 = 0
+        while g < groups.len() && groups[g] != points[i].group { g += 1 }
+        if g == groups.len() { groups.push(points[i].group.clone()) }
+        let d = run.dots[i]
+        let lit = state.hover == .Some(i)
+        let r = if lit { d.r + 2.0 } else { d.r }
+        out.push(chart_disc(d.x, d.y, r, chart_veil(chart_ink(t, g, points[i].color), if state.hover is .None || lit { 0.78 } else { 0.35 }, base)))
+        out.push(ChartMark.Arc { o: ChartPt { x: d.x, y: d.y }, r: r.to_f32(), from: 0.0, to: 6.2831855, width: 1.5, ink: t.surface(), round: false })
+    }
+    out
+}
+
+fn scatter_said(name: str, points: Vec<rakt.ScatterPoint>, spec: rakt.ScatterSpec) -> str {
+    let out = if name.len() > 0 { name.clone() } else { "Scatter chart" }
+    let fx = spec.format_x
+    let fy = spec.format_y
+    for i in 0..points.len() { out = "$out. ${if points[i].label.len() > 0 { points[i].label.clone() } else { "#${i + 1}" }}: ${spec.x_name} ${fx(points[i].x)}, ${spec.y_name} ${fy(points[i].y)}" }
+    out
+}

@@ -1,0 +1,431 @@
+/// The navigation rail at the side of an app: the workspace, search, the pages, and who is signed in.
+namespace rakt
+
+/// One of the workspaces a person can switch between.
+pub struct Workspace {
+    pub id: str
+    pub name: str
+    /// Said under the name; empty for none.
+    pub plan: str = ""
+    /// Two letters on its tile; the name's initials where this is empty.
+    pub monogram: str = ""
+    /// The tile's own ground.
+    pub color: Option<ui.Color> = .None
+}
+
+/// A page in the rail.
+pub struct SideItem {
+    pub id: str
+    pub label: str
+    /// An icon from `rakt.icons`; empty for none.
+    pub icon: str = ""
+    /// Said at the end of the row; empty for none.
+    pub count: str = ""
+    pub tone: rakt.Tone = .Neutral
+    /// Keys shown at the end of a row that has no count, as they are printed. The app answers them.
+    pub keys: str = ""
+    pub disabled: bool = false
+}
+
+/// Pages under a heading.
+pub struct SideSection {
+    pub id: str
+    pub label: str
+    pub items: Vec<SideItem>
+    /// Whether the heading folds what is under it.
+    pub folds: bool = true
+    /// Folded to begin with.
+    pub folded: bool = false
+}
+
+pub struct SidebarSpec {
+    pub workspaces: Vec<Workspace> = []
+    /// The workspace that is open; the first where this names none.
+    pub workspace: str = ""
+    /// Offers "Create workspace…" under the workspaces.
+    pub can_create: bool = false
+    /// Whether there is a search button.
+    pub search: bool = false
+    pub search_label: str = "Search or jump to…"
+    pub search_keys: str = "⌘K"
+    pub items: Vec<SideItem> = []
+    /// Pages under "Pinned".
+    pub pinned: Vec<SideItem> = []
+    pub sections: Vec<SideSection> = []
+    /// The page that is open.
+    pub active: str = ""
+    /// Who is signed in, and the line under their name; empty for nobody.
+    pub user: str = ""
+    pub user_line: str = ""
+    /// Whether there is a settings button beside them.
+    pub settings: bool = false
+    /// Whether the caller draws something over the signed-in row.
+    pub footed: bool = false
+}
+
+/// What the rail remembers: the headings folded or unfolded by hand, and the workspace menu.
+pub struct SidebarState {
+    turned: Vec<str> = []
+    menu: rakt.MenuState = rakt.MenuState {}
+}
+
+@derive(Show)
+pub enum SideEvent {
+    Item { id: str }
+    Fold { id: str }
+    Menu(rakt.MenuEvent)
+    Search
+    Settings
+}
+
+/// What the rail asks the app to do.
+@derive(Eq, Show)
+pub enum SideAsk { Page(str), Workspace(str), CreateWorkspace, Search, Settings }
+
+const NEW_WORKSPACE: str = "new"
+
+fn side_menu(spec: SidebarSpec) -> Vec<rakt.MenuItem> {
+    let out = [rakt.MenuItem { kind: .Label, label: "Workspaces" }]
+    for i in 0..spec.workspaces.len() { out.push(rakt.MenuItem { id: "$i", label: spec.workspaces[i].name.clone() }) }
+    if spec.can_create {
+        out.push(rakt.MenuItem { kind: .Line })
+        out.push(rakt.MenuItem { id: NEW_WORKSPACE.clone(), label: "Create workspace…" })
+    }
+    out
+}
+
+/// Keeps what the event changed in the rail, and gives what the app has to do.
+pub fn SidebarState.take(mut s: SidebarState, spec: SidebarSpec, move ev: SideEvent) -> Option<SideAsk> {
+    match move ev {
+        .Item { id } => .Some(.Page(move id))
+        .Fold { id } => {
+            s.turn(id)
+            .None
+        }
+        .Menu(e) => {
+            let .Some(picked) = s.menu.take(side_menu(spec), e) else { return .None }
+            if picked == NEW_WORKSPACE { return .Some(.CreateWorkspace) }
+            let i = picked.parse_u64() ?? 0
+            if i < spec.workspaces.len() { .Some(.Workspace(spec.workspaces[i].id.clone())) } else { .None }
+        }
+        .Search => .Some(.Search)
+        .Settings => .Some(.Settings)
+    }
+}
+
+fn SidebarState.turn(mut s: SidebarState, id: str) {
+    let kept: Vec<str> = []
+    let had = false
+    for one in s.turned { if one == id { had = true } else { kept.push(one.clone()) } }
+    if !had { kept.push(id.clone()) }
+    s.turned = move kept
+}
+
+fn SidebarState.open(s: SidebarState, x: SideSection) -> bool {
+    if !x.folds { return true }
+    let turned = false
+    for one in s.turned { if one == x.id { turned = true } }
+    x.folded == turned
+}
+
+/// Where a rail stands: in a panel, at the side of an app that fills its window, or in a drawer.
+@derive(Copy, Eq, Show)
+pub enum SidebarPlace { Panel, Window, Drawer }
+
+/// The parts of a rail come in the same order in each place, folded ones after open ones.
+fn side_part(place: SidebarPlace, rail: bool, id: rakt.PartId) -> rakt.PartId {
+    let kit: u64 = match place { .Panel => 0, .Window => 2, .Drawer => 4 }
+    id.plus((kit + (if rail && place != .Drawer { 1 } else { 0 })) * SIDE_PARTS)
+}
+
+const SIDE_PARTS: u64 = 17
+const SIDE_WORDS: u64 = 24
+
+fn side_word(place: SidebarPlace, id: rakt.PartId) -> rakt.PartId { id.plus((match place { .Panel => 0, .Window => 1, .Drawer => 2 }) * SIDE_WORDS) }
+
+/// The rail, as high as the box it stands in. `rail` folds it to its icons. `foot` draws what stands over the signed-in
+/// row when `spec.footed`.
+pub fn sidebar<Msg>(
+    mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: SidebarSpec, state: SidebarState, rail: bool, send: |move SideEvent| -> Msg, foot: |mut ui.View<Msg>| -> (),
+) {
+    let w = t.part(side_part(.Panel, rail, rakt.parts.shell.SIDE_SIDE)).w
+    v.stack(key, ui.Box { w: .Fixed { pt: w }, h: .Fill }) { v =>
+        let at = side_box(mut v, t, "rail", spec, state, .Panel, rail, w, 0.0, send, foot)
+        side_switcher(mut v, t, "menu", at, spec, state, { e => send(.Menu(e)) })
+    }
+}
+
+/// The rail without its menu, which has to be declared outside any box that clips: gives the control the menu belongs to.
+/// `spare` of its width is still to go: what is in it stands where it will.
+fn side_box<Msg>(
+    mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: SidebarSpec, state: SidebarState, place: SidebarPlace, rail: bool, w: f32, spare: f32, send: |move SideEvent| -> Msg,
+    foot: |mut ui.View<Msg>| -> (),
+) -> ui.Id {
+    let p = t.part(side_part(place, rail, rakt.parts.shell.SIDE_SIDE))
+    let wide: ui.Sizing = if w > 0.0 { .Fixed { pt: w } } else { .Fill }
+    let d = rakt.open(mut v, t, key, p, .Col, ui.Box { w: wide, h: .Fill, pad: ui.Insets { right: p.insets().right + spare, ..p.insets() } }, rakt.Wear {})
+    v.describe(0u8, "Workspace navigation")
+    let at = ui.Id.none()
+    if spec.workspaces.len() > 0 {
+        let top = t.part(side_part(place, rail, rakt.parts.shell.SIDE_TOP))
+        let g = rakt.open(mut v, t, "top", top, .Col, ui.Box { w: .Fill, h: .Hug }, rakt.Wear {})
+        at = v.scope_id().child("trigger")
+        side_trigger(mut v, t, side_now(spec), state.menu.open(), place, rail, send)
+        rakt.close(mut v, move g, top, rakt.Wear {})
+    }
+    if spec.search {
+        rakt.box(mut v, t, "search", t.part(side_part(place, rail, rakt.parts.shell.SIDE_SEARCH_WRAP)), .Col, ui.Box { w: .Fill, h: .Hug }) { v => side_search(mut v, t, spec, place, rail, send) }
+    }
+    rakt.box(mut v, t, "nav", t.part(side_part(place, rail, rakt.parts.shell.SIDE_NAV)), .Scroll, ui.Box { w: .Fill, h: .Fill }) { v =>
+        if spec.items.len() > 0 { side_items(mut v, t, "items", spec.items, spec.active, place, rail, send) }
+        let part = t.part(side_part(place, rail, rakt.parts.shell.SIDE_SECTION))
+        if spec.pinned.len() > 0 {
+            rakt.box(mut v, t, "pinned", part, .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+                if !rail { side_heading(mut v, t, "Pinned", rakt.icons.PUSH_PIN, place) }
+                side_items(mut v, t, "items", spec.pinned, spec.active, place, rail, send)
+            }
+        }
+        for i in 0..spec.sections.len() {
+            let x = spec.sections[i]
+            let open = state.open(x)
+            rakt.box(mut v, t, "s$i", part, .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+                if !rail && x.folds { side_fold(mut v, t, x, open, place, send) } else if !rail { side_heading(mut v, t, x.label, "", place) }
+                rakt.unfold(mut v, t, "fold", rail || open) { v => side_items(mut v, t, "items", x.items, spec.active, place, rail, send) }
+            }
+        }
+    }
+    if spec.user.len() > 0 || spec.settings || spec.footed {
+        rakt.box(mut v, t, "foot", t.part(side_part(place, rail, rakt.parts.shell.SIDE_FOOT)), .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+            if spec.footed { foot(mut v) }
+            if spec.user.len() > 0 { side_user(mut v, t, spec, place, rail, send) }
+        }
+    }
+    rakt.close(mut v, move d, p, rakt.Wear {})
+    at
+}
+
+fn side_now(spec: SidebarSpec) -> view Workspace {
+    for i in 0..spec.workspaces.len() { if spec.workspaces[i].id == spec.workspace { return spec.workspaces[i] } }
+    spec.workspaces[0]
+}
+
+/// A workspace's tile.
+fn side_logo<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, skin: rakt.PartId, w: Workspace) {
+    let p = t.part(skin)
+    let two = if w.monogram.len() > 0 { w.monogram.clone() } else { side_initials(w.name) }
+    rakt.box(mut v, t, "logo", rakt.Part { bg: if w.color is .Some(c) { .Some(c) } else { p.bg }, ..p.to_owned() }, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v =>
+        side_exact(mut v, "two", p, two)
+    }
+    v.decorative()
+}
+
+fn side_initials(name: str) -> str {
+    let two = rakt.initials(name)
+    if two.len() > 0 { two } else { "W" }
+}
+
+/// A word in the middle of its box: as wide as it is, not rounded up to a whole point.
+fn side_exact<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, said: str) {
+    rakt.text_in(mut v, key, p, said, .Fixed { pt: v.measure_text(if p.upper { said.upper() } else { said.clone() }, p.font()) }, p.fg)
+}
+
+fn side_trigger<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: Workspace, open: bool, place: SidebarPlace, rail: bool, send: |move SideEvent| -> Msg) {
+    let skin = side_part(place, rail, rakt.parts.shell.SIDE_TRIGGER)
+    let p = t.part(skin)
+    let id = v.scope_id().child("trigger")
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center, justify: if rail { .Center } else { .Start } }
+    rakt.press(mut v, t, "trigger", skin, b, "Switch workspace (${w.name})", if open { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, send(.Menu(menu_press(t, id)))) { v, _, _ =>
+        side_logo(mut v, t, side_part(place, rail, rakt.parts.shell.SIDE_LOGO), w)
+        if !rail {
+            let name = t.part(side_word(place, rakt.parts.shell.SIDE_NAME))
+            let tall = name.line() + (if w.plan.len() > 0 { t.part(side_word(place, rakt.parts.shell.SIDE_PLAN)).line() } else { 0.0 })
+            // Higher than the button in some looks, and then it runs over both its edges alike.
+            v.col("info", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { v =>
+                rakt.text_in(mut v, "name", name, w.name, .Fill, name.fg)
+                let plan = t.part(side_word(place, rakt.parts.shell.SIDE_PLAN))
+                if w.plan.len() > 0 { rakt.text_in(mut v, "plan", plan, w.plan, .Fill, plan.fg) }
+            }
+            let caret = t.part(side_word(place, rakt.parts.shell.SIDE_CARET))
+            rakt.icon(mut v, "caret", rakt.icons.CARET_UP_DOWN, caret.w, caret.fg)
+        }
+    }
+    v.on_key(.Down, ui.Mods {}, send(.Menu(.OpenLit { last: false })))
+    v.on_key(.Up, ui.Mods {}, send(.Menu(.OpenLit { last: true })))
+}
+
+fn side_search<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: SidebarSpec, place: SidebarPlace, rail: bool, send: |move SideEvent| -> Msg) {
+    let skin = side_part(place, rail, rakt.parts.shell.SIDE_SEARCH)
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: if rail { .Center } else { .Start } }
+    let hold = v.open_stack("named", ui.Box { w: .Fill, h: .Hug })
+    rakt.press(mut v, t, "go", skin, b, spec.search_label, 0u8, rakt.Wear {}, send(.Search)) { v, p, _ =>
+        let glass = t.part(side_part(place, rail, rakt.parts.shell.SIDE_SEARCH_ICON))
+        rakt.icon(mut v, "icon", rakt.icons.MAGNIFYING_GLASS, glass.w, glass.fg)
+        if !rail {
+            rakt.text_in(mut v, "words", rakt.Part { center: false, ..p.clone() }, spec.search_label, .Fill, p.fg)
+            keycap(mut v, t, "keys", t.part(side_word(place, rakt.parts.shell.SIDE_KEYS)), spec.search_keys)
+        }
+    }
+    if rail { side_tip(mut v, t, "go", if spec.search_keys.len() > 0 { "${spec.search_label} (${spec.search_keys})" } else { spec.search_label.clone() }) }
+    v.end(move hold)
+}
+
+fn side_heading<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, label: str, icon: str, place: SidebarPlace) {
+    let p = t.part(side_word(place, rakt.parts.shell.SIDE_PINNED))
+    rakt.box(mut v, t, "head", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        if icon.len() > 0 { rakt.icon(mut v, "icon", icon, t.part(side_word(place, rakt.parts.shell.SIDE_FOLD_CARET)).w, p.fg, .Bold) }
+        rakt.text(mut v, "label", p, label)
+    }
+}
+
+fn side_fold<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, x: SideSection, open: bool, place: SidebarPlace, send: |move SideEvent| -> Msg) {
+    let skin = side_word(place, rakt.parts.shell.SIDE_FOLD)
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    rakt.press(mut v, t, "head", skin, b, x.label, if open { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, send(.Fold { id: x.id.clone() })) { v, p, _ =>
+        rakt.icon(mut v, "caret", if open { rakt.icons.CARET_DOWN } else { rakt.icons.CARET_RIGHT }, t.part(side_word(place, rakt.parts.shell.SIDE_FOLD_CARET)).w, p.fg, .Bold)
+        rakt.text(mut v, "label", p, x.label)
+    }
+}
+
+/// The name of the control `key` in the box just drawn beside it, while the pointer rests on it in the folded rail.
+fn side_tip<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, said: str) { rakt.tooltip(mut v, t, "$key-tip", v.scope_id().child(key), said, .Right) }
+
+fn side_items<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, items: Vec<SideItem>, active: str, place: SidebarPlace, rail: bool, send: |move SideEvent| -> Msg) {
+    rakt.box(mut v, t, key, t.part(side_part(place, rail, rakt.parts.shell.SIDE_GROUP)), .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+        for i in 0..items.len() {
+            let hold = v.open_stack("named$i", ui.Box { w: .Fill, h: .Hug })
+            side_item(mut v, t, "i$i", items[i], items[i].id == active, place, rail, send)
+            if rail { side_tip(mut v, t, "i$i", items[i].label) }
+            v.end(move hold)
+        }
+    }
+}
+
+fn side_item<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, x: SideItem, on: bool, place: SidebarPlace, rail: bool, send: |move SideEvent| -> Msg) {
+    let first = if x.disabled { rakt.parts.shell.SIDE_ITEM_HELD } else if on { rakt.parts.shell.SIDE_ITEM_ON } else { rakt.parts.shell.SIDE_ITEM }
+    let skin = side_part(place, rail, first)
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: if rail { .Center } else { .Start } }
+    if x.disabled {
+        rakt.hold(mut v, t, key, skin, b, x.label, rakt.Wear {}) { v, p => side_row(mut v, t, p, x, on, place, rail) }
+    } else {
+        rakt.press(mut v, t, key, skin, b, x.label, if on { ui.CHECKED } else { 0u8 }, rakt.Wear {}, send(.Item { id: x.id.clone() })) { v, p, _ => side_row(mut v, t, p, x, on, place, rail) }
+    }
+}
+
+fn side_row<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, x: SideItem, on: bool, place: SidebarPlace, rail: bool) {
+    if x.icon.len() > 0 { rakt.icon(mut v, "icon", x.icon, 16.0, p.fg) }
+    if rail { return }
+    rakt.text_in(mut v, "label", p, x.label, .Fill, p.fg)
+    if x.count.len() > 0 {
+        let lit = t.part(side_word(place, rakt.parts.shell.SIDE_COUNT))
+        let q = if x.disabled { t.part(side_word(place, rakt.parts.shell.SIDE_COUNT_HELD)) }
+            else if x.tone != .Neutral { t.part(side_word(place, rakt.parts.shell.SIDE_COUNT_NEUTRAL.plus(x.tone.ix()))) }
+            else if on { lit } else { t.part(side_word(place, rakt.parts.shell.SIDE_COUNT_PLAIN)) }
+        // The open page says its count in its own weight, whatever its tone.
+        let q = rakt.Part { face: if on { lit.face } else { q.face }, ..q.to_owned() }
+        let wide = v.measure_text(x.count, q.font())
+        rakt.box(mut v, t, "count", q, .Row, ui.Box { w: .Fixed { pt: wide + q.insets().left + q.insets().right }, h: .Fixed { pt: q.h }, align: .Center }) { v =>
+            rakt.text_in(mut v, "n", q, x.count, .Fixed { pt: wide }, q.fg)
+        }
+    } else if x.keys.len() > 0 {
+        keycap(mut v, t, "keys", t.part(side_word(place, if x.disabled { rakt.parts.shell.SIDE_KEYS_HELD } else { rakt.parts.shell.SIDE_ITEM_KEYS })), x.keys)
+    }
+}
+
+fn side_user<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: SidebarSpec, place: SidebarPlace, rail: bool, send: |move SideEvent| -> Msg) {
+    let row = t.part(side_word(place, rakt.parts.shell.SIDE_USER_ROW))
+    let who = t.part(side_part(place, rail, rakt.parts.shell.SIDE_USER))
+    v.row("user", ui.Box { h: .Hug, gap: if rail { 0.0 } else { row.gap }, align: .Center, justify: if rail { .Center } else { .Start } }) { v =>
+        v.row("who", ui.Box { w: if rail { .Hug } else { .Fill }, h: .Hug, gap: who.gap, align: .Center }) { v =>
+            side_disc(mut v, t, spec.user, place, rail)
+            if rail {
+                v.describe(0u8, spec.user)
+                rakt.tooltip(mut v, t, "tip", v.scope_id(), spec.user, .Right)
+            } else {
+                v.decorative()
+                v.col("text", ui.Box { w: .Fill, h: .Hug }) { v =>
+                    let name = t.part(side_word(place, rakt.parts.shell.SIDE_USER_NAME))
+                    rakt.text_in(mut v, "name", name, spec.user, .Fill, name.fg)
+                    let line = t.part(side_word(place, rakt.parts.shell.SIDE_USER_SUB))
+                    if spec.user_line.len() > 0 { rakt.text_in(mut v, "line", line, spec.user_line, .Fill, line.fg) }
+                }
+            }
+        }
+        if spec.settings && !rail {
+            side_gear(mut v, t, place, send(.Settings))
+        }
+    }
+}
+
+fn side_disc<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, user: str, place: SidebarPlace, rail: bool) {
+    let disc = t.part(side_part(place, rail, rakt.parts.shell.SIDE_DISC))
+    rakt.box(mut v, t, "disc", disc, .Row, ui.Box { w: .Fixed { pt: disc.w }, h: .Fixed { pt: disc.h }, align: .Center, justify: .Center }) { v =>
+        side_exact(mut v, "two", t.part(side_part(place, rail, rakt.parts.shell.SIDE_DISC_WORD)), side_initials(user))
+    }
+}
+
+fn side_gear<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, place: SidebarPlace, move msg: Msg) {
+    let skin = side_word(place, rakt.parts.shell.SIDE_GEAR)
+    let p = t.part(skin)
+    let b = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }
+    rakt.press(mut v, t, "settings", skin, b, "Workspace settings", 0u8, rakt.Wear {}, move msg) { v, x, _ => rakt.icon(mut v, "icon", rakt.icons.GEAR, 15.0, x.fg) }
+}
+
+/// The menu of workspaces under their button, while it is open.
+fn side_switcher<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, anchor: ui.Id, spec: SidebarSpec, state: SidebarState, send: |rakt.MenuEvent| -> Msg) {
+    if !state.menu.open() || spec.workspaces.len() == 0 { return }
+    let entries = side_menu(spec)
+    let layer = rakt.open_layer(mut v, t, key, true)
+    outside_press(mut v, send(.Close))
+    menu_keys(mut v, entries, send)
+    let p = t.part(rakt.parts.shell.MENU)
+    let held = rakt.open_spot(mut v, t, anchor, rakt.AnchorSpec { gap: 6.0, min_w: p.w, max_w: MENU_WIDEST })
+    v.describe(0u8, "Workspaces")
+    let box = rakt.open(mut v, t, "box", p, .Scroll, ui.Box { w: .Hug, h: .Hug, min_w: p.w, max_w: held.room.max_w, max_h: held.room.max_h }, rakt.Wear {})
+    let lit = state.menu.lit() ?? MENU_UNLIT
+    let now = side_now(spec).id.clone()
+    for ix in 0..entries.len() {
+        let e = entries[ix]
+        if e.kind == .Label {
+            let q = t.part(rakt.parts.shell.MENU_LABEL)
+            rakt.box(mut v, t, "e$ix", q, .Row, ui.Box { w: .Fill, h: .Hug }) { v => rakt.text(mut v, "label", q, e.label) }
+        } else if e.kind == .Line {
+            let q = t.part(rakt.parts.shell.MENU_LINE)
+            let st = v.style(ui.Style { bg: .Some(q.bg ?? ui.Color.clear()) })
+            v.col("e$ix", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: q.margin.top, right: 0.0, bottom: q.margin.bottom } }) { v =>
+                v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: q.h } })
+                v.decorative()
+            }
+        } else {
+            let skin = if lit == ix { rakt.parts.shell.MENU_ITEM_LIT } else { rakt.parts.shell.MENU_ITEM }
+            let q = t.part(skin)
+            let b = ui.Box { w: .Fill, h: .Fixed { pt: q.h }, align: .Center }
+            let id = v.scope_id().child("e$ix")
+            let outer = v.open_stack("e$ix", outer_box(mut v, q, b, rakt.Wear {}))
+            v.on_click(send(.Pick { level: 0, ix }))
+            let w = if ix > 0 && ix <= spec.workspaces.len() { Option<u64>.Some(ix - 1) } else { Option<u64>.None }
+            let chosen = w is .Some(i) && spec.workspaces[i].id == now
+            v.describe(if chosen { ui.CHECKED } else { 0u8 }, e.label)
+            let d = open_in(mut v, t, move outer, id, q, .Row, b, rakt.Wear {})
+            let check = t.part(rakt.parts.shell.MENU_CHECK)
+            if w is .Some(i) {
+                side_logo(mut v, t, rakt.parts.shell.MENU_LOGO, spec.workspaces[i])
+                let name = t.part(rakt.parts.shell.MENU_NAME)
+                rakt.text_in(mut v, "name", name, e.label, .Fill, name.fg)
+                if chosen { rakt.icon(mut v, "check", rakt.icons.CHECK, check.w, check.fg, .Bold) }
+            } else {
+                rakt.icon(mut v, "plus", rakt.icons.PLUS, check.w, q.fg, .Bold)
+                rakt.text(mut v, "name", q, e.label)
+            }
+            rakt.close(mut v, move d, q, rakt.Wear {})
+            if lit != ix {
+                let light = send(.Lit { level: 0, ix })
+                v.on_input { move ev => if ev.kind is .Move { .Send(light) } else { .Pass } }
+            }
+        }
+    }
+    rakt.close(mut v, move box, p, rakt.Wear {})
+    let quit = send(.Leave { level: 0 })
+    if lit != MENU_UNLIT { v.on_input { move e => if e.kind is .Leave { .Send(quit) } else { .Pass } } }
+    rakt.close_spot(mut v, move held)
+    rakt.close_layer(mut v, move layer)
+}

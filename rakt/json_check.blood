@@ -1,0 +1,452 @@
+/// What mistri's JsonEditor says of a text: whether it is JSON, and if not, where and why, in the words of the browser it
+/// runs in. And the text laid out again.
+namespace rakt
+
+/// What checking found. `line` and `column` count from 1; both are none for a text that is fine.
+@derive(Eq, Show)
+pub struct JsonCheck {
+    pub valid: bool = true
+    pub empty: bool = false
+    pub line: Option<u64> = .None
+    pub column: Option<u64> = .None
+    pub message: str = ""
+}
+
+/// Why a text is not JSON, and the byte where that showed. `told` is whether the browser says the place in its message; it
+/// does not where it quotes the text instead, or where the text ends too soon.
+struct JsonFault { at: u64, why: str, told: bool }
+
+/// A reader over the text. `fault` holds the first thing found wrong, and everything stops at it.
+struct JsonScan { text: str, at: u64 = 0, fault: Option<JsonFault> = .None }
+
+/// Checks `source` as mistri does. With `allow_empty` a blank text is fine.
+pub fn json_check(source: str, allow_empty: bool = true) -> JsonCheck {
+    if source.trim().len() == 0 {
+        if allow_empty { return JsonCheck { empty: true } }
+        return JsonCheck { valid: false, empty: true, line: .Some(1), column: .Some(1), message: "JSON value is required" }
+    }
+    let s = JsonScan { text: source.clone() }
+    s.whole()
+    let .Some(fault) = s.fault else { return JsonCheck {} }
+    // Without a place to go by, mistri marks the last line.
+    if !fault.told { return JsonCheck { valid: false, line: .Some(source.split("\n").len()), column: .Some(1), message: fault.why.clone() } }
+    let (line, column) = json_place(source, fault.at)
+    JsonCheck {
+        valid: false
+        line: .Some(line)
+        column: .Some(column)
+        message: "${fault.why} at position ${json_units(source, 0, fault.at)} (line $line column $column)"
+    }
+}
+
+/// The line and column of byte `at`, counted from 1. A column is one of a browser's 16-bit letters.
+pub fn json_place(text: str, at: u64) -> (u64, u64) {
+    let line: u64 = 1
+    let from: u64 = 0
+    for i in 0..at {
+        if text.byte(i) == '\n' {
+            line += 1
+            from = i + 1
+        }
+    }
+    (line, json_units(text, from, at) + 1)
+}
+
+/// How many 16-bit letters a browser has for the bytes from `from` to `to`.
+fn json_units(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to {
+        let b = text.byte(i)
+        if (b & 192) != 128 { n += if b >= 240 { 2 } else { 1 } }
+    }
+    n
+}
+
+fn JsonScan.peek(s: JsonScan) -> u8 { if s.at < s.text.len() { s.text.byte(s.at) } else { 0u8 } }
+
+fn JsonScan.over(s: JsonScan) -> bool { s.at >= s.text.len() }
+
+fn JsonScan.fail(mut s: JsonScan, why: str) -> bool {
+    if s.fault is .None { s.fault = .Some(JsonFault { at: s.at, why: why.clone(), told: true }) }
+    false
+}
+
+/// What the browser says of a letter that cannot stand here.
+fn JsonScan.unexpected(mut s: JsonScan) -> bool {
+    if s.fault is .Some(_) { return false }
+    let b = s.peek()
+    if !s.over() && b == '"' { return s.fail("Unexpected string in JSON") }
+    if !s.over() && (b == '-' || (b >= '0' && b <= '9')) { return s.fail("Unexpected number in JSON") }
+    let text = s.text.clone()
+    let why = if s.over() { "Unexpected end of JSON input" }
+        else if text == "NaN" || text == "Infinity" || text == "undefined" || text == "[object Object]" { "\"$text\" is not valid JSON" }
+        else { json_quoted(text, s.at) }
+    s.fault = .Some(JsonFault { at: s.at, why, told: false })
+    false
+}
+
+/// "Unexpected token 'x'" with the ten letters on each side of it, or all of a short text.
+fn json_quoted(text: str, at: u64) -> str {
+    let end = json_ahead(text, at, 1)
+    let head = "Unexpected token '${text[at..end]}', "
+    let all = json_units(text, 0, text.len())
+    let before = json_units(text, 0, at)
+    if all <= 20 { return "$head\"$text\" is not valid JSON" }
+    let to = json_ahead(text, at, 10)
+    let from = json_back(text, at, 10)
+    if before < 10 { return "$head\"${text[0..to]}\"... is not valid JSON" }
+    if before >= all - 10 { return "$head...\"${text[from..text.len()]}\" is not valid JSON" }
+    "$head...\"${text[from..to]}\"... is not valid JSON"
+}
+
+/// The byte `n` of a browser's letters after `at`.
+fn json_ahead(text: str, at: u64, n: u64) -> u64 {
+    let to = at
+    while to < text.len() && json_units(text, at, to) < n {
+        to += 1
+        while to < text.len() && (text.byte(to) & 192) == 128 { to += 1 }
+    }
+    to
+}
+
+/// The byte `n` of a browser's letters before `at`.
+fn json_back(text: str, at: u64, n: u64) -> u64 {
+    let from = at
+    while from > 0 && json_units(text, from, at) < n {
+        from -= 1
+        while from > 0 && (text.byte(from) & 192) == 128 { from -= 1 }
+    }
+    from
+}
+
+fn JsonScan.space(mut s: JsonScan) {
+    while !s.over() && (s.peek() == ' ' || s.peek() == '\n' || s.peek() == '\t' || s.peek() == '\r') { s.at += 1 }
+}
+
+/// Takes `b` after any space, if it is next.
+fn JsonScan.has(mut s: JsonScan, b: u8) -> bool {
+    s.space()
+    let yes = !s.over() && s.peek() == b
+    if yes { s.at += 1 }
+    yes
+}
+
+/// The whole text: one value, and nothing after it.
+fn JsonScan.whole(mut s: JsonScan) -> bool {
+    // A list of what each open bracket was, so a text nested a million deep needs no more stack than a flat one.
+    let open: Vec<u8> = []
+    while true {
+        s.space()
+        let b = s.peek()
+        let branch = false
+        if s.over() { return s.unexpected() }
+        if b == '{' {
+            s.at += 1
+            if !s.has('}') {
+                if !s.name("Expected property name or '}' in JSON") { return false }
+                open.push('}')
+                branch = true
+            }
+        } else if b == '[' {
+            s.at += 1
+            if !s.has(']') {
+                open.push(']')
+                branch = true
+            }
+        } else if !s.leaf(b) { return false }
+        // A value is read: what follows it closes brackets, or starts the next one.
+        while !branch {
+            if open.len() == 0 {
+                s.space()
+                return s.over() || s.fail("Unexpected non-whitespace character after JSON")
+            }
+            let close = open[open.len() - 1]
+            if s.has(',') {
+                if close == '}' && !s.name("Expected double-quoted property name in JSON") { return false }
+                branch = true
+            } else if s.has(close) {
+                open.truncate(open.len() - 1)
+            } else {
+                return s.fail(if close == '}' { "Expected ',' or '}' after property value in JSON" } else { "Expected ',' or ']' after array element in JSON" })
+            }
+        }
+    }
+    true
+}
+
+/// A property's name and its colon; `why` is what is said of anything else.
+fn JsonScan.name(mut s: JsonScan, why: str) -> bool {
+    if !s.has('"') { return s.fail(why) }
+    if !s.string() { return false }
+    if s.has(':') { true } else { s.fail("Expected ':' after property name in JSON") }
+}
+
+/// A string, a number, or one of the three words.
+fn JsonScan.leaf(mut s: JsonScan, b: u8) -> bool {
+    if b == '"' {
+        s.at += 1
+        return s.string()
+    }
+    if b == '-' || (b >= '0' && b <= '9') { return s.number() }
+    let word = if b == 't' { "true" } else if b == 'f' { "false" } else if b == 'n' { "null" } else { return s.unexpected() }
+    for i in 0..word.len() {
+        if s.over() || s.peek() != word.byte(i) { return s.unexpected() }
+        s.at += 1
+    }
+    true
+}
+
+/// The rest of a string whose quote is read.
+fn JsonScan.string(mut s: JsonScan) -> bool {
+    while true {
+        if s.over() { return s.fail("Unterminated string in JSON") }
+        let b = s.peek()
+        if b == '"' {
+            s.at += 1
+            return true
+        }
+        if b < 32 { return s.fail("Bad control character in string literal in JSON") }
+        s.at += 1
+        if b != '\\' { continue }
+        if s.over() { return s.unexpected() }
+        let e = s.peek()
+        if e == 'u' {
+            for _ in 0..4 {
+                s.at += 1
+                if json_hex(s.peek()) is .None { return s.fail("Bad Unicode escape in JSON") }
+            }
+        } else if !(e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't') {
+            return s.fail("Bad escaped character in JSON")
+        }
+        s.at += 1
+    }
+    true
+}
+
+fn json_hex(b: u8) -> Option<u32> {
+    if b >= '0' && b <= '9' { .Some((b - '0').to_u32()) }
+    else if b >= 'a' && b <= 'f' { .Some((b - 'a').to_u32() + 10) }
+    else if b >= 'A' && b <= 'F' { .Some((b - 'A').to_u32() + 10) }
+    else { .None }
+}
+
+fn JsonScan.digits(mut s: JsonScan) -> u64 {
+    let n: u64 = 0
+    while s.peek() >= '0' && s.peek() <= '9' {
+        s.at += 1
+        n += 1
+    }
+    n
+}
+
+fn JsonScan.number(mut s: JsonScan) -> bool {
+    if s.peek() == '-' { s.at += 1 }
+    let nought = s.peek() == '0'
+    if nought {
+        s.at += 1
+        if s.peek() >= '0' && s.peek() <= '9' { return s.fail("Unexpected number in JSON") }
+    } else if s.digits() == 0 { return s.fail("No number after minus sign in JSON") }
+    if s.peek() == '.' {
+        s.at += 1
+        if s.digits() == 0 { return s.fail("Unterminated fractional number in JSON") }
+    }
+    if s.peek() == 'e' || s.peek() == 'E' {
+        s.at += 1
+        if s.peek() == '+' || s.peek() == '-' { s.at += 1 }
+        if s.digits() == 0 { return s.fail("Exponent part is missing a number in JSON") }
+    }
+    true
+}
+
+/// `source` laid out with `indent` spaces a level, ten at most, or on one line with none: what `JSON.stringify` makes of
+/// what `JSON.parse` read. None when it is not JSON.
+pub fn json_pretty(source: str, indent: u64) -> Option<str> {
+    if source.trim().len() == 0 || !json_check(source).valid { return .None }
+    let s = JsonScan { text: source.clone() }
+    .Some(s.printed(if indent > 10 { 10 } else { indent }, 0))
+}
+
+/// The next value of a text known to be JSON, laid out at `depth`.
+fn JsonScan.printed(mut s: JsonScan, indent: u64, depth: u64) -> str {
+    s.space()
+    let from = s.at
+    let b = s.peek()
+    if b == '"' {
+        let _ = s.leaf(b)
+        return json_string(s.text[from..s.at])
+    }
+    if b != '{' && b != '[' {
+        let _ = s.leaf(b)
+        return if b == 't' || b == 'f' || b == 'n' { s.text[from..s.at].clone() } else { json_number(s.text[from..s.at]) }
+    }
+    s.at += 1
+    let close: u8 = if b == '{' { '}' } else { ']' }
+    let names: Vec<str> = []
+    let values: Vec<str> = []
+    while !s.has(close) {
+        let _ = s.has(',')
+        s.space()
+        if b == '{' {
+            let at = s.at
+            s.at += 1
+            let _ = s.string()
+            let name = json_string(s.text[at..s.at])
+            let _ = s.has(':')
+            let value = s.printed(indent, depth + 1)
+            // The last of several of one name counts, in the place of the first.
+            let known: Option<u64> = .None
+            for i in 0..names.len() { if names[i] == name { known = .Some(i) } }
+            if known is .Some(i) { values[i] = value } else {
+                names.push(name)
+                values.push(value)
+            }
+        } else {
+            values.push(s.printed(indent, depth + 1))
+        }
+    }
+    let (first, last) = if b == '{' { ("{", "}") } else { ("[", "]") }
+    if values.len() == 0 { return "$first$last" }
+    let out = first.clone()
+    let n: u64 = 0
+    for i in json_order(names, values.len()) {
+        if n > 0 { out.push(",") }
+        n += 1
+        json_newline(mut out, indent, depth + 1)
+        if b == '{' {
+            out.push(names[i])
+            out.push(if indent > 0 { ": " } else { ":" })
+        }
+        out.push(values[i])
+    }
+    json_newline(mut out, indent, depth)
+    out.push(last)
+    out
+}
+
+fn json_newline(mut out: str, indent: u64, depth: u64) {
+    if indent == 0 { return }
+    out.push("\n")
+    for _ in 0..indent * depth { out.push(" ") }
+}
+
+/// The order a browser lists properties in: those named by a whole number first, by size, then the others as written.
+fn json_order(names: Vec<str>, count: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..names.len() { if json_index(names[i]) is .Some(_) { out.push(i) } }
+    out.sort_by_key { i => json_index(names[i]) ?? 0 }
+    for i in 0..count { if i >= names.len() || json_index(names[i]) is .None { out.push(i) } }
+    out
+}
+
+/// The number a quoted name is, when a browser takes it for a place in a list: below 4294967295, with no nought before it.
+fn json_index(name: str) -> Option<u64> {
+    let n = name[1..name.len() - 1].clone()
+    if n.len() == 0 || n.len() > 10 || (n.len() > 1 && n.starts_with("0")) { return .None }
+    for i in 0..n.len() { if n.byte(i) < '0' || n.byte(i) > '9' { return .None } }
+    let size = n.parse_u64() ?? 4294967295
+    if size < 4294967295 { .Some(size) } else { .None }
+}
+
+/// A quoted string as `JSON.stringify` writes it: only what must be escaped is.
+fn json_string(quoted: str) -> str {
+    let out = "\""
+    let i: u64 = 1
+    let end = quoted.len() - 1
+    while i < end {
+        if quoted.byte(i) != '\\' {
+            let from = i
+            while i < end && quoted.byte(i) != '\\' { i += 1 }
+            out.push(quoted[from..i])
+            continue
+        }
+        let e = quoted.byte(i + 1)
+        if e == '/' {
+            out.push("/")
+            i += 2
+        } else if e != 'u' {
+            out.push(quoted[i..i + 2])
+            i += 2
+        } else {
+            let code = json_code(quoted, i)
+            i += 6
+            // Two halves of a letter beyond the first 65536.
+            if code >= 0xd800 && code < 0xdc00 && i + 6 <= end && quoted.byte(i) == '\\' && quoted.byte(i + 1) == 'u' {
+                let low = json_code(quoted, i)
+                if low >= 0xdc00 && low < 0xe000 {
+                    code = 0x10000 + (code - 0xd800) * 1024 + (low - 0xdc00)
+                    i += 6
+                }
+            }
+            out.push(json_letter(code))
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// The number of the `\u` escape at `i`.
+fn json_code(quoted: str, i: u64) -> u32 {
+    let code: u32 = 0
+    for k in i + 2..i + 6 { code = code * 16 + (json_hex(quoted.byte(k)) ?? 0) }
+    code
+}
+
+/// One letter inside quotes, escaped if it must be.
+fn json_letter(code: u32) -> str {
+    match code {
+        8 => { return "\\b" }
+        9 => { return "\\t" }
+        10 => { return "\\n" }
+        12 => { return "\\f" }
+        13 => { return "\\r" }
+        34 => { return "\\\"" }
+        92 => { return "\\\\" }
+        _ => ()
+    }
+    if code >= 32 && (code < 0xd800 || code >= 0xe000) { return std.text.from_scalar(code) }
+    let out = "\\u"
+    for k in 0..4 {
+        let d = (code >> (12 - k.to_u32() * 4)) & 15
+        out.push("0123456789abcdef"[d.to_u64()..d.to_u64() + 1])
+    }
+    out
+}
+
+/// A number as JavaScript writes it: the shortest that reads back the same.
+fn json_number(written: str) -> str {
+    let value = try { std.num.parse_f64(written)? } catch { std.Malformed { .. } => 0.0 }
+    if value == 0.0 { return "0" }
+    if value.abs() > 1.7976931348623157e308 { return "null" }
+    // The digits, and how many of them stand before the point.
+    let words = "${value.abs()}"
+    let digits = ""
+    let point: i64 = 0
+    let seen = false
+    let power: i64 = 0
+    let i: u64 = 0
+    while i < words.len() {
+        let b = words.byte(i)
+        if b == '.' { seen = true }
+        else if b == 'e' || b == 'E' {
+            let tail = words[i + 1..words.len()].clone()
+            power = tail.replace("+", "").parse_i64() ?? 0
+            break
+        } else {
+            if digits.len() > 0 || b != '0' { digits.push(words[i..i + 1]) }
+            if !seen && digits.len() > 0 { point += 1 }
+            if seen && digits.len() == 0 { point -= 1 }
+        }
+        i += 1
+    }
+    while digits.len() > 1 && digits.ends_with("0") { digits = digits[0..digits.len() - 1].clone() }
+    let n = digits.len().to_i64()
+    let k = point + power
+    let sign = if value < 0.0 { "-" } else { "" }
+    if k > 21 || k < -5 {
+        let tail = if n > 1 { ".${digits[1..digits.len()]}" } else { "" }
+        return "$sign${digits[0..1]}${tail}e${if k > 0 { "+" } else { "" }}${k - 1}"
+    }
+    if k <= 0 { return "${sign}0.${"0".repeat((0 - k).to_u64())}$digits" }
+    if n <= k { return "$sign$digits${"0".repeat((k - n).to_u64())}" }
+    "$sign${digits[0..k.to_u64()]}.${digits[k.to_u64()..digits.len()]}"
+}

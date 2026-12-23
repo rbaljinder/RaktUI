@@ -1,0 +1,142 @@
+/// RaktUI: `Style.ease`. A node's colours, border, shadow and gradient go together from what they were to what the new
+/// declaration says, on one progress lane, as CSS transitions them; its place, size and opacity are not touched.
+/// Like a shared element's handoff it is one track and what the track started from.
+namespace ui
+
+/// The curve a node comes on, and the one it leaves on: its transition, or its ease where it has none.
+@budget(max_heap_allocs: 0)
+fn Style.coming(s: ui.Style) -> ui.Transition {
+    if s.transition is .Inherit && s.ease is .Some(e) { .Curve(e.enter) } else { s.transition }
+}
+
+@budget(max_heap_allocs: 0)
+fn Style.leaving(s: ui.Style) -> ui.Transition {
+    if s.transition is .Inherit && s.ease is .Some(e) { .Curve(e.exit) } else { s.transition }
+}
+
+namespace ui.engine
+
+@derive(Eq, Copy)
+struct Paint {
+    bg: Option<ui.Color>
+    border: Option<ui.Color>
+    color: Option<ui.Color>
+    gradient: Option<ui.Gradient>
+    blur: f32
+    dy: f32
+    shade: f32
+}
+
+/// What node `id` was painted with when its paint last changed, and what it goes to.
+@derive(Copy)
+pub struct Look { id: ui.Id, from: ui.engine.Paint, to: ui.engine.Paint }
+
+@budget(max_heap_allocs: 0)
+priv fn paint_of(s: ui.Style) -> Paint {
+    Paint { bg: s.bg, border: s.border, color: s.color, gradient: s.gradient, blur: s.shadow_blur, dy: s.shadow_dy, shade: s.shadow_alpha }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mix_color(a: ui.Color, b: ui.Color, k: f32) -> ui.Color {
+    let alpha = a.a + (b.a - a.a) * k
+    if !(alpha > 0.0) { return ui.Color.clear() }
+    let was = a.a * (1.0 - k) / alpha
+    let next = b.a * k / alpha
+    ui.Color { r: a.r * was + b.r * next, g: a.g * was + b.g * next, b: a.b * was + b.b * next, a: ui.clamp01(alpha) }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mix_paint(a: Paint, b: Paint, k: f32) -> Paint {
+    if k >= 1.0 { return b }
+    if !(k > 0.0) { return a }
+    let clear = ui.Color.clear()
+    let gradient: Option<ui.Gradient> = if a.gradient is .None && b.gradient is .None { .None } else {
+        let g = b.gradient ?? a.gradient ?? ui.Gradient { from: clear, to: clear }
+        let was = a.gradient ?? ui.Gradient { from: a.bg ?? clear, to: a.bg ?? clear }
+        let next = b.gradient ?? ui.Gradient { from: b.bg ?? clear, to: b.bg ?? clear }
+        .Some(ui.Gradient { from: mix_color(was.from, next.from, k), to: mix_color(was.to, next.to, k), ..g })
+    }
+    // Where one of the two casts no shadow, the other's keeps its shape and only its strength moves.
+    let shape = if !(b.shade > 0.0) { a } else { b }
+    let origin = if !(a.shade > 0.0) { b } else { a }
+    Paint {
+        bg: if a.bg is .None && b.bg is .None { .None } else { .Some(mix_color(a.bg ?? clear, b.bg ?? clear, k)) }
+        border: if a.border is .None && b.border is .None { .None } else { .Some(mix_color(a.border ?? clear, b.border ?? clear, k)) }
+        // Unset text has no colour until the shell picks its theme's.
+        color: if a.color is .Some(was) && b.color is .Some(next) { .Some(mix_color(was, next, k)) } else { b.color }
+        gradient
+        blur: origin.blur + (shape.blur - origin.blur) * k
+        dy: origin.dy + (shape.dy - origin.dy) * k
+        shade: a.shade + (b.shade - a.shade) * k
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn look_ix(t: Tracks, id: ui.Id) -> u64 {
+    let i = slot(t, id, .Look)
+    if i >= t.items.len() { return t.looks.len() }
+    let at = t.items[i].look
+    if at == NO_SLOT { t.looks.len() } else { at.to_u64() }
+}
+
+/// `was` is how the node was last shown, `next` how it is declared now.
+@budget(max_heap_allocs: 0)
+fn Tracks.look_change(mut t: Tracks, id: ui.Id, was: ui.Style, next: ui.Style, now: u64) {
+    let at = look_ix(t, id)
+    let moving = at < t.looks.len()
+    let to = paint_of(next)
+    let ease = next.ease
+    if ease is .None || next.transition is .Snap {
+        if moving { t.drop(id, .Look) }
+        return
+    }
+    if moving && t.looks[at].to == to { return }
+    let from = if moving { mix_paint(t.looks[at].from, t.looks[at].to, t.at(id, .Look, now).x) } else { paint_of(was) }
+    if from == to {
+        if moving { t.drop(id, .Look) }
+        return
+    }
+    let .Some(e) = ease else { return }
+    t.transition(id, .Look, ui.motion.Pose { x: 0.0, v: 0.0 }, 1.0, now, .Curve(e.enter))
+    let i = slot(t, id, .Look)
+    if i >= t.items.len() { return }
+    if moving {
+        t.looks[at] = Look { id, from, to }
+        t.items[i].look = at.to_u32()
+    } else {
+        if t.looks.len() >= t.items_cap { compact_looks(mut t) }
+        t.items[i].look = t.looks.len().to_u32()
+        t.looks.push(Look { id, from, to })
+    }
+}
+
+/// Paints `style` as it is at `now`. One declared anew since without a message is already what it goes to.
+@budget(max_heap_allocs: 0)
+fn Tracks.look_at(t: Tracks, id: ui.Id, mut style: ui.Style, now: u64) {
+    let at = look_ix(t, id)
+    if at >= t.looks.len() || t.looks[at].to != paint_of(style) { return }
+    let p = mix_paint(t.looks[at].from, t.looks[at].to, t.at(id, .Look, now).x)
+    style.bg = p.bg
+    style.border = p.border
+    style.color = p.color
+    style.gradient = p.gradient
+    style.shadow_blur = p.blur
+    style.shadow_dy = p.dy
+    style.shadow_alpha = p.shade
+}
+
+/// Forgets the looks whose track has gone.
+@budget(max_heap_allocs: 0)
+fn compact_looks(mut t: Tracks) {
+    let held: u64 = 0
+    for k in 0..t.looks.len() {
+        let look = t.looks[k]
+        let i = slot(t, look.id, .Look)
+        if i < t.items.len() && t.items[i].look.to_u64() == k {
+            t.looks[held] = look
+            t.items[i].look = held.to_u32()
+            held += 1
+        }
+    }
+    t.looks.truncate(held)
+}

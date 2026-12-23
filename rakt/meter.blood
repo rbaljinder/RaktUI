@@ -1,0 +1,104 @@
+/// How full, how far, how much: one bar.
+namespace rakt
+
+pub struct MeterSpec {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub tone: rakt.Tone = .Accent
+    pub size: rakt.ControlSize = .Md
+    pub label: str = ""
+    /// The figure at the right of the label, already in words: "62%", "8 of 12". With one, or while waiting, the label
+    /// stands above the bar; without, it stands after it.
+    pub shown: str = ""
+    /// How much is not known yet: a light runs along the bar.
+    pub waiting: bool = false
+}
+
+/// How much of the range `value` fills, 0 to 1.
+pub fn MeterSpec.share(s: MeterSpec, value: f64) -> f32 {
+    let span = s.max - s.min
+    if !(span > 0.0) || !(value > s.min) { return 0.0 }
+    if value >= s.max { 1.0 } else { ((value - s.min) / span).to_f32() }
+}
+
+pub fn meter<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, value: f64, spec: MeterSpec) {
+    let share = spec.share(value)
+    let said = if spec.waiting { "${spec.label}, working" } else if spec.shown.len() > 0 { "${spec.label} ${spec.shown}" } else { "${spec.label} ${(share * 100.0 + 0.5).to_u64()} percent" }
+    if spec.waiting || spec.shown.len() > 0 {
+        let step = spec.size.ix() * 6
+        v.col(key, ui.Box { gap: t.part(rakt.parts.feedback.GAUGE_XS.plus(step)).row_gap }) { v =>
+            v.describe(0u8, said)
+            if spec.label.len() + spec.shown.len() > 0 {
+                let head = t.part(rakt.parts.feedback.GAUGE_HEAD_XS.plus(step))
+                v.row("head", ui.Box { h: .Fixed { pt: head.h }, align: .Baseline, justify: .SpaceBetween, gap: head.gap }) { v =>
+                    if spec.label.len() > 0 { rakt.text(mut v, "label", t.part(rakt.parts.feedback.GAUGE_LABEL_XS.plus(step)), spec.label) }
+                    if spec.shown.len() > 0 { rakt.text(mut v, "shown", t.part(rakt.parts.feedback.GAUGE_VALUE_XS.plus(step)), spec.shown) }
+                }
+            }
+            let track = t.part(rakt.parts.feedback.GAUGE_TRACK_XS.plus(step))
+            let fill = t.part(rakt.parts.feedback.GAUGE_FILL_NEUTRAL.plus(spec.tone.ix()))
+            if spec.waiting { meter_wait(mut v, t, track, fill) } else { meter_bar(mut v, t, "bar", track, fill, .Fill, share) }
+        }
+        return
+    }
+    let wrap = t.part(rakt.parts.feedback.METER_WRAP)
+    v.row(key, ui.Box { align: .Center, gap: wrap.gap }) { v =>
+        v.describe(0u8, said)
+        let track = t.part(rakt.parts.feedback.METER_SIZE_XS.plus(spec.size.ix() * 6))
+        let fill = t.part(rakt.parts.feedback.METER_FILL_NEUTRAL.plus(spec.tone.ix() * 2))
+        meter_bar(mut v, t, "bar", track, fill, .Fill, share)
+        if spec.label.len() > 0 { rakt.text(mut v, "label", t.part(rakt.parts.feedback.METER_WORD), spec.label) }
+    }
+}
+
+/// How far along a run of steps: "step 3 of 12". `label` empty hides it from assistive technology.
+pub fn progress_bar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, value: f64, max: f64, label: str) {
+    meter_bar(mut v, t, key, t.part(rakt.parts.feedback.PROGRESS), t.part(rakt.parts.feedback.PROGRESS_FILL), .Fill, MeterSpec { max }.share(value))
+    if label.len() > 0 { v.describe(0u8, label) } else { v.decorative() }
+}
+
+fn meter_round(p: rakt.Part, h: f32) -> f32 { if p.radii.tl > h / 2.0 { h / 2.0 } else { p.radii.tl } }
+
+fn meter_bar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, track: rakt.Part, fill: rakt.Part, w: ui.Sizing, share: f32) {
+    if t.manner.meter_full.len() > 0 { return meter_written(mut v, t, key, track, fill, w, share) }
+    let share = v.spring("$key-share", share, rakt.EASE_POPOVER)
+    let st = v.style(ui.Style { bg: track.bg, radius: meter_round(track, track.h), clip_children: true })
+    let done = v.style(ui.Style { bg: fill.bg, gradient: fill.gradient, radius: meter_round(fill, track.h) })
+    v.grid(key, ui.Box { style: st, w, h: .Fixed { pt: track.h } }, [ui.GridTrack.Fr { n: share }, ui.GridTrack.Fr { n: 1.0 - share }]) { v =>
+        v.rect("done", ui.Box { style: if share > 0.0 { done } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: track.h } })
+        v.rect("left", ui.Box { w: .Fill, h: .Fixed { pt: track.h } })
+    }
+}
+
+/// A bar of characters, one to a cell: as many full ones as its share comes to, but one as soon as there is any.
+fn meter_written<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, track: rakt.Part, fill: rakt.Part, w: ui.Sizing, share: f32) {
+    let m = t.manner
+    let id = v.scope_id().child(key)
+    let room = match t.size_of(id) { .Some(s) => m.cells(s.0), .None => 0 }
+    let ends = rakt.letters(m.meter_open) + rakt.letters(m.meter_close)
+    let n = if room > ends { room - ends } else { 0 }
+    let full = (n.to_f32() * share + 0.5).to_u64()
+    if full == 0 && share > 0.0 && n > 0 { full = 1 }
+    v.row(key, ui.Box { w, h: .Fixed { pt: m.cell_h } }) { v =>
+        if m.meter_open.len() > 0 { rakt.text_in(mut v, "open", track, m.meter_open, .Hug, track.fg) }
+        rakt.text_in(mut v, "full", track, rakt.repeat(m.meter_full, full), .Hug, fill.bg ?? fill.fg)
+        rakt.text_in(mut v, "left", track, rakt.repeat(m.meter_left, n - full), .Hug, track.fg)
+        if m.meter_close.len() > 0 { rakt.text_in(mut v, "close", track, m.meter_close, .Hug, track.fg) }
+    }
+}
+
+fn meter_wait<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, track: rakt.Part, fill: rakt.Part) {
+    let id = v.scope_id().child("bar")
+    let w = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let st = v.style(ui.Style { bg: track.bg, radius: meter_round(track, track.h), clip_children: true })
+    v.stack("bar", ui.Box { style: st, h: .Fixed { pt: track.h } }) { v =>
+        if w > 0.0 {
+            let ink = fill.bg ?? fill.fg
+            let mid = track.h / 2.0
+            // 38% of the bar, from just before its start to just past its end.
+            v.canvas("run", ui.Size { w, h: track.h }) { c, _ =>
+                c.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(w, mid), ui.canvas.StrokeStyle { width: track.h, ink, s0: 0.0, s1: 0.38, caps: 1u32, drift: ui.canvas.Drift.Slide { period_ns: 1350000000 } })
+            }
+        }
+    }
+}

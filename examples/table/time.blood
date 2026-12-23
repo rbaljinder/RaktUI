@@ -1,0 +1,98 @@
+/// What the table costs, without a window: our own work, not the graphics card's or what stands in for one.
+namespace table
+
+/// How long the processor has been ours, in ms: what a busy machine does not lengthen.
+fn ours() -> f64 needs { std.sys.Fs } {
+    let said = std.sys.Fs.read_text("/proc/self/schedstat") catch { _ => "0" }
+    (std.num.parse_u64(said.split(" ")[0]) ?? 0).to_f64() / 1000000.0
+}
+
+fn tidy(ms: f64) -> f64 { (ms * 100.0).round() / 100.0 }
+
+struct Timed { scene: ui.Scene<Msg>, sh: ui.Window, app: rakt.Dressed<Page>, ms: Vec<f64> = [], ours: f64 = 0.0 }
+
+/// Answers one input and draws until nothing changes.
+fn Timed.answer(mut b: Timed, move ev: ui.Input) needs { ui.WindowHost, std.sys.Clock } {
+    let from = std.sys.Clock.now()
+    b.scene.input(mut b.app, ev)
+    let _ = rakt.settle(mut b.scene, mut b.sh, mut b.app)
+    b.ms.push((std.sys.Clock.now() - from).to_f64() / 1000000.0)
+}
+
+/// Says how long the frames since the last time took.
+fn Timed.tell(mut b: Timed, what: str) needs { std.sys.Stdio } {
+    let ms = std.mem.replace(mut b.ms, [])
+    ms.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let n = ms.len()
+    let at = if b.app.app.state.list.len() > 0 { b.app.app.state.list[0].anchor.row } else { 0 }
+    std.sys.Stdio.eprintln("$what: median ${tidy(ms[n / 2])} ms, 95% within ${tidy(ms[n * 95 / 100])} ms, longest ${tidy(ms[n - 1])} ms, of $n frames; now at line $at")
+}
+
+/// One of the table's events, answered by the app, and the frame after it.
+fn Timed.act(mut b: Timed, what: str, move ev: rakt.TableEvent) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    let (from, at) = (std.sys.Clock.now(), ours())
+    let _ = b.app.app.state.take(columns(), b.app.app.spec, move ev)
+    b.app.app.arrange(b.app.theme)
+    b.scene.invalidate()
+    let _ = rakt.settle(mut b.scene, mut b.sh, mut b.app)
+    b.done(what, from, at)
+}
+
+/// The filter an app has: the rows whose title has `words` in it.
+fn Timed.find(mut b: Timed, words: str) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    let (from, at) = (std.sys.Clock.now(), ours())
+    b.app.app.state.only = if words == "" { .None } else { .Some([i for i in 0..b.app.app.orders.len() if b.app.app.orders[i].title.contains(words)]) }
+    b.app.app.state.stale = true
+    b.app.app.arrange(b.app.theme)
+    b.scene.invalidate()
+    let _ = rakt.settle(mut b.scene, mut b.sh, mut b.app)
+    b.done("filter \"$words\" to ${b.app.app.state.lines.len()} rows", from, at)
+}
+
+fn Timed.done(b: Timed, what: str, from: u64, at: f64) needs { std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    std.sys.Stdio.eprintln("$what: ${tidy((std.sys.Clock.now() - from).to_f64() / 1000000.0)} ms, ${tidy(ours() - at)} of them ours; ${b.app.app.state.count()} ticked")
+}
+
+fn time(move t: rakt.Theme, move p: Page) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio, std.sys.Fs } {
+    let sh = ui.Window.open(1240.0, 720.0, "table", ui.tokens.Theme.Light, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return 2u8 }
+    t.register(mut sh)
+    let _ = t.upload(mut sh)
+    let scene = ui.Scene.new<Msg>(1240.0, 720.0)
+    scene.prefer(.Instant)
+    let b = Timed { scene: move scene, sh: move sh, app: rakt.Dressed { app: move p, theme: move t } }
+    let (from, at) = (std.sys.Clock.now(), ours())
+    b.app.app.state.stale = true
+    b.app.app.arrange(b.app.theme)
+    let _ = rakt.settle(mut b.scene, mut b.sh, mut b.app)
+    b.done("arranged and first drawn", from, at)
+    b.answer(.Move { x: 600.0, y: 300.0 })
+    b.ms = []
+    for _ in 0..500 { b.answer(.Wheel { x: 600.0, y: 300.0, dy: 120.0 }) }
+    b.tell("wheel down")
+    for i in 0..200 { b.answer(.Wheel { x: 600.0, y: 300.0, dy: 0.0, dx: if i % 40 < 20 { 24.0 } else { -24.0 } }) }
+    b.tell("wheel aside")
+    for i in 0..200 { b.answer(.Move { x: 600.0, y: 100.0 + (i % 12).to_f32() * 40.0 }) }
+    b.tell("hover")
+    // The thumb is on the right of the rows, and near the top still.
+    b.answer(.Move { x: 1216.0, y: 70.0 })
+    b.answer(.Down { x: 1216.0, y: 70.0 })
+    b.ms = []
+    for i in 0..300 { b.answer(.Move { x: 1216.0, y: 70.0 + i.to_f32() * 1.5 }) }
+    b.tell("bar")
+    b.answer(.Up { x: 1216.0, y: 518.5 })
+    b.answer(.Move { x: 600.0, y: 300.0 })
+    b.ms = []
+    b.act("sort by text", .Sort { col: 1 })
+    b.act("sort it the other way", .Sort { col: 1 })
+    b.act("sort by number", .Sort { col: 6 })
+    b.act("sort by one of six names", .Sort { col: 2 })
+    b.act("tick all", .TickAll)
+    for _ in 0..500 { b.answer(.Wheel { x: 600.0, y: 300.0, dy: 120.0 }) }
+    b.tell("wheel down, all ticked")
+    b.act("untick", .Untick)
+    b.find("valve")
+    b.find("")
+    b.sh.close()
+    0u8
+}

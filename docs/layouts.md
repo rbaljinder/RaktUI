@@ -1,0 +1,144 @@
+# Layouts
+
+`examples/layouts` is one app with the five pages below. All the code here is from it.
+
+```sh
+blood build layouts.main -o .artifacts/layouts
+.artifacts/layouts --page settings --look lumen --palette teal
+```
+
+## Which piece for what
+
+| You want | Use |
+| --- | --- |
+| things under each other, or beside each other on one line | the toolkit's `v.col` and `v.row`, with `gap: t.gap(.Md)` |
+| things beside each other that go on to another line | `flow` |
+| equal columns, as many as fit | `grid` with `least`, or with `columns` for a fixed number |
+| columns that are not equal | `columns`, by shares |
+| fields of a form in columns | `form_columns` |
+| a main part and a rail beside it, under it where it is narrow | `beside` |
+| a page with a side that stays while the page scrolls | `split` |
+| a bar that stays at the page's foot | `with_foot` around `form_actions` |
+| a place as high as what is left of the window | `fill_page` |
+| panes with lines to drag | `resizable` |
+| a list and what is chosen in it | `split_view` |
+| a readable width in the middle | `container` |
+| a box with a ground, a border and corners | `plate`; `card` has a title too |
+| a line between things | `separator`, `separator_tall`, `separator_label` |
+| to know how wide a place is | `measured` |
+
+Distances have names, `.Tight` to `.Xl`. `t.gap(..)` gives the points between things and `t.pad(..)` the room inside a box. A page
+is a `v.col` with one gap, `.Field`, between all its parts.
+
+## What changes in a narrow window
+
+- `flow`, `beside` and a `grid` with `least` go by the room they have: in a narrow pane such a `grid` is one column, however wide the
+  window is.
+- `columns`, `form_columns` and `split` go by the window.
+- A field keeps the keyboard when any of these moves it.
+- `split` draws only its main part in a window of 860 points or less. Put a `split_bar` over it that opens the side in a `drawer`, or
+  say `stacks: true` to have the side over the main part.
+- `resizable` keeps its panes beside each other. Show one at a time where there is no room, as the workspace below does.
+
+`split`, `with_foot` and `fill_page` need to stand in something that scrolls: `app_shell` with `window: true`, or a `v.scroll`.
+
+## A list with its detail
+
+![The inbox, wide and narrow](pictures/layout-inbox.webp)
+
+`fill_page` gives the two what is left of the window, and each scrolls by itself. In a narrow window the letter takes the place of the
+list, with a button back.
+
+```blood
+rakt.fill_page(mut v, t, "letters", 420.0) { v, w, tall =>
+    // With room for both, the newest letter is open until another is chosen.
+    let on = rakt.SplitState { chosen: if s.mail.chosen is .None && w > letters().breaks { .Some(0) } else { s.mail.chosen }, ..s.mail.clone() }
+    rakt.split_view(mut v, t, "split", letter_items(), on, rakt.SplitViewSpec { tall, ..letters() }, { move e => .Mail(move e) }) { v, move piece =>
+        if piece is .Detail { letter(mut v, t, s, LETTERS[on.chosen ?? 0]) }
+    }
+}
+```
+
+The buttons under the letter are a `flow`.
+
+## Settings
+
+![Settings, wide and narrow](pictures/layout-settings.webp)
+
+The side stays while the sections scroll past it. `reading` says which section is at the top of the page, so that its link can be
+marked.
+
+```blood
+if rakt.split_narrow(mut v) { rakt.split_bar(mut v, t, "open", "Sections", 0, .Sections(true)) }
+let spec = rakt.SplitSpec { side: 200.0 }
+let list = rakt.split_part_id(v.scope_id(), "split", spec, .Main).child("list")
+let at = rakt.reading(v, t, list, SECTIONS[..], s.section)
+rakt.split(mut v, t, "split", spec) { v, part =>
+    match part {
+        .Side => links(mut v, t, at, spec.side)
+        .Main => v.col("list", ui.Box { gap: t.gap(.Field) }) { v => for i in 0..SECTIONS.len() { section(mut v, t, s, i) } }
+    }
+}
+```
+
+A link scrolls to its section with `t.show`, given the section's key:
+
+```blood
+.Section(ix) => {
+    s.section = ix
+    s.sections = false
+    t.show(SECTIONS[ix])
+}
+```
+
+## A dashboard
+
+![The overview, wide and narrow](pictures/layout-dashboard.webp)
+
+`even` makes the chart and the rail one height, and a card with `tall: true` fills it. `least` puts the last two cards side by side
+where each can have 320 points.
+
+```blood
+rakt.beside(mut v, t, "charts", rakt.BesideSpec { rail: 340.0, stack_below: 760.0, gap: .Some(.Field), even: true }) { v, part =>
+    match part { .Main => money(mut v, t, s), .Side => berths(mut v, t, s) }
+}
+```
+
+```blood
+rakt.grid(mut v, t, "more", rakt.GridSpec { least: 320.0, gap: .Field }, 2) { v, i => if i == 0 { trades(mut v, t) } else { tides(mut v, t) } }
+```
+
+## A form
+
+![A new job, wide and narrow](pictures/layout-form.webp)
+
+The bar is in sight from the start and comes to rest under the last field.
+
+```blood
+rakt.with_foot(mut v, t, "form", { v => job_fields(mut v, t, s) }) { v =>
+    rakt.form_actions(mut v, t, "acts", rakt.FormActionsSpec { sticky: true }) { v =>
+        rakt.button(mut v, t, "drop", "Cancel", rakt.ButtonSpec { variant: .Ghost }, .Go("inbox"))
+        rakt.button(mut v, t, "keep", "Save draft", rakt.ButtonSpec {}, .Nothing)
+        rakt.button(mut v, t, "book", "Book the job", rakt.ButtonSpec { variant: .Primary }, .Go("dashboard"))
+    }
+}
+```
+
+`form_section` puts a section's words beside its fields, and `form_columns` the fields in columns:
+
+```blood
+rakt.form_columns(mut v, t, "fields", rakt.FormColumnsSpec { columns }, which.len) { v, n => said(mut v, t, s, which[n]) }
+```
+
+## A workspace
+
+![The refit, wide and narrow](pictures/layout-refit.webp)
+
+Three panes with lines to drag, or to move with the arrow keys, in a `fill_page`. Under 640 points a `segmented_control` chooses which
+one is shown. The app holds a `Panes` and gives it each `PaneAct` with `take`.
+
+```blood
+rakt.resizable(mut v, t, "panes", s.panes, rakt.PanesSpec {}, { act => .Drag(act) }) { v, i => pane(mut v, t, s, i, h) }
+```
+
+Each pane draws what is in it in a `v.scroll`, so that it scrolls by itself.

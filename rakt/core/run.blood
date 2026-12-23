@@ -1,0 +1,382 @@
+/// The window loop: the toolkit's, plus what themed controls need to know that only the last frame can tell them.
+namespace rakt
+
+/// Registers the faces the theme names on `sh`, and its pictures.
+pub fn Theme.register(mut t: rakt.Theme, mut sh: ui.Window) needs { ui.WindowHost } {
+    let _ = sh.font(rakt.FACE_ICONS, "${t.assets}/fonts/rakt-icons.ttf", 0u8)
+    let _ = sh.font(rakt.FACE_ICONS_BOLD, "${t.assets}/fonts/rakt-icons-bold.ttf", 0u8)
+    let _ = sh.font(rakt.FACE_ICONS_FILL, "${t.assets}/fonts/rakt-icons-fill.ttf", 0u8)
+    for i in 0..t.faces.len() { let _ = sh.font(rakt.FACE_FIRST + i.to_u8(), t.face_path(t.faces[i]), 0u8) }
+    t.show_emoji(mut sh)
+}
+
+/// Takes the pressed and focused controls and the box sizes from the frame just laid out. True when a control would
+/// now draw differently, so the caller should draw again before it presents.
+pub fn Live.follow<Msg>(mut l: rakt.Live, w: ui.Scene<Msg>) -> bool {
+    let press = w.pressed()
+    let focus = if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    let moved = l.press != press || l.focus != focus || l.typing != w.focused()
+    l.press = press
+    l.focus = focus
+    l.typing = w.focused()
+    let d = w.slab.v.decl
+    l.lead(w)
+    l.leave(w)
+    // Only a layer, and what stays while its page scrolls, is drawn from where another box stands, so without one a scrolled
+    // page is not laid out twice.
+    let layered = d.has_overlay
+    let covers: u64 = 0
+    let field = ui.Id.none()
+    let layer: u64 = 0
+    let lists: u64 = 0
+    let all = w.vp()
+    let still = rakt.resting(w)
+    for i in 0..d.len() {
+        if i >= w.slab.shown.presented.len() { break }
+        if layered && d.styles[d.style[i].to_u64()].overlay {
+            let r = w.slab.shown.presented[i]
+            if r.w >= all.w && r.h >= all.h {
+                if d.styles[d.style[i].to_u64()].blocks_input {
+                    covers += 1
+                    layer = i
+                    field = ui.Id.none()
+                }
+                // What takes a press outside a list comes first in its layer; a tooltip's takes none.
+                else if i + 1 < d.len() && d.msg[i + 1] is .Some(_) { lists += 1 }
+            }
+        }
+        if covers > l.homes.len() && field.is_none() { for f in w.slab.v.fields { if f.id == d.id[i] { field = f.id } } }
+        if d.kind[i] is ui.engine.Kind.Stack | ui.engine.Kind.Scroll {
+            let r = if i < still.len() { still[i] } else { w.slab.shown.presented[i] }
+            let key = d.id[i].bits
+            let same = match l.sizes.get_view(key) { .Some(s) => s.0 == r.w && s.1 == r.h, .None => false }
+            if !same {
+                l.sizes.insert(key, (r.w, r.h))
+                moved = true
+            }
+            let still = match l.places.get_view(key) { .Some(p) => p.0 == r.x && p.1 == r.y, .None => false }
+            if !still {
+                l.places.insert(key, (r.x, r.y))
+                if layered || keyed(d, i, "stays") { moved = true }
+            }
+        }
+    }
+    // A layer that opens gives its first text field the focus.
+    let opened = l.homes.len() < covers
+    // Whatever has it on the page still does while the layer is as good as invisible, on the first frame of its coming in.
+    if opened { if field.is_none() || within(w, layer, w.focused()) { l.home = field } else if l.goal.is_none() { l.goal = field } }
+    while l.homes.len() < covers { l.homes.push(l.last) }
+    while l.homes.len() > covers { l.home = l.homes.pop() ?? ui.Id.none() }
+    l.strayed = strayed(w)
+    if !opened && (l.strayed || (lists < l.lists && w.focused().is_none())) { l.home = l.last }
+    else if !w.focused().is_none() { l.last = w.focused() }
+    l.lists = lists
+    let due = l.tips.follow(w)
+    moved || due
+}
+
+/// Whether `id` is in what node `at` holds.
+fn within<Msg>(w: ui.Scene<Msg>, at: u64, id: ui.Id) -> bool {
+    let d = w.slab.v.decl
+    d.find(id) is .Some(i) && i.to_u64() >= at && i < d.end[at]
+}
+
+pub fn Theme.follow<Msg>(mut t: rakt.Theme, w: ui.Scene<Msg>) -> bool { t.live.follow(w) }
+
+/// Keeps the focus on the chosen one of a group that is one stop for Tab, as the arrows choose another.
+fn Live.lead<Msg>(mut l: rakt.Live, w: ui.Scene<Msg>) {
+    let id = w.focused()
+    let was = l.led
+    l.led = ui.Id.none()
+    if id.is_none() { return }
+    let d = w.slab.v.decl
+    let .Some(node) = d.find(id) else { return }
+    let stop = false
+    for m in d.marks { if m.stop && m.node == node { stop = true } }
+    if stop { l.led = id }
+    if stop || was != id { return }
+    let at = d.parent[node.to_u64()]
+    while at != ui.NO_NODE {
+        let end = d.end[at.to_u64()]
+        for m in d.marks { if m.stop && m.node > at && m.node < end { l.goal = d.id[m.node.to_u64()]; return } }
+        at = d.parent[at.to_u64()]
+    }
+}
+
+/// Notes which boxes the keyboard was in and is no longer.
+fn Live.leave<Msg>(mut l: rakt.Live, w: ui.Scene<Msg>) {
+    let around: Vec<ui.Id> = []
+    let d = w.slab.v.decl
+    let at = d.find(w.focused()) ?? ui.NO_NODE
+    while at != ui.NO_NODE {
+        around.push(d.id[at.to_u64()])
+        at = d.parent[at.to_u64()]
+    }
+    let left = [id for id in l.around if !around.contains(id)]
+    if left.len() > 0 { l.left = move left }
+    l.around = move around
+}
+
+/// The boxes the keyboard has left since this was last asked, for `App.left`.
+pub fn Live.left(mut l: rakt.Live) -> Vec<ui.Id> { std.mem.replace(mut l.left, []) }
+
+pub fn Theme.left(mut t: rakt.Theme) -> Vec<ui.Id> { t.live.left() }
+
+/// Whether a press took the focus into a layer that leaves the page its keyboard: the list of a field someone types in.
+fn strayed<Msg>(w: ui.Scene<Msg>) -> bool {
+    let d = w.slab.v.decl
+    if !d.has_overlay || w.focused().is_none() { return false }
+    let id = w.focused()
+    let at = d.len()
+    for i in 0..d.len() { if d.id[i] == id { at = i } }
+    if at >= w.slab.shown.presented.len() { return false }
+    let all = w.vp()
+    loop {
+        let st = d.styles[d.style[at].to_u64()]
+        let r = w.slab.shown.presented[at]
+        if st.overlay && r.w >= all.w && r.h >= all.h { return !st.blocks_input }
+        if d.parent[at] == ui.NO_NODE { return false }
+        at = d.parent[at].to_u64()
+    }
+}
+
+fn keyed(d: ui.engine.Decl, i: u64, key: str) -> bool { d.parent[i] != ui.NO_NODE && d.id[i] == d.id[d.parent[i].to_u64()].child(key) }
+
+/// Scrolls the page to the first thing keyed `key` once it is drawn, and leaves a little room over it: to a section, or to
+/// the top of another page in the same frame.
+pub fn Theme.show(mut t: rakt.Theme, key: str) { t.live.sight = key.clone() }
+
+const SIGHT_ROOM: f32 = 24.0
+
+/// The key of what stands in a box that the list round it scrolls to as soon as it is there, by as little as shows all of it.
+pub const IN_SIGHT: str = "in-sight"
+
+/// This near to a list's top it is scrolled to its top, which shows the heading there too.
+const SIGHT_TOP: f32 = 48.0
+
+fn Live.keep_in_sight<Msg>(mut l: rakt.Live, mut w: ui.Scene<Msg>) -> bool {
+    let d = w.slab.v.decl
+    let at: Option<u64> = .None
+    for i in 0..d.len() { if i < w.slab.shown.presented.len() && keyed(d, i, IN_SIGHT) { at = .Some(i) } }
+    let .Some(i) = at else {
+        l.sighted = ui.Id.none()
+        return false
+    }
+    if d.id[i] == l.sighted { return false }
+    l.sighted = d.id[i]
+    let row = w.slab.shown.presented[d.parent[i].to_u64()]
+    let up = i
+    while d.parent[up] != ui.NO_NODE {
+        up = d.parent[up].to_u64()
+        if !(d.kind[up] is ui.engine.Kind.Scroll) { continue }
+        let top = w.slab.shown.presented[up].y
+        let seen = ui.engine.scroll_viewport_h(d, up, w.slab.laid.target[up])
+        let off = w.eph.scroll_of(d.id[up])
+        let y = row.y - top + off
+        let by = if y < SIGHT_TOP { 0.0 - off } else if row.y < top { row.y - top } else if row.y + row.h > top + seen { row.y + row.h - top - seen } else { 0.0 }
+        if by == 0.0 { return false }
+        return w.eph.scroll_by(d.id[up], by, ui.nonneg_f32(ui.engine.content_h_laid(d, up, w.slab.laid.target) - seen), w.now_ns)
+    }
+    false
+}
+
+/// Answers `show`, and keeps in sight what is keyed so. True when something moved.
+pub fn Theme.scroll<Msg>(mut t: rakt.Theme, mut w: ui.Scene<Msg>) -> bool {
+    if t.live.keep_in_sight(mut w) { return true }
+    if t.live.sight.len() == 0 { return false }
+    for i in 0..w.slab.shown.presented.len() {
+        if i >= w.slab.v.decl.len() || !keyed(w.slab.v.decl, i, t.live.sight) { continue }
+        t.live.sight = ""
+        let at = i
+        while w.slab.v.decl.parent[at] != ui.NO_NODE {
+            at = w.slab.v.decl.parent[at].to_u64()
+            if !(w.slab.v.decl.kind[at] is ui.engine.Kind.Scroll) { continue }
+            // As far as what was just laid out goes, which another page's frame does not know.
+            let most = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, at, w.slab.laid.target) - ui.engine.scroll_viewport_h(w.slab.v.decl, at, w.slab.laid.target[at]))
+            if most == 0.0 { continue }
+            let by = w.slab.shown.presented[i].y - w.slab.shown.presented[at].y - SIGHT_ROOM
+            return w.eph.scroll_by(w.slab.v.decl.id[at], by, most, w.now_ns)
+        }
+        return false
+    }
+    false
+}
+
+/// Gives the keyboard to `id` once the next frame is drawn: to a field that opens with it, which nothing could focus before.
+pub fn Live.aim(mut l: rakt.Live, id: ui.Id) { if !id.is_none() { l.goal = id } }
+
+pub fn Theme.aim(mut t: rakt.Theme, id: ui.Id) { t.live.aim(id) }
+
+/// The control whose layer has closed since, or the field of one that has opened, if nothing took the focus in the meantime;
+/// or the one whose list a press took the focus into.
+pub fn Live.refocus<Msg>(mut l: rakt.Live, w: ui.Scene<Msg>) -> Option<ui.Id> {
+    // Nothing takes the focus before it can be seen, which in a layer that fades in is from its second frame on.
+    if still_hidden(w, l.goal) || still_hidden(w, l.home) { return .None }
+    let goal = std.mem.replace(mut l.goal, ui.Id.none())
+    if !goal.is_none() { return if goal == w.focused() { .None } else { .Some(goal) } }
+    let home = std.mem.replace(mut l.home, ui.Id.none())
+    if home.is_none() || (!w.focused().is_none() && !l.strayed) { .None } else { .Some(home) }
+}
+
+fn still_hidden<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    !id.is_none() && w.slab.v.decl.find(id) is .Some(i) && i.to_u64() < w.slab.shown.alpha.len() && w.slab.shown.alpha[i.to_u64()] <= 0.0
+}
+
+pub fn Theme.refocus<Msg>(mut t: rakt.Theme, w: ui.Scene<Msg>) -> Option<ui.Id> { t.live.refocus(w) }
+
+/// The key of a box that is dragged across to make something wider, and of one dragged down to make it taller: the pointer
+/// takes the shape that says so over them.
+pub const RESIZE_ACROSS: str = "resize-across"
+pub const RESIZE_DOWN: str = "resize-down"
+
+/// The shape the pointer has where it is: over text that can be typed in, and over what is dragged to size.
+pub fn pointer_shape<Msg>(w: ui.Scene<Msg>) -> ui.PointerCursor {
+    let id = w.hovered()
+    if id.is_none() { return .Default }
+    for f in w.slab.v.fields { if f.id == id { return .Text } }
+    let d = w.slab.v.decl
+    for i in 0..d.len() {
+        if d.id[i] != id { continue }
+        if d.parent[i] == ui.NO_NODE { return .Default }
+        let up = d.id[d.parent[i].to_u64()]
+        return if id == up.child(RESIZE_ACROSS) { .ResizeEW } else if id == up.child(RESIZE_DOWN) { .ResizeNS } else { .Default }
+    }
+    .Default
+}
+
+/// An app drawn in a look: `draw` declares the frame from the app's state, `on` answers a message and may dress the
+/// window anew with `t.ask`.
+pub trait App<Msg> {
+    fn draw(s: Self, t: rakt.Theme, mut v: ui.View<Msg>)
+    fn on(mut s: Self, mut t: rakt.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>) from {}
+    /// The keyboard has left these boxes, the innermost first: for `Checks.left`.
+    fn left(mut s: Self, from: Vec<ui.Id>) from {} {}
+}
+
+/// An app and the look it wears, together one app of the toolkit's.
+pub struct Dressed<S> { pub app: S, pub theme: rakt.Theme }
+
+impl<S: rakt.App<Msg>, Msg> ui.App<Msg> for Dressed<S> {
+    fn draw(s: Dressed<S>, mut v: ui.View<Msg>) { rakt.App.draw(s.app, s.theme, mut v) }
+    fn on(mut s: Dressed<S>, msg: Msg, mut cmds: ui.Cmds<Msg>) { rakt.App.on(mut s.app, mut s.theme, msg, mut cmds) }
+}
+
+/// Puts what `sh`, a window `width` points wide, shows on whole dots of its screen. True where a point has another number of them
+/// than it had, and the frame is to be declared anew.
+pub fn Theme.on_dots(mut t: rakt.Theme, mut sh: ui.Window, width: f32) -> bool needs { ui.WindowHost } {
+    sh.snap_boxes(width)
+    let (was, wide) = (t.live.dots, sh.pixel_size().w)
+    if wide > 0u32 && width > 0.0 { t.live.dots = wide.to_f32() / width }
+    t.live.dots != was
+}
+
+/// Lays the scene out until what the controls know of the last frame agrees with what they were drawn from.
+pub fn settle<S: rakt.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut app: Dressed<S>) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    let _ = app.theme.on_dots(mut sh, w.vp().w)
+    if app.theme.scroll(mut w) { w.invalidate() }
+    let first = ui.engine.FrameKind.Idle
+    for pass in 0..6 {
+        let kind = w.step_host(app, mut sh)
+        if !(kind is ui.engine.FrameKind.Idle) { first = kind }
+        if kind is ui.engine.FrameKind.Idle { break }
+        let moved = app.theme.follow(w)
+        let left = app.theme.left()
+        if left.len() > 0 {
+            rakt.App.left(mut app.app, left)
+            moved = true
+        }
+        if w.pull_back() { moved = true }
+        if app.theme.scroll(mut w) { moved = true }
+        if app.theme.refocus(w) is .Some(id) {
+            w.input(mut app, .Focus { id })
+            continue
+        }
+        if !moved { break }
+        if pass < 5 { w.invalidate() }
+    }
+    app.theme.live.sight = ""
+    first
+}
+
+fn tone(t: rakt.Theme) -> ui.tokens.Theme { if t.mode == .Dark { .Dark } else { .Light } }
+
+/// A window with an app in it. `run` is its loop; a page, whose loop is the browser's, calls `take` and `show` itself.
+pub struct Opened<S, Msg> {
+    pub sh: ui.Window
+    pub scene: ui.Scene<Msg>
+    pub app: Dressed<S>
+    events: buf<ui.engine.HostEvent>
+    worn: u64
+    density: rakt.Density
+}
+
+/// Opens a window wearing `t` around `app`. Whether there is one, `sh.is_open()` says.
+pub fn Opened.new<S: rakt.App<Msg>, Msg: std.Clone>(title: str, width: f32, height: f32, move t: rakt.Theme, move app: S, mode: ui.SurfaceMode = .Standard {}) -> Opened<S, Msg> needs { ui.WindowHost } {
+    let sh = ui.Window.open(width, height, title, tone(t), mode)
+    let both = Dressed { app: move app, theme: move t }
+    let worn = both.theme.rev
+    let density = both.theme.density
+    if sh.is_open() {
+        both.theme.register(mut sh)
+        let _ = sh.set_ui_scale(density.milli())
+    }
+    let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    Opened { sh: move sh, scene: ui.Scene.new<Msg>(width, height), app: move both, events: std.buf.filled<ui.engine.HostEvent>(32, none), worn, density }
+}
+
+/// Hands the app what has happened, waiting up to `wait` milliseconds for something to. False once the window should close.
+pub fn Opened.take<S: rakt.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, wait: u64) -> bool needs { ui.WindowHost } {
+    let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut o.events, 0u64, 32u64)
+    o.sh.poll_inputs(wait, mut into, mut o.scene, mut o.app, ui.OutlineText {})
+}
+
+/// Draws what has changed since the last time.
+pub fn Opened.show<S: rakt.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) needs { ui.WindowHost } {
+    if o.app.theme.rev != o.worn {
+        o.worn = o.app.theme.rev
+        o.app.theme.register(mut o.sh)
+        let _ = o.sh.set_theme(tone(o.app.theme))
+        o.scene.invalidate()
+    }
+    if o.app.theme.density != o.density {
+        o.density = o.app.theme.density
+        let _ = o.sh.set_ui_scale(o.density.milli())
+        o.scene.invalidate()
+    }
+    o.scene.prefer(o.app.theme.motion.pref())
+    if o.app.theme.upload(mut o.sh) { o.scene.invalidate() }
+    if o.app.theme.follow(o.scene) { o.scene.invalidate() }
+    let kind = settle(mut o.scene, mut o.sh, mut o.app)
+    let _ = o.sh.set_cursor(pointer_shape(o.scene))
+    if !(kind is ui.engine.FrameKind.Idle) { let _ = o.sh.present(mut o.scene, kind, o.scene.wants_frame() || o.app.theme.waits()) }
+}
+
+/// What a finger is on, for a host of touch: see `ui.Finger`.
+pub fn Opened.finger<S, Msg>(o: Opened<S, Msg>, x: f32, y: f32) -> ui.Finger { o.scene.finger(x, y) }
+
+/// Scrolls what is under a finger. False where nothing goes further that way.
+pub fn Opened.flick<S: rakt.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, x: f32, y: f32, dx: f32, dy: f32) -> bool { o.scene.flick(mut o.app, x, y, dx, dy) }
+
+/// Brings what someone types in back into view, as when a keyboard has taken half the window.
+pub fn Opened.reveal<S, Msg>(mut o: Opened<S, Msg>) {
+    let id = o.scene.focused()
+    if !id.is_none() { let _ = o.scene.bring(id) }
+}
+
+/// Waits a moment for something to happen, answers it and draws. False once the window should close.
+pub fn Opened.turn<S: rakt.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if !o.take(16) { return false }
+    // A look whose tables cannot be read leaves the window in the one it has.
+    o.app.theme.change() ?? ()
+    o.show()
+    true
+}
+
+/// Opens a window wearing `t` and runs `app` in it until it closes. Returns 0, or 2 when no window could be opened.
+pub fn run<S: rakt.App<Msg>, Msg: std.Clone>(title: str, width: f32, height: f32, move t: rakt.Theme, move app: S) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+    let o: Opened<S, Msg> = Opened.new(title, width, height, move t, move app)
+    if !o.sh.is_open() { return 2u8 }
+    defer o.sh.close()
+    while o.turn() {}
+    0u8
+}

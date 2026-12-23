@@ -1,0 +1,228 @@
+# State and data
+
+An app holds its values, draws from them, and changes them when a message comes. Nothing else holds state. What the app wants from
+a database, an API or a file it asks for by a value of its own type, and the answer comes back as a message.
+
+The code here is from three small apps: `examples/counter`, `examples/list` and `examples/records`.
+
+## Where state lives
+
+In one struct of yours. `draw` reads it, `on` changes it, and the window is drawn again after each message.
+
+```blood
+struct Counter { count: u64 }
+enum Msg { More }
+
+impl rakt.App<Msg> for Counter {
+    fn draw(s: Counter, t: rakt.Theme, mut v: ui.View<Msg>) { .. }
+    fn on(mut s: Counter, mut _t: rakt.Theme, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.count += 1 }
+}
+```
+
+A control never keeps a value. A text box is drawn with its text and sends the whole new text:
+
+```blood
+rakt.input(mut v, t, "next", "What to buy", s.next, rakt.InputSpec { placeholder: "Milk" }, { move said => .Typed { said: move said } })
+```
+
+```blood
+.Typed { said } => { s.next = said.clone() }
+```
+
+## Large components
+
+A table, a board or a tree has more state than one value: which column sorts, what is ticked, what is open. The library has a struct
+for each, which you keep in yours, and one message carries all its events. `take` does with an event what is always the same, and
+returns what is left for you: to save an edit, to delete the ticked rows.
+
+```blood
+rakt.data_table(mut v, t, "orders", columns(), s.orders.table, s.orders.spec(spec()), { row, col => cell(s.orders.row(row), col) }, { move ev => .Table { ev: move ev } }) { _, move _ => }
+```
+
+```blood
+.Table { ev } => if s.orders.take(t, columns(), spec(), ev.clone()) is .Edit { row, col, said } { .. }
+```
+
+## Wanting something from outside
+
+Four parts:
+
+1. `Want`, a type of yours: one variant for each thing that can be asked for.
+2. `Got`, a type of yours: what each of them gives.
+3. `on` gets `wants` as well, and says there what it needs. `came` turns the answer into a message.
+4. `work`, given to `rakt.live.run`, does what is wanted on another thread. The window never waits for it.
+
+```blood
+@derive(std.Json)
+enum Want { Open, Keep { all: Saved } }
+
+@derive(std.Json)
+enum Got { Opened { all: Saved }, Kept }
+```
+
+```blood
+.Start => {
+    s.trouble = .None
+    wants.read("list", .Open)
+    return
+}
+```
+
+```blood
+rakt.live.run("Shopping", 640.0, 480.0, move t, List.new(), Msg.Start) { want => work(want) }
+```
+
+`work` returns `Got` and not a message, because in a browser it runs in another thread that shares no memory with the page, so the
+answer is written down as JSON on the way. A message often holds what cannot be written down, such as a table's event; `Got` holds
+only your data.
+
+An app that needs none of this uses `rakt.App` and `rakt.run`, and has no threads, no network and no database in it.
+
+### Reads and writes
+
+`wants.read(key, want)` looks something up. Only the newest read under a key is answered, so an old answer never replaces a new one.
+With a third argument it waits that long for a newer one: typing in a search asks once, not at each letter.
+
+`wants.write(key, want)` changes something. Writes under one key are made one after another, each is answered, and none is dropped. A
+read that was under way during a write is made again, as it may hold what was there before.
+
+`wants.forget(key)` gives up a read. `wants.forget_all()` gives up every answer, for an app that turns to another account.
+
+When a window closes, reads are given up and the writes asked for are still made. A browser gives a page no time for that: what was
+not written when the tab closes is lost.
+
+`rakt.live.retry(tries, first, op)` in `work` asks again when a source does not answer. Use it for reads, not for payments.
+
+To look again now and then, let `on` send itself a message with `cmds.after(delay, msg)`, and ask when it comes.
+
+## Loading, empty, failed
+
+`rakt.Remote<T>` holds a value from elsewhere: not here yet, here, being asked for again, or refused. `rakt.remote(..)` draws each:
+placeholders, the value, or what went wrong with a button to try again. `rakt.trouble(..)` is only the last of these:
+
+```blood
+rakt.trouble(mut v, t, "trouble", s.orders.page.trouble, .Again)
+```
+
+A value that was here stays when asking again fails, and the trouble is shown above it.
+
+## A table at its source
+
+`rakt.RemoteTable<T>` holds one page of a long list. Sorting, paging and searching ask the source, which is given a `rakt.PageAsk`: a
+plain value with the page, its size, the field to sort by and the text to look for. At the end of `on`:
+
+```blood
+if s.orders.due(spec()) is .Some((ask, after)) { wants.read("orders", Want { from: s.from, ask: .Page { ask } }, after) }
+```
+
+and when the page has come:
+
+```blood
+s.orders.got(t, spec(), .Ok(page.clone()))
+```
+
+Your record says what tells it from every other, so that a ticked row stays ticked on whatever line it comes back:
+
+```blood
+impl rakt.Keyed for Order { fn key(o: Order) -> str { "${o.id}" } }
+```
+
+`rakt.sql.page` answers a `PageAsk` from a table in a database, and `ask.of(..)` from a list in memory.
+
+## Changing data
+
+Show the change at once and ask for it to be saved:
+
+```blood
+wants.write("order ${now.id}", Want { from: s.from, ask: .Save { order: now.clone() } })
+s.orders.edit(move now)
+```
+
+`saved` ends it. With a record, that is what shows from now on. With none, the source refused, and the row goes back to what it was:
+
+```blood
+.Save { order } => {
+    s.orders.saved(order, .None)
+    let _ = s.toasts.show(rakt.Toast { kind: .Error, title: "Not saved", said: why.clone(), stay_ms: 0 })
+}
+```
+
+Away from a table, `rakt.Edits<T>` does the same for any list.
+
+## The source is a service
+
+Say what the screen needs of its source, and write a layer for each place it can be. The screen's code does not change.
+
+```blood
+pub service Orders {
+    fn page(ask: rakt.PageAsk) -> rakt.Page<Order> fails { Refused }
+    fn save(order: Order) -> Order fails { Refused }
+    fn note() -> str
+}
+```
+
+`examples/records/orders.blood` has three: `Orders.Sql` over any database Blood's `sql` speaks to, `Orders.Http` over an API, and
+`Orders.Memory` for tests. The switch at the top of its window goes from one to the other while it runs.
+
+```blood
+.Memory => provide { Orders.Memory(kept) } { work(want.ask) }
+.Sqlite => provide { sql.sqlite.Open("orders.db", .{}) } { provide { Orders.Sql("") } { work(want.ask) } } catch { e => .Err(refused(e).why) }
+.Api => provide { http.Call.FromClient } { provide { Orders.Http(api) } { work(want.ask) } }
+```
+
+**Blood's TLS is pre-alpha and has not been audited. Do not send anything over `https` from a native app that others may not read,
+and do not use it in production.** In a browser the requests are the browser's own, and so is their TLS.
+
+## Undo and redo
+
+`rakt.History<T>` holds the states a value went through. `record` adds one with the words for it, `undo` and `redo` walk, `now` is
+the value to draw. The bar shows where you are:
+
+```blood
+let bar = rakt.UndoRedoSpec { can_undo: s.items.can_undo(), can_redo: s.items.can_redo(), step: s.items.step, total: s.items.total(), latest: s.items.latest() }
+rakt.undo_redo_bar(mut v, t, "undo", bar, { ev => .Undo { ev } })
+```
+
+```blood
+s.items.record(items, "Added ${s.next}", 0)
+```
+
+The last argument is the time in milliseconds. The same words again within a third of a second are one change, so that typing is not
+undone letter by letter; with 0 always, the same words in a row are always one.
+
+## Saving preferences
+
+A preference is data like any other: read it at the start, write it when it changes. `examples/list` compares what is to be kept
+before and after each message, so no place that changes it can forget to save:
+
+```blood
+let now = s.saved()
+if now.dark != was.dark { t.ask("workshop", "cobalt", if now.dark { .Dark } else { .Light }) }
+if now != was { wants.write("list", .Keep { all: move now }) }
+```
+
+## In a browser
+
+The same app runs on a page. `web/records` is `examples/records` as a WebAssembly module: the page draws with one instance of it, and
+a worker runs `work` in another. `rakt.page.http` sends requests as the browser does, and `rakt.page.sql` is SQLite's own build for
+WebAssembly, loaded only when it is first used. It keeps the database in the site's private files, where one tab at a time can have
+it open; a browser without such files keeps it in memory, and the app is told.
+
+A request under way in the worker cannot be broken off, and one thing is done at a time.
+
+## Testing
+
+`rakt.Trial` runs an app with no window and no source. The test reads what was asked for and answers it when, and in what order, it
+likes:
+
+```blood
+let x = trial()?
+x.send(Msg.Start)
+serve(mut x)
+rename(mut x, " ")
+assert shown(x)[0] == " "
+serve(mut x)
+assert shown(x)[0] == "Customer 1"
+```
+
+Run a folder's tests with `blood test examples/records`.

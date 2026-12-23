@@ -1,0 +1,33 @@
+/// Four thousand orders in a window that never holds more than a page of them.
+///
+///     records [http://127.0.0.1:8123]      the window; its API is at that address
+///     records serve                        that API, from the file orders.db on port 8123
+namespace records
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, sql.Error, http.RouteConflict } {
+    let said = std.os.args().get(0) ?? ""
+    provide { std.tasks.PoolTasks, ui.WindowHost, http.DnsLookup } {
+        if said == "serve" {
+            provide { sql.sqlite.Open("orders.db", .{}) } {
+                provide { Orders.Sql("") } { provide { OrdersApi.Served, OrdersApi.App } { http.serve(8123u16)? } }
+            }
+            return 0u8
+        }
+        let api = if said.len() > 0 { said.clone() } else { "http://127.0.0.1:8123" }
+        let kept = std.sync.Shared.new_mutex<Vec<Order>>(made_up())
+        defer std.sync.Shared.release_mutex(move kept)
+        let t = rakt.Theme.load("assets", "workshop", "cobalt", .Light)?
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            rakt.live.run("Orders", 980.0, 680.0, move t, Screen.new(.Sqlite), Msg.Start) { want => answer(want, kept, api) }
+        }
+    }
+}
+
+/// Does what is wanted at the source it is wanted of.
+fn answer(want: Want, kept: std.sync.Shared<std.sync.Mutex<Vec<Order>>>, api: str) -> Result<Got, str> needs { std.sys.Fs, http.Client } {
+    match want.from {
+        .Memory => provide { Orders.Memory(kept) } { work(want.ask) }
+        .Sqlite => provide { sql.sqlite.Open("orders.db", .{}) } { provide { Orders.Sql("") } { work(want.ask) } } catch { e => .Err(refused(e).why) }
+        .Api => provide { http.Call.FromClient } { provide { Orders.Http(api) } { work(want.ask) } }
+    }
+}

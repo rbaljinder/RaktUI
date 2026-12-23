@@ -1,0 +1,185 @@
+/// A month's days in weeks, walked by the keys: arrows by day and week, Home and End to the week's ends, Page Up and Page Down
+/// by month. A day past the month turns to its own. The grid is one stop of the Tab key; Enter, Space or a press presses a day.
+///
+/// A day is counted from 1 January 1970 and a month from year 0: `rakt.date_of("2025-06-12")`, `date_iso`, `date_parts`,
+/// `date_month`, `month_start` and `date_shift` go between them and the rest of the world.
+namespace rakt
+
+/// What the app keeps for the grid.
+@derive(Copy, Eq)
+pub struct DaysState {
+    /// The month shown; the one of the day it starts from while it is none.
+    pub month: Option<i64> = .None
+    /// The day the keys are on.
+    pub at: Option<i64> = .None
+    pub over: Option<i64> = .None
+}
+
+pub struct DaysSpec {
+    pub monday_first: bool = false
+    /// The first and the last day the keys go to and that can be pressed.
+    pub min: Option<i64> = .None
+    pub max: Option<i64> = .None
+    /// Days that are walked over but not pressed.
+    pub shut: Vec<i64> = []
+    /// Six weeks whatever the month needs.
+    pub six_weeks: bool = false
+}
+
+pub enum DaysEvent {
+    /// The keys go to a day from another, and the grid to its month.
+    At { day: i64, from: i64 }
+    Over { day: Option<i64> }
+    /// Another month is turned to, the keys staying on the same date in it: what buttons beside the name send.
+    Turn { by: i64, from: i64 }
+    Press { day: i64 }
+}
+
+@derive(Eq)
+pub enum DaysChange {
+    /// Another month is shown.
+    Turned { month: i64 }
+    Pressed { day: i64 }
+}
+
+/// Follows an event and says what it asks of the app, which does it, does something else or leaves it.
+pub fn DaysState.take(mut s: DaysState, move ev: DaysEvent) -> Option<DaysChange> {
+    match move ev {
+        .At { day, from } => s.show(day, from)
+        .Over { day } => {
+            s.over = day
+            .None
+        }
+        .Turn { by, from } => s.show(date_shift(from, by), from)
+        .Press { day } => .Some(.Pressed { day })
+    }
+}
+
+fn DaysState.show(mut s: DaysState, day: i64, from: i64) -> Option<DaysChange> {
+    let month = date_month(day)
+    s.at = .Some(day)
+    s.month = .Some(month)
+    if date_month(from) == month { .None } else { .Some(.Turned { month }) }
+}
+
+/// The month as it is to be drawn.
+pub struct DaysGroup {
+    key: str
+    root: ui.Id
+    name: str
+    state: DaysState
+    spec: DaysSpec
+    pub month: i64
+    /// The first day of each week shown.
+    pub weeks: Vec<i64>
+    /// The day the keys are on, or would be.
+    pub day: i64
+    focused: bool
+}
+
+fn DaysSpec.held(spec: DaysSpec, day: i64) -> i64 {
+    if spec.min is .Some(m) && day < m { return m }
+    if spec.max is .Some(m) && day > m { return m }
+    day
+}
+
+fn DaysSpec.open(spec: DaysSpec, day: i64) -> bool {
+    if spec.held(day) != day { return false }
+    for d in spec.shut { if d == day { return false } }
+    true
+}
+
+/// The first day of a day's week.
+fn week_start(day: i64, monday_first: bool) -> i64 { day - (date_weekday(day) + (if monday_first { 6 } else { 0 })) % 7 }
+
+/// The first day of each week a month has days in, or of six weeks.
+pub fn month_weeks(month: i64, monday_first: bool, six: bool) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let day = week_start(month_start(month), monday_first)
+    while day < month_start(month + 1) || (six && out.len() < 6) {
+        out.push(day)
+        day += 7
+    }
+    out
+}
+
+/// The month `key` of this scope. `day` is where the keys start: the chosen day, or today. Draw it with `days`.
+pub fn days_group<Msg>(v: ui.View<Msg>, live: rakt.Live, key: str, name: str, day: i64, state: DaysState, spec: DaysSpec) -> DaysGroup {
+    let root = v.scope_id().child(key)
+    let month = state.month ?? date_month(day)
+    let at = state.at ?? day
+    if date_month(at) != month { at = spec.held(month_start(month)) }
+    DaysGroup {
+        key: key.clone(), root, name: name.clone(), state, month, weeks: month_weeks(month, spec.monday_first, spec.six_weeks), day: at, focused: live.focus == root,
+        spec: DaysSpec { monday_first: spec.monday_first, min: spec.min, max: spec.max, shut: spec.shut.clone(), six_weeks: spec.six_weeks },
+    }
+}
+
+/// "June 2025".
+pub fn DaysGroup.month_said(g: DaysGroup) -> str { month_name(g.month) }
+
+/// What a button for another month sends, -1 for the one before.
+pub fn DaysGroup.turn(g: DaysGroup, by: i64) -> DaysEvent { .Turn { by, from: g.day } }
+
+pub fn DaysGroup.stance(g: DaysGroup, day: i64) -> Stance {
+    Stance { bits: 0 }.with(OVER, g.state.over == .Some(day)).with(FOCUSED, g.focused && g.day == day).with(SHUT, !g.spec.open(day)).with(OUTSIDE, date_month(day) != g.month)
+}
+
+/// The month's box. `body` draws each day of its weeks in a `days_item`.
+@inline
+pub fn days<Msg>(mut v: ui.View<Msg>, live: rakt.Live, g: DaysGroup, b: ui.Box, send: |move DaysEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = group_open(mut v, g.key, b, "${g.name}: ${date_said(g.day)}${if g.spec.open(g.day) { "" } else { ", not available" }}", 0u8)
+    body(mut v)
+    days_close(mut v, move box, live, g) { move ev => send(move ev) }
+}
+
+fn days_close<Msg>(mut v: ui.View<Msg>, move box: Heard, live: rakt.Live, g: DaysGroup, send: |move DaysEvent| -> Msg) {
+    group_close(mut v, move box, send(if g.spec.open(g.day) { DaysEvent.Press { day: g.day } } else { DaysEvent.At { day: g.day, from: g.day } }))
+    v.on_input { move e => answered(days_heard(e, live, g), send) }
+}
+
+fn day_part(root: ui.Id, day: i64) -> ui.Id { root.child(if day < 0 { "before" } else { "day" }).index((if day < 0 { 0 - day } else { day }).to_u64()) }
+
+/// Draws a day.
+@inline
+pub fn days_item<Msg>(mut v: ui.View<Msg>, g: DaysGroup, day: i64, b: ui.Box, body: |mut ui.View<Msg>, Stance| -> ()) {
+    let it = g.stance(day)
+    let part = part_open(mut v, day_part(g.root, day), b, date_said(day), it.flags())
+    body(mut v, it)
+    v.end(move part)
+}
+
+fn days_heard(e: ui.InputEvent, live: rakt.Live, g: DaysGroup) -> ui.Reply<DaysEvent> {
+    let s = g.state
+    let spec = g.spec
+    let at = g.day
+    let under: Option<i64> = .None
+    if e.kind is .Down { .. } || e.kind is .Move || e.kind is .Up { .. } {
+        for w in g.weeks { for d in w..w + 7 { if live.place_of(day_part(g.root, d)) is .Some(r) && r.contains(e.rect.x + e.x, e.rect.y + e.y) { under = .Some(d) } } }
+    }
+    match e.kind {
+        .Down { button, clicks: _ } if button is .Left => .Take
+        .Up { .. } => if under is .Some(d) && spec.open(d) { .Send(.Press { day: d }) } else { .Pass }
+        .Move => if under == s.over { .Pass } else { .Send(.Over { day: under }) }
+        .Leave => if s.over is .Some(_) { .Send(.Over { day: .None }) } else { .Pass }
+        .Key { key, repeat } => {
+            if !bare(e.mods) { return .Pass }
+            if key is .Enter || key is .Space { return if repeat || !spec.open(at) { .Take } else { .Send(.Press { day: at }) } }
+            let start = week_start(at, spec.monday_first)
+            let to = match key {
+                .Left => at - 1
+                .Right => at + 1
+                .Up => at - 7
+                .Down => at + 7
+                .Home => start
+                .End => start + 6
+                .PageUp => date_shift(at, -1)
+                .PageDown => date_shift(at, 1)
+                _ => return .Pass
+            }
+            let to = spec.held(to)
+            if to == at { .Take } else { .Send(.At { day: to, from: at }) }
+        }
+        _ => .Pass
+    }
+}

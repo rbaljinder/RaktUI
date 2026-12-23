@@ -1,0 +1,251 @@
+#!/usr/bin/env node
+// Tries `web.trial` in Chromium, and `web.fingers` in one that plays a phone: web/check.mjs [DIR]. DIR is what
+// `web/build.py trial fingers` built, .artifacts/web otherwise.
+// Playwright is taken from where it is installed, as for the tools.
+import { createServer } from 'node:http'
+import { createReadStream, existsSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { dirname, extname, join, normalize } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const { chromium, devices } = createRequire(import.meta.url)('playwright')
+const root = process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '../.artifacts/web')
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
+const server = createServer((ask, answer) => {
+  const file = join(root, normalize(decodeURIComponent(new URL(ask.url, 'http://x').pathname)))
+  if (!existsSync(file) || statSync(file).isDirectory()) return answer.writeHead(404).end()
+  answer.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' })
+  createReadStream(file).pipe(answer)
+})
+await new Promise(done => server.listen(0, '127.0.0.1', done))
+const browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] })
+let page = await browser.newPage({ viewport: { width: 900, height: 500 }, permissions: ['clipboard-read', 'clipboard-write'] })
+const wrong = []
+page.on('pageerror', e => wrong.push(String(e.stack)))
+
+let failed = 0
+async function expect(what, wanted, read) {
+  let got
+  for (const until = Date.now() + 5000; Date.now() < until; await page.waitForTimeout(50)) if ((got = await read()) === wanted) break
+  const ok = got === wanted
+  if (!ok) failed++
+  console.log(ok ? 'ok  ' : 'FAIL', what, ok ? '' : `\n     wanted ${wanted}\n     got    ${got}`)
+}
+// The state is read as a screen reader finds it.
+const label = () => page.evaluate(() => document.querySelector('[role=button][aria-label^="Name "]')?.getAttribute('aria-label'))
+const box = name => page.evaluate(name => {
+  const at = [...document.querySelectorAll('[data-id]')].find(e => e.getAttribute('aria-label')?.startsWith(name)).getBoundingClientRect()
+  return [at.x + Math.min(at.width / 2, 40), at.y + at.height / 2]
+}, name)
+const click = async name => page.mouse.click(...await box(name))
+
+await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial&mode=light`)
+await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
+await expect('starts empty', 'Name ; notes ; ticks 0; found 0', label)
+
+await click('Name')
+await page.keyboard.type('Añe b')
+await expect('typing', 'Name Añe b; notes ; ticks 0; found 0', label)
+await page.keyboard.press('Backspace')
+await page.keyboard.press('Home')
+await page.keyboard.type('X')
+await expect('Backspace and Home', 'Name XAñe ; notes ; ticks 0; found 0', label)
+const paste = text => page.evaluate(text => {
+  const data = new DataTransfer()
+  data.setData('text/plain', text)
+  document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+}, text)
+await paste('pasted ')
+await expect('paste', 'Name Xpasted Añe ; notes ; ticks 0; found 0', label)
+await page.keyboard.press('Control+a')
+await page.keyboard.press('Control+x')
+await expect('select all and cut', 'Name ; notes ; ticks 0; found 0', label)
+await page.keyboard.press('Control+v')
+await expect('and Ctrl+V', 'Name Xpasted Añe ; notes ; ticks 0; found 0', label)
+await page.keyboard.press('Control+a')
+await paste('Mira')
+await expect('paste over', 'Name Mira; notes ; ticks 0; found 0', label)
+
+const ime = await page.context().newCDPSession(page)
+await ime.send('Input.imeSetComposition', { selectionStart: 2, selectionEnd: 2, text: 'にほ' })
+await page.waitForTimeout(100)
+await ime.send('Input.insertText', { text: '日本' })
+await expect('an input method', 'Name Mira日本; notes ; ticks 0; found 0', label)
+
+await page.mouse.click(200, 120)
+await page.keyboard.type('one')
+await page.keyboard.press('Enter')
+await page.keyboard.type('two')
+await expect('two lines in the text area', 'Name Mira日本; notes one\ntwo; ticks 0; found 0', label)
+await page.keyboard.press('Control+k')
+await page.keyboard.press('Meta+k')
+await expect('Ctrl+K and Meta+K', 'Name Mira日本; notes one\ntwo; ticks 0; found 2', label)
+
+await click('Name Mira')
+await expect('timers, with nothing else going on', 'Name Mira日本; notes one\ntwo; ticks 3; found 2', label)
+const frames = () => page.evaluate(() => app.view.stats.frames)
+const before = await frames()
+await page.waitForTimeout(700)
+await expect('no frames while nothing moves', before, frames)
+
+await click('Another look')
+await expect('the app asks for a look', 'lumen #2d4fd6 true', () => page.evaluate(() => `${app.worn.look} ${app.worn.palette} ${app.worn.dark}`))
+await page.waitForTimeout(500)
+await expect('and keeps what it had', 'Name Mira日本; notes one\ntwo; ticks 3; found 2', label)
+const well = () => expect('nothing went wrong', '', async () => [...wrong, ...await page.evaluate(() => app.view.text.failed)].join('\n'))
+await well()
+if (process.argv[3]) await page.screenshot({ path: process.argv[3] })
+await page.close()
+
+// A phone, as far as Chromium plays one: touches, its size and its scale, but not its keyboard or its notch.
+for (const device of ['iPhone 14', 'Pixel 7', 'iPhone 14 landscape']) await phone(device)
+async function phone(device) {
+  const context = await browser.newContext({ ...devices[device], defaultBrowserType: undefined })
+  page = await context.newPage()
+  page.on('pageerror', e => wrong.push(String(e.stack)))
+  await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=fingers&mode=light`)
+  await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
+  const cdp = await context.newCDPSession(page)
+  const touch = (type, ...at) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at.map(([x, y], id) => ({ x, y, id })) })
+  // `steps` moves of a frame each, the finger down for `rest` milliseconds first and as long again before it lifts.
+  async function drag([x, y], [dx, dy], { rest = 0, steps = 8, linger = 0 } = {}) {
+    await touch('touchStart', [x, y])
+    await page.waitForTimeout(rest)
+    for (let i = 1; i <= steps; i++) {
+      await touch('touchMove', [x + dx * i / steps, y + dy * i / steps])
+      await page.waitForTimeout(16)
+    }
+    await page.waitForTimeout(linger)
+    await touch('touchEnd')
+  }
+  // Quick, however busy the machine is.
+  const flick = ([x, y], [dx, dy]) => Promise.all([touch('touchStart', [x, y]), ...[1, 2, 3, 4].map(i => touch('touchMove', [x + dx * i / 4, y + dy * i / 4])), touch('touchEnd')])
+  const tap = ([x, y]) => page.touchscreen.tap(x, y)
+  const said = () => page.evaluate(() => document.querySelector('[role=button][aria-label^="Taps "]')?.getAttribute('aria-label'))
+  const part = name => async () => (await said())?.match(new RegExp(`${name} ([^,]*)`))?.[1]
+  const where = name => page.evaluate(name => {
+    const e = [...document.querySelectorAll('[data-id]')].find(e => (e.getAttribute('aria-label') ?? e.textContent) === name && e.getBoundingClientRect().height > 0)
+    if (!e) return null
+    const at = e.getBoundingClientRect()
+    return [at.x + at.width / 2, at.y + at.height / 2]
+  }, name)
+  const still = () => page.waitForFunction(() => !app.busy, null, { polling: 50 })
+  const stands = async name => { await still(); return (await where(name))[1] }
+  const between = (a, b, read) => async () => { const n = +await read(); return n >= a && n <= b ? `${a} to ${b}` : n }
+  const note = what => `${device}: ${what}`
+
+  await tap(await where((await said())))
+  await expect(note('a tap presses'), '1', part('Taps'))
+  const small = await where('Small')
+  await tap([small[0] + 18, small[1] - 16])
+  await expect(note('a small button is as large as a finger'), '1', part('small'))
+  await tap([small[0] + 40, small[1]])
+  await page.waitForTimeout(200)
+  await expect(note('and no larger'), '1', part('small'))
+  await expect(note('nothing is left lit'), 'default', () => page.evaluate(() => document.querySelector('canvas').style.cursor || 'default'))
+
+  // On its side a phone shows too little of the page for these.
+  if (page.viewportSize().height > 500) {
+    let head = await stands('Card')
+    await drag(await where(await said()), [0, -120], { linger: 150 })
+    await expect(note('a drag that began on a button scrolls'), '-120 to -95', between(-120, -95, async () => await stands('Card') - head))
+    await expect(note('and does not press it'), '1', part('Taps'))
+    await flick(await where('Thing'), [0, -60])
+    await expect(note('a flick glides on'), true, async () => await stands('Card') - head < -220)
+    for (let i = 0; i < 3; i++) await drag([30, 60], [0, 400], { linger: 150 })
+    head = await stands('Card')
+
+    const row = await stands('Row 1')
+    await drag(await where('Row 2'), [0, -100], { linger: 150 })
+    await expect(note('a box in the page scrolls first'), '-100 to -80', between(-100, -80, async () => await stands('Row 1') - row))
+    await expect(note('and the page does not'), head, () => stands('Card'))
+    await drag(await where('Row 4'), [0, -100], { linger: 150 })
+    await drag(await where('Row 5'), [0, -160], { linger: 150 })
+    await expect(note('and hands over at its end'), true, async () => await stands('Card') < head - 40)
+    for (let i = 0; i < 4 && await stands('Card') < head; i++) await drag(await where('Row 5'), [0, 300], { linger: 150 })
+    await expect(note('and back'), true, async () => await stands('Card') >= head)
+
+    const volume = await page.evaluate(() => { const at = document.querySelector('[aria-label="Volume"][role=button]').getBoundingClientRect(); return [at.x, at.y + at.height / 2, at.width] })
+    const knob = [volume[0] + volume[2] * 0.4, volume[1]]
+    await drag(knob, [volume[2] * 0.3, 4])
+    await expect(note('a slider goes along at once'), '66 to 74', between(66, 74, part('volume')))
+    await drag([volume[0] + volume[2] * 0.7, volume[1]], [2, -50], { linger: 150 })
+    await expect(note('and scrolls the other way'), '66 to 74', between(66, 74, part('volume')))
+    await drag(await where('Card'), [0, 200], { linger: 150 })
+    await stands('Card')
+
+    await drag(await where('Card'), [0, 30], { linger: 150 })
+    await expect(note('a short drag on a card carries nothing'), '0', part('dropped'))
+    await drag(await where('Card'), [0, 70], { rest: 600 })
+    await expect(note('one held first is carried'), '1', part('dropped'))
+    await expect(note('as far as the finger goes'), '70 to 120', between(70, 120, part('carried')))
+
+    await drag(await where('Thing'), [0, 0], { rest: 600 })
+    await expect(note('held, a menu opens'), true, async () => (await where('Bin')) !== null)
+    await still()
+    await tap(await where('Bin'))
+    await expect(note('and is tapped'), 'bin', part('picked'))
+  }
+
+  const board = () => page.evaluate(() => { const f = document.activeElement; return f?.tagName === 'TEXTAREA' ? `${f.inputMode} ${f.getAttribute('autocapitalize')}` : 'none' })
+  const type = text => page.evaluate(text => { for (const c of text) document.execCommand('insertText', false, c) }, text)
+  const show = async name => { for (let i = 0; i < 30 && (await where(name))[1] > page.viewportSize().height - 60; i++) await drag([30, page.viewportSize().height * 0.6], [0, -100], { linger: 120 }) ; await stands(name) }
+  await show('Email')
+  await tap(await where('Email'))
+  await expect(note('a field brings its keyboard'), 'email off', board)
+  await type('a@b.co')
+  await expect(note('what it writes arrives'), 'a@b.co', part('email'))
+  await page.evaluate(() => { document.execCommand('delete'); document.execCommand('delete') })
+  await expect(note('and what it takes back'), 'a@b.', part('email'))
+  await page.evaluate(() => { const f = document.activeElement; f.value = 'ann@b.'; f.dispatchEvent(new InputEvent('input', { inputType: 'insertReplacementText' })) })
+  await expect(note('and what it corrects'), 'ann@b.', part('email'))
+  await show('Amount')
+  await tap(await where('Amount'))
+  await expect(note('another field, another keyboard'), 'decimal off', board)
+
+  // The keyboard itself is made up: the part of the page still seen, as a phone's browser tells it.
+  await show('Last')
+  await tap(await where('Last'))
+  await expect(note('sentences begin with a capital'), 'text sentences', board)
+  const over = lost => page.evaluate(lost => {
+    if (lost) Object.defineProperty(visualViewport, 'height', { value: innerHeight - lost, configurable: true })
+    else delete visualViewport.height
+    visualViewport.dispatchEvent(new Event('resize'))
+  }, lost)
+  const tall = page.viewportSize().height
+  const lost = Math.round(tall * 0.45)
+  await over(lost)
+  await expect(note('the keyboard leaves the field in sight'), true, async () => { const y = await stands('Last'); return y > 0 && y < tall - lost })
+  await over(0)
+  await expect(note('and gives the page back'), tall, () => page.evaluate(() => Math.round(document.querySelector('canvas').getBoundingClientRect().height)))
+  if (!device.includes('landscape')) await drag([30, 100], [0, 200], { linger: 150 })
+  await expect(note('the page stays where it is'), '0 1', () => page.evaluate(() => `${scrollY} ${visualViewport.scale}`))
+  const [w, h] = [page.viewportSize().width, page.viewportSize().height]
+  await page.setViewportSize({ width: h, height: w })
+  await expect(note('turned round'), `${Math.round(h * devices[device].deviceScaleFactor)} ${Math.round(w * devices[device].deviceScaleFactor)}`, () => page.evaluate(() => { const c = document.querySelector('canvas'); return `${c.width} ${c.height}` }))
+  await well()
+  await context.close()
+}
+
+// Where it cannot run, the page says why.
+for (const [what, spoil, words] of [
+  ['without WebGL 2', () => { const was = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, ...more) { return kind === 'webgl2' ? null : was.call(this, kind, ...more) } }, 'cannot draw with WebGL 2'],
+  ['without WebAssembly', () => { delete window.WebAssembly }, 'cannot run WebAssembly'],
+  ['with less WebAssembly than it takes', () => { WebAssembly.compileStreaming = async () => { throw new WebAssembly.CompileError('no') } }, 'too old for this app'],
+]) {
+  page = await browser.newPage()
+  await page.addInitScript(spoil)
+  await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial`)
+  await expect(what, true, () => page.evaluate(words => !document.querySelector('p').hidden && document.querySelector('p').textContent.includes(words), words))
+  await page.close()
+}
+page = await browser.newPage()
+await page.clock.install()
+await page.route('**/trial.wasm', () => {})
+await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial`)
+await page.clock.runFor(21000)
+await expect('with nothing drawn in 20 seconds', true, () => page.evaluate(() => document.querySelector('p').textContent.includes('Nothing has been drawn')))
+await page.close()
+await browser.close()
+server.close()
+process.exit(failed ? 1 : 0)

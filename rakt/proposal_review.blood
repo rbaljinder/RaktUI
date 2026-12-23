@@ -1,0 +1,221 @@
+/// Changes people have proposed to a document, each beside what it would replace: the ones that wait for a decision, then
+/// the ones that have it, with who decided and why.
+namespace rakt
+
+@derive(Copy, Eq, Show)
+pub enum ProposalStatus {
+    Pending
+    Accepted
+    Rejected
+    /// What it would replace has changed since.
+    Stale
+}
+
+fn ProposalStatus.ix(s: ProposalStatus) -> u64 { match s { .Pending => 0, .Stale => 1, .Accepted => 2, .Rejected => 3 } }
+
+fn ProposalStatus.waits(s: ProposalStatus) -> bool { s == .Pending || s == .Stale }
+
+pub struct ProposalItem {
+    pub id: str
+    pub status: ProposalStatus = .Pending
+    pub original: str
+    pub replacement: str
+    pub proposer: str
+    pub created: str
+    /// Who decided, and when; empty while nobody has.
+    pub reviewer: str = ""
+    pub decided: str = ""
+    pub summary: str = ""
+    pub reason: str = ""
+    /// The place in the document, which its button leads to.
+    pub anchor: str = ""
+    /// What went wrong when it was last decided.
+    pub problem: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProposalEvent {
+    Accept { ix: u64 }
+    Reject { ix: u64 }
+    /// Show its place in the document.
+    Select { ix: u64 }
+    /// One of `ProposalReviewSpec.extra`.
+    Extra { ix: u64, act: u64 }
+}
+
+pub struct ProposalReviewWords {
+    pub pending: str = "Pending review"
+    pub completed: str = "Completed"
+    pub empty: str = "No suggested changes yet."
+    pub none_pending: str = "No pending suggestions."
+    pub accept: str = "Accept"
+    pub reject: str = "Reject"
+    pub working: str = "Working…"
+    pub proposed_by: str = "Proposed by"
+    pub reviewed_by: str = "Reviewed by"
+    pub original: str = "Original"
+    pub replacement: str = "Replacement"
+    pub is_pending: str = "Pending"
+    pub is_accepted: str = "Accepted"
+    pub is_rejected: str = "Rejected"
+    pub is_stale: str = "Outdated"
+    pub inspect: str = "Show in document"
+}
+
+fn ProposalReviewWords.status(w: ProposalReviewWords, s: ProposalStatus) -> str {
+    match s { .Pending => w.is_pending.clone(), .Accepted => w.is_accepted.clone(), .Rejected => w.is_rejected.clone(), .Stale => w.is_stale.clone() }
+}
+
+pub struct ProposalReviewSpec {
+    /// Over the list; empty for none.
+    pub title: str = ""
+    /// Whoever looks may accept and reject.
+    pub reviews: bool = false
+    /// The list can lead to a proposal's place in the document.
+    pub selects: bool = false
+    /// The proposal the document shows now, by its place in the list.
+    pub active: Option<u64> = .None
+    /// The proposals a decision is on its way for, by their places.
+    pub busy: Vec<u64> = []
+    /// Closer together, with the two texts one under the other.
+    pub compact: bool = false
+    /// Buttons of the app's own on every card.
+    pub extra: Vec<str> = []
+    pub words: ProposalReviewWords = ProposalReviewWords {}
+}
+
+/// What assistive technology says of a card: its status, who proposed it and when, and who decided.
+pub fn proposal_name(p: ProposalItem, words: ProposalReviewWords) -> str {
+    let said = "${words.status(p.status)}: proposed by ${p.proposer}, ${p.created}"
+    if p.reviewer.len() > 0 { said.push("; reviewed by ${p.reviewer}") }
+    if p.reviewer.len() > 0 && p.decided.len() > 0 { said.push(", ${p.decided}") }
+    said
+}
+
+/// The proposals in two groups, what waits first. In a window under 36rem, or `compact`, a card's two texts stand one under the other.
+pub fn proposal_review<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, items: [ProposalItem], spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    v.col(key, ui.Box { gap: t.part(rakt.parts.workspace.REVIEW).row_gap }) { v =>
+        if spec.title.len() > 0 { rakt.prose(mut v, "title", t.part(rakt.parts.workspace.REVIEW_TITLE), spec.title) }
+        if items.len() == 0 { proposal_empty(mut v, t, spec.words.empty) } else {
+            let waits = [i for i in 0..items.len() if items[i].status.waits()]
+            let done = [i for i in 0..items.len() if !items[i].status.waits()]
+            proposal_group(mut v, t, "pending", spec.words.pending, items, waits, spec, send)
+            if done.len() > 0 { proposal_group(mut v, t, "completed", spec.words.completed, items, done, spec, send) }
+        }
+    }
+}
+
+fn proposal_empty<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, said: str) {
+    let p = t.part(rakt.parts.workspace.REVIEW_EMPTY)
+    rakt.box(mut v, t, "empty", p, .Col, ui.Box {}) { v => rakt.prose(mut v, "words", p, said) }
+}
+
+fn proposal_group<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, items: [ProposalItem], which: Vec<u64>, spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    v.col(key, ui.Box { gap: t.part(rakt.parts.workspace.REVIEW_GROUP).row_gap }) { v =>
+        v.describe(0u8, name)
+        v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+            rakt.text(mut v, "name", t.part(rakt.parts.workspace.GROUP_TITLE), name)
+            let p = t.part(rakt.parts.workspace.GROUP_COUNT)
+            rakt.box(mut v, t, "count", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, min_w: COUNT_LEAST, align: .Center, justify: .Center }) { v => rakt.text(mut v, "n", p, "${which.len()}") }
+        }
+        if which.len() == 0 { proposal_empty(mut v, t, spec.words.none_pending) } else {
+            v.col("list", ui.Box { gap: t.part(rakt.parts.workspace.REVIEW_LIST).row_gap }) { v =>
+                for i in which { proposal_entry(mut v, t, items[i], i, spec, send) }
+            }
+        }
+    }
+}
+
+/// The least a count's plate is wide, `1.5rem` in the stylesheet, and the window under which texts stack, `36rem`.
+const COUNT_LEAST: f32 = 24.0
+const REVIEW_NARROW: f32 = 576.0
+
+fn proposal_entry<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, it: ProposalItem, i: u64, spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    let active = spec.active == .Some(i)
+    let p = t.part(if active { rakt.parts.workspace.CARD_ACTIVE } else { rakt.parts.workspace.CARD }).to_owned()
+    if spec.compact {
+        let snug = t.part(rakt.parts.workspace.CARD_SNUG)
+        p.pad = snug.pad
+        p.row_gap = snug.row_gap
+    }
+    rakt.box(mut v, t, "card$i", p, .Col, ui.Box {}) { v =>
+        v.describe(if active { ui.SELECTED } else { 0u8 }, proposal_name(it, spec.words))
+        v.col("head", ui.Box { gap: t.part(rakt.parts.workspace.CARD_HEAD).row_gap }) { v =>
+            proposal_meta(mut v, t, it, spec, send(.Select { ix: i }))
+            proposal_byline(mut v, t, "byline", spec.words.proposed_by, it.proposer, it.created, "")
+        }
+        let words = t.part(rakt.parts.workspace.SUMMARY)
+        if it.summary.len() > 0 { rakt.prose(mut v, "summary", words, it.summary) }
+        proposal_diff(mut v, t, it, spec)
+        if it.reviewer.len() > 0 { proposal_byline(mut v, t, "decision", spec.words.reviewed_by, it.reviewer, it.decided, it.reason) }
+        else if it.reason.len() > 0 { rakt.prose(mut v, "reason", words, it.reason) }
+        if it.problem.len() > 0 {
+            let bad = t.part(rakt.parts.workspace.REVIEW_PROBLEM)
+            rakt.box(mut v, t, "problem", bad, .Col, ui.Box {}) { v => rakt.prose(mut v, "words", bad, it.problem) }
+        }
+        proposal_acts(mut v, t, it, i, spec, send)
+    }
+}
+
+fn proposal_meta<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, it: ProposalItem, spec: ProposalReviewSpec, move select: Msg) {
+    v.row("meta", ui.Box { align: .Center, gap: t.part(rakt.parts.workspace.CARD_META).gap }) { v =>
+        let badge = t.part(rakt.parts.workspace.BADGE_PENDING.plus(it.status.ix()))
+        rakt.box(mut v, t, "status", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v => rakt.text(mut v, "words", badge, spec.words.status(it.status)) }
+        if it.anchor.len() == 0 { let _ = move select } else if spec.selects {
+            let h = t.part(rakt.parts.workspace.ANCHOR).h
+            rakt.press(mut v, t, "anchor", rakt.parts.workspace.ANCHOR, ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center }, it.anchor, 0u8, rakt.Wear {}, move select) { v, p, _ => rakt.text(mut v, "words", p, it.anchor) }
+        } else {
+            let _ = move select
+            rakt.text(mut v, "anchor", t.part(rakt.parts.workspace.ANCHOR_TEXT), it.anchor)
+        }
+    }
+}
+
+/// Who did something and when, and after a dash why.
+fn proposal_byline<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, did: str, who: str, when: str, why: str) {
+    let line = rakt.parts.workspace.BYLINE
+    let runs: Vec<rakt.Run> = [rakt.Run { said: "$did ", part: line }, rakt.Run { said: who.clone(), part: rakt.parts.workspace.AUTHOR }]
+    if when.len() > 0 {
+        runs.push(rakt.Run { said: " · ", part: line })
+        runs.push(rakt.Run { said: when.clone(), part: rakt.parts.workspace.WHEN })
+    }
+    if why.len() > 0 { runs.push(rakt.Run { said: " — $why", part: line }) }
+    rakt.rich(mut v, t, key, t.part(line), runs)
+}
+
+fn proposal_diff<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, it: ProposalItem, spec: ProposalReviewSpec) {
+    let gap = t.part(rakt.parts.workspace.DIFF).gap
+    let stacked = spec.compact || v.width() <= REVIEW_NARROW
+    let of = v.scope_id().child("panes")
+    // Two panes in a row are as high as the higher one.
+    let tall: f32 = 0.0
+    if !stacked { for k in 0..2 { if t.size_of(of.index(k).child("all")) is .Some(s) && s.1 > tall { tall = s.1 } } }
+    let both = if stacked { v.open_col("panes", ui.Box { gap }) } else { v.open_row("panes", ui.Box { gap, align: .Start }) }
+    v.describe(0u8, "${spec.words.original} / ${spec.words.replacement}")
+    for k in 0..2 {
+        let old = k == 0
+        let p = t.part(if old { rakt.parts.workspace.PANE_OLD } else { rakt.parts.workspace.PANE_NEW })
+        v.stack_ix(k, ui.Box {}) { v =>
+            rakt.box(mut v, t, "pane", p, .Col, ui.Box { min_h: tall }) { v =>
+                rakt.text(mut v, "name", t.part(rakt.parts.workspace.PANE_LABEL), if old { spec.words.original } else { spec.words.replacement })
+                work_prose(mut v, t, "words", t.part(if old { rakt.parts.workspace.PANE_WAS } else { rakt.parts.workspace.PANE_IS }), if old { it.original } else { it.replacement })
+            }
+        }
+    }
+    v.end(move both)
+}
+
+fn proposal_acts<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, it: ProposalItem, i: u64, spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    let decides = spec.reviews && it.status == .Pending
+    let shows = spec.selects && it.anchor.len() == 0
+    let busy = spec.busy.contains(i)
+    let items: Vec<WorkItem<Msg>> = []
+    if decides {
+        items.push(WorkItem { label: if busy { spec.words.working.clone() } else { spec.words.accept.clone() }, main: true, disabled: busy, msg: .Some(send(.Accept { ix: i })) })
+        items.push(WorkItem { label: spec.words.reject.clone(), disabled: busy, msg: .Some(send(.Reject { ix: i })) })
+    }
+    if shows { items.push(WorkItem { label: spec.words.inspect.clone(), msg: .Some(send(.Select { ix: i })) }) }
+    for n in 0..spec.extra.len() { items.push(WorkItem { label: spec.extra[n].clone(), msg: .Some(send(.Extra { ix: i, act: n })) }) }
+    if items.len() == 0 { return }
+    work_acts(mut v, t, "acts", rakt.parts.workspace.REVIEW_PLAIN, t.part(rakt.parts.workspace.REVIEW_ACTIONS).gap, move items)
+}

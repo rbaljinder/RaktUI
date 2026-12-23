@@ -1,0 +1,148 @@
+/// A score in stars.
+namespace rakt
+
+pub struct RatingSpec {
+    pub label: str = ""
+    pub frame: rakt.ChoiceFrame = rakt.ChoiceFrame { reserve: false }
+    pub size: rakt.ControlSize = .Md
+    pub max: u64 = 5
+    /// Each star is two: its first half scores a half.
+    pub halves: bool = false
+    /// The score in figures after the stars.
+    pub show_value: bool = false
+    pub disabled: bool = false
+    /// Shows a score nobody can change here.
+    pub read_only: bool = false
+}
+
+/// Stars lit up to `score`. `name` is what assistive technology calls them; pressing one, or walking with the arrows,
+/// sends `pick` with the score it stands for.
+pub fn rating<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, score: Option<f64>, spec: RatingSpec, pick: |f64| -> Msg) {
+    set_frame(mut v, t, key, spec.label, spec.frame, spec.disabled) { v =>
+        v.row("row", ui.Box { gap: t.part(rakt.parts.choices.STARS_ROW).gap, align: .Center }) { v =>
+            stars(mut v, t, name, score, spec, pick)
+            let said = match score { .Some(s) => star_number(s), .None => "—" }
+            if spec.show_value { rakt.text(mut v, "value", t.part(rakt.parts.choices.STARS_VALUE), "$said / ${spec.max}") }
+        }
+    }
+}
+
+fn star_number(score: f64) -> str {
+    let tenths = std.f64.round(score * 10.0).to_u64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${tenths % 10}" }
+}
+
+fn star_words(score: f64) -> str { if score == 1.0 { "1 star" } else { "${star_number(score)} stars" } }
+
+fn stars<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, name: str, score: Option<f64>, spec: RatingSpec, pick: |f64| -> Msg) {
+    let held = score ?? 0.0
+    let still = spec.disabled || spec.read_only
+    let parts: u64 = if spec.halves { 2 } else { 1 }
+    let n = spec.max * parts
+    let row = t.part(rakt.parts.choices.STARS_XS.plus(spec.size.ix() * STAR_PARTS))
+    let base = rakt.parts.choices.STAR_XS.plus(spec.size.ix() * STAR_PARTS)
+    let px = t.part(base).w
+    let set = v.scope_id().child("stars")
+    // Under the pointer a row of stars shows the score it would give.
+    let over: u64 = 0
+    if !still && t.live.pose is .None {
+        for i in 0..spec.max { for h in 0..parts { if v.hover_within(set.index(i).child("star").child("hits").index(h)) { over = i * parts + h + 1 } } }
+    }
+    let shown = if over > 0 { over.to_f64() / parts.to_f64() } else { held }
+    let now = std.f64.round(held * parts.to_f64()).to_u64()
+    let lit = t.part(if spec.disabled { rakt.parts.choices.STAR_LIT_HELD } else { base.plus(1) }).fg
+    let edge = t.part(if spec.disabled { rakt.parts.choices.STAR_HELD } else { base }).fg
+    let under = t.part(if spec.disabled { rakt.parts.choices.STAR_UNDER_HELD } else { rakt.parts.choices.STAR_UNDER_XS.plus(spec.size.ix()) })
+    let (bright, dull) = star_inks(under)
+    v.row("stars", ui.Box { w: .Hug, gap: row.gap }) { v =>
+        v.describe(if spec.disabled { ui.DISABLED } else if spec.read_only { ui.READ_ONLY } else { 0u8 }, "$name, ${star_words(held)}")
+        for i in 0..spec.max {
+            let share = ui.clamp01((shown - i.to_f64()).to_f32())
+            let raised = over > i * parts
+            let ink = if raised { t.part(rakt.parts.choices.STARS_VALUE).fg } else { bright }
+            v.col_ix(i, ui.Box { w: .Hug }) { v =>
+                v.stack("star", ui.Box.fixed(px, px)) { v =>
+                    star_face(mut v, px, if raised { px * 1.08 } else { px }, share, ink, dull, edge, lit)
+                    if !still {
+                        // Half stars are pressed apart, but the ring goes round the whole one.
+                        let hits = v.scope_id().child("hits")
+                        let state = t.state(mut v, hits.index(0))
+                        if parts > 1 && state != .Focus { state = t.state(mut v, hits.index(1)) }
+                        rakt.box(mut v, t, "ring", t.part_in(base.plus(3), state), .Row, ui.Box.fixed(px, px)) { _v => }
+                        v.row("hits", ui.Box { h: .Fill }) { v =>
+                            for h in 0..parts {
+                                let at = i * parts + h + 1
+                                let gives = at.to_f64() / parts.to_f64()
+                                star_hit(mut v, h, px / parts.to_f32(), star_words(gives), at, now, n, parts, pick)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How many parts each size of star has.
+const STAR_PARTS: u64 = 4
+
+fn star_hit<Msg>(mut v: ui.View<Msg>, h: u64, w: f32, words: str, at: u64, now: u64, n: u64, parts: u64, pick: |f64| -> Msg) {
+    let on = at == now
+    let flags = ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 })
+    let whole = parts.to_f64()
+    let hit = v.open_stack_ix(h, ui.Box { w: .Fixed { pt: w }, h: .Fill })
+    v.on_click(pick(at.to_f64() / whole))
+    v.describe(flags, words)
+    let bare = ui.Mods {}
+    let before = (if now > 1 { now - 1 } else { n }).to_f64() / whole
+    let after = (if now < n { now + 1 } else { 1 }).to_f64() / whole
+    v.on_key(.Left, bare, pick(before))
+    v.on_key(.Down, bare, pick(before))
+    v.on_key(.Right, bare, pick(after))
+    v.on_key(.Up, bare, pick(after))
+    v.on_key(.Home, bare, pick(1.0 / whole))
+    v.on_key(.End, bare, pick(n.to_f64() / whole))
+    v.end(move hit)
+}
+
+/// The two colours a star is filled with: the lit share's, and the rest's.
+fn star_inks(p: rakt.Part) -> (ui.Color, ui.Color) {
+    match p.gradient { .Some(g) => (g.from, g.to), .None => (p.fg, p.fg) }
+}
+
+/// The ten corners of the star filled in under the drawn one, on a field of 24.
+const STAR_CORNERS: [(f32, f32); 10] = [(12.0, 1.5), (15.1, 8.7), (23.0, 9.4), (17.0, 14.6), (18.8, 22.3), (12.0, 18.2), (5.2, 22.3), (7.0, 14.6), (1.0, 9.4), (8.9, 8.7)]
+
+/// A star lit from its start as far as `share`: filled, then outlined, then its lit part outlined again in bold.
+fn star_face<Msg>(mut v: ui.View<Msg>, px: f32, size: f32, share: f32, bright: ui.Color, dull: ui.Color, edge: ui.Color, lit: ui.Color) {
+    v.stack("face", ui.Box.fixed(px, px)) { v =>
+        v.decorative()
+        v.canvas("fill", ui.Size { w: px, h: px }) { c, _ =>
+            if share < 1.0 { star_fill(mut c, px, share, 1.0, dull) }
+            if share > 0.0 { star_fill(mut c, px, 0.0, share, bright) }
+        }
+        let place = ui.Box { w: .Fixed { pt: px }, h: .Fixed { pt: px }, align: .Center, justify: .Center }
+        v.row("empty", place) { v => rakt.icon(mut v, "star", rakt.icons.STAR, size, edge) }
+        if share > 0.0 {
+            let clip = v.style(ui.Style { clip_children: true })
+            let w = std.f32.round(size * share * 64.0) / 64.0
+            v.row("over", ui.Box { w: .Fixed { pt: px }, h: .Fixed { pt: px }, align: .Center, justify: .Center }) { v =>
+                v.row("size", ui.Box.fixed(size, size)) { v =>
+                    v.row("lit", ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fixed { pt: size } }) { v => rakt.icon(mut v, "star", rakt.icons.STAR, size, lit, .Bold) }
+                }
+            }
+        }
+    }
+}
+
+fn star_fill(mut c: ui.canvas.Ctx, px: f32, from: f32, to: f32, ink: ui.Color) {
+    let k = px / 24.0
+    c.set_clip(ui.Rect.new(px * from, 0.0, px * (to - from), px))
+    let o = ui.canvas.Pt.new(12.0 * k, 12.5 * k)
+    for i in 0..10 {
+        let a = STAR_CORNERS[i]
+        let b = STAR_CORNERS[(i + 1) % 10]
+        c.tri_solid(o, ui.canvas.Pt.new(a.0 * k, a.1 * k), ui.canvas.Pt.new(b.0 * k, b.1 * k), ink, 0u32)
+    }
+    c.clear_clip()
+}

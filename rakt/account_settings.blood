@@ -1,0 +1,568 @@
+/// Someone's own settings: who they are, where they are signed in, their tokens, and their team with its domains.
+namespace rakt
+
+pub struct AccountSpec {
+    /// All four sections one under another, without tabs.
+    pub stacked: bool = false
+    /// Without the frames of its cards, for a card or a panel that draws one already.
+    pub bare: bool = false
+}
+
+/// A part as it is in a tab, or in the page's own larger text.
+fn AccountSpec.part(s: AccountSpec, t: rakt.Theme, id: rakt.PartId) -> view rakt.Part from { t } { t.part(s.id(id)) }
+
+fn AccountSpec.id(s: AccountSpec, id: rakt.PartId) -> rakt.PartId { if s.stacked { id.plus((rakt.parts.settings.HIGH_STACKED.ix - rakt.parts.settings.STACKED.ix).to_u64()) } else { id } }
+
+pub fn account_settings<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, s: rakt.AccountState, spec: AccountSpec, send: |move rakt.AccountEvent| -> Msg) {
+    if spec.stacked {
+        let all = v.open_col(key, ui.Box { gap: t.part(rakt.parts.settings.STACKED).row_gap })
+        account_profile(mut v, t, spec, s, send)
+        account_sessions(mut v, t, spec, s, send)
+        account_tokens(mut v, t, spec, s, send)
+        account_team(mut v, t, spec, s, send)
+        v.end(move all)
+        return
+    }
+    let tabs: Vec<rakt.Tab> = [
+        rakt.Tab { label: "Profile and security", icon: rakt.icons.SHIELD_CHECK, icon_px: 15.0 }
+        rakt.Tab { label: "Active sessions", icon: rakt.icons.LAPTOP, icon_px: 15.0, count: "${s.sessions.len()}" }
+        rakt.Tab { label: "API service tokens", icon: rakt.icons.KEY, icon_px: 15.0, count: "${s.tokens.len()}" }
+        rakt.Tab { label: "Team and domains", icon: rakt.icons.USERS, icon_px: 15.0, count: "${s.members.len()}" }
+    ]
+    let all = v.open_col(key, ui.Box { gap: t.part(rakt.parts.navigation.TABS).row_gap })
+    rakt.tab_list(mut v, t, "list", "Account settings", tabs, .Some(s.tab.ix()), rakt.TabsSpec { variant: .Underline }, |ix| send(.Tab { ix }))
+    let panel = v.open_col("panel", ui.Box { pad: t.part(rakt.parts.navigation.TAB_PANEL).insets() })
+    match s.tab {
+        .Profile => account_profile(mut v, t, spec, s, send)
+        .Sessions => account_sessions(mut v, t, spec, s, send)
+        .Tokens => account_tokens(mut v, t, spec, s, send)
+        .Team => account_team(mut v, t, spec, s, send)
+    }
+    v.end(move panel)
+    v.end(move all)
+}
+
+/// The skin of a card. Bare ones after the first keep a rule above them.
+fn account_card(bare: bool, next: bool) -> rakt.PartId { if !bare { rakt.parts.settings.CARD } else if next { rakt.parts.settings.CARD_BARE_NEXT } else { rakt.parts.settings.CARD_BARE } }
+
+fn account_stack<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, key: str) -> ui.Group {
+    let p = spec.part(t, rakt.parts.settings.STACK)
+    v.open_col(key, ui.Box { gap: p.row_gap, pad: p.insets() })
+}
+
+/// `40rem`, the longest a line about a card gets.
+const ACCOUNT_LINE: f32 = 640.0
+
+/// A card's title and what it is about, with what `end` draws beside it, if there is `more`, or under it where there is no room.
+@inline
+fn account_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, title: str, said: str, more: bool, end: |mut ui.View<Msg>| -> ()) {
+    let p = spec.part(t, rakt.parts.settings.HEAD)
+    let name = spec.part(t, rakt.parts.settings.TITLE)
+    let desc = spec.part(t, rakt.parts.settings.DESC)
+    let id = v.scope_id().child("head")
+    let room = (t.size_of(id) ?? (p.w, 0.0)).0
+    let own = v.measure_text(title, name.font())
+    let long = v.measure_text(said, desc.font())
+    if long > own { own = long }
+    if own > ACCOUNT_LINE { own = ACCOUNT_LINE }
+    if own > room { own = room }
+    let beside = (t.size_of(id.child("line").child("end")) ?? (0.0, 0.0)).0
+    // Squeezed, the end is as narrow as it is made: with nothing to spare there was no room for it.
+    let under = more && own + p.gap + beside > room - 0.05
+    // Beside something the words get no more than they need and a little, or they would squeeze it.
+    let spare = room - own - p.gap - beside
+    let left = if under || !more { room } else if spare > 8.0 { own + 8.0 } else { own + ui.nonneg_f32(spare) }
+    let shelf = v.open_stack("head", ui.Box {})
+    let line = if under { v.open_col("line", ui.Box { gap: p.row_gap }) } else { v.open_row("line", ui.Box { justify: .SpaceBetween, align: .Start }) }
+    v.col("copy", ui.Box { w: .Fixed { pt: if left < ACCOUNT_LINE { left } else { ACCOUNT_LINE } }, gap: desc.margin.top }) { v =>
+        rakt.prose(mut v, "title", name, title)
+        rakt.rich(mut v, t, "said", desc, [rakt.Run { said: said.clone(), part: spec.id(rakt.parts.settings.DESC) }])
+    }
+    let hold = v.open_stack("end", ui.Box { w: .Hug, h: .Hug })
+    end(mut v)
+    v.end(move hold)
+    v.end(move line)
+    v.end(move shelf)
+}
+
+fn account_none<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, said: str) {
+    let p = spec.part(t, rakt.parts.settings.EMPTY)
+    v.col("none", ui.Box { pad: p.margin }) { v => rakt.prose(mut v, "said", p, said) }
+}
+
+fn account_problem<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, said: str) {
+    if said.len() == 0 { return }
+    let p = spec.part(t, rakt.parts.settings.ERROR)
+    let glyph = spec.part(t, rakt.parts.settings.ERROR_GLYPH)
+    rakt.box(mut v, t, "problem", p, .Row, ui.Box { align: .Start }) { v =>
+        v.describe(0u8, said)
+        v.col("glyph", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: ui.nonneg_f32(glyph.y - p.insets().top), right: 0.0, bottom: 0.0 } }) { v => rakt.icon(mut v, "i", rakt.icons.WARNING, glyph.w, p.fg, .Bold) }
+        rakt.prose(mut v, "said", spec.part(t, rakt.parts.settings.ERROR_TEXT), said)
+    }
+}
+
+fn account_foot<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, hint: str, label: str, b: rakt.ButtonSpec, move msg: Msg) {
+    rakt.box(mut v, t, "foot", spec.part(t, rakt.parts.settings.FOOT), .Row, ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+        rakt.text(mut v, "hint", spec.part(t, rakt.parts.settings.FOOT_HINT), hint)
+        rakt.button(mut v, t, "go", label, b, move msg)
+    }
+}
+
+/// Two fields beside each other while each has the room its column asks for, else one under the other.
+@inline
+fn account_pair<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, first: |mut ui.View<Msg>| -> (), second: |mut ui.View<Msg>| -> ()) {
+    let gap = spec.part(t, rakt.parts.settings.GRID).gap
+    let room = (t.size_of(v.scope_id().child("pair")) ?? (spec.part(t, rakt.parts.settings.GRID).w, 0.0)).0
+    let shelf = v.open_stack("pair", ui.Box {})
+    let line = if room < ACCOUNT_FIELD * 2.0 + gap { v.open_col("line", ui.Box { gap }) } else { v.open_row("line", ui.Box { gap, align: .Start }) }
+    let a = v.open_col("a", ui.Box {})
+    first(mut v)
+    v.end(move a)
+    let b = v.open_col("b", ui.Box {})
+    second(mut v)
+    v.end(move b)
+    v.end(move line)
+    v.end(move shelf)
+}
+
+/// The least a field of a pair is wide.
+const ACCOUNT_FIELD: f32 = 200.0
+
+fn account_field<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, key: str, label: str, said: str, placeholder: str, required: bool, keys: ui.Keys, send: |move str| -> Msg) {
+    rakt.field(mut v, t, key, rakt.FieldFrame { label: label.clone(), required, shell: true, reserve: false, head: if spec.stacked || !required { .None } else { .Some(rakt.parts.settings.LABEL) } }) { v =>
+        rakt.input(mut v, t, "input", label, said, rakt.InputSpec { placeholder: placeholder.clone(), framed: true, keys }, send)
+    }
+}
+
+fn account_profile<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, s: rakt.AccountState, send: |move rakt.AccountEvent| -> Msg) {
+    let me = s.profile
+    let stack = account_stack(mut v, t, spec, "profile")
+    let skin = t.part(account_card(spec.bare, false))
+    let card = rakt.open(mut v, t, "me", skin, .Col, ui.Box {}, rakt.Wear {})
+    rakt.form(mut v, send(.Save)) { v =>
+        account_head(mut v, t, spec, "Personal profile", "Manage how your identity appears across audit trails, comments, and review queues.", true) { v => rakt.badge(mut v, t, "role", me.role.name(), rakt.BadgeSpec { tone: .Accent, pill: true }) }
+        if me.name.len() > 0 || me.email.len() > 0 || me.workspace.len() > 0 || me.picture is .Some(_) { account_hero(mut v, t, spec, me) }
+        account_pair(mut v, t, spec,
+            { v => account_field(mut v, t, spec, "name", "Display name", me.name, "Full name", true, .Text) { move x => send(.Name(move x)) } },
+            { v => account_field(mut v, t, spec, "email", "Work email", me.email, "name@example.com", true, .Email) { move x => send(.Email(move x)) } })
+        account_problem(mut v, t, spec, s.problems[0])
+        account_foot(mut v, t, spec, if s.saved { "Profile changes saved." } else { "Workspace role managed by organization owners." }, if s.saved { "Saved" } else { "Save profile" },
+            rakt.ButtonSpec { variant: .Primary, size: .Sm, loading: s.saving, leading: if s.saved { rakt.icons.CHECK } else { "" }, icon_weight: .Bold }, send(.Save))
+    }
+    rakt.close(mut v, move card, skin, rakt.Wear {})
+    let next = t.part(account_card(spec.bare, true))
+    let safe = rakt.open(mut v, t, "safe", next, .Col, ui.Box {}, rakt.Wear {})
+    account_head(mut v, t, spec, "Authentication and hardware security", "Protect your operator credentials with WebAuthn passkeys and time-based two-factor verification.", true) { v =>
+        let tone: u64 = (if me.passkey || me.two_factor { rakt.Tone.Good } else { rakt.Tone.Warning }).ix() * 2
+        // The tone's colours, in the size the words have here.
+        let words = rakt.Part { fg: t.part(rakt.parts.display.STATUS_NEUTRAL.plus(tone)).fg, ..spec.part(t, rakt.parts.settings.STATUS).to_owned() }
+        let led = rakt.Part { bg: t.part(rakt.parts.display.STATUS_DOT_NEUTRAL.plus(tone)).bg, ..spec.part(t, rakt.parts.settings.STATUS_LED).to_owned() }
+        status_as(mut v, t, "how", if me.passkey && me.two_factor { "Strong protection" } else { "Standard protection" }, words, led, .Hug)
+    }
+    let rows = spec.part(t, rakt.parts.settings.SECURITY)
+    let narrow = (t.size_of(v.scope_id().child("rows")) ?? (rows.w, 0.0)).0 - rows.edge.left - rows.edge.right <= ACCOUNT_ROOMY
+    let list = rakt.open(mut v, t, "rows", rows, .Col, ui.Box {}, rakt.Wear { clip: true })
+    let key_said = if !me.passkey { "Sign in passwordlessly using Touch ID, Windows Hello, or a YubiKey." } else if me.passkey_label.len() > 0 { me.passkey_label.clone() } else { "Hardware biometric passkey registered" }
+    account_guard(mut v, t, spec, narrow, "key", rakt.parts.settings.SECURITY_ROW, rakt.icons.FINGERPRINT, "WebAuthn passkeys", if me.passkey { "Passkey active" } else { "Not configured" }, if me.passkey { .Good } else { .Neutral }, key_said) { v =>
+        rakt.button(mut v, t, "go", if me.passkey { "Replace passkey" } else { "Register passkey" }, rakt.ButtonSpec { size: .Sm, variant: if me.passkey { .Secondary } else { .Primary } }, send(.Passkey))
+    }
+    account_guard(mut v, t, spec, narrow, "two", rakt.parts.settings.SECURITY_LAST, rakt.icons.SHIELD_CHECK, "Two-factor authenticator (TOTP)", if me.two_factor { "2FA Enabled" } else { "Disabled" }, if me.two_factor { .Good } else { .Warning },
+        "Require a 6-digit authenticator code when signing in from an unrecognized device.") { v =>
+        rakt.switch_(mut v, t, "go", "Toggle two-factor authenticator", me.two_factor, rakt.SwitchSpec {}, send(.TwoFactor))
+    }
+    rakt.close(mut v, move list, rows, rakt.Wear { clip: true })
+    rakt.close(mut v, move safe, next, rakt.Wear {})
+    v.end(move stack)
+}
+
+fn account_hero<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, me: rakt.AccountProfile) {
+    rakt.box(mut v, t, "hero", spec.part(t, rakt.parts.settings.HERO), .Row, ui.Box { align: .Center }) { v =>
+        rakt.avatar(mut v, t, "face", if me.name.len() > 0 { me.name } else if me.email.len() > 0 { me.email } else { "?" }, rakt.AvatarSpec { size: .Lg, picture: me.picture, presence: .Some(.Online) })
+        v.col("copy", ui.Box { gap: spec.part(t, rakt.parts.settings.HERO_COPY).row_gap }) { v =>
+            if me.name.len() > 0 { rakt.text(mut v, "name", spec.part(t, rakt.parts.settings.HERO_NAME), me.name) }
+            let said = if me.email.len() > 0 && me.workspace.len() > 0 { "${me.email} · ${me.workspace}" } else if me.email.len() > 0 { me.email.clone() } else { me.workspace.clone() }
+            if said.len() > 0 { rakt.text(mut v, "said", spec.part(t, rakt.parts.settings.HERO_SUB), said) }
+        }
+    }
+}
+
+/// A way to keep the account safe and, by `end`, its switch: under the words where the rows are narrow.
+@inline
+fn account_guard<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, narrow: bool, key: str, skin: rakt.PartId, glyph: str, title: str, badge: str, tone: rakt.Tone, said: str, end: |mut ui.View<Msg>| -> ()) {
+    let p = spec.part(t, skin)
+    let row = rakt.open(mut v, t, key, p, .Row, ui.Box { align: if narrow { .Start } else { .Center } }, rakt.Wear {})
+    account_disc(mut v, t, spec.part(t, rakt.parts.settings.SECURITY_ICON), glyph, spec.part(t, rakt.parts.settings.SECURITY_GLYPH).w)
+    let side = if narrow { v.open_col("side", ui.Box { gap: p.gap }) } else { v.open_row("side", ui.Box { gap: p.gap, align: .Center }) }
+    v.col("copy", ui.Box { gap: spec.part(t, rakt.parts.settings.SECURITY_COPY).row_gap }) { v =>
+        v.row("titles", ui.Box { align: .Center, gap: spec.part(t, rakt.parts.settings.SECURITY_TITLES).gap }) { v =>
+            rakt.text(mut v, "title", spec.part(t, rakt.parts.settings.SECURITY_TITLE), title)
+            rakt.badge(mut v, t, "how", badge, rakt.BadgeSpec { tone })
+        }
+        rakt.prose(mut v, "said", spec.part(t, rakt.parts.settings.SECURITY_SUB), said)
+    }
+    end(mut v)
+    v.end(move side)
+    rakt.close(mut v, move row, p, rakt.Wear {})
+}
+
+/// `36rem`, the width of the rows from which a way's switch stands beside its words.
+const ACCOUNT_ROOMY: f32 = 576.0
+
+fn account_disc<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, glyph: str, px: f32) {
+    rakt.box(mut v, t, "disc", p, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v => rakt.icon(mut v, "glyph", glyph, px, p.fg) }
+    v.decorative()
+}
+
+fn account_sessions<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, s: rakt.AccountState, send: |move rakt.AccountEvent| -> Msg) {
+    let skin = t.part(account_card(spec.bare, false))
+    let others = s.others()
+    let card = rakt.open(mut v, t, "sessions", skin, .Col, ui.Box {}, rakt.Wear {})
+    account_head(mut v, t, spec, "Active device sessions", "Browsers and devices currently signed into your account. Revoke any unrecognized session immediately.", others > 0) { v =>
+        if others > 0 { rakt.button(mut v, t, "all", "Revoke $others other ${if others == 1 { "session" } else { "sessions" }}", rakt.ButtonSpec { size: .Sm, variant: .DangerSoft }, send(.EndOthers)) }
+    }
+    account_problem(mut v, t, spec, s.problems[1])
+    if s.sessions.len() == 0 { account_none(mut v, t, spec, "No active sessions.") } else {
+        let p = spec.part(t, rakt.parts.settings.LIST)
+        let list = rakt.open(mut v, t, "list", p, .Col, ui.Box {}, rakt.Wear { clip: true })
+        for i in 0..s.sessions.len() {
+            let one = s.sessions[i]
+            let glyph = match one.device { .Laptop => rakt.icons.LAPTOP, .Desktop => rakt.icons.MONITOR, .Mobile => rakt.icons.DEVICE_MOBILE }
+            let badge = rakt.BadgeSpec { tone: .Good, pill: true }
+            let facts: Vec<str> = [one.place.clone(), one.last.clone()]
+            let own = v.measure_text(one.client, spec.part(t, rakt.parts.settings.ROW_TITLE).font()) + (if one.current { spec.part(t, rakt.parts.settings.ROW_TITLES).gap + rakt.badge_width(mut v, t, "Current session", badge) } else { 0.0 })
+            own = account_more(own, account_meta_width(mut v, t, spec, one.ip, facts))
+            account_item(mut v, t, spec, i, s.sessions.len(), glyph, rakt.parts.settings.ROW_GLYPH, own, !one.current, { v =>
+                v.row("titles", ui.Box { align: .Center, gap: spec.part(t, rakt.parts.settings.ROW_TITLES).gap }) { v =>
+                    rakt.text(mut v, "title", spec.part(t, rakt.parts.settings.ROW_TITLE), one.client)
+                    if one.current { rakt.badge(mut v, t, "here", "Current session", badge) }
+                }
+                account_meta(mut v, t, spec, one.ip, facts)
+            }) { v => rakt.button(mut v, t, "end", "Revoke", rakt.ButtonSpec { size: .Xs, variant: .Outline }, send(.EndSession { ix: i })) }
+        }
+        rakt.close(mut v, move list, p, rakt.Wear { clip: true })
+    }
+    rakt.close(mut v, move card, skin, rakt.Wear {})
+}
+
+/// A list's row, the last of `n` without a rule under it.
+fn account_row_open<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, i: u64, n: u64) -> rakt.Drawn {
+    rakt.open(mut v, t, "row$i", t.part(if i + 1 < n { rakt.parts.settings.ROW } else { rakt.parts.settings.ROW_LAST }), .Row, ui.Box { align: .Center, justify: .SpaceBetween }, rakt.Wear {})
+}
+
+fn account_row_close<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, move row: rakt.Drawn, i: u64, n: u64) {
+    rakt.close(mut v, move row, t.part(if i + 1 < n { rakt.parts.settings.ROW } else { rakt.parts.settings.ROW_LAST }), rakt.Wear {})
+}
+
+fn account_more(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+/// A list's row: a disc, words `own` wide on one line, and what `end` draws, if there is `more`; in as many lines as that needs.
+@inline
+fn account_item<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, i: u64, n: u64, glyph: str, px: rakt.PartId, own: f32, more: bool, copy: |mut ui.View<Msg>| -> (), end: |mut ui.View<Msg>| -> ()) {
+    let p = spec.part(t, rakt.parts.settings.ROW)
+    let disc = spec.part(t, rakt.parts.settings.ROW_ICON)
+    let row = account_row_open(mut v, t, spec, i, n)
+    let id = v.scope_id().child("both")
+    let end_w: f32 = 0.0
+    // The end stands in the first line, or in one of those under it.
+    for k in 0..3 { if t.size_of(id.child("lines").index(k).child("end")) is .Some(x) { end_w = x.0 } }
+    let widths: Vec<f32> = [disc.w, own]
+    if more { widths.push(end_w) }
+    let lines = filter_lines(widths, p.gap, (t.size_of(id) ?? (0.0, 0.0)).0)
+    let shelf = v.open_stack("both", ui.Box {})
+    let all = v.open_col("lines", ui.Box { gap: p.row_gap })
+    for k in 0..lines.len() {
+        let line = v.open_row_ix(k, ui.Box { align: .Center, gap: p.gap })
+        for item in lines[k]..(if k + 1 < lines.len() { lines[k + 1] } else { widths.len() }) {
+            match item {
+                0 => account_disc(mut v, t, disc, glyph, spec.part(t, px).w)
+                1 => {
+                    let words = v.open_col("copy", ui.Box { gap: spec.part(t, rakt.parts.settings.ROW_COPY).row_gap })
+                    copy(mut v)
+                    v.end(move words)
+                }
+                _ => {
+                    let hold = v.open_stack("end", ui.Box { w: .Hug, h: .Hug })
+                    end(mut v)
+                    v.end(move hold)
+                }
+            }
+        }
+        v.end(move line)
+    }
+    v.end(move all)
+    v.end(move shelf)
+    account_row_close(mut v, t, spec, move row, i, n)
+}
+
+/// How wide `account_meta` is.
+fn account_meta_width<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, code: str, said: Vec<str>) -> f32 {
+    let p = spec.part(t, rakt.parts.settings.ROW_META)
+    let dot = v.measure_text("·", p.font()) + p.gap * 2.0
+    let w = if code.len() > 0 { v.measure_text(code, spec.part(t, rakt.parts.settings.ROW_MONO).font()) } else { 0.0 - dot }
+    for one in said { w += dot + v.measure_text(one, p.font()) }
+    w
+}
+
+/// Quiet facts with dots between them, the first in the typeface of code where there is one.
+fn account_meta<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, code: str, said: Vec<str>) {
+    let p = spec.part(t, rakt.parts.settings.ROW_META)
+    v.row("meta", ui.Box { align: .Center, gap: p.gap }) { v =>
+        if code.len() > 0 { rakt.text(mut v, "code", spec.part(t, rakt.parts.settings.ROW_MONO), code) }
+        for i in 0..said.len() {
+            if i > 0 || code.len() > 0 { rakt.text(mut v, "dot$i", p, "·") }
+            rakt.text(mut v, "said$i", p, said[i])
+        }
+    }
+}
+
+fn account_expiries() -> Vec<rakt.ListOption> { [rakt.ListOption { label: "30 days" }, rakt.ListOption { label: "90 days" }, rakt.ListOption { label: "1 year" }, rakt.ListOption { label: "No expiration" }] }
+
+fn account_tokens<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, s: rakt.AccountState, send: |move rakt.AccountEvent| -> Msg) {
+    let stack = account_stack(mut v, t, spec, "tokens")
+    account_problem(mut v, t, spec, s.problems[2])
+    let skin = t.part(account_card(spec.bare, s.problems[2].len() > 0))
+    let card = rakt.open(mut v, t, "make", skin, .Col, ui.Box {}, rakt.Wear {})
+    let some = s.scopes.len() > 0
+    let n = s.allowing()
+    rakt.form(mut v, send(.Make)) { v =>
+        account_head(mut v, t, spec, "Create API service token", "Issue scoped bearer tokens for background workers, ETL pipelines, and webhook integrations.", false) { _v => }
+        account_pair(mut v, t, spec,
+            { v => account_field(mut v, t, spec, "name", "Token name", s.token_name, "token_...", false, .Plain) { move x => send(.TokenName(move x)) } },
+            { v => rakt.field(mut v, t, "expiry", rakt.FieldFrame { label: "Expiration" }) { v => rakt.select(mut v, t, "list", "Expiration", account_expiries(), .Some(s.expiry), s.expiry_list, rakt.SelectSpec { framed: true }) { move p => send(.Expiry(move p)) } } })
+        if some { account_scopes(mut v, t, spec, s, send) }
+        account_foot(mut v, t, spec, if some { "$n ${if n == 1 { "scope" } else { "scopes" }} selected" } else { "Enter a token name to generate" }, "Generate token",
+            rakt.ButtonSpec { variant: .Primary, size: .Sm, leading: rakt.icons.KEY, icon_weight: .Bold, loading: s.making, disabled: !s.can_make() }, send(.Make))
+    }
+    rakt.close(mut v, move card, skin, rakt.Wear {})
+    if s.secret is .Some(one) { account_secret(mut v, t, spec, one, s.copied, send) }
+    let next = t.part(account_card(spec.bare, true))
+    let live = rakt.open(mut v, t, "live", next, .Col, ui.Box {}, rakt.Wear {})
+    account_head(mut v, t, spec, "Active service tokens", "Revoking a token immediately invalidates in-flight API requests authenticated with it.", true) { v => rakt.badge(mut v, t, "count", "${s.tokens.len()} active", rakt.BadgeSpec { pill: true }) }
+    if s.tokens.len() == 0 { account_none(mut v, t, spec, "No active tokens.") } else {
+        let p = spec.part(t, rakt.parts.settings.LIST)
+        let list = rakt.open(mut v, t, "list", p, .Col, ui.Box {}, rakt.Wear { clip: true })
+        for i in 0..s.tokens.len() {
+            let one = s.tokens[i]
+            let badges: Vec<f32> = [rakt.badge_width(mut v, t, x, rakt.BadgeSpec {}) for x in one.scopes]
+            let own = v.measure_text(one.name, spec.part(t, rakt.parts.settings.ROW_TITLE).font()) + spec.part(t, rakt.parts.settings.ROW_TITLES).gap + account_code_width(mut v, t, one.prefix)
+            own = account_more(own, account_row_width(badges, spec.part(t, rakt.parts.settings.TOKEN_SCOPES).gap))
+            own = account_more(own, account_meta_width(mut v, t, spec, "", ["Last used: ${one.used}", "Expires: ${one.expires}"]))
+            account_item(mut v, t, spec, i, s.tokens.len(), rakt.icons.KEY, rakt.parts.settings.KEY_GLYPH, own, true, { v => account_token(mut v, t, spec, one, badges) }) { v =>
+                rakt.button(mut v, t, "end", "Revoke", rakt.ButtonSpec { size: .Xs, variant: .DangerSoft }, send(.RevokeToken { ix: i }))
+            }
+        }
+        rakt.close(mut v, move list, p, rakt.Wear { clip: true })
+    }
+    rakt.close(mut v, move live, next, rakt.Wear {})
+    v.end(move stack)
+}
+
+fn account_code_width<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, said: str) -> f32 {
+    let p = t.part(rakt.parts.display.CODE)
+    p.insets().left + p.insets().right + v.measure_text(said, p.font())
+}
+
+fn account_row_width(widths: Vec<f32>, gap: f32) -> f32 {
+    let w: f32 = 0.0
+    for i in 0..widths.len() { w += widths[i] + (if i > 0 { gap } else { 0.0 }) }
+    w
+}
+
+fn account_token<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, one: rakt.AccountToken, badges: Vec<f32>) {
+    v.row("titles", ui.Box { align: .Center, gap: spec.part(t, rakt.parts.settings.ROW_TITLES).gap }) { v =>
+        rakt.text(mut v, "title", spec.part(t, rakt.parts.settings.ROW_TITLE), one.name)
+        rakt.code(mut v, t, "prefix", one.prefix)
+    }
+    account_lines(mut v, t, "scopes", badges, spec.part(t, rakt.parts.settings.TOKEN_SCOPES).gap) { v, i => rakt.badge(mut v, t, "s$i", one.scopes[i], rakt.BadgeSpec {}) }
+    account_meta(mut v, t, spec, "", ["Last used: ${one.used}", "Expires: ${one.expires}"])
+}
+
+/// Things this wide one after another, in as many lines as they need.
+@inline
+fn account_lines<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, widths: Vec<f32>, gap: f32, one: |mut ui.View<Msg>, u64| -> ()) {
+    let room = (t.size_of(v.scope_id().child(key)) ?? (v.width(), 0.0)).0
+    let lines = filter_lines(widths, gap, if room > 0.0 { room - 0.4 } else { room })
+    let hold = v.open_stack(key, ui.Box {})
+    let all = v.open_col("lines", ui.Box { gap })
+    for n in 0..lines.len() {
+        let line = v.open_row_ix(n, ui.Box { gap, align: .Center })
+        for i in lines[n]..(if n + 1 < lines.len() { lines[n + 1] } else { widths.len() }) { one(mut v, i) }
+        v.end(move line)
+    }
+    v.end(move all)
+    v.end(move hold)
+}
+
+fn account_scopes<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, s: rakt.AccountState, send: |move rakt.AccountEvent| -> Msg) {
+    let gap = spec.part(t, rakt.parts.settings.SCOPES_GRID).gap
+    let widths: Vec<f32> = []
+    for i in 0..s.scopes.len() {
+        let p = spec.part(t, rakt.parts.settings.SCOPE)
+        widths.push(p.insets().left + p.insets().right + p.gap + t.part(rakt.parts.choices.BOX_XS_OFF.plus(3)).w + v.measure_text(s.scopes[i], spec.part(t, rakt.parts.settings.SCOPE_WORDS).font()))
+    }
+    let block = v.open_col("scopes", ui.Box { gap: spec.part(t, rakt.parts.settings.SCOPES).row_gap })
+    rakt.text(mut v, "label", spec.part(t, rakt.parts.settings.SCOPES_LABEL), "Permissions and scopes")
+    account_lines(mut v, t, "chips", widths, gap) { v, i => account_scope(mut v, t, spec, i, s.scopes[i], s.allowed[i], send(.Scope { ix: i })) }
+    v.end(move block)
+}
+
+fn account_scope<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, i: u64, said: str, on: bool, move msg: Msg) {
+    let check: rakt.Check = if on { .On } else { .Off }
+    let skin = if on { rakt.parts.settings.SCOPE_ON } else { rakt.parts.settings.SCOPE }
+    choice_hit(mut v, t, "chip$i", .Row, ui.Box { w: .Hug, h: .Hug }, said, check.flags(), false, move msg, { _v => }) { v, state =>
+        rakt.box(mut v, t, "skin", t.part_in(skin, state), .Row, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }) { v =>
+            let down = spec.part(t, rakt.parts.settings.SCOPE_BOX).margin.top
+            v.col("down", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: down, bottom: 0.0 } }) { v => check_face(mut v, t, "face", check, rakt.CheckboxSpec { size: .Sm }, if state == .Focus { .Rest } else { state }) }
+            rakt.text(mut v, "said", t.part(if on { rakt.parts.settings.SCOPE_ON_WORDS } else { rakt.parts.settings.SCOPE_WORDS }), said)
+        }
+    }
+}
+
+fn account_secret<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, one: rakt.AccountSecret, copied: rakt.AccountCopy, send: |move rakt.AccountEvent| -> Msg) {
+    let dismiss = send(.Dismiss)
+    let copy = send(.CopySecret)
+    rakt.box(mut v, t, "secret", spec.part(t, rakt.parts.settings.SECRET), .Col, ui.Box {}) { v =>
+        v.describe(0u8, "Generated API token secret")
+        v.row("top", ui.Box { align: .Start, justify: .SpaceBetween, gap: spec.part(t, rakt.parts.settings.SECRET_TOP).gap }) { v =>
+            v.col("copy", ui.Box { gap: spec.part(t, rakt.parts.settings.SECRET_WARNING).y - spec.part(t, rakt.parts.settings.SECRET_HEAD).h - spec.part(t, rakt.parts.settings.SECRET_HEAD).y }) { v =>
+                let head = spec.part(t, rakt.parts.settings.SECRET_HEAD)
+                v.row("head", ui.Box { align: .Center, gap: head.gap }) { v =>
+                    rakt.icon(mut v, "glyph", rakt.icons.KEY, spec.part(t, rakt.parts.settings.SECRET_GLYPH).w, head.fg, .Bold)
+                    rakt.rich(mut v, t, "said", spec.part(t, rakt.parts.settings.SECRET_SAID), [rakt.Run { said: "New token created: ", part: rakt.parts.settings.SECRET_SAID }, rakt.Run { said: one.name.clone(), part: rakt.parts.settings.SECRET_NAME }])
+                }
+                rakt.prose(mut v, "warning", spec.part(t, rakt.parts.settings.SECRET_WARNING), "Copy your secret token now — for security, the full value will not be displayed again.")
+            }
+            rakt.button(mut v, t, "dismiss", "Dismiss", rakt.ButtonSpec { size: .Xs, variant: .Ghost }, move dismiss)
+        }
+        rakt.box(mut v, t, "box", spec.part(t, rakt.parts.settings.SECRET_BOX), .Row, ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+            rakt.text(mut v, "code", spec.part(t, rakt.parts.settings.SECRET_CODE), one.secret)
+            let done = copied == .Done
+            rakt.button(mut v, t, "copy", if done { "Copied" } else { "Copy secret" }, rakt.ButtonSpec { size: .Xs, leading: if done { rakt.icons.CHECK } else { rakt.icons.COPY }, icon_weight: if done { .Bold } else { .Regular }, icon_px: spec.part(t, rakt.parts.settings.COPY_GLYPH).w }, move copy)
+        }
+        if copied == .Failed { rakt.prose(mut v, "failed", spec.part(t, rakt.parts.settings.SECRET_WARNING), "The token could not be copied to the clipboard. Select it above and copy it by hand before dismissing this.") }
+    }
+}
+
+fn account_roles() -> Vec<rakt.ListOption> {
+    [
+        rakt.ListOption { label: "Owner", detail: "Full billing, domain & IAM access" }
+        rakt.ListOption { label: "Admin", detail: "Manage members, tokens & schemas" }
+        rakt.ListOption { label: "Builder", detail: "Configure views & workflows" }
+        rakt.ListOption { label: "Viewer", detail: "Read-only operational access" }
+    ]
+}
+
+/// `14rem`, what the invitation's address asks for before anything beside it moves to another line.
+const ACCOUNT_BASIS: f32 = 224.0
+
+fn account_team<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, s: rakt.AccountState, send: |move rakt.AccountEvent| -> Msg) {
+    let stack = account_stack(mut v, t, spec, "team")
+    account_problem(mut v, t, spec, s.problems[3])
+    let skin = t.part(account_card(spec.bare, s.problems[3].len() > 0))
+    let card = rakt.open(mut v, t, "people", skin, .Col, ui.Box {}, rakt.Wear {})
+    account_head(mut v, t, spec, "Workspace team and roles", "Invite teammates and assign granular RBAC permissions across views, automations, and settings.", true) { v => rakt.badge(mut v, t, "count", "${s.members.len()} members", rakt.BadgeSpec { pill: true }) }
+    let gap = spec.part(t, rakt.parts.settings.BAR).gap
+    rakt.form(mut v, send(.Invite)) { v =>
+        let role = spec.part(t, rakt.parts.settings.BAR_ROLE).w
+        let id = v.scope_id().child("bar")
+        let go = (t.size_of(id.child("line").child("go")) ?? (0.0, 0.0)).0
+        let room = (t.size_of(id) ?? (spec.part(t, rakt.parts.settings.BAR).w, 0.0)).0
+        let shelf = v.open_stack("bar", ui.Box {})
+        let line = if ACCOUNT_BASIS + role + go + gap * 2.0 > room { v.open_col("line", ui.Box { gap }) } else { v.open_row("line", ui.Box { align: .Center, gap }) }
+        v.row("fields", ui.Box { align: .Center, gap }) { v =>
+            v.col("email", ui.Box {}) { v => rakt.input(mut v, t, "input", "Teammate email address", s.invite, rakt.InputSpec { keys: .Email, placeholder: "name@example.com", leading: rakt.icons.ENVELOPE }) { move x => send(.InviteEmail(move x)) } }
+            v.col("role", ui.Box { w: .Fixed { pt: role }, align: .Start }) { v => rakt.select(mut v, t, "list", "Invite role", account_roles(), .Some(s.invite_role.ix()), s.invite_list, rakt.SelectSpec {}) { move p => send(.InviteRole(move p)) } }
+        }
+        let hold = v.open_stack("go", ui.Box { w: .Hug, h: .Hug })
+        rakt.button(mut v, t, "go", "Invite", rakt.ButtonSpec { variant: .Primary, leading: rakt.icons.USER_PLUS, icon_weight: .Bold, disabled: s.invite.trim().len() == 0 }, send(.Invite))
+        v.end(move hold)
+        v.end(move line)
+        v.end(move shelf)
+    }
+    if s.members.len() == 0 { account_none(mut v, t, spec, "No team members.") } else {
+        let p = spec.part(t, rakt.parts.settings.LIST)
+        let list = rakt.open(mut v, t, "list", p, .Col, ui.Box {}, rakt.Wear { clip: true })
+        for i in 0..s.members.len() {
+            let row = account_row_open(mut v, t, spec, i, s.members.len())
+            account_member(mut v, t, spec, s, i, send)
+            account_row_close(mut v, t, spec, move row, i, s.members.len())
+        }
+        rakt.close(mut v, move list, p, rakt.Wear { clip: true })
+    }
+    rakt.close(mut v, move card, skin, rakt.Wear {})
+    let next = t.part(account_card(spec.bare, true))
+    let hosts = rakt.open(mut v, t, "hosts", next, .Col, ui.Box {}, rakt.Wear {})
+    account_head(mut v, t, spec, "Custom domains and TLS", "Serve your workspace under verified custom hostnames with automatic managed Let's Encrypt TLS certificates.", false) { _v => }
+    rakt.form(mut v, send(.AddHost)) { v =>
+        v.row("bar", ui.Box { align: .Center, gap }) { v =>
+            v.col("host", ui.Box {}) { v => rakt.input(mut v, t, "input", "Custom domain hostname", s.host, rakt.InputSpec { keys: .Url, placeholder: "portal.example.com", leading: rakt.icons.GLOBE }) { move x => send(.Host(move x)) } }
+            rakt.button(mut v, t, "go", "Add domain", rakt.ButtonSpec { leading: rakt.icons.PLUS, icon_weight: .Bold, disabled: s.host.trim().len() == 0 }, send(.AddHost))
+        }
+    }
+    if s.domains.len() == 0 { account_none(mut v, t, spec, "No custom domains configured.") } else {
+        let p = spec.part(t, rakt.parts.settings.LIST)
+        let list = rakt.open(mut v, t, "list", p, .Col, ui.Box {}, rakt.Wear { clip: true })
+        for i in 0..s.domains.len() {
+            let one = s.domains[i]
+            let marks = account_marks(one)
+            let widths: Vec<f32> = [v.measure_text(one.host, spec.part(t, rakt.parts.settings.HOST).font())]
+            for m in marks { widths.push(rakt.badge_width(mut v, t, m.0, m.1)) }
+            let meta = spec.part(t, rakt.parts.settings.ROW_META)
+            let own = account_more(account_row_width(widths, spec.part(t, rakt.parts.settings.ROW_TITLES).gap), v.measure_text("CNAME →", meta.font()) + meta.gap + account_code_width(mut v, t, one.target))
+            account_item(mut v, t, spec, i, s.domains.len(), rakt.icons.GLOBE, rakt.parts.settings.KEY_GLYPH, own, !one.primary, { v => account_domain(mut v, t, spec, one, marks, widths) }) { v =>
+                rakt.icon_button(mut v, t, "remove", "Remove domain ${one.host}", rakt.icons.TRASH, rakt.ButtonSpec { size: .Sm, variant: .Ghost, icon_px: spec.part(t, rakt.parts.settings.TRASH_GLYPH).w }, send(.RemoveHost { ix: i }))
+            }
+        }
+        rakt.close(mut v, move list, p, rakt.Wear { clip: true })
+    }
+    rakt.close(mut v, move hosts, next, rakt.Wear {})
+    v.end(move stack)
+}
+
+fn account_member<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, s: rakt.AccountState, i: u64, send: |move rakt.AccountEvent| -> Msg) {
+    let one = s.members[i]
+    let row = spec.part(t, rakt.parts.settings.ROW)
+    let id = v.scope_id().child("both")
+    let who_w = (t.size_of(id.child("line").child("who")) ?? (0.0, 0.0)).0
+    let controls_w = (t.size_of(id.child("line").child("controls")) ?? (0.0, 0.0)).0
+    let room = (t.size_of(id) ?? (0.0, 0.0)).0
+    let shelf = v.open_stack("both", ui.Box {})
+    let line = if room > 0.0 && who_w + controls_w + row.gap > room { v.open_col("line", ui.Box { gap: row.row_gap }) } else { v.open_row("line", ui.Box { align: .Center, justify: .SpaceBetween }) }
+    let who = v.open_stack("who", ui.Box { w: .Hug, h: .Hug })
+    v.row("row", ui.Box { w: .Hug, align: .Center, gap: spec.part(t, rakt.parts.settings.MEMBER).gap }) { v =>
+        rakt.person(mut v, t, "person", one.name, rakt.PersonSpec { second: one.email.clone(), picture: one.picture })
+        if one.invited { rakt.badge(mut v, t, "invited", "Pending invite", rakt.BadgeSpec { tone: .Warning, pill: true }) }
+    }
+    v.end(move who)
+    let list = if s.role_list.nth == i { s.role_list.clone() } else { rakt.ListState { nth: i } }
+    let hold = v.open_stack("controls", ui.Box { w: .Hug, h: .Hug })
+    let controls = v.open_row("row", ui.Box { w: .Hug, align: .Center, gap: spec.part(t, rakt.parts.settings.CONTROLS).gap })
+    v.col("role", ui.Box { w: .Fixed { pt: spec.part(t, rakt.parts.settings.ROLE).w }, align: .Start }) { v =>
+        rakt.select(mut v, t, "list", "Role for ${one.name}", account_roles(), .Some(one.role.ix()), list, rakt.SelectSpec { size: .Sm }) { move p => send(.Role(move p)) }
+    }
+    rakt.icon_button(mut v, t, "remove", "Remove ${one.name}", rakt.icons.TRASH, rakt.ButtonSpec { size: .Sm, variant: .Ghost, icon_px: spec.part(t, rakt.parts.settings.TRASH_GLYPH).w }, send(.Remove { ix: i }))
+    v.end(move controls)
+    v.end(move hold)
+    v.end(move line)
+    v.end(move shelf)
+}
+
+/// What is said of a domain, after its name.
+fn account_marks(one: rakt.AccountDomain) -> Vec<(str, rakt.BadgeSpec)> {
+    let marks: Vec<(str, rakt.BadgeSpec)> = []
+    if one.primary { marks.push(("Primary", rakt.BadgeSpec { tone: .Accent })) }
+    marks.push(if one.verified { ("Verified", rakt.BadgeSpec { tone: .Good, icon: rakt.icons.CHECK, icon_weight: .Bold }) } else { ("DNS pending", rakt.BadgeSpec { tone: .Warning }) })
+    marks.push((if one.secure { "TLS active" } else { "Provisioning TLS" }, rakt.BadgeSpec { tone: if one.secure { .Good } else { .Info }, icon: rakt.icons.LOCK, icon_weight: .Bold, pill: true }))
+    marks
+}
+
+fn account_domain<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: AccountSpec, one: rakt.AccountDomain, marks: Vec<(str, rakt.BadgeSpec)>, widths: Vec<f32>) {
+    account_lines(mut v, t, "titles", widths, spec.part(t, rakt.parts.settings.ROW_TITLES).gap) { v, i =>
+        if i == 0 { rakt.text(mut v, "host", spec.part(t, rakt.parts.settings.HOST), one.host) } else { rakt.badge(mut v, t, "m$i", marks[i - 1].0, marks[i - 1].1) }
+    }
+    let p = spec.part(t, rakt.parts.settings.ROW_META)
+    v.row("meta", ui.Box { align: .Center, gap: p.gap }) { v =>
+        rakt.text(mut v, "cname", p, "CNAME →")
+        rakt.code(mut v, t, "target", one.target)
+    }
+}

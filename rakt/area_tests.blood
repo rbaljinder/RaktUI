@@ -1,0 +1,224 @@
+/// Typing in the text area: the clipboard, undo, input methods, and the pointer.
+namespace rakt.area_tests
+
+struct Desk { t: rakt.Theme, draft: rakt.Draft, read_only: bool = false }
+
+fn on(mut s: Desk, move d: rakt.Draft, move cmds: ui.Cmds<rakt.Draft>) -> ui.Cmds<rakt.Draft> {
+    s.draft = move d
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<rakt.Draft>) {
+    v.col("page", ui.Box { w: .Fixed { pt: 300.0 }, h: .Fill }) { v =>
+        rakt.area(mut v, s.t, "c", "Notes", s.draft, false, rakt.TextAreaSpec { read_only: s.read_only }) { move d => move d }
+    }
+}
+
+struct Stand { w: ui.Scene<rakt.Draft>, sh: ui.Window }
+
+fn desk(text: str, read_only: bool = false) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, draft: rakt.Draft.of(text), read_only }
+}
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<rakt.Draft>(256u64, 400.0, 300.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a.w.input_with(mut s, .Focus { id: rakt.area_input(ui.key("page"), "c") }, draw, on)
+    settle(mut a, mut s)
+    a
+}
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        if s.t.follow(a.w) { a.w.invalidate() }
+    }
+}
+
+fn give(mut a: Stand, mut s: Desk, input: ui.Input) {
+    a.w.input_with(mut s, input, draw, on)
+    settle(mut a, mut s)
+}
+
+fn key(mut a: Stand, mut s: Desk, k: ui.KeyIn, shift: bool = false) { give(mut a, mut s, .Key { key: k, mods: ui.Mods { shift } }) }
+
+/// A letter or a key with the platform's own modifier: Control here, Command on a Mac.
+fn chord(mut a: Stand, mut s: Desk, k: ui.KeyIn, shift: bool = false) { give(mut a, mut s, .Key { key: k, mods: ui.Mods { cmd: true, shift } }) }
+
+fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
+
+fn say(mut a: Stand, mut s: Desk, text: str) { give(mut a, mut s, .Commit { text: text.clone() }) }
+
+fn picked(s: Desk) -> str { s.draft.selected() }
+
+test "cut, copy and paste go by the clipboard" {
+    provide { std.sys.Host } {
+        let s = desk("one two")?
+        let a = stand(mut s)
+        chord(mut a, mut s, .Left, true)
+        assert picked(s) == "two"
+        chord(mut a, mut s, letter('c'))
+        assert s.draft.text == "one two" && a.w.clipboard == "two"
+        chord(mut a, mut s, letter('x'))
+        assert s.draft.text == "one "
+        chord(mut a, mut s, letter('v'))
+        chord(mut a, mut s, letter('v'))
+        assert s.draft.text == "one twotwo" && s.draft.caret == 10
+        // A copy of nothing leaves what is there.
+        chord(mut a, mut s, letter('c'))
+        assert a.w.clipboard == "two"
+        a.w.clipboard = "a\r\nb"
+        chord(mut a, mut s, letter('a'))
+        chord(mut a, mut s, letter('v'))
+        assert s.draft.text == "a\nb"
+        chord(mut a, mut s, letter('z'))
+        assert s.draft.text == "one twotwo" && picked(s) == "one twotwo"
+    }
+}
+
+test "what may only be read is copied, not cut or pasted over" {
+    provide { std.sys.Host } {
+        let s = desk("one two", true)?
+        let a = stand(mut s)
+        chord(mut a, mut s, letter('a'))
+        chord(mut a, mut s, letter('x'))
+        assert s.draft.text == "one two" && a.w.clipboard == "one two"
+        a.w.clipboard = "three"
+        chord(mut a, mut s, letter('v'))
+        say(mut a, mut s, "x")
+        assert s.draft.text == "one two"
+    }
+}
+
+test "a run of typing is undone at once, a pause or a move ends it" {
+    provide { std.sys.Host } {
+        let s = desk("")?
+        let a = stand(mut s)
+        say(mut a, mut s, "a")
+        // The space bar is a key to a window, not a letter.
+        key(mut a, mut s, .Space)
+        say(mut a, mut s, "c")
+        key(mut a, mut s, .Enter)
+        key(mut a, mut s, .Left)
+        key(mut a, mut s, .Right)
+        for c in ["d", "e"] { say(mut a, mut s, c) }
+        key(mut a, mut s, .Backspace)
+        key(mut a, mut s, .Backspace)
+        assert s.draft.text == "a c\n"
+        chord(mut a, mut s, letter('z'))
+        assert s.draft.text == "a c\nde"
+        chord(mut a, mut s, letter('z'))
+        assert s.draft.text == "a c\n"
+        chord(mut a, mut s, letter('z'))
+        assert s.draft.text == ""
+        chord(mut a, mut s, letter('z'))
+        assert s.draft.text == ""
+        chord(mut a, mut s, letter('z'), true)
+        chord(mut a, mut s, letter('y'))
+        assert s.draft.text == "a c\nde" && s.draft.caret == 6
+        // Something new is written: what was undone is gone.
+        chord(mut a, mut s, letter('z'))
+        say(mut a, mut s, "x")
+        chord(mut a, mut s, letter('y'))
+        assert s.draft.text == "a c\nx"
+    }
+}
+
+test "steps of runs are told apart by time" {
+    let d = rakt.Draft.of("").splice(0, 0, "a", .Typing, 1).splice(1, 1, "b", .Typing, 700000000)
+    let late = d.splice(2, 2, "c", .Typing, 1600000000)
+    assert late.undo().text == "ab" && d.undo().text == ""
+}
+
+test "a rewritten text is one step, and a text the app put in by hand is not undone into nonsense" {
+    let d = rakt.Draft.of("a\u{e9}b\nc").rewrite("  a\u{e8}b\n  c", 2, 4)
+    assert d.text == "  a\u{e8}b\n  c" && d.anchor == 2 && d.caret == 4
+    assert d.undo().text == "a\u{e9}b\nc" && d.undo().undo(true).text == d.text
+    let other = rakt.Draft { text: "zz", ..d.clone() }
+    assert other.undo().text == "zz"
+}
+
+test "words of an input method stand in the text until they are taken" {
+    provide { std.sys.Host } {
+        let s = desk("one two")?
+        let a = stand(mut s)
+        assert a.w.slab.shown.ime_cursor.active == 1
+        chord(mut a, mut s, .Left, true)
+        give(mut a, mut s, .Preedit { text: "ni", cursor_start: 2u32, cursor_end: 2u32 })
+        assert s.draft.text == "one two" && s.draft.composed().text == "one ni"
+        let x = a.w.slab.shown.ime_cursor.x
+        give(mut a, mut s, .Preedit { text: "nihao", cursor_start: 5u32, cursor_end: 5u32 })
+        assert a.w.slab.shown.ime_cursor.x > x
+        give(mut a, mut s, .Preedit { text: "" })
+        assert picked(s) == "two" && s.draft.marked == ""
+        give(mut a, mut s, .Preedit { text: "ni", cursor_start: 2u32, cursor_end: 2u32 })
+        give(mut a, mut s, .Commit { text: "\u{4f60}", composed: true })
+        assert s.draft.text == "one \u{4f60}" && s.draft.marked == ""
+        chord(mut a, mut s, letter('z'))
+        assert s.draft.text == "one two"
+    }
+}
+
+test "keys by word, line, page and whole text" {
+    provide { std.sys.Host } {
+        let s = desk("one two\nthree four\nx\nfive six\nseven")?
+        let a = stand(mut s)
+        chord(mut a, mut s, .Home)
+        assert s.draft.caret == 0
+        key(mut a, mut s, .Down)
+        key(mut a, mut s, .End)
+        assert s.draft.caret == 18
+        // Up and Down keep to their place over a shorter line.
+        key(mut a, mut s, .Down)
+        assert s.draft.caret == 20
+        key(mut a, mut s, .Down)
+        assert s.draft.caret == 29
+        key(mut a, mut s, .Home, true)
+        assert picked(s) == "five six"
+        chord(mut a, mut s, .Right)
+        chord(mut a, mut s, .Backspace)
+        assert s.draft.text == "one two\nthree four\nx\n six\nseven"
+        chord(mut a, mut s, .Delete)
+        assert s.draft.text == "one two\nthree four\nx\n\nseven"
+        chord(mut a, mut s, .End)
+        assert s.draft.caret == s.draft.text.len()
+        key(mut a, mut s, .PageUp)
+        assert rakt.line_at(rakt.wrap(s.draft.text, 1000.0) { move _ => 1.0 }, s.draft.caret) == 2
+        key(mut a, mut s, .PageDown, true)
+        assert s.draft.caret > s.draft.anchor
+    }
+}
+
+/// Presses at the letter `n` of the first line, `times` over, and stays down.
+fn hold(mut a: Stand, mut s: Desk, x: f32, y: f32, times: u64) {
+    for i in 0..times {
+        if i > 0 { give(mut a, mut s, .Up { x, y }) }
+        give(mut a, mut s, .Down { x, y })
+    }
+}
+
+test "presses take a letter, a word, a line, and a drag goes on by the same" {
+    provide { std.sys.Host } {
+        let s = desk("one two three\nfour five\nsix\nseven\neight\nnine")?
+        s.draft.anchor = 0
+        s.draft.caret = 0
+        let a = stand(mut s)
+        let r = a.w.rect_of(rakt.area_input(ui.key("page"), "c")) ?? ui.Rect.zero()
+        let y = r.y + 20.0
+        let (from, to) = (s.draft.top, r.x + 60.0)
+        hold(mut a, mut s, to, y, 2)
+        assert picked(s) == "two"
+        give(mut a, mut s, .Move { x: r.x + 14.0, y })
+        assert picked(s) == "one two"
+        give(mut a, mut s, .Move { x: r.x + 100.0, y })
+        assert picked(s) == "two three"
+        give(mut a, mut s, .Up { x: r.x + 100.0, y })
+        hold(mut a, mut s, to, y, 3)
+        assert picked(s) == "one two three"
+        // Under the foot, each move takes a line more and brings it into view.
+        for i in 0..3 { give(mut a, mut s, .Move { x: to + i.to_f32(), y: r.y + r.h + 20.0 }) }
+        assert s.draft.top > from && s.draft.anchor == 0
+    }
+}

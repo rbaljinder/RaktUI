@@ -1,0 +1,629 @@
+/// Choosing from a list: one thing or several, from five of them or from thousands.
+namespace showcase.selects
+
+pub struct State {
+    one: Option<u64> = .None
+    many: Vec<u64> = []
+    list: rakt.ListState = rakt.ListState {}
+    /// Options made while the story is open.
+    made: Vec<str> = []
+    said: str = ""
+    tree: rakt.TreeSelectState = rakt.TreeSelectState {}
+    branches: Vec<str> = []
+    tokens: rakt.Tokens = rakt.Tokens {}
+    trigger: rakt.TriggerState = rakt.TriggerState {}
+    scope: u64 = 0
+    open: bool = false
+}
+
+@derive(Show)
+pub enum Msg {
+    One(rakt.Picked)
+    Many(rakt.Picked)
+    Typed(rakt.Picked)
+    Tree(rakt.TreePick)
+    Trees(rakt.TreePick)
+    Tokens(rakt.Tokens)
+    Mention(rakt.TriggerPick)
+    Scope(rakt.ScopeEvent)
+}
+
+pub fn stories() -> Vec<bloodpanel.Story> {
+    [
+        select_story(), multi_story(), combobox_story(), combobox_multi_story(), autocomplete_story(), typeahead_story(), entity_story(), entities_story(), listbox_story()
+        tree_story(), tree_multi_story(), token_story(), mention_story(), scope_story()
+    ]
+}
+
+pub fn open(mut s: State, _t: rakt.Theme, now: bloodpanel.Values, anew: bool) {
+    if !anew {
+        if now.has("disabled") && now.on("disabled") {
+            s.list.open = false
+            s.tree.list.open = false
+        }
+        return
+    }
+    s = State {}
+    // The list is what the story is about, so it is open from the start.
+    s.list.open = now.story != "selects/scope-choice"
+    s.tree.list.open = true
+    match now.story {
+        "selects/multi-select" => { s.many = [0, 2] }
+        "selects/combobox-multi" | "selects/entity-picker-multi" => { s.many = [1] }
+        "selects/listbox" => { s.one = .Some(1) }
+        "selects/tree-select" => { s.branches = ["mast"] }
+        "selects/tree-multi-select" => { s.branches = ["mast", "sails"] }
+        "selects/autocomplete" | "selects/typeahead" => { s.said = "mo" }
+        "selects/token-input" => { s.tokens = rakt.Tokens { tags: ["epoxy", "teak"] } }
+        "selects/trigger-menu" => {
+            s.trigger = rakt.TriggerState.of("Ask @")
+            s.trigger.list.open = true
+        }
+        _ => ()
+    }
+}
+
+/// How many options the story's own list has, before the ones that were made.
+fn given(story: str) -> u64 { if story.contains("entity") { showcase.PEOPLE.len() + showcase.BOATS.len() } else { showcase.BOATS.len() } }
+
+pub fn on(mut s: State, mut _t: rakt.Theme, mut now: bloodpanel.Values, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match msg {
+        .One(p) => {
+            s.list = p.state.clone()
+            s.one = p.pick.one(s.one)
+            if p.pick is .Create { text } {
+                s.one = .Some(given(now.story) + s.made.len())
+                s.made.push(text.clone())
+            }
+            if p.pick is .Action { ix } { s.said = if ix == 0 { "A new boat would be added here." } else { "The list of boats would open." } }
+        }
+        .Many(p) => {
+            s.list = p.state.clone()
+            s.many = p.pick.several(s.many)
+            if p.pick is .Create { text } {
+                s.many.push(given(now.story) + s.made.len())
+                s.made.push(text.clone())
+            }
+        }
+        .Typed(p) => {
+            s.list = p.state.clone()
+            match p.pick {
+                .Say { text } => { s.said = text.clone() }
+                .Option { ix } => { s.said = matching(s.said)[ix].clone() }
+                .Clear => { s.said = "" }
+                _ => ()
+            }
+        }
+        .Tree(p) => {
+            s.tree = p.state.clone()
+            let was = if s.branches.len() > 0 { s.branches[0].clone() } else { "" }
+            let one = p.one(was)
+            s.branches = if one.len() > 0 { [move one] } else { [] }
+        }
+        .Trees(p) => {
+            s.tree = p.state.clone()
+            s.branches = p.several(s.branches)
+        }
+        .Tokens(all) => { s.tokens = rakt.Tokens { tags: all.tags.clone(), draft: all.draft.clone() } }
+        .Mention(p) => { s.trigger = p.state.clone() }
+        .Scope(ev) => match ev {
+            .Pick(ix) => {
+                s.scope = ix
+                s.list = rakt.ListState {}
+            }
+            .List(state) => { s.list = state.clone() }
+        }
+    }
+}
+
+const WHERE: Vec<str> = ["Slip 1", "Slip 2", "Outer mooring", "Dry dock", "Shed", "Outer mooring", "Slip 3", "Shed"]
+
+fn boats(s: State, grouped: bool, held: bool) -> Vec<rakt.ListOption> {
+    let out: Vec<rakt.ListOption> = [rakt.ListOption { label: showcase.BOATS[i].clone(), detail: WHERE[i].clone(), icon: rakt.icons.BOAT } for i in 0..showcase.BOATS.len()]
+    if grouped { for i in 0..out.len() { out[i].group = if i < 4 { "In the yard" } else { "On the water" } } }
+    if held { out[3].disabled = true }
+    for name in s.made { out.push(rakt.ListOption { label: name.clone(), icon: rakt.icons.BOAT }) }
+    out
+}
+
+fn plain(s: State) -> Vec<rakt.ListOption> { [rakt.ListOption { label: o.label.clone() } for o in boats(s, false, false)] }
+
+/// People and boats, as records with a code.
+fn records(s: State, grouped: bool) -> Vec<rakt.Entity> {
+    let out: Vec<rakt.Entity> = [rakt.Entity { label: showcase.PEOPLE[i].clone(), subtitle: if i % 2 == 0 { "Woodwork" } else { "Engines" }, code: "P-${i + 11}", group: if grouped { "People" } else { "" } } for i in 0..showcase.PEOPLE.len()]
+    for i in 0..showcase.BOATS.len() {
+        out.push(rakt.Entity {
+            label: showcase.BOATS[i].clone()
+            subtitle: WHERE[i].clone()
+            code: "B-${i + 40}"
+            icon: rakt.icons.BOAT
+            badge: if i % 3 == 0 { "In the yard" } else { "" }
+            tone: .Info
+            group: if grouped { "Boats" } else { "" }
+        })
+    }
+    for name in s.made { out.push(rakt.Entity { label: name.clone(), group: if grouped { "People" } else { "" } }) }
+    out
+}
+
+/// What a search far away would answer for `words`.
+fn matching(words: str) -> Vec<str> {
+    let low = std.text.lower(words)
+    if low.len() == 0 { return [] }
+    let all: Vec<str> = []
+    all.append_cloned(showcase.PEOPLE)
+    all.append_cloned(showcase.BOATS)
+    [x.clone() for x in all if std.text.lower(x).contains(low)]
+}
+
+fn parts() -> Vec<rakt.TreeSelectNode> {
+    [
+        rakt.TreeSelectNode { value: "hull", label: "Hull", children: [
+            rakt.TreeSelectNode { value: "planks", label: "Planking" }
+            rakt.TreeSelectNode { value: "keel", label: "Keel", badge: "Survey" }
+            rakt.TreeSelectNode { value: "deck", label: "Deck", children: [rakt.TreeSelectNode { value: "hatch", label: "Hatches" }, rakt.TreeSelectNode { value: "rail", label: "Rails" }] }
+        ] }
+        rakt.TreeSelectNode { value: "rig", label: "Rig", children: [
+            rakt.TreeSelectNode { value: "mast", label: "Mast" }
+            rakt.TreeSelectNode { value: "sails", label: "Sails" }
+            rakt.TreeSelectNode { value: "wire", label: "Standing wire", disabled: true }
+        ] }
+        rakt.TreeSelectNode { value: "power", label: "Engine and power", children: [rakt.TreeSelectNode { value: "engine", label: "Engine" }, rakt.TreeSelectNode { value: "wiring", label: "Wiring" }] }
+    ]
+}
+
+const SCOPES: [str; 3] = ["This job", "This boat", "The whole yard"]
+
+pub fn draw(s: State, t: rakt.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
+    match now.story {
+        "selects/select" => boxed(mut v, t, "Boat") { v => rakt.select(mut v, t, "boat", "Boat", boats(s, now.on("groups"), true), s.one, s.list, select_spec(now)) { move p => .One(move p) } }
+        "selects/multi-select" => boxed(mut v, t, "Boats") { v => rakt.multi_select(mut v, t, "boat", "Boats", boats(s, now.on("groups"), true), s.many, s.list, select_spec(now)) { move p => .Many(move p) } }
+        "selects/combobox" => boxed(mut v, t, "Boat") { v => rakt.combobox(mut v, t, "boat", "Boat", boats(s, now.on("groups"), false), s.one, s.list, combo_spec(now)) { move p => .One(move p) } }
+        "selects/combobox-multi" => boxed(mut v, t, "Boats") { v => rakt.combobox_multi(mut v, t, "boat", "Boats", boats(s, now.on("groups"), false), s.many, s.list, combo_spec(now)) { move p => .Many(move p) } }
+        "selects/autocomplete" => boxed(mut v, t, "Boat") { v =>
+            let spec = rakt.AutocompleteSpec { placeholder: now.text("placeholder"), size: showcase.size_of(now), wrong: now.on("wrong"), disabled: now.on("disabled"), clearable: now.on("clearable"), empty: now.text("empty") }
+            rakt.autocomplete(mut v, t, "boat", "Boat", plain(s), s.said, s.list, spec) { move p => .Typed(move p) }
+        }
+        "selects/typeahead" => boxed(mut v, t, "Who or what") { v =>
+            let spec = rakt.TypeaheadSpec { placeholder: now.text("placeholder"), empty: now.text("empty") }
+            rakt.typeahead(mut v, t, "find", "Who or what", s.said, rakt.options_of(matching(s.said)), s.list, spec) { move p => .Typed(move p) }
+        }
+        "selects/entity-picker" => boxed(mut v, t, "Record") { v => rakt.entity_picker(mut v, t, "record", "Record", records(s, now.on("groups")), s.one, s.list, entity_spec(now)) { move p => .One(move p) } }
+        "selects/entity-picker-multi" => boxed(mut v, t, "Records") { v => rakt.entity_picker_multi(mut v, t, "record", "Records", records(s, now.on("groups")), s.many, s.list, entity_spec(now)) { move p => .Many(move p) } }
+        "selects/listbox" => showcase.middle(mut v, 340.0) { v =>
+            let spec = rakt.ListboxSpec { disabled: now.on("disabled") }
+            if now.on("several") { rakt.listbox_multi(mut v, t, "boat", "Boats", boats(s, now.on("groups"), true), s.many, s.list, spec) { move p => .Many(move p) } }
+            else { rakt.listbox(mut v, t, "boat", "Boat", boats(s, now.on("groups"), true), s.one, s.list, spec) { move p => .One(move p) } }
+        }
+        "selects/tree-select" => boxed(mut v, t, "Part") { v =>
+            rakt.tree_select(mut v, t, "part", "Part", parts(), if s.branches.len() > 0 { s.branches[0] } else { "" }, s.tree, tree_spec(now)) { move p => .Tree(move p) }
+        }
+        "selects/tree-multi-select" => boxed(mut v, t, "Parts") { v => rakt.tree_multi_select(mut v, t, "part", "Parts", parts(), s.branches, s.tree, tree_spec(now)) { move p => .Trees(move p) } }
+        "selects/token-input" => showcase.middle(mut v, 420.0) { v =>
+            rakt.field(mut v, t, "field", rakt.FieldFrame { label: "What is needed", hint: "Enter or a comma ends a word." }) { v =>
+                rakt.token_input(mut v, t, "tags", "What is needed", s.tokens, rakt.TokenSpec { placeholder: now.text("placeholder"), framed: true, wrong: now.on("wrong"), disabled: now.on("disabled") }) { move x => .Tokens(move x) }
+            }
+        }
+        "selects/trigger-menu" => showcase.drop(mut v, 460.0) { v =>
+            rakt.field(mut v, t, "field", rakt.FieldFrame { label: "Note", hint: "Type @ for a person and # for a boat." }) { v =>
+                let triggers: Vec<rakt.Trigger> = [
+                    rakt.Trigger { char: "@", items: [rakt.TriggerItem { label: x.clone() } for x in showcase.PEOPLE] }
+                    rakt.Trigger { char: "#", items: [rakt.TriggerItem { label: x.clone() } for x in showcase.BOATS] }
+                ]
+                let spec = rakt.TriggerSpec { placeholder: "Say what was done", multiline: now.on("multiline"), rows: now.number("rows").to_u64(), framed: true, disabled: now.on("disabled") }
+                rakt.trigger_menu(mut v, t, "note", "Note", s.trigger, triggers, spec) { move p => .Mention(move p) }
+            }
+        }
+        _ => showcase.drop(mut v, 420.0) { v =>
+            v.row("line", ui.Box { gap: 8.0, align: .Center, justify: .Center }) { v =>
+                rakt.words(mut v, t, "in", "Look in", rakt.WordsSpec { ink: .Muted })
+                rakt.scope_choice(mut v, t, "scope", "Look in", SCOPES, s.scope, s.list, rakt.ScopeSpec { size: showcase.size_of(now), most: if now.on("listed") { 1 } else { 5 }, disabled: now.on("disabled") }) { move e => .Scope(move e) }
+            }
+        }
+    }
+}
+
+/// A box with a list, under its label.
+fn boxed(mut v: ui.View<Msg>, t: rakt.Theme, label: str, body: |mut ui.View<Msg>| -> ()) {
+    showcase.drop(mut v, 360.0) { v => rakt.field(mut v, t, "field", rakt.FieldFrame { label: label.clone() }) { v => body(mut v) } }
+}
+
+fn select_spec(now: bloodpanel.Values) -> rakt.SelectSpec {
+    rakt.SelectSpec {
+        placeholder: now.text("placeholder")
+        size: showcase.size_of(now)
+        pill: now.on("pill")
+        wrong: now.on("wrong")
+        disabled: now.on("disabled")
+        framed: true
+        actions: if now.on("actions") { ["Add a boat", "Edit the list"] } else { [] }
+    }
+}
+
+fn combo_spec(now: bloodpanel.Values) -> rakt.ComboSpec {
+    rakt.ComboSpec {
+        placeholder: now.text("placeholder")
+        size: showcase.size_of(now)
+        wrong: now.on("wrong")
+        disabled: now.on("disabled")
+        clearable: now.on("clearable")
+        creatable: now.on("creatable")
+        auto_highlight: now.on("auto_highlight")
+        framed: true
+    }
+}
+
+fn entity_spec(now: bloodpanel.Values) -> rakt.EntitySpec {
+    rakt.EntitySpec { placeholder: now.text("placeholder"), size: showcase.size_of(now), wrong: now.on("wrong"), disabled: now.on("disabled"), busy: now.on("busy"), creatable: now.on("creatable"), framed: true }
+}
+
+fn tree_spec(now: bloodpanel.Values) -> rakt.TreeSelectSpec {
+    rakt.TreeSelectSpec {
+        placeholder: now.text("placeholder")
+        size: showcase.size_of(now)
+        searchable: now.on("searchable")
+        show_path: now.on("show_path")
+        cascade: now.story == "selects/tree-multi-select" && now.on("cascade")
+        wrong: now.on("wrong")
+        disabled: now.on("disabled")
+    }
+}
+
+const LIST_KEYS: str = "With the keyboard: Down opens the list, the arrow keys go through it, Enter chooses and Escape closes it."
+
+fn list_controls(placeholder: str, more: Vec<bloodpanel.Control>) -> Vec<bloodpanel.Control> {
+    let all = [bloodpanel.text("placeholder", placeholder), bloodpanel.choice_of("size", rakt.ControlSize.Md)]
+    all.append_cloned(more)
+    all.push(bloodpanel.toggle("wrong", false))
+    all.push(bloodpanel.toggle("disabled", false))
+    all
+}
+
+fn select_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/select"
+        title: "Select"
+        about: "One of a list that opens under it."
+        w: 460.0
+        h: 430.0
+        controls: list_controls("Choose a boat", [bloodpanel.toggle("groups", false), bloodpanel.toggle("actions", false), bloodpanel.toggle("pill", false)])
+        states: [.Focus]
+        source: """
+            // The app keeps which one is chosen and a rakt.ListState.
+            rakt.select(mut v, t, "boat", "Boat", boats(), s.boat, s.list, rakt.SelectSpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                pill: {pill}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Boat(move p) }
+
+            // In `on`:
+            s.list = p.state.clone()
+            s.boat = p.pick.one(s.boat)
+            """
+        notes: "For five to some fifteen options people know. Fewer are quicker to read as radio buttons; for more, a combobox lets them be searched.\n\nOptions with the same `group` stand together under its name. `actions` are things to do instead of choosing, under a line at the end.\n\n$LIST_KEYS Typing the first letters goes to an option without opening anything."
+    }
+}
+
+fn multi_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/multi-select"
+        title: "Select several"
+        about: "Any number of a list that stays open while they are ticked."
+        w: 460.0
+        h: 430.0
+        controls: list_controls("Choose boats", [bloodpanel.toggle("groups", false), bloodpanel.toggle("actions", false), bloodpanel.toggle("pill", false)])
+        states: [.Focus]
+        source: """
+            rakt.multi_select(mut v, t, "boats", "Boats", boats(), s.boats, s.list, rakt.SelectSpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Boats(move p) }
+
+            // In `on`:
+            s.list = p.state.clone()
+            s.boats = p.pick.several(s.boats)
+            """
+        notes: "For a handful of options of which several may be right. Where people should see at a glance what is chosen, a combobox of several shows each as a chip.\n\n$LIST_KEYS"
+    }
+}
+
+fn combo_controls(placeholder: str) -> Vec<bloodpanel.Control> {
+    list_controls(placeholder, [bloodpanel.toggle("groups", false), bloodpanel.toggle("clearable", true), bloodpanel.toggle("creatable", true), bloodpanel.toggle("auto_highlight", true)])
+}
+
+fn combobox_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/combobox"
+        title: "Combobox"
+        about: "One of many, found by typing a part of its name."
+        w: 460.0
+        h: 430.0
+        controls: combo_controls("Find a boat")
+        states: [.Focus]
+        source: """
+            rakt.combobox(mut v, t, "boat", "Boat", boats(), s.boat, s.list, rakt.ComboSpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                clearable: {clearable}
+                creatable: {creatable}
+                auto_highlight: {auto_highlight}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Boat(move p) }
+
+            // In `on`:
+            s.list = p.state.clone()
+            s.boat = p.pick.one(s.boat)
+            if p.pick is .Create { text } { s.boat = .Some(s.add_boat(text)) }
+            """
+        notes: "For a list too long to read through. Type a name no boat has to see the offer to make one.\n\n`auto_highlight` lights the first match while typing, so that Enter takes it.\n\n$LIST_KEYS"
+    }
+}
+
+fn combobox_multi_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/combobox-multi"
+        title: "Combobox of several"
+        about: "Several of many, each a chip in the box."
+        w: 460.0
+        h: 430.0
+        controls: combo_controls("Find boats")
+        states: [.Focus]
+        source: """
+            rakt.combobox_multi(mut v, t, "boats", "Boats", boats(), s.boats, s.list, rakt.ComboSpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                clearable: {clearable}
+                creatable: {creatable}
+                auto_highlight: {auto_highlight}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Boats(move p) }
+
+            // In `on`:
+            s.boats = p.pick.several(s.boats)
+            """
+        notes: "The chips are what is chosen: the cross on one lets it go, and so does Backspace in an empty box for the last.\n\n$LIST_KEYS"
+    }
+}
+
+fn autocomplete_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/autocomplete"
+        title: "Autocomplete"
+        about: "Free text, with words offered that others have used."
+        w: 460.0
+        h: 430.0
+        controls: list_controls("Name a boat", [bloodpanel.toggle("clearable", true), bloodpanel.text("empty", "")])
+        states: [.Focus]
+        source: """
+            rakt.autocomplete(mut v, t, "boat", "Boat", suggestions(), s.boat, s.list, rakt.AutocompleteSpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                clearable: {clearable}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Boat(move p) }
+
+            // In `on`: what is in the box is the value, whether or not a suggestion was taken.
+            s.list = p.state.clone()
+            if p.pick is .Say { text } { s.boat = text }
+            """
+        notes: "The box may say what is not in the list; where it may not, use a combobox.\n\n$LIST_KEYS"
+    }
+}
+
+fn typeahead_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/typeahead"
+        title: "Typeahead"
+        about: "A search whose answers the app brings itself, as from a server."
+        w: 460.0
+        h: 400.0
+        controls: [bloodpanel.text("placeholder", "A person or a boat"), bloodpanel.text("empty", "Nobody and nothing by that name")]
+        states: [.Focus]
+        source: """
+            // The app looks for what was typed, and gives the options it found.
+            rakt.typeahead(mut v, t, "find", "Who or what", s.typed, rakt.options_of(s.found), s.list, rakt.TypeaheadSpec {
+                placeholder: "{placeholder}"
+                empty: "{empty}"
+            }) { move p => .Find(move p) }
+
+            // In `on`:
+            match p.pick {
+                .Say { text } => s.search(text)
+                .Option { ix } => s.choose(s.found[ix])
+                _ => ()
+            }
+            """
+        notes: "A combobox filters the options it is given; this one shows them all, for the app has already found them. Type a letter or two, such as \"ma\".\n\n$LIST_KEYS"
+    }
+}
+
+fn entity_controls(placeholder: str) -> Vec<bloodpanel.Control> {
+    list_controls(placeholder, [bloodpanel.toggle("groups", true), bloodpanel.toggle("creatable", false), bloodpanel.toggle("busy", false)])
+}
+
+fn entity_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/entity-picker"
+        title: "Record picker"
+        about: "A record found by its name or its code, shown with its picture."
+        w: 460.0
+        h: 430.0
+        controls: entity_controls("Search by name or code")
+        states: [.Focus]
+        source: """
+            let records: Vec<rakt.Entity> = [rakt.Entity { label: "Orla Quince", code: "P-11", subtitle: "Woodwork", group: "People" }, rakt.Entity { label: "Moth Lantern", code: "B-40", icon: rakt.icons.BOAT, group: "Boats" }]
+            rakt.entity_picker(mut v, t, "record", "Record", records, s.record, s.list, rakt.EntitySpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                creatable: {creatable}
+                busy: {busy}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Record(move p) }
+            """
+        notes: "For what people know by more than its name: a face, a code, a place. While records are on their way it is `busy`.\n\n$LIST_KEYS"
+    }
+}
+
+fn entities_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/entity-picker-multi"
+        title: "Picker of several records"
+        about: "Several records, each a chip with its picture."
+        w: 460.0
+        h: 430.0
+        controls: entity_controls("Search by name or code")
+        states: [.Focus]
+        source: """
+            rakt.entity_picker_multi(mut v, t, "crew", "Crew", records(), s.crew, s.list, rakt.EntitySpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                creatable: {creatable}
+                busy: {busy}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Crew(move p) }
+
+            // In `on`:
+            s.crew = p.pick.several(s.crew)
+            """
+        notes: "For the people on a job, or the boats in a report.\n\n$LIST_KEYS"
+    }
+}
+
+fn listbox_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/listbox"
+        title: "Listbox"
+        about: "A list to choose from that is always open."
+        w: 440.0
+        h: 420.0
+        controls: [bloodpanel.toggle("several", false), bloodpanel.toggle("groups", false), bloodpanel.toggle("disabled", false)]
+        source: """
+            rakt.listbox(mut v, t, "boat", "Boat", boats(), s.boat, s.list, rakt.ListboxSpec { disabled: {disabled} }) { move p => .Boat(move p) }
+            """
+        notes: "Where there is room to show the options and people choose from them often. With several to choose it is `rakt.listbox_multi`.\n\nThe list is one stop for the Tab key. The arrow keys go through it, and Enter or Space chooses."
+    }
+}
+
+fn tree_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/tree-select"
+        title: "Tree select"
+        about: "One thing out of a tree of them."
+        w: 460.0
+        h: 460.0
+        controls: list_controls("Choose a part", [bloodpanel.toggle("searchable", true), bloodpanel.toggle("show_path", true)])
+        states: [.Focus]
+        source: """
+            rakt.tree_select(mut v, t, "part", "Part", parts(), s.part, s.tree, rakt.TreeSelectSpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                searchable: {searchable}
+                show_path: {show_path}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Part(move p) }
+
+            // In `on`:
+            s.tree = p.state.clone()
+            s.part = p.one(s.part)
+            """
+        notes: "For places in a hierarchy, such as folders, accounts or parts. When only the last branches can be chosen, disable the others.\n\nRight opens a branch and Left closes it; Up, Down and Enter are as in any list."
+    }
+}
+
+fn tree_multi_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/tree-multi-select"
+        title: "Tree select of several"
+        about: "Any number of things out of a tree, or whole branches of it."
+        w: 460.0
+        h: 460.0
+        controls: list_controls("Choose parts", [bloodpanel.toggle("searchable", true), bloodpanel.toggle("show_path", false), bloodpanel.toggle("cascade", true)])
+        states: [.Focus]
+        source: """
+            rakt.tree_multi_select(mut v, t, "parts", "Parts", parts(), s.parts, s.tree, rakt.TreeSelectSpec {
+                placeholder: "{placeholder}"
+                size: .{size}
+                searchable: {searchable}
+                cascade: {cascade}
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move p => .Parts(move p) }
+
+            // In `on`:
+            s.parts = p.several(s.parts)
+            """
+        notes: "With `cascade` a tick on a branch ticks all that is under it, and the box says the branch instead of all its parts.\n\nRight opens a branch and Left closes it; Space or Enter ticks."
+    }
+}
+
+fn token_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/token-input"
+        title: "Token input"
+        about: "Words typed one after another, each made a chip."
+        w: 500.0
+        h: 220.0
+        controls: [bloodpanel.text("placeholder", "Add a material…"), bloodpanel.toggle("wrong", false), bloodpanel.toggle("disabled", false)]
+        states: [.Focus]
+        source: """
+            rakt.token_input(mut v, t, "needs", "What is needed", s.needs, rakt.TokenSpec {
+                placeholder: "{placeholder}"
+                wrong: {wrong}
+                disabled: {disabled}
+            }) { move tokens => .Needs(move tokens) }
+            """
+        notes: "For labels people make up as they go. Where they come from a list, use a combobox of several.\n\nEnter or a comma makes a chip of what was typed, and Backspace in an empty box takes the last one back."
+    }
+}
+
+fn mention_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/trigger-menu"
+        title: "Mentions"
+        about: "A list that opens while writing, at a letter such as @."
+        w: 560.0
+        h: 440.0
+        controls: [bloodpanel.toggle("multiline", true), bloodpanel.number("rows", 4.0, 1.0, 8.0, 1.0), bloodpanel.toggle("disabled", false)]
+        states: [.Focus]
+        source: """
+            let triggers: Vec<rakt.Trigger> = [rakt.Trigger { char: "@", items: people() }, rakt.Trigger { char: "#", items: boats() }]
+            rakt.trigger_menu(mut v, t, "note", "Note", s.note, triggers, rakt.TriggerSpec {
+                multiline: {multiline}
+                rows: {rows}
+                disabled: {disabled}
+            }) { move p => .Note(move p) }
+
+            // In `on`:
+            s.note = p.state.clone()
+            """
+        notes: "Write in the box and type @ or #. The text goes on being text: what was chosen is a word in it, and `p.chosen` says which item it was.\n\nThe arrow keys and Enter are the list's while it is open. Escape sends it away until the caret leaves the word."
+    }
+}
+
+fn scope_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "selects/scope-choice"
+        title: "Scope choice"
+        about: "How far something reaches, chosen in the middle of a sentence."
+        w: 480.0
+        h: 190.0
+        controls: [bloodpanel.choice_of("size", rakt.ControlSize.Sm), bloodpanel.toggle("listed", false), bloodpanel.toggle("disabled", false)]
+        source: """
+            rakt.scope_choice(mut v, t, "scope", "Look in", ["This job", "This boat", "The whole yard"], s.scope, s.list, rakt.ScopeSpec {
+                size: .{size}
+                disabled: {disabled}
+            }) { move e => .Scope(move e) }
+            """
+        notes: "With up to `most` options they stand side by side; with more it is a list that opens, as the control `listed` has it here."
+    }
+}

@@ -1,0 +1,152 @@
+/// A place on a track, of so many: what a chart's crosshair reads where the pointer is, or what a slider is set to by holding
+/// it. Arrows go along it, Page Up and Page Down further, Home and End to its ends. The track is one stop of the Tab key.
+namespace rakt
+
+/// What the app keeps for a track.
+@derive(Copy, Eq)
+pub struct ScrubState {
+    /// The place read now, from 0.
+    pub at: Option<u64> = .None
+    /// The last one read, where the keys go on from.
+    pub last: u64 = 0
+    /// The pointer holds it.
+    pub held: bool = false
+}
+
+@derive(Copy)
+pub struct ScrubSpec {
+    pub count: u64
+    /// The first and the last place are the track's two ends, as in a line chart; else each has an equal part of it.
+    pub ends: bool = false
+    pub down: bool = false
+    /// Read only while the pointer holds it, and left where it is let go: a slider. Else read wherever the pointer passes.
+    pub hold: bool = false
+}
+
+pub enum ScrubEvent {
+    At { at: u64, held: bool, by: By }
+    /// Pressed, or Enter on it.
+    Press { at: u64 }
+    /// Nothing is read any more.
+    Leave
+}
+
+@derive(Eq)
+pub enum ScrubChange {
+    Read { at: Option<u64>, by: By }
+    Pressed { at: u64 }
+}
+
+/// Follows an event and says what it asks of the app, which does it, does something else or leaves it.
+pub fn ScrubState.take(mut s: ScrubState, move ev: ScrubEvent) -> Option<ScrubChange> {
+    match move ev {
+        .At { at, held, by } => {
+            let same = s.at == .Some(at)
+            s = ScrubState { at: .Some(at), last: at, held }
+            if same { .None } else { .Some(.Read { at: .Some(at), by }) }
+        }
+        .Press { at } => {
+            s.held = false
+            .Some(.Pressed { at })
+        }
+        .Leave => {
+            let same = s.at is .None
+            s = ScrubState { last: s.last }
+            if same { .None } else { .Some(.Read { at: .None, by: .Pointer }) }
+        }
+    }
+}
+
+/// How far along the track the `at`th place is, from 0 to 1: the middle of its part where each has one.
+pub fn ScrubSpec.share(spec: ScrubSpec, at: u64) -> f32 {
+    if spec.ends { return if spec.count < 2 { 0.0 } else { at.to_f32() / (spec.count - 1).to_f32() } }
+    if spec.count == 0 { 0.0 } else { (at.to_f32() + 0.5) / spec.count.to_f32() }
+}
+
+fn ScrubSpec.under(spec: ScrubSpec, share: f32) -> u64 {
+    let s = ui.clamp01(share)
+    let at = (if spec.ends { (s * (spec.count - 1).to_f32()).round() } else { std.f32.floor(s * spec.count.to_f32()) }).to_i64().to_u64()
+    if at >= spec.count { spec.count - 1 } else { at }
+}
+
+/// The track as it is to be drawn.
+pub struct ScrubGroup {
+    key: str
+    root: ui.Id
+    name: str
+    said: str
+    state: ScrubState
+    spec: ScrubSpec
+    /// The place read now.
+    pub at: Option<u64>
+    /// How far along the track that is, or was last, from 0 to 1.
+    pub share: f32
+    /// The keys are on it, and it needs a ring.
+    pub focused: bool
+}
+
+/// The track `key` of this scope; `said` is what is at the place read now, in words. Draw it with `scrub`.
+pub fn scrub_group<Msg>(v: ui.View<Msg>, live: rakt.Live, key: str, name: str, said: str, state: ScrubState, spec: ScrubSpec) -> ScrubGroup {
+    let root = v.scope_id().child(key)
+    ScrubGroup { key: key.clone(), root, name: name.clone(), said: said.clone(), state, spec, at: state.at, share: spec.share(state.at ?? state.last), focused: live.focus == root }
+}
+
+/// The track, as large as its box.
+@inline
+pub fn scrub<Msg>(mut v: ui.View<Msg>, live: rakt.Live, g: ScrubGroup, b: ui.Box, send: |move ScrubEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = group_open(mut v, g.key, b, if g.said.len() > 0 { "${g.name}: ${g.said}" } else { g.name.clone() }, 0u8)
+    body(mut v)
+    scrub_close(mut v, move box, live, g) { move ev => send(move ev) }
+}
+
+fn scrub_close<Msg>(mut v: ui.View<Msg>, move box: Heard, live: rakt.Live, g: ScrubGroup, send: |move ScrubEvent| -> Msg) {
+    group_close(mut v, move box, send(.Press { at: g.state.at ?? g.state.last }))
+    v.on_input { move e => answered(scrub_heard(e, live, g), send) }
+    v.grab(.Across)
+}
+
+fn scrub_heard(e: ui.InputEvent, _live: rakt.Live, g: ScrubGroup) -> ui.Reply<ScrubEvent> {
+    let s = g.state
+    let spec = g.spec
+    if spec.count == 0 { return .Pass }
+    let (into, long) = if spec.down { (e.y, e.rect.h) } else { (e.x, e.rect.w) }
+    let under = if long > 0.0 { spec.under(into / long) } else { 0 }
+    let at = s.at ?? s.last
+    match e.kind {
+        .Down { button, clicks: _ } if button is .Left => .Send(.At { at: under, held: true, by: .Pointer })
+        .Move => if (spec.hold && !s.held) || s.at == .Some(under) { .Pass } else { .Send(.At { at: under, held: s.held, by: .Pointer }) }
+        .Up { .. } => if s.held { .Send(.Press { at }) } else { .Pass }
+        .Cancel => if s.held { .Send(.At { at, held: false, by: .Pointer }) } else { .Pass }
+        // What the keys read outlasts a pointer that only passed over.
+        .Leave => if spec.hold || g.focused || s.at is .None { .Pass } else { .Send(.Leave) }
+        .Blur => if spec.hold || s.at is .None { .Pass } else { .Send(.Leave) }
+        .Key { key, repeat } => {
+            if !bare(e.mods) { return .Pass }
+            if key is .Enter || key is .Space { return if repeat { .Take } else { .Send(.Press { at }) } }
+            if key is .Escape && !spec.hold && s.at is .Some(_) { return .Send(.Leave) }
+            let .Some(to) = scrub_key(key, at, spec) else { return .Pass }
+            // The first arrow reads the place the keys arrive at.
+            .Send(.At { at: if s.at is .None { at } else { to }, held: false, by: .Keys })
+        }
+        _ => .Pass
+    }
+}
+
+fn scrub_key(key: ui.KeyIn, at: u64, spec: ScrubSpec) -> Option<u64> {
+    let far: i64 = if spec.count < 9 { 1 } else { ((spec.count + 3) / 6).to_i64() }
+    // Up is more on a slider; down a track that runs down is on.
+    let up: i64 = if spec.down { -1 } else { 1 }
+    let by: i64 = match key {
+        .Home => return .Some(0)
+        .End => return .Some(spec.count - 1)
+        .Right => 1
+        .Left => -1
+        .Up => up
+        .Down => 0 - up
+        .PageUp => up * far
+        .PageDown => 0 - up * far
+        _ => return .None
+    }
+    let to = at.to_i64() + by
+    .Some(if to < 0 { 0 } else if to >= spec.count.to_i64() { spec.count - 1 } else { to.to_u64() })
+}

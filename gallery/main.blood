@@ -1,0 +1,182 @@
+/// Every ported component in every look.
+///
+///     gallery                      browse it in a window
+///     gallery --jobs FILE          render to PNG without a window: one job a line,
+///                                  `area cell|- look palette mode out.png [hover|press|focus]`
+///     gallery --film FILE          a strip of pictures of something moving: film.blood
+///
+/// Run it from the repository's root, or say where the assets are with `--assets DIR`.
+namespace gallery
+
+const GAP: f32 = 24.0
+/// How deep a page runs before it goes on in another column: a taller picture is more than a graphics card draws.
+const COLUMN: f32 = 4000.0
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let assets = "assets"
+    let jobs = ""
+    let strips = ""
+    let args = std.os.args()
+    let i: u64 = 0
+    while i + 1 < args.len() {
+        if args[i] == "--assets" { assets = args[i + 1].clone() }
+        if args[i] == "--jobs" { jobs = args[i + 1].clone() }
+        if args[i] == "--film" { strips = args[i + 1].clone() }
+        i += 1
+    }
+    provide { ui.WindowHost } {
+        try { if strips.len() > 0 { film(assets, strips)? } else if jobs.len() > 0 { render(assets, jobs)? } else { browse(assets)? } } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("gallery: cannot read the assets in $assets, or the jobs file")
+                1u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("gallery: a table in $assets is not text")
+                1u8
+            }
+        }
+    }
+}
+
+/// Where the last cell taken stands, and how far the page reaches: cells 24 apart, down one column and then the next, as
+/// reference/main.tsx lays its own.
+struct Place { x: f32 = GAP, y: f32 = 0.0, next: f32 = GAP, wide: f32 = 0.0, deep: f32 = GAP }
+
+fn Place.take(mut p: Place, c: gallery.Cell) {
+    if p.next > GAP && p.next + c.h + GAP > COLUMN {
+        p.x += p.wide + GAP
+        p.next = GAP
+        p.wide = 0.0
+    }
+    p.y = p.next
+    p.next += c.h + GAP
+    if c.w > p.wide { p.wide = c.w }
+    if p.next > p.deep { p.deep = p.next }
+}
+
+/// An area's page. A solo cell has the window to itself.
+fn page(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, area: str, cells: Vec<gallery.Cell>, only: str) {
+    let ground = t.part(rakt.parts.tokens.GROUND).bg ?? ui.Color.from_rgb(0xffffff, 1.0)
+    let st = v.style(ui.Style { bg: .Some(ground) })
+    v.stack("page", ui.Box { style: st, w: .Fill, h: .Fill }) { v =>
+        if only != "-" {
+            gallery.draw_cell(mut v, t, s, area, only)
+        } else {
+            let at = Place {}
+            for i in 0..cells.len() {
+                if cells[i].solo { continue }
+                at.take(cells[i])
+                v.col_ix(i, ui.Box { pad: ui.Insets { left: at.x, top: at.y, right: 0.0, bottom: 0.0 } }) { v =>
+                    v.stack("cell", ui.Box { w: .Fixed { pt: cells[i].w }, h: .Fixed { pt: cells[i].h } }) { v =>
+                        gallery.draw_cell(mut v, t, s, area, cells[i].id)
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Shown { stage: gallery.Stage, area: str, only: str, cells: Vec<gallery.Cell> }
+
+impl rakt.App<gallery.Msg> for Shown {
+    fn draw(s: Shown, t: rakt.Theme, mut v: ui.View<gallery.Msg>) { page(mut v, t, s.stage, s.area, s.cells, s.only) }
+    fn on(mut s: Shown, mut _t: rakt.Theme, msg: gallery.Msg, mut _cmds: ui.Cmds<gallery.Msg>) { s.stage.take(msg) }
+}
+
+fn render(assets: str, file: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text(file)?.split("\n") {
+        let job = line.split(" ")
+        if job.len() < 6 { continue }
+        let t = rakt.Theme.load(assets, job[2], job[3], if job[4] == "dark" { .Dark } else { .Light })?
+        let shown = Shown { stage: gallery.Stage.new(), area: job[0].clone(), only: job[1].clone(), cells: gallery.cells(assets, job[0])? }
+        let w: f32 = 0.0
+        let h: f32 = GAP
+        let at = Place {}
+        for c in shown.cells {
+            if shown.only == "-" && !c.solo {
+                at.take(c)
+                w = at.x + at.wide + GAP
+                h = at.deep
+            } else if c.id == shown.only {
+                w = c.w
+                h = c.h
+            }
+        }
+        if w == 0.0 { continue }
+        let tone = if t.mode == .Dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
+        let sh = ui.Window.open(w, h, "gallery", tone, ui.SurfaceMode.Headless {})
+        if !sh.is_open() { return 2u8 }
+        // The pictures are drawn as large as the tables say, which is what mistri's compact is.
+        t.density = .Compact
+        if job.len() > 6 {
+            t.live.pose = if job[6] == "hover" { .Some(.Hover) } else if job[6] == "press" { .Some(.Press) } else if job[6] == "focus" { .Some(.Focus) } else { .None }
+        }
+        t.register(mut sh)
+        gallery.hang(assets, mut t)?
+        let _ = t.upload(mut sh)
+        let scene = ui.Scene.new<gallery.Msg>(w, h)
+        scene.prefer(.Instant)
+        let app = rakt.Dressed { app: move shown, theme: move t }
+        let kind = rakt.settle(mut scene, mut sh, mut app)
+        let _ = sh.present_offscreen(mut scene, kind, false)
+        if job.len() > 6 && job[6] == "rects" { std.sys.Stdio.write_out(gallery.rects(scene))? }
+        let ok = sh.screenshot(job[5])
+        sh.close()
+        if !ok { return 3u8 }
+    }
+    0u8
+}
+
+/// The browser window: areas and looks down the left, the area's cells on the right.
+struct Browser { stage: gallery.Stage, cells: Vec<Vec<gallery.Cell>> }
+
+const RAIL: f32 = 220.0
+
+impl rakt.App<gallery.Msg> for Browser {
+    fn draw(s: Browser, t: rakt.Theme, mut v: ui.View<gallery.Msg>) {
+        let ground = v.style(ui.Style { bg: .Some(t.part(rakt.parts.tokens.GROUND).bg ?? ui.Color.from_rgb(0xffffff, 1.0)) })
+        v.row("window", ui.Box { style: ground, w: .Fill, h: .Fill }) { v =>
+            v.scroll("rail", ui.Box { w: .Fixed { pt: RAIL }, h: .Fill, gap: 4.0, pad: ui.Insets.all(12.0) }) { v =>
+                let look = s.stage.look
+                let palette = s.stage.palette
+                let dark = s.stage.dark
+                pick(mut v, t, "mode", if dark { "Dark" } else { "Light" }, true, .Wear { look, palette, dark: !dark })
+                for i in 0..rakt.LOOKS.len() { pick(mut v, t, rakt.LOOKS[i], rakt.LOOKS[i], i == look, .Wear { look: i, palette, dark }) }
+                for i in 0..rakt.PALETTES.len() { pick(mut v, t, rakt.PALETTES[i], rakt.PALETTES[i], i == palette, .Wear { look, palette: i, dark }) }
+            }
+            v.scroll("areas", ui.Box { w: .Fixed { pt: RAIL }, h: .Fill, gap: 4.0, pad: ui.Insets.all(12.0) }) { v =>
+                for i in 0..rakt.parts.AREAS.len() {
+                    if s.cells[i].len() > 0 { pick(mut v, t, rakt.parts.AREAS[i], rakt.parts.AREAS[i], i == s.stage.area, .Show { area: i }) }
+                }
+            }
+            v.scroll("page", ui.Box { w: .Fill, h: .Fill, gap: GAP, pad: ui.Insets.all(GAP) }) { v =>
+                let at = s.stage.area
+                for i in 0..s.cells[at].len() {
+                    let c = s.cells[at][i]
+                    v.stack_ix(i, ui.Box { w: .Fixed { pt: c.w }, h: .Fixed { pt: c.h } }) { v =>
+                        gallery.draw_cell(mut v, t, s.stage, rakt.parts.AREAS[at], c.id)
+                    }
+                }
+            }
+        }
+    }
+    fn on(mut s: Browser, mut t: rakt.Theme, msg: gallery.Msg, mut _cmds: ui.Cmds<gallery.Msg>) {
+        s.stage.take(msg)
+        if msg is .Wear { look, palette, dark } {
+            t.ask(rakt.LOOKS[look], rakt.PALETTES[palette], if dark { .Dark } else { .Light })
+        }
+    }
+}
+
+fn pick(mut v: ui.View<gallery.Msg>, t: rakt.Theme, key: str, label: str, on: bool, move msg: gallery.Msg) {
+    rakt.button(mut v, t, key, label, rakt.ButtonSpec { variant: if on { .Soft } else { .Ghost }, size: .Sm, block: true }, move msg)
+}
+
+fn browse(assets: str) -> u8 needs { ui.WindowHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let stage = gallery.Stage.new()
+    let t = rakt.Theme.load(assets, rakt.LOOKS[stage.look], rakt.PALETTES[stage.palette], .Light)?
+    gallery.hang(assets, mut t)?
+    let all: Vec<Vec<gallery.Cell>> = []
+    for area in rakt.parts.AREAS { all.push(gallery.cells(assets, area)?) }
+    rakt.run("RaktUI", 1360.0, 860.0, move t, Browser { stage: move stage, cells: move all })
+}

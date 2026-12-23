@@ -1,0 +1,182 @@
+/// Controls: the named values a story is drawn from, which a reader changes while it is on show.
+namespace bloodpanel
+
+/// What a control holds, and by that which editor the window gives it.
+@derive(Eq, Show)
+pub enum Value {
+    Toggle { on: bool }
+    /// The option at `at`.
+    Choice { options: Vec<str>, at: u64 }
+    Text { text: str }
+    /// A number from `least` to `most`, moved by `step`.
+    Number { at: f64, least: f64, most: f64, step: f64 }
+}
+
+/// One value of a story, under the name its `draw` asks for it by. In `Story.controls` it holds what the story starts with.
+@derive(Eq, Show)
+pub struct Control { pub name: str, pub value: Value }
+
+/// A control that is on or off.
+pub fn toggle(name: str, on: bool) -> Control { Control { name: name.clone(), value: .Toggle(on) } }
+
+/// A control that is one of `options`, `first` to start with.
+pub fn choice(name: str, options: [str], first: u64) -> Control requires first < options.len() {
+    Control { name: name.clone(), value: .Choice { options: [o.clone() for o in options], at: first } }
+}
+
+/// A control that is one variant of an enum with `@derive(ui.Choice)`, `first` to start with. `Values.pick` reads it back.
+pub fn choice_of<C: ui.Choice>(name: str, first: C) -> Control {
+    let options = Vec.from_fn(ui.Choice.count<C>()) { i => ui.Choice.label<C>(i) }
+    Control { name: name.clone(), value: .Choice { options: move options, at: ui.Choice.index(first) } }
+}
+
+/// A control that is a line of text.
+pub fn text(name: str, first: str) -> Control { Control { name: name.clone(), value: .Text(first.clone()) } }
+
+/// A control that is a number from `least` to `most`, moved by `step`, `first` to start with.
+pub fn number(name: str, first: f64, least: f64, most: f64, step: f64) -> Control requires least <= first && first <= most && step > 0.0 {
+    Control { name: name.clone(), value: .Number { at: first, least, most, step } }
+}
+
+/// The controls of the story being drawn, as they stand now. Asking for a control the story does not have, or for one as
+/// something it is not, is a mistake in the story and traps.
+pub struct Values {
+    /// The story's id, for a `draw` that serves several.
+    pub story: str = ""
+    pub controls: Vec<Control> = []
+    /// What a story has asked of the window since it was last looked at.
+    asks: Vec<Ask> = []
+}
+
+/// What a story may ask of the window round it.
+@derive(Eq, Show)
+enum Ask { Go { story: str }, Wear { axis: str, option: str } }
+
+/// Opens the story called `story`, for a page of links. Nothing happens where there is none.
+pub fn Values.go(mut v: Values, story: str) { v.asks.push(.Go { story: story.clone() }) }
+
+/// Puts on option `option` of axis `axis`, as the picker in the toolbar does.
+pub fn Values.wear(mut v: Values, axis: str, option: str) { v.asks.push(.Wear { axis: axis.clone(), option: option.clone() }) }
+
+@derive(Copy, Eq)
+priv enum Kind { Missing, Toggle, Choice, Text, Number }
+
+priv fn kind_of(v: Values, name: str) -> Kind {
+    for c in v.controls {
+        if c.name == name {
+            return match c.value { .Toggle(_) => .Toggle, .Choice { .. } => .Choice, .Text(_) => .Text, .Number { .. } => .Number }
+        }
+    }
+    .Missing
+}
+
+/// Whether toggle `name` is on.
+pub fn Values.on(v: Values, name: str) -> bool requires kind_of(v, name) == .Toggle {
+    for c in v.controls { if c.name == name && c.value is .Toggle(on) { return on } }
+    false
+}
+
+/// Which option choice `name` is at.
+pub fn Values.at(v: Values, name: str) -> u64 requires kind_of(v, name) == .Choice {
+    for c in v.controls { if c.name == name && c.value is .Choice { at, .. } { return at } }
+    0
+}
+
+/// The variant choice `name` is at, for a control made with `choice_of<C>`; `.None` if `C` has no such variant, or the story
+/// no such choice.
+pub fn Values.pick<C: ui.Choice>(v: Values, name: str) -> Option<C> { if kind_of(v, name) == .Choice { ui.Choice.from_index<C>(v.at(name)) } else { .None } }
+
+/// Whether the story has a control called `name`, for a function that several stories draw with.
+pub fn Values.has(v: Values, name: str) -> bool { kind_of(v, name) != .Missing }
+
+/// What text `name` says.
+pub fn Values.text(v: Values, name: str) -> str requires kind_of(v, name) == .Text {
+    for c in v.controls { if c.name == name && c.value is .Text(text) { return text.clone() } }
+    ""
+}
+
+/// What number `name` is.
+pub fn Values.number(v: Values, name: str) -> f64 requires kind_of(v, name) == .Number {
+    for c in v.controls { if c.name == name && c.value is .Number { at, .. } { return at } }
+    0.0
+}
+
+priv fn at_of(v: Values, name: str) -> Option<u64> { v.controls.find_index { c => c.name == name } }
+
+/// Turns toggle `name` on or off, as a press on it in the story does.
+pub fn Values.set_on(mut v: Values, name: str, on: bool) requires kind_of(v, name) == .Toggle {
+    if at_of(v, name) is .Some(i) { v.controls[i].value = .Toggle(on) }
+}
+
+/// Puts choice `name` at its option `at`, or at its last.
+pub fn Values.set_at(mut v: Values, name: str, at: u64) requires kind_of(v, name) == .Choice {
+    let .Some(i) = at_of(v, name) else { return }
+    if v.controls[i].value is .Choice { options, .. } {
+        let last = options.len() - 1
+        v.controls[i].value = .Choice { options: options.clone(), at: if at < last { at } else { last } }
+    }
+}
+
+/// Makes text `name` say `text`.
+pub fn Values.set_text(mut v: Values, name: str, text: str) requires kind_of(v, name) == .Text {
+    if at_of(v, name) is .Some(i) { v.controls[i].value = .Text(text.clone()) }
+}
+
+/// Makes number `name` `at`, kept within its range.
+pub fn Values.set_number(mut v: Values, name: str, at: f64) requires kind_of(v, name) == .Number {
+    let .Some(i) = at_of(v, name) else { return }
+    if v.controls[i].value is .Number { least, most, step, .. } {
+        v.controls[i].value = .Number { at: std.f64.clamp(at, least, most), least, most, step }
+    }
+}
+
+/// Sets control `name` from how its value is written, on a command line for one. False, and nothing changed, where the story
+/// has no such control or `written` is no value of it.
+fn Values.read(mut v: Values, name: str, written: str) -> bool {
+    let .Some(i) = at_of(v, name) else { return false }
+    let next: Option<Value> = match v.controls[i].value {
+        .Toggle(_) => if written == "true" { .Some(Value.Toggle(true)) } else if written == "false" { .Some(Value.Toggle(false)) } else { .None }
+        .Choice { options, .. } => match options.find_index({ o => o == written }) {
+            .Some(at) => .Some(Value.Choice { options: options.clone(), at })
+            .None => .None
+        }
+        .Text(_) => .Some(Value.Text(written.clone()))
+        .Number { least, most, step, .. } => match read_number(written) {
+            .Some(at) if at >= least && at <= most => .Some(Value.Number { at, least, most, step })
+            _ => .None
+        }
+    }
+    let .Some(value) = move next else { return false }
+    v.controls[i].value = move value
+    true
+}
+
+priv fn read_number(written: str) -> Option<f64> {
+    try { .Some(std.num.parse_f64(written)?) } catch { std.Malformed { .. } => .None }
+}
+
+/// How the value reads: `true`, an option's words, the text itself, `12.5`.
+fn Value.show_plain(x: Value) -> str {
+    match x {
+        .Toggle(on) => if on { "true" } else { "false" }
+        .Choice { options, at } => options[at].clone()
+        .Text(text) => text.clone()
+        .Number { at, .. } => {
+            let s = ""
+            std.text.push_f64_trimmed(mut s, at, 6)
+            s
+        }
+    }
+}
+
+/// `source` with every `{name}` of a control replaced by its value, so that the snippet shows the story as it stands. Text goes
+/// in as it would between the quotes of a string.
+fn Values.fill(v: Values, source: str) -> str {
+    let out = source.clone()
+    for c in v.controls {
+        let plain = c.value.show_plain()
+        let word = if c.value is .Text(_) { plain.replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "$$") } else { move plain }
+        out = out.replace("{${c.name}}", word)
+    }
+    out
+}

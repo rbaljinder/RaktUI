@@ -1,0 +1,196 @@
+/// The stage: the story on show, running in a window of its own that never reaches the screen. Its picture is what the canvas
+/// shows, so whatever the library does with its window (fonts, layers over the page, the window's own size) stays its own.
+namespace bloodpanel
+
+/// The book in use: the library's state, and the desk it is read at.
+struct Reader<S> { desk: Desk, lib: S, stale: bool = true }
+
+impl<S: Library<Msg>, Msg: std.Clone + std.Show> ui.App<Msg> for Reader<S> {
+    fn draw(r: Reader<S>, mut v: ui.View<Msg>) { Library.draw(r.lib, r.desk.now, mut v) }
+
+    fn on(mut r: Reader<S>, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        r.desk.log.add(message(std.text.show(msg)))
+        r.stale = true
+        Library.on(mut r.lib, mut r.desk.now, msg, mut cmds)
+        r.desk.answer()
+    }
+}
+
+/// Puts on every axis that is not at the option in `worn`, and notes it there.
+fn Reader.dress<S: Library<Msg>, Msg>(mut r: Reader<S>, mut worn: Vec<u64>) -> bool {
+    let changed = false
+    for i in 0..r.desk.axes.len() {
+        if i < worn.len() && worn[i] == r.desk.worn[i] { continue }
+        Library.dress(mut r.lib, r.desk.axes[i].name, r.desk.axes[i].options[r.desk.worn[i]])
+        changed = true
+    }
+    worn = r.desk.worn.clone()
+    changed
+}
+
+/// How many pixels the stage draws to a story's point, and how many of them make one on the canvas, across and down.
+@derive(Copy, Eq, Show)
+struct Grain { double: bool, milli: u64, over: u64 }
+
+/// The grain that gives `want` pixels to a point. A stage draws from 0.75 to 3.2; below that it draws finer and averages, and
+/// above it the canvas enlarges what there is.
+fn Grain.of(want: f32) -> Grain {
+    let over: u64 = 1
+    while want * over.to_f32() < 0.75 { over += 1 }
+    let sharp = want * over.to_f32()
+    let double = sharp > 1.6
+    let milli = ((if double { sharp / 2.0 } else { sharp }) * 1000.0).round().to_u64()
+    Grain { double, milli: if milli > 1600 { 1600 } else { milli }, over }
+}
+
+struct Stage<Msg> {
+    win: ui.Window
+    scene: ui.Scene<Msg>
+    size: ui.Size
+    grain: Grain
+    worn: Vec<u64> = []
+    /// The window's picture as it is read back, and the part of it the canvas shows.
+    whole: Vec<u8> = []
+    part: Vec<u8> = []
+    /// Whether the library has not seen this window yet.
+    fresh: bool = true
+}
+
+fn stage_window(size: ui.Size, grain: Grain) -> ui.Window needs { ui.WindowHost } {
+    let scale: ui.BackingScale = if grain.double { .Retina2x } else { .Scale1x }
+    let win = ui.Window.open(size.w, size.h, "story", .Light, .Headless { scale })
+    let _ = win.set_ui_scale(grain.milli)
+    win
+}
+
+fn Stage.open<Msg>(size: ui.Size, grain: Grain) -> Stage<Msg> needs { ui.WindowHost } {
+    Stage { win: stage_window(size, grain), scene: ui.Scene.new<Msg>(size.w, size.h), size, grain }
+}
+
+fn Stage.room<Msg>(s: Stage<Msg>) -> Room { Room { size: s.size, fresh: s.fresh } }
+
+/// Has the story drawn once more, now that the library has readied the window for it.
+fn Stage.again<Msg>(mut s: Stage<Msg>) {
+    s.fresh = false
+    s.scene.invalidate()
+}
+
+/// Makes the stage `size` points at `grain`.
+fn Stage.fit<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Stage<Msg>, mut r: Reader<S>, size: ui.Size, grain: Grain) needs { ui.WindowHost } {
+    if s.size == size && s.grain == grain { return }
+    if s.grain.double != grain.double {
+        s.win.close()
+        s.win = stage_window(size, grain)
+        s.scene = ui.Scene.new<Msg>(size.w, size.h)
+        s.fresh = true
+    } else {
+        if s.size != size {
+            s.win.set_logical_size(size.w.round().to_u32(), size.h.round().to_u32())
+            s.scene.input(mut r, .Resize { width: size.w, height: size.h })
+        }
+        let _ = s.win.set_ui_scale(grain.milli)
+    }
+    s.size = size
+    s.grain = grain
+    s.scene.invalidate()
+}
+
+/// Lays the story out until the library is content with it. True when there is a new picture.
+fn Stage.settle<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Stage<Msg>, mut r: Reader<S>) -> bool needs { ui.WindowHost } {
+    let kind = ui.engine.FrameKind.Idle
+    for pass in 0..4 {
+        let step = s.scene.step_host(r, mut s.win)
+        if step is .Idle {
+            if pass > 0 || !Library.waits(r.lib) || !Library.settle(mut r.lib, mut s.scene) { break }
+            s.scene.invalidate()
+            continue
+        }
+        kind = step
+        let moved = s.scene.pull_back()
+        if !Library.settle(mut r.lib, mut s.scene) && !moved { break }
+        if pass < 3 { s.scene.invalidate() }
+    }
+    if kind is .Idle { return false }
+    let _ = s.win.present_offscreen(mut s.scene, kind, false)
+    true
+}
+
+/// Reads the picture back, holds it against the story's reference if that is asked for, and hands the part of it `f` shows to
+/// `main`, as the desk's picture.
+fn Stage.picture<Msg>(mut s: Stage<Msg>, mut d: Desk, f: Framed, mut main: ui.Window) needs { ui.WindowHost } {
+    let px = s.win.pixel_size()
+    let bytes = px.w.to_u64() * px.h.to_u64() * 4
+    if bytes == 0 || f.at.w <= 0.0 || f.at.h <= 0.0 { return }
+    if s.whole.len() != bytes { s.whole = Vec.zeroed_u8(bytes) }
+    let whole = s.whole.view_of_mut()
+    if s.win.read_pixels(mut whole) == 0 { return }
+    if d.comparing() {
+        let seen = d.seen
+        if d.reference is .Some(reference) { d.off = reference.against(mut s.whole, px.w.to_u64(), px.h.to_u64(), seen) }
+    }
+    // Canvas pixels to a picture pixel: 1, unless the canvas enlarges.
+    let sharp = px.w.to_f32() / s.size.w / s.grain.over.to_f32()
+    let shown = Crop {
+        x: (f.from_x / f.zoom * sharp).round().to_u64()
+        y: (f.from_y / f.zoom * sharp).round().to_u64()
+        w: std.num.max((f.at.w / f.zoom * sharp).round().to_u64(), 1)
+        h: std.num.max((f.at.h / f.zoom * sharp).round().to_u64(), 1)
+        over: s.grain.over
+    }
+    s.part.resize_u8(shown.w * shown.h * 4, 255)
+    shown.cut(s.whole, px.w.to_u64(), px.h.to_u64(), mut s.part)
+    d.picture = main.replace_image(d.picture, s.part.view_of(), shown.w, shown.h)
+}
+
+/// A part of a picture, in pixels each made of `over` by `over` of its own.
+@derive(Copy)
+struct Crop { x: u64, y: u64, w: u64, h: u64, over: u64 }
+
+/// Copies the part of `from`, blue first and `w` by `h`, into `to`, red first. Past an edge its last pixels go on.
+fn Crop.cut(c: Crop, from: Vec<u8>, w: u64, h: u64, mut to: Vec<u8>) requires w > 0 && h > 0 && from.len() >= w * h * 4 && to.len() >= c.w * c.h * 4 && c.over > 0 {
+    let n = c.over * c.over
+    let out: u64 = 0
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let blue: u64 = 0
+            let green: u64 = 0
+            let red: u64 = 0
+            for j in 0..c.over {
+                let row = std.num.min((c.y + y) * c.over + j, h - 1) * w
+                for i in 0..c.over {
+                    let at = (row + std.num.min((c.x + x) * c.over + i, w - 1)) * 4
+                    blue += from[at].to_u64()
+                    green += from[at + 1].to_u64()
+                    red += from[at + 2].to_u64()
+                }
+            }
+            to[out] = ((red + n / 2) / n).to_u8()
+            to[out + 1] = ((green + n / 2) / n).to_u8()
+            to[out + 2] = ((blue + n / 2) / n).to_u8()
+            to[out + 3] = 255
+            out += 4
+        }
+    }
+}
+
+/// The middle of the first control of the story that can be pressed or typed in.
+fn Stage.first_control<Msg>(s: Stage<Msg>) -> Option<(f32, f32)> {
+    let d = s.scene.slab.v.decl
+    for i in 0..d.len() {
+        if !(d.kind[i] is .Button || d.msg[i] is .Some(_)) { continue }
+        if s.scene.rect_of(d.id[i]) is .Some(r) && r.w > 0.0 && r.h > 0.0 { return .Some((r.x + r.w / 2.0, r.y + r.h / 2.0)) }
+    }
+    .None
+}
+
+/// Brings the story's first control into `state` by pointer or keyboard, out of whatever it was in.
+fn Stage.pose<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Stage<Msg>, mut r: Reader<S>, state: State) {
+    s.scene.input(mut r, .Cancel)
+    s.scene.input(mut r, .Move { x: -1.0, y: -1.0 })
+    s.scene.input(mut r, .Focus { id: ui.Id.none() })
+    if state == .Focus { s.scene.input(mut r, .Key { key: .Tab }) }
+    if !(state is .Hover | .Press) { return }
+    let .Some((x, y)) = s.first_control() else { return }
+    s.scene.input(mut r, .Move { x, y })
+    if state == .Press { s.scene.input(mut r, .Down { x, y }) }
+}

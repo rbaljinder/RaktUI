@@ -1,0 +1,224 @@
+/// A list whose order is set by hand: a member is dragged, or taken up with Space, moved with the arrows and put down with
+/// Space again; Escape puts it back. The list is one stop of the Tab key, and arrows, Home, End and letters go through it.
+namespace rakt
+
+/// What the app keeps for a sortable besides the order, which is the app's own list.
+pub struct SortableState {
+    /// The member the keys are on.
+    pub at: Option<u64> = .None
+    pub over: Option<u64> = .None
+    pub carry: Option<SortableCarry> = .None
+    seek: Seek = Seek {}
+}
+
+@derive(Copy, Eq)
+pub struct SortableCarry {
+    pub id: u64
+    /// The place it would be put down in.
+    pub to: u64
+    /// None while the keys carry it.
+    pub hand: Option<Hand> = .None
+    /// It can be pressed but not carried off.
+    pub fixed: bool = false
+}
+
+@derive(Copy)
+pub struct SortableSpec {
+    pub way: Way = .Down
+    /// Dragged by its `sortable_handle` only. The keys are the same.
+    pub by_handle: bool = false
+}
+
+pub enum SortableEvent {
+    /// The keys go to a member.
+    At { id: u64, said: str = "", time: u64 = 0 }
+    Over { id: Option<u64> }
+    /// Taken hold of, `to` being where it stands.
+    Take { id: u64, to: u64, hand: Option<Hand>, fixed: bool }
+    /// It would be put down as the `to`th now.
+    Carry { to: u64, hand: Option<Hand> }
+    /// Let go; it stands as the `from`th in the app's list.
+    Drop { from: u64 }
+    Back
+    Press { id: u64 }
+}
+
+@derive(Eq)
+pub enum SortableChange {
+    /// `rakt.moved(mut list, from, to)` does it.
+    Moved { id: u64, from: u64, to: u64, by: By }
+    /// Pressed, or Enter on it.
+    Pressed { id: u64 }
+}
+
+/// The member that is on its way, if one is.
+pub fn SortableState.carried(s: SortableState) -> Option<SortableCarry> {
+    let .Some(c) = s.carry else { return .None }
+    if c.hand is .Some(h) && !h.far { .None } else { .Some(c) }
+}
+
+/// Follows an event and says what it asks of the app, which does it, does something else or leaves it.
+pub fn SortableState.take(mut s: SortableState, move ev: SortableEvent) -> Option<SortableChange> {
+    match move ev {
+        .At { id, said, time } => {
+            s.at = .Some(id)
+            s.seek = Seek { said: move said, at: time }
+        }
+        .Over { id } => { s.over = id }
+        .Take { id, to, hand, fixed } => {
+            s.at = .Some(id)
+            s.carry = .Some(SortableCarry { id, to, hand, fixed })
+        }
+        .Carry { to, hand } => { if s.carry is .Some(c) { s.carry = .Some(SortableCarry { to, hand, ..c }) } }
+        .Drop { from } => {
+            let .Some(c) = s.carry else { return .None }
+            s.carry = .None
+            if c.hand is .Some(h) && !h.far { return .Some(.Pressed { id: c.id }) }
+            if c.to != from { return .Some(.Moved { id: c.id, from, to: c.to, by: if c.hand is .Some(_) { .Pointer } else { .Keys } }) }
+        }
+        .Back => { s.carry = .None }
+        .Press { id } => return .Some(.Pressed { id })
+    }
+    .None
+}
+
+/// The list as it is to be drawn.
+pub struct SortableGroup {
+    key: str
+    root: ui.Id
+    name: str
+    members: Vec<Member>
+    state: SortableState
+    spec: SortableSpec
+    /// The members in order, the one on its way where it would be put down.
+    pub order: Vec<u64>
+    pub carry: Option<SortableCarry>
+    /// The place in the app's order that the keys are on, and the member while they show.
+    ix: u64
+    at: Option<u64>
+}
+
+/// The list `key` of this scope: `members` are in the app's order. Draw it with `sortable`.
+pub fn sortable_group<Msg>(v: ui.View<Msg>, live: rakt.Live, key: str, name: str, members: Vec<Member>, state: SortableState, spec: SortableSpec) -> SortableGroup {
+    let root = v.scope_id().child(key)
+    let ids: Vec<u64> = [m.id for m in members]
+    let carry = state.carried()
+    if carry is .Some(c) && place_in(ids, c.id) is .None { carry = .None }
+    let order = if carry is .Some(c) { with_carried([x for x in ids if x != c.id], c.id, c.to) } else { move ids }
+    let ix = member_at(members, state.at)
+    let at = member_lit(members, ix, live.focus == root)
+    SortableGroup { key: key.clone(), root, name: name.clone(), members: members.clone(), state: state.clone(), spec, order: move order, carry, ix, at }
+}
+
+pub fn SortableGroup.stance(g: SortableGroup, id: u64) -> Stance { standing(id, g.at, g.state.over).with(CARRIED, g.carry is .Some(c) && c.id == id) }
+
+/// The member the pointer carries, and its hold: `if g.lifted() is .Some((id, hand))`, draw it once more in `rakt.afloat`.
+pub fn SortableGroup.lifted(g: SortableGroup) -> Option<(u64, Hand)> { if g.carry is .Some(c) && c.hand is .Some(h) { .Some((c.id, h)) } else { .None } }
+
+fn SortableGroup.said(g: SortableGroup) -> str {
+    if g.members.len() == 0 { return g.name.clone() }
+    let m = g.members[g.ix]
+    "${g.name}: ${m.name}, ${(place_in(g.order, m.id) ?? g.ix) + 1} of ${g.members.len()}${if g.carry is .Some(_) { ", picked up" } else { "" }}"
+}
+
+fn with_carried(rest: Vec<u64>, id: u64, to: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in rest {
+        if out.len() == to { out.push(id) }
+        out.push(x)
+    }
+    if place_in(out, id) is .None { out.push(id) }
+    out
+}
+
+/// The list's box. `body` draws the members in the group's order, each in a `sortable_item`.
+@inline
+pub fn sortable<Msg>(mut v: ui.View<Msg>, live: rakt.Live, g: SortableGroup, b: ui.Box, send: |move SortableEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = group_open(mut v, g.key, b, g.said(), 0u8)
+    body(mut v)
+    sortable_close(mut v, move box, live, g) { move ev => send(move ev) }
+}
+
+fn sortable_close<Msg>(mut v: ui.View<Msg>, move box: Heard, live: rakt.Live, g: SortableGroup, send: |move SortableEvent| -> Msg) {
+    group_close(mut v, move box, send(if g.members.len() > 0 { SortableEvent.Press { id: g.members[g.ix].id } } else { SortableEvent.Back }))
+    v.on_input { move e => answered(sortable_heard(e, live, g), send) }
+}
+
+/// Draws a member in the list.
+@inline
+pub fn sortable_item<Msg>(mut v: ui.View<Msg>, g: SortableGroup, id: u64, b: ui.Box, body: |mut ui.View<Msg>, Stance| -> ()) {
+    let it = g.stance(id)
+    let part = part_open(mut v, part_id(g.root, "item", id), b, member_name(g.members, id), it.flags())
+    body(mut v, it)
+    v.end(move part)
+}
+
+/// What a member is dragged by, somewhere in its `sortable_item`.
+@inline
+pub fn sortable_handle<Msg>(mut v: ui.View<Msg>, g: SortableGroup, id: u64, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let part = handle_open(mut v, part_id(g.root, "handle", id), b)
+    body(mut v)
+    v.end(move part)
+}
+
+fn sortable_heard(e: ui.InputEvent, live: rakt.Live, g: SortableGroup) -> ui.Reply<SortableEvent> {
+    let s = g.state
+    let ids: Vec<u64> = [m.id for m in g.members]
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    match e.kind {
+        .Down { button, .. } if button is .Left => {
+            let .Some(id) = part_under(live, g.root, "item", ids, x, y) else { return .Take }
+            let to = place_in(ids, id) ?? 0
+            if g.members[to].disabled { return .Take }
+            let handle = live.place_of(part_id(g.root, "handle", id))
+            let hand = Hand { x, y, from_x: x, from_y: y, rect: live.place_of(part_id(g.root, "item", id)) ?? ui.Rect.zero() }
+            .Send(.Take { id, to, hand: .Some(hand), fixed: g.spec.by_handle && !(handle is .Some(r) && r.contains(x, y)) })
+        }
+        .Move => {
+            if s.carry is .Some(c) && c.hand is .Some(h) {
+                if c.fixed { return .Pass }
+                let next = h.to(x, y)
+                return if next.far { .Send(.Carry { to: part_gap(live, g.root, "item", [o for o in ids if o != c.id], g.spec.way, x, y), hand: .Some(next) }) } else { .Pass }
+            }
+            let over = part_under(live, g.root, "item", ids, x, y)
+            if over == s.over { .Pass } else { .Send(.Over { id: over }) }
+        }
+        .Up { .. } => if s.carry is .Some(c) && c.hand is .Some(_) { sortable_drop(ids, c) } else { .Pass }
+        .Cancel => if s.carry is .Some(_) { .Send(.Back) } else { .Pass }
+        // The keys left the list with something in hand.
+        .Blur => if s.carry is .Some(c) && c.hand is .None { .Send(.Back) } else { .Pass }
+        .Leave => if s.over is .Some(_) { .Send(.Over { id: .None }) } else { .Pass }
+        .Key { key, repeat } => sortable_key(key, repeat, e, live, g, ids)
+        .Text { .. } => sortable_walked(e, g, 1)
+        _ => .Pass
+    }
+}
+
+fn sortable_drop(ids: Vec<u64>, c: SortableCarry) -> ui.Reply<SortableEvent> {
+    match place_in(ids, c.id) { .Some(from) => .Send(.Drop { from }), .None => .Send(.Back) }
+}
+
+fn sortable_key(key: ui.KeyIn, repeat: bool, e: ui.InputEvent, live: rakt.Live, g: SortableGroup, ids: Vec<u64>) -> ui.Reply<SortableEvent> {
+    let s = g.state
+    let members = g.members
+    let at = g.ix
+    if members.len() == 0 || !bare(e.mods) { return .Pass }
+    let columns = if g.spec.way == .Grid { part_columns(live, g.root, "item", g.order) } else { 1 }
+    if s.carry is .Some(c) {
+        if key is .Escape { return .Send(.Back) }
+        if key is .Tab { return .Pass }
+        if c.hand is .Some(_) { return .Take }
+        if key is .Space | .Enter { return if repeat { .Take } else { sortable_drop(ids, c) } }
+        // What is not for the one in hand goes nowhere else meanwhile.
+        return match way_key(g.spec.way, key, c.to, ids.len(), columns) { .Some(to) => .Send(.Carry { to, hand: .None }), .None => .Take }
+    }
+    if key is .Enter { return if repeat || members[at].disabled { .Take } else { .Send(.Press { id: ids[at] }) } }
+    if key is .Space && !spaces(e, members, at, s.seek) {
+        return if repeat || members[at].disabled { .Take } else { .Send(.Take { id: ids[at], to: at, hand: .None, fixed: false }) }
+    }
+    sortable_walked(e, g, columns)
+}
+
+fn sortable_walked(e: ui.InputEvent, g: SortableGroup, columns: u64) -> ui.Reply<SortableEvent> {
+    answered(walked(e, g.members, g.ix, g.spec.way, columns, g.state.seek)) { move w => SortableEvent.At { id: g.members[w.to].id, said: w.said.clone(), time: w.time } }
+}

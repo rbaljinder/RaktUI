@@ -1,0 +1,378 @@
+/// What a tree of nodes holds between frames: which branches are open, what is chosen and ticked, a name being written
+/// and a node being dragged. The app keeps one and hands it every `TreeEvent` with `take`.
+namespace rakt
+
+/// One of the nodes, which stand in one list; a branch is any node another one names as its parent.
+pub struct TreeNode {
+    pub label: str
+    pub parent: Option<u64> = .None
+    /// Where it stands among its siblings; those of one rank keep the list's order.
+    pub rank: f32 = 0.0
+    /// From `rakt.icons`; empty for the tree's own folder or page.
+    pub icon: str = ""
+    pub badge: str = ""
+    pub tone: rakt.Tone = .Neutral
+    pub disabled: bool = false
+    /// It has children the app has not loaded: opening it asks for them.
+    pub branch: bool = false
+    /// They are on their way.
+    pub loading: bool = false
+}
+
+/// What of a ticked branch `checked` holds: its leaves, its topmost branches, every node; or each node for itself.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum TreeTicks { Leaves, Tops, All, Alone }
+
+/// Where a node is dropped: beside another, or into it.
+@derive(Copy, Eq, Show)
+pub enum TreePlace { Before, Inside, After }
+
+@derive(Copy, Eq, Show)
+pub struct TreeDrag { pub node: u64, pub over: Option<u64> = .None, pub place: TreePlace = .Inside }
+
+/// A press that has not been let go of.
+@derive(Copy)
+struct TreeHold { node: Option<u64>, box: bool, x: f32, y: f32, reach: bool, more: bool }
+
+pub struct TreeState {
+    pub open: Vec<bool> = []
+    /// The chosen node; in a tree of several, the last one pressed.
+    pub chosen: Option<u64> = .None
+    pub picked: Vec<u64> = []
+    pub checked: Vec<u64> = []
+    pub query: str = ""
+    /// The node the arrow keys are on.
+    pub at: Option<u64> = .None
+    /// The node whose name is being written anew, and the name so far.
+    pub naming: Option<u64> = .None
+    pub draft: str = ""
+    pub drag: Option<TreeDrag> = .None
+    /// How far the rows are scrolled.
+    pub top: f32 = 0.0
+    hold: Option<TreeHold> = .None
+    anchor: Option<u64> = .None
+    sought: str = ""
+    sought_at: u64 = 0
+    aim: ui.Id = table_no_id()
+}
+
+/// What the keyboard should go to after an event, for `Theme.aim`; asked once.
+pub fn TreeState.aimed(mut s: TreeState) -> ui.Id { std.mem.replace(mut s.aim, ui.Id.none()) }
+
+@derive(Show)
+pub enum TreeEvent {
+    Seek { said: str }
+    /// The arrow keys go to a node; `top` brings it in sight.
+    Go { node: u64, top: f32, sought: str, sought_at: u64 }
+    Open { nodes: Vec<u64>, on: bool }
+    /// A node is pressed: chosen, and opened or shut if it is a branch.
+    Press { node: u64, reach: bool, more: bool }
+    /// Space chooses a node or lets go of it.
+    Toggle { node: u64 }
+    Check { node: u64 }
+    /// A name becomes the field `field`; it ends with the keyboard at `to`.
+    Name { node: u64, field: ui.Id }
+    Draft { said: str }
+    Commit { to: ui.Id }
+    Leave { to: ui.Id }
+    /// A node goes past the sibling before or after it.
+    Shift { node: u64, on: bool }
+    Hold { node: Option<u64>, box: bool, x: f32, y: f32, reach: bool, more: bool }
+    Drag { drag: TreeDrag }
+    Drop
+    LetGo
+    Scroll { to: f32 }
+}
+
+/// What the app has to see to, after `take`.
+pub enum TreeAsk {
+    Nothing
+    Chosen { node: Option<u64> }
+    /// The children of a node are wanted.
+    Load { node: u64 }
+    /// `tree_move` does it to the app's list.
+    Move { node: u64, to: u64, place: TreePlace }
+    Rename { node: u64, said: str }
+    Checked
+}
+
+/// The nodes of the top, then the children of each node, in order.
+pub fn tree_kids(nodes: Vec<TreeNode>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = [[] for _ in 0..nodes.len() + 1]
+    for i in 0..nodes.len() {
+        let under = match nodes[i].parent { .Some(p) if p < nodes.len() => p + 1, _ => 0 }
+        out[under].push(i)
+        let at = out[under].len() - 1
+        while at > 0 && nodes[out[under][at - 1]].rank > nodes[i].rank {
+            out[under][at] = out[under][at - 1]
+            at -= 1
+        }
+        out[under][at] = i
+    }
+    out
+}
+
+/// A tree whose top branches are open.
+pub fn tree_opened(nodes: Vec<TreeNode>) -> Vec<bool> {
+    let kids = tree_kids(nodes)
+    [nodes[i].parent is .None && kids[i + 1].len() > 0 for i in 0..nodes.len()]
+}
+
+pub fn TreeState.is_open(s: TreeState, node: u64) -> bool { node < s.open.len() && s.open[node] }
+
+struct TreeRow { node: u64, level: u64, branch: bool, open: bool }
+
+/// The rows in sight, a line each. While something is sought they are the nodes that hold it with what they stand in, all open.
+fn tree_rows(nodes: Vec<TreeNode>, kids: Vec<Vec<u64>>, s: TreeState) -> Vec<TreeRow> {
+    let out: Vec<TreeRow> = []
+    let q = s.query.trim().lower()
+    let keep: Vec<bool> = []
+    if q.len() > 0 {
+        keep = [false for _ in 0..nodes.len()]
+        for n in kids[0] { let _ = tree_seek(nodes, kids, n, q, mut keep) }
+    }
+    for n in kids[0] { tree_row(nodes, kids, s, keep, n, 0, mut out) }
+    out
+}
+
+fn tree_row(nodes: Vec<TreeNode>, kids: Vec<Vec<u64>>, s: TreeState, keep: Vec<bool>, node: u64, level: u64, mut out: Vec<TreeRow>) {
+    if keep.len() > 0 && !keep[node] { return }
+    let branch = kids[node + 1].len() > 0 || nodes[node].branch
+    let open = branch && (keep.len() > 0 || s.is_open(node))
+    out.push(TreeRow { node, level, branch, open })
+    if open { for n in kids[node + 1] { tree_row(nodes, kids, s, keep, n, level + 1, mut out) } }
+}
+
+/// Marks the nodes to keep and says whether `node` is one. One that holds the words, with nothing in it that does, keeps all.
+fn tree_seek(nodes: Vec<TreeNode>, kids: Vec<Vec<u64>>, node: u64, q: str, mut keep: Vec<bool>) -> bool {
+    let within = false
+    for n in kids[node + 1] { if tree_seek(nodes, kids, n, q, mut keep) { within = true } }
+    let own = nodes[node].label.lower().contains(q)
+    if own && !within { for n in tree_below(kids, node) { keep[n] = true } }
+    keep[node] = own || within
+    own || within
+}
+
+/// Every node under `node`.
+fn tree_below(kids: Vec<Vec<u64>>, node: u64) -> Vec<u64> {
+    let out: Vec<u64> = kids[node + 1].clone()
+    let i: u64 = 0
+    while i < out.len() {
+        for n in kids[out[i] + 1] { out.push(n) }
+        i += 1
+    }
+    out
+}
+
+fn tree_is_under(nodes: Vec<TreeNode>, node: u64, of: u64) -> bool {
+    let up = nodes[node].parent
+    let left = nodes.len()
+    while up is .Some(p) && left > 0 {
+        if p == of { return true }
+        up = nodes[p].parent
+        left -= 1
+    }
+    false
+}
+
+/// Puts `node` beside another, or last into it.
+pub fn tree_move(mut nodes: Vec<TreeNode>, node: u64, to: u64, place: TreePlace) {
+    if node == to || tree_is_under(nodes, to, node) { return }
+    let under: Option<u64> = if place == .Inside { .Some(to) } else { nodes[to].parent }
+    let kids = tree_kids(nodes)
+    let order: Vec<u64> = []
+    for n in kids[match under { .Some(p) => p + 1, .None => 0 }] {
+        if n == node { continue }
+        if n == to && place == .Before { order.push(node) }
+        order.push(n)
+        if n == to && place == .After { order.push(node) }
+    }
+    if place == .Inside { order.push(node) }
+    nodes[node].parent = under
+    for i in 0..order.len() { nodes[order[i]].rank = i.to_f32() }
+}
+
+fn tree_has(list: Vec<u64>, x: u64) -> bool {
+    for y in list { if x == y { return true } }
+    false
+}
+
+/// The leaves that are ticked, whichever way `checked` says it.
+fn tree_leaves(kids: Vec<Vec<u64>>, checked: Vec<u64>) -> Vec<bool> {
+    let on: Vec<bool> = [false for _ in 1..kids.len()]
+    for c in checked {
+        if c >= on.len() { continue }
+        if kids[c + 1].len() == 0 { on[c] = true } else { for n in tree_below(kids, c) { if kids[n + 1].len() == 0 { on[n] = true } } }
+    }
+    on
+}
+
+/// Every node's tick: a branch has one when all its leaves do, and half of one when some do.
+pub fn tree_checks(nodes: Vec<TreeNode>, checked: Vec<u64>, ticks: TreeTicks) -> Vec<rakt.Check> { tree_checks_in(tree_kids(nodes), checked, ticks) }
+
+fn tree_checks_in(kids: Vec<Vec<u64>>, checked: Vec<u64>, ticks: TreeTicks) -> Vec<rakt.Check> {
+    let n = kids.len() - 1
+    if ticks == .Alone { return [if tree_has(checked, i) { rakt.Check.On } else { rakt.Check.Off } for i in 0..n] }
+    let on = tree_leaves(kids, checked)
+    let out: Vec<rakt.Check> = [rakt.Check.Off for _ in 0..n]
+    for i in 0..n {
+        if kids[i + 1].len() == 0 {
+            if on[i] { out[i] = .On }
+            continue
+        }
+        let all = true
+        let any = false
+        for b in tree_below(kids, i) { if kids[b + 1].len() == 0 { if on[b] { any = true } else { all = false } } }
+        out[i] = if any && all { .On } else if any { .Some } else { .Off }
+    }
+    out
+}
+
+/// `checked` after `node` is ticked or let go. Disabled nodes keep what they have.
+fn tree_tick(nodes: Vec<TreeNode>, checked: Vec<u64>, node: u64, ticks: TreeTicks) -> Vec<u64> {
+    if ticks == .Alone {
+        if tree_has(checked, node) { return [c for c in checked if c != node] }
+        let out = checked.clone()
+        out.push(node)
+        return out
+    }
+    let kids = tree_kids(nodes)
+    let on = tree_leaves(kids, checked)
+    let under: Vec<u64> = []
+    tree_free(nodes, kids, node, mut under)
+    let all = true
+    for n in under { if !on[n] { all = false } }
+    for n in under { on[n] = !all }
+    let leaves = [i for i in 0..on.len() if on[i]]
+    if ticks == .Leaves { return leaves }
+    let marks = tree_checks_in(kids, leaves, .Leaves)
+    let out: Vec<u64> = []
+    for i in 0..marks.len() {
+        if marks[i] != .On { continue }
+        if ticks == .Tops && nodes[i].parent is .Some(p) && marks[p] == .On { continue }
+        out.push(i)
+    }
+    out
+}
+
+/// The leaves of `node` nothing disabled keeps from being ticked.
+fn tree_free(nodes: Vec<TreeNode>, kids: Vec<Vec<u64>>, node: u64, mut out: Vec<u64>) {
+    if nodes[node].disabled { return }
+    if kids[node + 1].len() == 0 { out.push(node) }
+    for n in kids[node + 1] { tree_free(nodes, kids, n, mut out) }
+}
+
+/// Changes what an event changes and says what is left to the app. `opens` is whether a press on a branch opens it, `many`
+/// whether several can be picked.
+pub fn TreeState.take(mut s: TreeState, nodes: Vec<TreeNode>, spec: TreeSpec, move ev: TreeEvent) -> TreeAsk {
+    match move ev {
+        .Seek { said } => {
+            s.query = move said
+            s.top = 0.0
+        }
+        .Go { node, top, sought, sought_at } => {
+            s.at = .Some(node)
+            s.top = top
+            s.sought = move sought
+            s.sought_at = sought_at
+        }
+        .Open { nodes: list, on } => return s.put_open(nodes, list, on)
+        .Press { node, reach, more } => return s.press(nodes, spec, node, reach, more)
+        .Toggle { node } => {
+            if nodes[node].disabled { return .Nothing }
+            s.chosen = if s.chosen is .Some(c) && c == node { .None } else { .Some(node) }
+            return .Chosen { node: s.chosen }
+        }
+        .Check { node } => {
+            if nodes[node].disabled { return .Nothing }
+            s.at = .Some(node)
+            s.checked = tree_tick(nodes, s.checked, node, spec.ticks)
+            return .Checked
+        }
+        .Name { node, field } => {
+            if nodes[node].disabled { return .Nothing }
+            s.aim = field
+            s.naming = .Some(node)
+            s.draft = nodes[node].label.clone()
+        }
+        .Draft { said } => { s.draft = move said }
+        .Commit { to } => {
+            let .Some(node) = s.naming else { return .Nothing }
+            s.naming = .None
+            s.aim = to
+            let said = s.draft.trim().clone()
+            if said.len() > 0 && said != nodes[node].label { return .Rename { node, said: move said } }
+        }
+        .Leave { to } => {
+            s.naming = .None
+            s.aim = to
+        }
+        .Shift { node, on } => {
+            let kids = tree_kids(nodes)
+            let row = kids[match nodes[node].parent { .Some(p) => p + 1, .None => 0 }].clone()
+            for i in 0..row.len() {
+                if row[i] != node { continue }
+                if on && i + 1 < row.len() { return .Move { node, to: row[i + 1], place: .After } }
+                if !on && i > 0 { return .Move { node, to: row[i - 1], place: .Before } }
+            }
+        }
+        .Hold { node, box, x, y, reach, more } => {
+            s.hold = .Some(TreeHold { node, box, x, y, reach, more })
+            if node is .Some(_) { s.at = node }
+        }
+        .Drag { drag } => { s.drag = .Some(drag) }
+        .Drop => {
+            let had = s.drag
+            let held = s.hold
+            s.drag = .None
+            s.hold = .None
+            if had is .Some(d) {
+                if d.over is .Some(to) { return .Move { node: d.node, to, place: d.place } }
+                return .Nothing
+            }
+            if held is .Some(h) && h.node is .Some(node) { return if h.box { s.take(nodes, spec, .Check { node }) } else { s.press(nodes, spec, node, h.reach, h.more) } }
+        }
+        .LetGo => {
+            s.drag = .None
+            s.hold = .None
+        }
+        .Scroll { to } => { s.top = to }
+    }
+    .Nothing
+}
+
+fn TreeState.put_open(mut s: TreeState, nodes: Vec<TreeNode>, list: Vec<u64>, on: bool) -> TreeAsk {
+    let kids = tree_kids(nodes)
+    let ask: Option<u64> = .None
+    while s.open.len() < nodes.len() { s.open.push(false) }
+    for n in list {
+        if on && !s.open[n] && nodes[n].branch && kids[n + 1].len() == 0 && !nodes[n].loading { ask = .Some(n) }
+        s.open[n] = on
+    }
+    match ask { .Some(node) => .Load { node }, .None => .Nothing }
+}
+
+fn TreeState.press(mut s: TreeState, nodes: Vec<TreeNode>, spec: TreeSpec, node: u64, reach: bool, more: bool) -> TreeAsk {
+    if nodes[node].disabled { return .Nothing }
+    let kids = tree_kids(nodes)
+    s.at = .Some(node)
+    if spec.many {
+        if reach && s.anchor is .Some(from) {
+            let rows = tree_rows(nodes, kids, s)
+            let within = false
+            for r in rows {
+                let end = r.node == from || r.node == node
+                if (within || end) && !tree_has(s.picked, r.node) { s.picked.push(r.node) }
+                if end && from != node { within = !within }
+            }
+        } else if more {
+            if tree_has(s.picked, node) { s.picked = [p for p in s.picked if p != node] } else { s.picked.push(node) }
+        } else { s.picked = [node] }
+        s.anchor = .Some(node)
+    }
+    s.chosen = if more && !spec.many && s.chosen is .Some(c) && c == node { .None } else { .Some(node) }
+    if spec.opens && (kids[node + 1].len() > 0 || nodes[node].branch) {
+        if s.put_open(nodes, [node], !s.is_open(node)) is .Load { node: n } { return .Load { node: n } }
+    }
+    .Chosen { node: s.chosen }
+}

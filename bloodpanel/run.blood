@@ -1,0 +1,466 @@
+/// The program: reads the command line, and then runs the window or renders pictures.
+namespace bloodpanel
+
+/// What there is to know of a window a library is about to draw in.
+@derive(Copy, Eq)
+pub struct Room {
+    /// Its size, in points.
+    pub size: ui.Size
+    /// Whether it is new, and has nothing yet of what an earlier one was given.
+    pub fresh: bool
+}
+
+/// Runs Bloodpanel on `book` until its window closes, or does what `args` ask for instead: see `usage`. `lib` is the
+/// library's state, which every story is drawn from. `prepare` readies a window for the library before a frame is drawn in
+/// it: with its fonts and pictures where `Room.fresh` says the window is a new one, and with whatever it has come to need
+/// since. It returns whether the story has to be drawn again. Returns the program's exit code.
+@inline
+pub fn run<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, move book: Book, move lib: S, prepare: |mut S, mut ui.Window, move Room| -> bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    if book.sections.find_index({ s => s.stories.len() > 0 }).is_none() {
+        std.sys.Stdio.eprintln("${book.title} has no stories to show")
+        return 1u8
+    }
+    let r = Reader { desk: Desk.of(book), lib: move lib }
+    let job = try { r.follow(args)? } catch {
+        BadFlag { problem } => {
+            std.sys.Stdio.eprintln("${r.desk.title}: $problem\n\n${usage(r.desk.axes)}")
+            return 1u8
+        }
+    }
+    let inside = match job {
+        .Help => return printed(usage(r.desk.axes))
+        .List => return printed("${std.text.join([e.id.clone() for e in r.desk.outline.entries], "\n")}\n")
+        .Open => false
+        _ => true
+    }
+    let p = Panel { screen: Screen.open<Msg>(r.desk, inside), reader: move r }
+    if !p.is_open() {
+        std.sys.Stdio.eprintln("${p.reader.desk.title}: there is no window to open here")
+        return 2u8
+    }
+    defer p.close()
+    let files = Pictures.of(job, p.reader.desk)
+    p.screen.alone = inside && !files.window
+    loop {
+        if if inside { !files.next(mut p.reader.desk) } else { !p.take(200) } { break }
+        p.screen.follow(mut p.reader)
+        for _ in 0..4 {
+            if !prepare(mut p.reader.lib, mut p.screen.stage.win, p.screen.stage.room()) && !p.screen.stage.fresh { break }
+            p.screen.stage.again()
+        }
+        p.screen.draw(mut p.reader)
+        if inside && !files.save(p.screen) {
+            std.sys.Stdio.eprintln("${p.reader.desk.title}: cannot write ${files.file}")
+            return 3u8
+        }
+    }
+    0u8
+}
+
+/// Bloodpanel open in a window. `run` is its loop; a host whose loop is its own, as a browser's is, calls `take` and `show`
+/// itself.
+pub struct Panel<S, Msg> { reader: Reader<S>, screen: Screen<Msg> }
+
+/// Opens `book` at the story `link` names, dressed as it says; `Panel.link` writes one.
+pub fn Panel.open<S: Library<Msg>, Msg: std.Clone + std.Show>(move book: Book, move lib: S, link: str = "") -> Panel<S, Msg> needs { ui.WindowHost } {
+    let r = Reader { desk: Desk.of(book), lib: move lib }
+    let _ = r.desk.go(link)
+    Panel { screen: Screen.open<Msg>(r.desk, false), reader: move r }
+}
+
+pub fn Panel.is_open<S, Msg>(p: Panel<S, Msg>) -> bool { p.screen.main.is_open() }
+
+pub fn Panel.close<S, Msg>(mut p: Panel<S, Msg>) needs { ui.WindowHost } { p.screen.close() }
+
+/// Hands on what has happened, to the window or to the story, waiting up to `wait` milliseconds for it while nothing moves.
+/// False once the window has closed.
+pub fn Panel.take<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, wait: u64) -> bool needs { ui.WindowHost } { p.screen.listen(mut p.reader, wait) }
+
+/// Draws what has changed, the story first. `prepare` is as for `run`.
+@inline
+pub fn Panel.show<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, prepare: |mut S, mut ui.Window, move Room| -> bool) needs { ui.WindowHost, std.sys.Fs } {
+    p.screen.follow(mut p.reader)
+    for _ in 0..4 {
+        if !prepare(mut p.reader.lib, mut p.screen.stage.win, p.screen.stage.room()) && !p.screen.stage.fresh { break }
+        p.screen.stage.again()
+    }
+    p.screen.draw(mut p.reader)
+}
+
+/// How often a story that waits is looked at.
+const WAITS_NS: u64 = 50_000_000
+
+/// When something is to be drawn though nothing happens, on the host's clock.
+pub fn Panel.due<S: Library<Msg>, Msg: std.Clone + std.Show>(p: Panel<S, Msg>) -> Option<u64> {
+    if p.screen.scene.wants_frame_now() || p.screen.stage.scene.wants_frame_now() { return .Some(0) }
+    let window = p.screen.scene.next_deadline_ns()
+    let story = p.screen.stage.scene.next_deadline_ns()
+    let look = if Library.waits(p.reader.lib) { Option<u64>.Some(p.screen.stage.scene.now_ns + WAITS_NS) } else { Option<u64>.None }
+    let first: Option<u64> = .None
+    for due in [window, story, look] { if due is .Some(a) && (first ?? a) >= a { first = due } }
+    first
+}
+
+/// What is on show, for an address: `button/primary?look=bold`, with each axis that is not at its first option.
+pub fn Panel.link<S, Msg>(p: Panel<S, Msg>) -> str { p.reader.desk.link() }
+
+/// Shows what `link` names. False where there is no such story.
+pub fn Panel.go<S, Msg>(mut p: Panel<S, Msg>, link: str) -> bool {
+    let there = p.reader.desk.go(link)
+    p.reader.desk.listing = false
+    p.screen.scene.invalidate()
+    there
+}
+
+/// What a finger at `x`, `y` is on, in the story or around it, for a host of touch.
+pub fn Panel.finger<S, Msg>(p: Panel<S, Msg>, x: f32, y: f32) -> ui.Finger {
+    if !p.screen.on_story(p.reader.desk, x, y) { return p.screen.scene.finger(x, y) }
+    let f = p.screen.framed
+    let (sx, sy) = f.point(x, y)
+    let on = p.screen.stage.scene.finger(sx, sy)
+    ui.Finger { x: x + (on.x - sx) * f.zoom, y: y + (on.y - sy) * f.zoom, ..on }
+}
+
+/// Scrolls what is under a finger: in the story, then the story on its canvas. False where nothing goes further that way.
+pub fn Panel.flick<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+    if !p.screen.on_story(p.reader.desk, x, y) && !(p.reader.desk.canvas.contains(x, y) && !p.screen.covered(p.reader.desk)) { return p.screen.scene.flick(mut p.reader.desk, x, y, dx, dy) }
+    let (sx, sy) = p.screen.framed.point(x, y)
+    if p.screen.on_story(p.reader.desk, x, y) && p.screen.stage.scene.flick(mut p.reader, sx, sy, dx / p.screen.framed.zoom, dy / p.screen.framed.zoom) { return true }
+    let was = (p.reader.desk.pan_x, p.reader.desk.pan_y)
+    p.reader.desk.pan(dx, dy)
+    let moved = was != (p.reader.desk.pan_x, p.reader.desk.pan_y)
+    if moved { p.screen.scene.invalidate() }
+    moved
+}
+
+/// Brings what someone types in back into view, as when a keyboard has taken half the window.
+pub fn Panel.reveal<S, Msg>(mut p: Panel<S, Msg>) {
+    let id = p.screen.stage.scene.focused()
+    if p.reader.desk.typing && !id.is_none() { let _ = p.screen.stage.scene.bring(id) }
+}
+
+/// Has the library ready the story's window as if it were a new one, for when what it draws with has come since.
+pub fn Panel.renew<S, Msg>(mut p: Panel<S, Msg>) {
+    p.screen.stage.fresh = true
+    p.screen.scene.invalidate()
+}
+
+/// Prints `said` and gives the exit code of having done so.
+fn printed(said: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(said)?
+        0u8
+    } catch { std.sys.IoError { .. } => 3u8 }
+}
+
+/// Applies what the arguments ask for to the desk, and tells what to do then.
+fn Reader.follow<S>(mut r: Reader<S>, args: Vec<str>) -> Job fails { BadFlag } {
+    let f = Flags.read(args, r.desk.axes)?
+    r.desk.dark = f.dark
+    if f.story.len() > 0 && !r.desk.start(f.story) {
+        fail BadFlag { problem: "there is no story ${f.story}; --list names them" }
+    }
+    for (axis, option) in f.dress {
+        for i in 0..r.desk.axes.len() {
+            if r.desk.axes[i].name == axis { r.desk.worn[i] = r.desk.axes[i].options.find_index({ o => o == option }) ?? 0 }
+        }
+    }
+    for (name, value) in f.set {
+        if !r.desk.now.read(name, value) { fail BadFlag { problem: "${r.desk.now.story} has no control $name that can be $value" } }
+    }
+    r.desk.state = f.state
+    r.desk.points = f.width
+    f.job.clone()
+}
+
+/// The pictures a job asks for, one after another.
+struct Pictures { file: str = "", folder: str = "", window: bool = false, left: Vec<u64> = [] }
+
+fn Pictures.of(job: Job, d: Desk) -> Pictures {
+    match job {
+        .Shot { file, window } => Pictures { file: file.clone(), window, left: [d.story] }
+        .Shots { folder } => Pictures { folder: folder.clone(), left: [i for i in 0..d.sheets.len()] }
+        _ => Pictures {}
+    }
+}
+
+/// Opens the next story there is to render; false when there is none left.
+fn Pictures.next(mut p: Pictures, mut d: Desk) -> bool {
+    if p.left.len() == 0 { return false }
+    d.show(p.left[0])
+    p.left.drop_front(1)
+    if p.folder.len() > 0 { p.file = "${p.folder}/${d.now.story.replace("/", "-")}.png" }
+    true
+}
+
+fn Pictures.save<Msg>(p: Pictures, screen: Screen<Msg>) -> bool needs { ui.WindowHost } {
+    if p.window { screen.main.screenshot(p.file) } else { screen.stage.win.screenshot(p.file) }
+}
+
+/// Both windows: Bloodpanel's, and the story's within it.
+struct Screen<Msg> {
+    main: ui.Window
+    scene: ui.Scene<Act>
+    stage: Stage<Msg>
+    /// Whether nothing of it is on a screen.
+    inside: bool
+    /// Whether only the story is wanted, and not the window around it.
+    alone: bool = false
+    events: buf<ui.engine.HostEvent>
+    framed: Framed
+    /// The path of the reference the desk has.
+    reference: str = ""
+    dark: bool
+    /// Where the pointer is, in the window's points.
+    pointer: (f32, f32)
+    /// Whether a press on the story has not been let go of.
+    held: bool = false
+    /// Whether the pointer was last over the story.
+    over: bool = false
+}
+
+const OPEN_SIZE: ui.Size = ui.Size { w: 1400.0, h: 900.0 }
+
+priv fn tone_of(dark: bool) -> ui.tokens.Theme { if dark { .Dark } else { .Light } }
+
+fn Screen.open<Msg>(d: Desk, inside: bool) -> Screen<Msg> needs { ui.WindowHost } {
+    let mode: ui.SurfaceMode = if inside { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 900.0, min_h_pt: 600.0 } }
+    let framed = d.framed(d.plan(OPEN_SIZE).canvas)
+    let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+    let screen = Screen {
+        main: ui.Window.open(OPEN_SIZE.w, OPEN_SIZE.h, "${d.title} in Bloodpanel", tone_of(d.dark), mode)
+        scene: ui.Scene.new<Act>(OPEN_SIZE.w, OPEN_SIZE.h)
+        stage: Stage.open<Msg>(framed.size, if inside { Grain.of(2.0) } else { Grain.of(framed.zoom) })
+        inside
+        events: std.buf.filled<ui.engine.HostEvent>(32, none)
+        framed
+        pointer: (-1.0, -1.0)
+        dark: d.dark
+    }
+    if inside {
+        screen.scene.prefer(.Instant)
+        screen.stage.scene.prefer(.Instant)
+    }
+    screen
+}
+
+fn Screen.close<Msg>(mut s: Screen<Msg>) needs { ui.WindowHost } {
+    s.stage.win.close()
+    s.main.close()
+}
+
+/// Pixels to a point of Bloodpanel's window.
+fn Screen.density<Msg>(s: Screen<Msg>) -> f32 needs { ui.WindowHost } {
+    if s.inside { return 2.0 }
+    match s.main.window_display() { .Some(m) if m.scale > 0.0 => m.scale, _ => 1.0 }
+}
+
+/// Waits for events and passes each on, to the window or to the story. False when the window has closed.
+fn Screen.listen<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>, wait: u64) -> bool needs { ui.WindowHost } {
+    let busy = s.scene.wants_frame() || s.stage.scene.wants_frame() || Library.waits(r.lib)
+    let n = {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut s.events, 0u64, 32u64)
+        s.main.poll_window(if busy { std.num.min(wait, 8) } else { wait }, mut into, mut s.scene, ui.OutlineText {})
+    }
+    for i in 0..n { if !s.route(mut r, s.events[i]) { return false } }
+    true
+}
+
+/// Whether `ev` is a key of the window's own, wherever the keyboard is.
+priv fn ours(ev: ui.engine.HostEvent) -> bool {
+    if ev.kind != ui.engine.EV_KEY { return false }
+    let cmd = ev.mods & 1u32 != 0u32
+    let opt = ev.mods & 4u32 != 0u32
+    match ui.engine.mac_key(ev.a) {
+        .Char { ch } => cmd && (ch == 'k' || ch == 'j' || ch == '=' || ch == '-' || ch == '0')
+        .Up | .Down => opt
+        .F { n } => n == 6u8
+        _ => false
+    }
+}
+
+/// Whether `ev` is an Escape, which closes what the story has open wherever the keyboard is.
+fn closes(ev: ui.engine.HostEvent) -> bool { ev.kind == ui.engine.EV_KEY && ui.engine.mac_key(ev.a) is .Escape }
+
+fn Screen.route<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>, ev: ui.engine.HostEvent) -> bool needs { ui.WindowHost } {
+    let kind = ev.kind
+    let pointer = kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_SCROLL
+    let keys = kind == ui.engine.EV_KEY || kind == ui.engine.EV_KEY_UP || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_PREEDIT || kind == ui.engine.EV_COMMIT
+    if keys && r.desk.typing && !ours(ev) {
+        s.play(mut r, ev)
+        return true
+    }
+    if kind == ui.engine.EV_TICK || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_MODS { s.play(mut r, ev) }
+    if closes(ev) && r.desk.open_axis.is_none() { s.play(mut r, ev) }
+    if pointer { s.point(mut r, ev) }
+    if ui.engine.ev_needs_routes(ev) && s.scene.needs_routes_step() {
+        let _ = s.scene.step_host(r.desk, mut s.main)
+        s.scene.invalidate()
+    }
+    s.main.route_event(ev, mut s.scene, mut r.desk)
+}
+
+/// Sends an event to the story.
+fn Screen.play<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>, ev: ui.engine.HostEvent) needs { ui.WindowHost } {
+    if ui.engine.ev_needs_routes(ev) && s.stage.scene.needs_routes_step() {
+        let _ = s.stage.scene.step_host(r, mut s.stage.win)
+        s.stage.scene.invalidate()
+    }
+    let _ = s.main.route_event(ev, mut s.stage.scene, mut r)
+}
+
+/// Sends the story what the pointer does over it, and what it does elsewhere while a press on the story lasts.
+fn Screen.point<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>, ev: ui.engine.HostEvent) needs { ui.WindowHost } {
+    if ev.kind == ui.engine.EV_SCROLL {
+        s.wheel(mut r, ev)
+        return
+    }
+    s.pointer = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    if ev.kind == ui.engine.EV_DOWN && r.desk.open_axis is .Some(axis) && !s.in_list(r.desk.axes[axis].name) {
+        r.desk.open_axis = .None
+        s.scene.invalidate()
+    }
+    let on_it = s.on_story(r.desk, s.pointer.0, s.pointer.1)
+    if ev.kind == ui.engine.EV_DOWN {
+        s.held = on_it
+        if r.desk.typing != on_it {
+            r.desk.typing = on_it
+            s.scene.invalidate()
+        }
+    }
+    if !on_it && !s.held {
+        if s.over { s.stage.scene.input(mut r, .Move { x: -1.0, y: -1.0 }) }
+        s.over = false
+        return
+    }
+    if !s.over && r.desk.state != .Rest {
+        r.desk.state = .Rest
+        s.stage.pose(mut r, .Rest)
+        s.scene.invalidate()
+    }
+    s.over = true
+    let (x, y) = s.framed.point(s.pointer.0, s.pointer.1)
+    s.play(mut r, ui.engine.HostEvent { kind: ev.kind, mods: ev.mods, a: (x * 16.0).round().to_i32(), b: (y * 16.0).round().to_i32(), t_ns: ev.t_ns })
+    if ev.kind == ui.engine.EV_UP { s.held = false }
+}
+
+/// Whether the tree stands where the story would.
+fn Screen.covered<Msg>(s: Screen<Msg>, d: Desk) -> bool { d.listing && d.plan(s.scene.vp()).rail == 0.0 }
+
+/// Whether a finger or the pointer at `x`, `y` is on the story.
+fn Screen.on_story<Msg>(s: Screen<Msg>, d: Desk, x: f32, y: f32) -> bool { d.open_axis.is_none() && !s.covered(d) && s.framed.at.contains(x, y) }
+
+/// Whether the pointer is on the picker of the axis called `name`, or on the list it has open.
+fn Screen.in_list<Msg>(s: Screen<Msg>, name: str) -> bool {
+    for id in [axis_id(name), list_id(name)] {
+        if s.scene.rect_of(id) is .Some(rect) && rect.contains(s.pointer.0, s.pointer.1) { return true }
+    }
+    false
+}
+
+/// The wheel over the canvas: with Ctrl or Command it zooms, over something in the story that scrolls it scrolls that, and
+/// elsewhere it moves the story on the canvas.
+fn Screen.wheel<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>, ev: ui.engine.HostEvent) needs { ui.WindowHost } {
+    if r.desk.open_axis.is_some() || s.covered(r.desk) || !r.desk.canvas.contains(s.pointer.0, s.pointer.1) { return }
+    if ev.mods & 1u32 != 0u32 {
+        if ev.b != 0 { r.desk.zoom = .Some(zoom_step(s.framed.zoom, ev.b > 0)) }
+        return
+    }
+    let (x, y) = s.framed.point(s.pointer.0, s.pointer.1)
+    if s.over && s.stage.scene.scroll_range(x, y).is_some() {
+        s.play(mut r, ev)
+        return
+    }
+    let (dx, dy) = (0.0 - ev.a.to_f32() / 16.0, 0.0 - ev.b.to_f32() / 16.0)
+    // A table that draws only what is in sight scrolls by a message to its app.
+    if s.over && s.stage.scene.flick(mut r, x, y, dx, dy) { return }
+    r.desk.pan(dx, dy)
+}
+
+/// Brings the story in step with the desk: which one, how large, in what dress and with which values.
+fn Screen.follow<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>) needs { ui.WindowHost, std.sys.Fs } {
+    r.desk.canvas = r.desk.plan(s.scene.vp()).canvas
+    // Only one of the two windows has the keyboard, and shows it.
+    if r.desk.typing && !s.scene.focused().is_none() { s.scene.input(mut r.desk, .Focus { id: ui.Id.none() }) }
+    if r.dress(mut s.stage.worn) { s.stage.scene.invalidate() }
+    if r.desk.edited || r.desk.anew { Library.open(mut r.lib, r.desk.now, r.desk.anew) }
+    r.desk.anew = false
+    if r.desk.opened {
+        s.stage.scene = ui.Scene.new<Msg>(s.stage.size.w, s.stage.size.h)
+        if s.inside { s.stage.scene.prefer(.Instant) }
+        r.desk.posed = r.desk.state != .Rest
+    }
+    let path = r.desk.reference_path()
+    if path != s.reference {
+        r.desk.reference = picture_at(path)
+        s.reference = move path
+        s.stage.scene.invalidate()
+        s.scene.invalidate()
+    }
+    let framed = r.desk.framed(r.desk.canvas)
+    if framed != s.framed || r.desk.opened { s.scene.invalidate() }
+    let grain = if s.inside { Grain.of(2.0) } else { Grain.of(framed.zoom * s.density()) }
+    // Pixel for pixel with its reference, as far as a stage goes.
+    if r.desk.comparing() && r.desk.reference is .Some(reference) { grain = Grain.of(reference.w.to_f32() / framed.size.w) }
+    s.stage.fit(mut r, framed.size, grain)
+    s.framed = framed
+    if r.desk.edited || r.desk.dark != s.dark { s.stage.scene.invalidate() }
+    if r.desk.dark != s.dark {
+        s.dark = r.desk.dark
+        let _ = s.main.set_theme(tone_of(s.dark))
+    }
+    r.desk.edited = false
+    r.desk.opened = false
+    if std.mem.replace(mut r.desk.clip, .None) is .Some(text) { let _ = s.main.clipboard_write(text) }
+}
+
+/// Draws the story if it changed, and then the window around it.
+fn Screen.draw<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>) needs { ui.WindowHost } {
+    ui.engine.sync_field_clipboard_out(mut s.stage.scene, s.main.host_handle())
+    let drawn = s.stage.settle(mut r)
+    if r.desk.posed {
+        r.desk.posed = false
+        let state = r.desk.state
+        s.stage.pose(mut r, state)
+        drawn = s.stage.settle(mut r) || drawn
+    }
+    if s.alone { return }
+    if drawn || r.desk.picture.is_none() || s.scene.wants_frame_now() {
+        s.stage.picture(mut r.desk, s.framed, mut s.main)
+    }
+    if drawn || r.stale { s.scene.invalidate() }
+    r.stale = false
+    let kind = s.scene.step_host(r.desk, mut s.main)
+    let moved = s.scene.pull_back()
+    if r.desk.top {
+        r.desk.top = false
+        moved = s.top(mut r.desk) || moved
+    }
+    if r.desk.reveal {
+        r.desk.reveal = false
+        moved = s.reveal(mut r.desk) || moved
+    }
+    if moved {
+        let again = s.scene.step_host(r.desk, mut s.main)
+        if !(again is .Idle) { kind = again }
+    }
+    if kind is .Idle { return }
+    if s.inside { let _ = s.main.present_offscreen(mut s.scene, kind, false) }
+    else { let _ = s.main.present(mut s.scene, kind, s.scene.wants_frame() || s.stage.scene.wants_frame() || Library.waits(r.lib)) }
+}
+
+/// Scrolls the tree to its first line. True if there is a tree.
+fn Screen.top<Msg>(mut s: Screen<Msg>, mut d: Desk) -> bool needs { ui.WindowHost } {
+    let .Some(tree) = s.scene.rect_of(tree_id()) else { return false }
+    s.scene.input(mut d, .Wheel { x: tree.x + 1.0, y: tree.y + 1.0, dy: -1.0e6, precise: true })
+    true
+}
+
+/// Scrolls the tree to the story on show, if its line is out of sight. True if it was.
+fn Screen.reveal<Msg>(mut s: Screen<Msg>, mut d: Desk) -> bool needs { ui.WindowHost } {
+    let .Some(tree) = s.scene.rect_of(tree_id()) else { return false }
+    let .Some(leaf) = s.scene.rect_of(leaf_id(d.story)) else { return false }
+    let dy = if leaf.y < tree.y { leaf.y - tree.y - tree.h / 3.0 } else if leaf.bottom() > tree.bottom() { leaf.bottom() - tree.bottom() + tree.h / 3.0 } else { return false }
+    s.scene.input(mut d, .Wheel { x: tree.x + 1.0, y: tree.y + 1.0, dy, precise: true })
+    true
+}

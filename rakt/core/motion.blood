@@ -1,0 +1,229 @@
+/// How long things take to move and along which curve: five durations and one curve for the whole library, as in mistri.
+///
+/// mistri (`packages/ui/src/tokens.css`) has `--t-hover` 120 ms, `--t-press` 140, `--t-popover` 160, `--t-panel` 200 and
+/// `--t-changed` 1200, on `--ease-out` cubic-bezier(0.23, 1, 0.32, 1), or `--ease-drawer` cubic-bezier(0.32, 0.72, 0, 1) for
+/// a drawer. The toolkit moves on springs, which turn round in the middle without a jump. One with no bounce that lasts 0.52
+/// of a duration keeps within a few hundredths of the first curve over all of it, and one of 0.58 of the second.
+///
+/// In mistri what closes is gone at once. Here it fades, in less time than it took to come, and takes no input meanwhile.
+namespace rakt
+
+/// Whether anything moves. An app may change it in `on`; `rakt.run` follows. The system's own setting is not read: the
+/// toolkit knows it in a browser and on a phone, not on a desktop.
+@derive(Copy, Eq, Show)
+pub enum Motion { House, Still }
+
+fn Motion.pref(m: Motion) -> ui.MotionPref { match m { .House => .Full, .Still => .Instant } }
+
+/// Colours under the pointer, 120 ms.
+pub const EASE_HOVER: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.0624, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.0624, bounce: 0.0 } }
+/// What makes room under the hand, 140 ms.
+pub const EASE_PRESS: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.0728, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.0728, bounce: 0.0 } }
+/// Menus, tooltips, dialogs, thumbs and what opens in place, 160 ms; closing 100.
+pub const EASE_POPOVER: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.0832, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.052, bounce: 0.0 } }
+/// Panels and figures, 200 ms.
+pub const EASE_PANEL: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.104, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.104, bounce: 0.0 } }
+/// A drawer from its edge, 200 ms; closing 120.
+pub const EASE_DRAWER: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.1164, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.0698, bounce: 0.0 } }
+
+/// How long the pointer rests on a control before its tooltip shows, and how long after one has gone the next comes at once.
+pub const TIP_WAIT_MS: u64 = 600
+pub const TIP_WARM_MS: u64 = 400
+
+/// A style for what comes in, from `dx`, `dy` beside its place, on `ease`.
+fn arriving(ease: ui.motion.Token, dx: f32, dy: f32) -> ui.Style { ui.Style { fade_enter: true, enter_dx: dx, enter_dy: dy, ease: .Some(ease) } }
+
+/// Where the mark of what is chosen stands among what can be chosen: `chosen` at rest, and on the way there after another
+/// was. It belongs to the box it is asked in.
+fn sliding<Msg>(mut v: ui.View<Msg>, chosen: Option<u64>) -> Option<f32> {
+    let .Some(i) = chosen else { return .None }
+    let at = v.spring("chosen", i.to_f32(), EASE_POPOVER)
+    if at == i.to_f32() { .None } else { .Some(at) }
+}
+
+/// Opens a box where a mark at `at` stands among the children `index(i)` of the open box, for the first of them to declare
+/// before anything of its own: it lies under them all. `inside` names a box in each that is as large, where the child is not a
+/// stack. Close it with `slid`.
+fn slide_to<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, group: ui.Id, at: Option<f32>, inside: str = "") -> Option<(ui.Group, ui.Group)> {
+    let .Some(k) = at else { return .None }
+    let low = ui.nonneg_f32(k).to_u64()
+    let share = ui.nonneg_f32(k) - low.to_f32()
+    let .Some(o) = slot_of(t, group, 0, inside) else { return .None }
+    let .Some(a) = slot_of(t, group, low, inside) else { return .None }
+    let b = slot_of(t, group, low + 1, inside) ?? a
+    let x = a.x + (b.x - a.x) * share - o.x
+    let y = a.y + (b.y - a.y) * share - o.y
+    let w = a.w + (b.w - a.w) * share
+    let h = a.h + (b.h - a.h) * share
+    let none = v.open_stack("sliding", ui.Box.fixed(0.0, 0.0))
+    v.decorative()
+    let there = v.open_stack("there", ui.Box { w: .Fixed { pt: x + w }, h: .Fixed { pt: y + h }, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } })
+    .Some((move none, move there))
+}
+
+fn slot_of(t: rakt.Theme, group: ui.Id, i: u64, inside: str) -> Option<ui.Rect> {
+    let id = group.index(i)
+    t.place_of(if inside.len() > 0 { id.child(inside) } else { id })
+}
+
+fn slid<Msg>(mut v: ui.View<Msg>, move g: (ui.Group, ui.Group)) {
+    let (none, there) = move g
+    v.end(move there)
+    v.end(move none)
+}
+
+/// The part with nothing of its own to see, for a box whose ground is on its way to it.
+fn Part.bare(p: rakt.Part) -> rakt.Part {
+    let q = p.clone()
+    q.bg = .None
+    q.gradient = .None
+    q.shadows = []
+    for i in 0..4 { q.ink[i] = .None }
+    q
+}
+
+/// Where every box of the last layout comes to rest, while some are moving; empty while none is. What is placed by another
+/// box is placed by where that is going, or it would be laid out anew at every step of the way.
+fn resting<Msg>(w: ui.Scene<Msg>) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    if w.motion.items.len() == 0 { return out }
+    let d = w.slab.v.decl
+    for i in 0..d.len() {
+        if i >= w.slab.shown.laid.len() { break }
+        let r = w.slab.shown.laid[i]
+        if d.parent[i] != ui.NO_NODE {
+            let p = d.parent[i].to_u64()
+            r.x += out[p].x - w.slab.shown.laid[p].x
+            r.y += out[p].y - w.slab.shown.laid[p].y
+            if d.kind[p] is ui.engine.Kind.Scroll { r.y -= w.eph.scroll_at(d.id[p], w.now_ns).x }
+        }
+        out.push(r)
+    }
+    out
+}
+
+/// Marks in the frame: a tooltip is open, or one waits for the pointer to stay.
+const TIP_OPEN: str = "rakt-tip-open"
+const TIP_WAITS: str = "rakt-tip-waits"
+
+/// What is known of the pointer's rest.
+pub struct Tips {
+    /// The box under the pointer and those around it, and since when the pointer is in each. `PRESSED` once it was pressed
+    /// there: its tooltip has had its say until the pointer comes back.
+    over: Vec<(u64, u64)> = []
+    /// When a tooltip was last seen open; 0 for never.
+    open_ns: u64 = 0
+    /// The control it named.
+    whose: u64 = 0
+    seen_ns: u64 = 0
+    waits: bool = false
+}
+
+const PRESSED: u64 = 18446744073709551615
+
+enum TipState { No, Waits, Open { calm: bool } }
+
+fn Tips.state(tips: Tips, anchor: ui.Id, now: u64) -> TipState {
+    let warm = tips.open_ns > 0 && now < tips.open_ns + TIP_WARM_MS * 1_000_000
+    for o in tips.over {
+        if o.0 != anchor.bits { continue }
+        if o.1 == PRESSED { return .No }
+        return if warm || now >= o.1 + TIP_WAIT_MS * 1_000_000 { .Open { calm: warm && tips.whose != anchor.bits } } else { .Waits }
+    }
+    .Waits
+}
+
+fn tip_mark<Msg>(mut v: ui.View<Msg>, key: str, tag: str) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { transition: .Snap }), w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } })
+    v.shared(tag)
+    v.decorative()
+}
+
+/// Takes the pointer's place from the last frame. True when a tooltip is due.
+fn Tips.follow<Msg>(mut tips: Tips, w: ui.Scene<Msg>) -> bool {
+    let d = w.slab.v.decl
+    let open = false
+    let waits = false
+    for s in d.shares {
+        if s.tag == ui.key(TIP_OPEN) { open = true }
+        if s.tag == ui.key(TIP_WAITS) { waits = true }
+    }
+    if open { tips.open_ns = w.now_ns }
+    let at = d.len()
+    if !w.eph.hover.is_none() { for i in 0..d.len() { if d.id[i] == w.eph.hover { at = i } } }
+    let over: Vec<(u64, u64)> = []
+    let due = false
+    while at < d.len() {
+        let id = d.id[at].bits
+        let since = if open { 0 } else { w.now_ns }
+        for o in tips.over { if o.0 == id && (o.1 < since || o.1 == PRESSED) { since = o.1 } }
+        if !w.pressed().is_none() { since = PRESSED }
+        if since != PRESSED && w.now_ns >= since + TIP_WAIT_MS * 1_000_000 && tips.seen_ns < since + TIP_WAIT_MS * 1_000_000 { due = true }
+        over.push((id, since))
+        at = if d.parent[at] == ui.NO_NODE { d.len() } else { d.parent[at].to_u64() }
+    }
+    if open { for o in over { for s in d.shares { if s.tag == ui.key("$TIP_OPEN-${o.0}") { tips.whose = o.0 } } } }
+    tips.over = move over
+    tips.seen_ns = w.now_ns
+    due = due && waits
+    tips.waits = waits && !due
+    due
+}
+
+/// Whether the window has to be told the time although nothing in it moves: a tooltip waits for the pointer to stay.
+pub fn Theme.waits(t: rakt.Theme) -> bool { t.live.tips.waits }
+
+/// What `body` draws, one under another, while `open`: it makes its room as it opens and gives it back as it closes.
+@inline
+pub fn unfold<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, open: bool, body: |mut ui.View<Msg>| -> ()) {
+    let g = open_fold(mut v, t, key, open)
+    if move g is .Some(all) {
+        body(mut v)
+        close_fold(mut v, move all)
+    }
+}
+
+struct Unfolding { cut: ui.Group, all: ui.Group, col: ui.Group }
+
+fn open_fold<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, open: bool) -> Option<Unfolding> {
+    let share = v.spring("fold-$key", if open { 1.0 } else { 0.0 }, EASE_PRESS)
+    if !open && share <= 0.0 { return .None }
+    let whole = v.scope_id().child(key).child("all")
+    let moves = share < 1.0
+    let h: ui.Sizing = if moves { .Fixed { pt: (match t.size_of(whole) { .Some(s) => s.1, .None => 0.0 }) * ui.clamp01(share) } } else { .Hug }
+    // A column leaves its children as high as they are, where a stack would press them into it.
+    let cut = v.open_col(key, ui.Box { style: v.style(ui.Style { clip_children: moves }), h })
+    let all = v.open_stack("all", ui.Box { h: .Hug })
+    let col = v.open_col("in", ui.Box { h: .Hug })
+    .Some(Unfolding { cut: move cut, all: move all, col: move col })
+}
+
+fn close_fold<Msg>(mut v: ui.View<Msg>, move u: Unfolding) {
+    let Unfolding { cut, all, col } = move u
+    v.end(move col)
+    v.end(move all)
+    v.end(move cut)
+}
+
+/// How the page numbered `at` comes in after another: from the side it lies on. Give it to a box with an id of the page's own.
+fn turning<Msg>(mut v: ui.View<Msg>, at: u64, by: f32) -> ui.Style {
+    let was = v.spring("page", at.to_f32(), EASE_PANEL)
+    if was == at.to_f32() { ui.Style {} } else { arriving(EASE_PANEL, if was < at.to_f32() { by } else { 0.0 - by }, 0.0) }
+}
+
+/// The style of a box that shows page `at`, whatever its id: what is new in it fades in.
+fn dawning<Msg>(mut v: ui.View<Msg>, at: u64) -> ui.StyleId {
+    let was = v.spring("page", at.to_f32(), EASE_PANEL)
+    if was == at.to_f32() { return ui.StyleId.none() }
+    v.style(ui.Style { opacity: ui.clamp01(1.0 - (was - at.to_f32()).abs()) })
+}
+
+/// The style of the rows of a list of `count` in the box `id`, for boxes with an id of the row's own: they go to their places
+/// when the order changes, and one that is new fades in. A list that is only scrolled, or drawn for the first time, stands
+/// still.
+fn stirred<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, id: ui.Id, count: u64) -> ui.Style {
+    let settled = v.spring("rows-known", if t.size_of(id) is .Some(_) { 1.0 } else { 0.0 }, EASE_PRESS)
+    let was = v.spring("rows", count.to_f32(), EASE_PRESS)
+    if settled < 1.0 { return ui.Style {} }
+    ui.Style { transition: .Curve(EASE_PRESS.enter), fade_enter: was != count.to_f32() }
+}

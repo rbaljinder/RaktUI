@@ -1,0 +1,606 @@
+/// What a grid of cells does with what someone does in it: the range that is chosen, a cell being edited, changes on their
+/// way to the server and back, and the way back through those that were made.
+namespace rakt
+
+/// A line of the grid: a group's name, or a row by its place among the rows.
+@derive(Eq)
+pub enum RangeLine {
+    Group { label: str, count: u64 }
+    Row { ix: u64 }
+}
+
+/// The rows as they stand in the grid, group by group.
+pub struct RangeSheet {
+    pub columns: Vec<RangeColumn>
+    pub rows: Vec<RangeRow>
+    pub lines: Vec<RangeLine>
+    /// The line each row stands on.
+    pub places: Vec<u64>
+    /// Which rows and columns these are and in what order.
+    order: ui.Id
+}
+
+/// Puts the rows in their groups, in the order those first come up. `None` where two rows or two columns share an id, or a
+/// row has not a cell for every column.
+pub fn RangeSheet.of(move columns: Vec<RangeColumn>, move rows: Vec<RangeRow>, grouped: bool) -> Option<RangeSheet> {
+    let names = Map<str, u64>.new()
+    let members: Vec<Vec<u64>> = []
+    let seen = std.Set<str>.new()
+    for i in 0..rows.len() {
+        if !seen.insert(rows[i].id.clone()) || rows[i].cells.len() != columns.len() { return .None }
+        let name = if grouped { rows[i].group.clone() } else { "" }
+        let at = names.get(name) ?? members.len()
+        if at == members.len() {
+            names.insert(name, at)
+            members.push([])
+        }
+        members[at].push(i)
+    }
+    for i in 0..columns.len() { for j in 0..i { if columns[i].id == columns[j].id { return .None } } }
+    let out = RangeSheet { columns: move columns, rows: [], lines: [], places: [], order: ui.Id.root() }
+    for c in out.columns { out.order = out.order.child(c.id) }
+    for group in members {
+        if grouped { out.lines.push(.Group { label: rows[group[0]].group.clone(), count: group.len() }) }
+        for i in group {
+            out.places.push(out.lines.len())
+            out.lines.push(.Row { ix: out.rows.len() })
+            out.order = out.order.child(rows[i].id)
+            out.rows.push(rows[i].clone())
+        }
+    }
+    .Some(move out)
+}
+
+/// The ids of the rows a range covers.
+pub fn RangeSheet.covered(g: RangeSheet, range: GridRange) -> Vec<str> {
+    let r = range.rect()
+    [g.rows[i].id.clone() for i in r.top..r.bottom + 1 if i < g.rows.len()]
+}
+
+fn RangeSheet.near(g: RangeSheet, at: GridSpot) -> GridSpot {
+    GridSpot { row: if at.row < g.rows.len() { at.row } else { g.rows.len() - 1 }, col: if at.col < g.columns.len() { at.col } else { g.columns.len() - 1 } }
+}
+
+@derive(Eq)
+pub struct RangeSort { pub column: str, pub down: bool = false }
+
+@derive(Eq)
+pub struct RangeTab { pub id: str, pub label: str }
+
+pub struct RangeGridWords {
+    pub empty: str = "No rows to display."
+    pub bar: str = "Formula bar"
+    pub active: str = "Active cell"
+    pub filter: str = "Filter…"
+    pub tabs: str = "Worksheets"
+    pub add_tab: str = "Add sheet"
+    pub saving: str = "Saving…"
+    pub edit_hint: str = "Enter to save · Escape to cancel"
+    pub select_hint: str = "Shift + arrows to select"
+    pub cancel: str = "Cancel"
+    pub save: str = "Save cell"
+    pub undo: str = "Undo"
+    pub redo: str = "Redo"
+    pub pick_row: str = "Select row"
+    pub pick_rows: str = "Select rows"
+    pub drop_row: str = "Deselect row"
+    pub drop_rows: str = "Deselect rows"
+    pub open: str = "Open record"
+    pub edit: str = "Edit cell"
+    pub cell: str = "cell"
+    pub cells: str = "cells"
+    pub sum: str = "Sum"
+    pub average: str = "Average"
+    pub no_changes: str = "No changes"
+    pub conflict: str = "Changed by another editor. Cancel and review the new value."
+    pub finish_first: str = "Finish editing with Enter or cancel with Escape."
+    /// Followed by how many cells and `cells`.
+    pub copied: str = "Copied"
+    pub updated_one: str = "cell updated"
+    pub updated: str = "cells updated"
+    pub undid: str = "Undid"
+    pub redid: str = "Redid"
+    pub change: str = "change"
+    pub changes: str = "changes"
+}
+
+/// What a grid may be used for and how it stands.
+pub struct RangeGridSpec {
+    /// Its name for assistive technology.
+    pub label: str
+    /// Cells of editable columns can be changed: `RangeOrder.Commit` is answered.
+    pub edits: bool = false
+    /// A row can be opened.
+    pub opens: bool = false
+    /// Rows can be ticked. Which are is the app's, and has nothing to do with the range.
+    pub picks: bool = false
+    pub picked: Vec<str> = []
+    /// How many columns stay at the start when the rest is scrolled sideways.
+    pub frozen: u64 = 1
+    pub height: f32 = 440.0
+    /// A line above that says where the keyboard is and what is written there.
+    pub bar: bool = false
+    /// Columns can be made wider and narrower.
+    pub sizes: bool = false
+    pub tabs: Vec<RangeTab> = []
+    /// The id of the tab that shows.
+    pub tab: str = ""
+    pub adds_tab: bool = false
+    /// The heads sort. The app sorts the rows and says here how.
+    pub sorts: bool = false
+    pub sort: Option<RangeSort> = .None
+    /// Each column has a box to filter by. The app filters the rows; here is what is written in each column's box.
+    pub filters: bool = false
+    pub filter: Vec<str> = []
+    pub words: RangeGridWords = RangeGridWords {}
+}
+
+/// A cell being edited. What it was guards against somebody else's change.
+struct RangeEditing { row: str, column: str, text: str, was: CellValue }
+
+/// Changes that were made, and those that take them back.
+struct RangeStep { undo: Vec<CellEdit>, redo: Vec<CellEdit> }
+
+@derive(Copy, Eq)
+enum RangeWay { Fresh, Undo, Redo }
+
+/// Changes on their way to the server, and what is done once they are there.
+struct RangeWait { step: RangeStep, way: RangeWay, next: Option<GridSpot>, notice: str, after: Option<GridRange> }
+
+struct RangeWidth { column: str, wide: f32 }
+
+pub struct RangeGridState {
+    /// The cells that are chosen. Set it to begin somewhere else than at the first cell.
+    pub range: GridRange = GridRange {}
+    /// What the line under the grid says: what was done, or why it was not.
+    pub message: str = ""
+    editing: Option<RangeEditing> = .None
+    /// What is written in the line above, while someone writes there.
+    bar: Option<str> = .None
+    widths: Vec<RangeWidth> = []
+    undo: Vec<RangeStep> = []
+    redo: Vec<RangeStep> = []
+    wait: Option<RangeWait> = .None
+    /// The pointer is down and chooses, or drags the corner to fill as far as `fill`.
+    choosing: bool = false
+    filling: bool = false
+    fill: Option<GridSpot> = .None
+    /// Where in a column's edge the pointer took hold of it.
+    grip: Option<f32> = .None
+    at: rakt.Scrolled = rakt.Scrolled {}
+    /// How wide the grid was when it was last used.
+    wide: f32 = 0.0
+    /// The sheet the range is about. For another one it is let go of.
+    order: ui.Id = ui.Id.none()
+}
+
+/// How far back undo goes.
+const RANGE_HISTORY: u64 = 40
+const RANGE_NARROWEST: f32 = 72.0
+const RANGE_WIDEST: f32 = 640.0
+/// The height of every line.
+const RANGE_ROW: f32 = 44.0
+
+@derive(Show)
+pub enum RangeEvent {
+    /// A key or typed text at the grid, `wide` points of which show.
+    Key { key: ui.KeyIn, mods: ui.Mods, wide: f32 }
+    Type { text: str }
+    /// The pointer pressed a cell; `extend` stretches the range to it.
+    Press { at: GridSpot, extend: bool, clicks: u32, wide: f32 }
+    /// It came over a cell while it was down.
+    Over { at: GridSpot }
+    /// It pressed the corner that fills.
+    Fill { at: GridSpot }
+    Lift
+    Scroll(rakt.ScrollAct)
+    Copy
+    Cut
+    /// What the app read from the clipboard.
+    Paste { text: str }
+    /// The text of the cell being edited, or of the line above.
+    Write { text: str }
+    WriteBar { text: str }
+    BarEnter
+    BarLeave
+    BarEscape
+    Edit
+    /// Saves the cell, and goes on: with Enter to the one below, with Tab to the one after or before.
+    Save { go: RangeGo }
+    /// Lets go of the edit, or of all but one cell of the range.
+    Cancel
+    Undo
+    Redo
+    /// Ticks the rows of the range, or takes the ticks away when all have one.
+    Pick
+    Open
+    Sort { col: u64 }
+    Filter { col: u64, text: str }
+    Tab { ix: u64 }
+    AddTab
+    /// Takes hold of a column's edge, `x` points into it; then drags it there.
+    Grip { x: f32 }
+    Drag { col: u64, x: f32 }
+    Widen { col: u64, by: f32 }
+    /// The column's own width again.
+    Unsize { col: u64 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum RangeGo { Stay, Down, Next, Back }
+
+/// What the app has to do.
+@derive(Eq)
+pub enum RangeOrder {
+    /// Make these changes, all or none, and call `RangeGridState.answer`.
+    Commit(Vec<CellEdit>)
+    /// Put this on the clipboard.
+    Copy(str)
+    /// Put this on the clipboard and make these changes, as with `Commit`.
+    Cut { text: str, edits: Vec<CellEdit> }
+    /// Read the clipboard and send `RangeEvent.Paste`.
+    AskPaste
+    /// The rows that are ticked now.
+    Pick(Vec<str>)
+    /// Open the row with this id.
+    Open(str)
+    Sort(Option<RangeSort>)
+    /// The column's filter now says this.
+    Filter { column: str, text: str }
+    /// Show the sheet with this id.
+    Tab(str)
+    AddTab
+}
+
+/// Whether changes are on their way.
+pub fn RangeGridState.busy(s: RangeGridState) -> bool { s.wait is .Some(_) }
+
+pub fn RangeGridState.is_editing(s: RangeGridState) -> bool { s.editing is .Some(_) }
+
+/// How wide a column is.
+pub fn RangeGridState.width(s: RangeGridState, c: RangeColumn) -> f32 {
+    let w = c.width
+    for one in s.widths { if one.column == c.id { w = one.wide } }
+    if w < RANGE_NARROWEST { RANGE_NARROWEST } else if w > RANGE_WIDEST { RANGE_WIDEST } else { w }
+}
+
+fn RangeGridState.widen(mut s: RangeGridState, column: str, to: Option<f32>) {
+    s.widths = [RangeWidth { column: w.column.clone(), wide: w.wide } for w in s.widths if w.column != column]
+    if to is .Some(w) { s.widths.push(RangeWidth { column: column.clone(), wide: if w < RANGE_NARROWEST { RANGE_NARROWEST } else if w > RANGE_WIDEST { RANGE_WIDEST } else { w.round() } }) }
+}
+
+/// Whether the state is about these rows and columns in this order.
+fn RangeGridState.about(s: RangeGridState, g: RangeSheet) -> bool { s.order == ui.Id.none() || s.order == g.order }
+
+/// The range, inside the sheet.
+pub fn RangeGridState.chosen(s: RangeGridState, g: RangeSheet) -> GridRange {
+    if s.about(g) { GridRange { anchor: g.near(s.range.anchor), focus: g.near(s.range.focus) } } else { GridRange {} }
+}
+
+/// Never does anything to other records than it was meant for: a range is let go of when the rows are sorted or filtered.
+fn RangeGridState.settle(mut s: RangeGridState, g: RangeSheet) {
+    s.range = s.chosen(g)
+    if !s.about(g) {
+        s.editing = .None
+        s.bar = .None
+        s.fill = .None
+        s.filling = false
+    }
+    s.order = g.order
+}
+
+/// Whether a cell can be changed.
+fn RangeGridSpec.writes(spec: RangeGridSpec, g: RangeSheet, at: GridSpot) -> bool { spec.edits && g.columns[at.col].editable && !g.rows[at.row].cells[at.col].locked }
+
+/// Chooses a cell, or stretches the range to it, and brings it into view.
+fn RangeGridState.select(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, at: GridSpot, extend: bool) {
+    if s.busy() { return }
+    let to = g.near(at)
+    s.editing = .None
+    s.bar = .None
+    s.range = GridRange { anchor: if extend { s.range.anchor } else { to }, focus: to }
+    s.message = ""
+    s.reveal(g, spec)
+}
+
+fn RangeGridState.reveal(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec) {
+    let at = s.range.focus
+    let y = g.places[at.row].to_f32() * RANGE_ROW
+    if y < s.at.y { s.at.y = y } else if y + RANGE_ROW * 2.0 > s.at.y + spec.height { s.at.y = y + RANGE_ROW * 2.0 - spec.height }
+    if at.col < spec.frozen || s.wide <= 0.0 { return }
+    let start: f32 = 0.0
+    let kept: f32 = 0.0
+    for i in 0..at.col {
+        start += s.width(g.columns[i])
+        if i < spec.frozen { kept += s.width(g.columns[i]) }
+    }
+    let end = start + s.width(g.columns[at.col])
+    if start < s.at.x + kept { s.at.x = start - kept } else if end > s.at.x + s.wide { s.at.x = end - s.wide }
+}
+
+fn range_step(at: u64, by: i64) -> u64 { if by < 0 && at < (-by).to_u64() { 0 } else if by < 0 { at - (-by).to_u64() } else { at + by.to_u64() } }
+
+/// Adds a step to a history that forgets its oldest.
+fn range_kept(mut all: Vec<RangeStep>, move one: RangeStep) {
+    if all.len() >= RANGE_HISTORY { all = [all[i].clone() for i in 1..all.len()] }
+    all.push(move one)
+}
+
+/// Hands changes to the app, or is through at once when there are none.
+fn RangeGridState.send(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, move wait: RangeWait) -> Option<RangeOrder> {
+    let changes = if wait.way == .Undo { wait.step.undo.clone() } else { wait.step.redo.clone() }
+    s.wait = .Some(move wait)
+    if changes.len() > 0 { return .Some(.Commit(move changes)) }
+    s.answer(g, spec, "")
+    .None
+}
+
+/// The changes are made, or `issue` says why not: then the cell stays open and a step of the history stays where it is.
+pub fn RangeGridState.answer(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, issue: str) {
+    let .Some(wait) = std.mem.replace(mut s.wait, .None) else { return }
+    if issue.len() > 0 {
+        s.message = issue.clone()
+        return
+    }
+    let RangeWait { step, way, next, notice, after } = move wait
+    s.settle(g)
+    match way {
+        .Fresh => if step.redo.len() > 0 {
+            range_kept(mut s.undo, move step)
+            s.redo = []
+        }
+        .Undo => {
+            let _ = try s.undo.pop()
+            range_kept(mut s.redo, move step)
+        }
+        .Redo => {
+            let _ = try s.redo.pop()
+            range_kept(mut s.undo, move step)
+        }
+    }
+    s.editing = .None
+    s.bar = .None
+    if next is .Some(at) { s.select(g, spec, at, false) }
+    if after is .Some(range) { s.range = range }
+    s.message = notice
+}
+
+/// Writes `values` from the range's first cell on. `read` makes a value of what was written, or says why it cannot.
+fn RangeGridState.commit(
+    mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, target: GridRange, values: [Vec<str>], next: GridSpot, after: Option<GridRange>,
+    read: |u64, u64, str| -> Result<CellValue, str>,
+) -> Option<RangeOrder> {
+    if s.busy() || !spec.edits { return .None }
+    let edits: Vec<CellEdit> = []
+    let refused = ""
+    try { edits = prepare_edits(g.rows, g.columns, target, values, read)? } catch { RangeRefused { said } => refused = said }
+    if refused.len() > 0 {
+        s.message = refused
+        return .None
+    }
+    let undo: Vec<CellEdit> = []
+    for e in edits {
+        for row in target.rect().top..g.rows.len() {
+            if g.rows[row].id != e.row { continue }
+            for col in 0..g.columns.len() { if g.columns[col].id == e.column { undo.push(CellEdit { row: e.row.clone(), column: e.column.clone(), value: g.rows[row].cells[col].edited() }) } }
+            break
+        }
+    }
+    let n = edits.len()
+    let notice = if n == 0 { spec.words.no_changes.clone() } else { "$n ${if n == 1 { spec.words.updated_one } else { spec.words.updated }}" }
+    s.send(g, spec, RangeWait { step: RangeStep { undo: move undo, redo: move edits }, way: .Fresh, next: .Some(next), notice: move notice, after })
+}
+
+fn RangeGridState.back(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, way: RangeWay) -> Option<RangeOrder> {
+    let all = if way == .Undo { s.undo.len() } else { s.redo.len() }
+    if all == 0 || s.busy() || !spec.edits { return .None }
+    let step = if way == .Undo { s.undo[all - 1].clone() } else { s.redo[all - 1].clone() }
+    let n = step.redo.len()
+    let notice = "${if way == .Undo { spec.words.undid } else { spec.words.redid }} $n ${if n == 1 { spec.words.change } else { spec.words.changes }}"
+    s.send(g, spec, RangeWait { step: move step, way, next: .None, notice: move notice, after: .None })
+}
+
+/// Opens the cell the keyboard is at, with `text` in place of what it holds where some was typed.
+fn RangeGridState.begin(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, text: Option<str>) {
+    let at = s.range.focus
+    if !spec.writes(g, at) || s.busy() { return }
+    let was = g.rows[at.row].cells[at.col].edited()
+    s.message = ""
+    s.editing = .Some(RangeEditing { row: g.rows[at.row].id.clone(), column: g.columns[at.col].id.clone(), text: if text is .Some(own) { own.clone() } else { was.text() }, was })
+}
+
+/// The rows that are ticked once those of the range are, or are not any more.
+fn range_picked(g: RangeSheet, spec: RangeGridSpec, range: GridRange) -> Vec<str> {
+    let ids = g.covered(range)
+    if range_all_picked(spec, ids) { return [id.clone() for id in spec.picked if !ids.contains(id)] }
+    let out = spec.picked.clone()
+    for id in ids { if !out.contains(id) { out.push(id.clone()) } }
+    out
+}
+
+fn range_all_picked(spec: RangeGridSpec, ids: [str]) -> bool {
+    for id in ids { if !spec.picked.contains(id) { return false } }
+    true
+}
+
+/// Takes what someone did. `read` makes a value of what was written for a row and a column, both by their places in the
+/// sheet, or says why it cannot be one.
+pub fn RangeGridState.take(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, ev: RangeEvent, read: |u64, u64, str| -> Result<CellValue, str>) -> Option<RangeOrder> {
+    if g.rows.len() == 0 || g.columns.len() == 0 { return .None }
+    s.settle(g)
+    let at = s.range.focus
+    match ev {
+        .Key { key, mods, wide } => {
+            s.wide = wide
+            return s.key(g, spec, key, mods, read)
+        }
+        .Type { text } => if !s.busy() && s.editing is .None && text.len() > 0 { s.begin(g, spec, .Some(text.clone())) }
+        .Press { at: spot, extend, clicks, wide } => {
+            s.wide = wide
+            if s.editing is .Some(_) {
+                if spot != at { s.message = spec.words.finish_first.clone() }
+                return .None
+            }
+            if clicks == 2 {
+                if spec.writes(g, spot) && spot == at { s.begin(g, spec, .None) }
+                else if spec.opens { return .Some(.Open(g.rows[spot.row].id.clone())) }
+                return .None
+            }
+            s.choosing = true
+            s.select(g, spec, spot, extend)
+        }
+        .Over { at: spot } => {
+            if s.filling { s.fill = .Some(spot) } else if s.choosing && s.editing is .None && spot != at { s.select(g, spec, spot, true) }
+        }
+        .Fill { at: spot } => {
+            s.filling = true
+            s.fill = .Some(spot)
+        }
+        .Lift => {
+            let to: Option<GridSpot> = if s.filling { s.fill } else { .None }
+            s.choosing = false
+            s.filling = false
+            s.fill = .None
+            s.grip = .None
+            if to is .Some(spot) && drag_fill(g.rows, g.columns, s.range, spot) is .Some(more) {
+                let (a, b) = (s.range.rect(), more.range.rect())
+                let whole = GridRange {
+                    anchor: GridSpot { row: if a.top < b.top { a.top } else { b.top }, col: if a.left < b.left { a.left } else { b.left } }
+                    focus: GridSpot { row: if a.bottom > b.bottom { a.bottom } else { b.bottom }, col: if a.right > b.right { a.right } else { b.right } }
+                }
+                return s.commit(g, spec, more.range, more.values, whole.focus, .Some(whole), read)
+            }
+        }
+        .Scroll(act) => s.at.take(act)
+        .Copy => return s.copied(g, spec)
+        .Cut => return s.cut(g, spec, read)
+        .Paste { text } => if s.editing is .None && spec.edits {
+            let values: Vec<Vec<str>> = []
+            let refused = ""
+            try { values = read_cells(text)? } catch { RangeRefused { said } => refused = said }
+            if refused.len() == 0 {
+                let range = s.range
+                return s.commit(g, spec, range, values, at, .None, read)
+            }
+            s.message = "Error: $refused"
+        }
+        .Write { text } => if !s.busy() && s.editing is .Some(e) { s.editing = .Some(RangeEditing { row: e.row.clone(), column: e.column.clone(), text: text.clone(), was: e.was.clone() }) }
+        .WriteBar { text } => if !s.busy() && spec.writes(g, at) {
+            s.bar = .Some(text.clone())
+            if s.editing is .Some(e) { s.editing = .Some(RangeEditing { row: e.row.clone(), column: e.column.clone(), text: text.clone(), was: e.was.clone() }) }
+        }
+        .BarEnter => if spec.writes(g, at) {
+            let text = if s.bar is .Some(own) { own.clone() } else { g.rows[at.row].cells[at.col].edited().text() }
+            s.bar = .None
+            return s.commit(g, spec, GridRange.one(at), [[text]], GridSpot { row: at.row + 1, col: at.col }, .None, read)
+        }
+        .BarLeave | .BarEscape => s.bar = .None
+        .Edit => s.begin(g, spec, .None)
+        .Save { go } => return s.finish(g, spec, go, read)
+        .Cancel => s.select(g, spec, at, false)
+        .Undo => return s.back(g, spec, .Undo)
+        .Redo => return s.back(g, spec, .Redo)
+        .Pick => if spec.picks && !s.busy() { return .Some(.Pick(range_picked(g, spec, s.range))) }
+        .Open => if spec.opens { return .Some(.Open(g.rows[at.row].id.clone())) }
+        .Sort { col } => if spec.sorts && g.columns[col].sortable {
+            let id = g.columns[col].id
+            let next: Option<RangeSort> = match spec.sort { .Some(now) if now.column == id => if now.down { .None } else { .Some(RangeSort { column: id.clone(), down: true }) }, _ => .Some(RangeSort { column: id.clone() }) }
+            return .Some(.Sort(move next))
+        }
+        .Filter { col, text } => return .Some(.Filter { column: g.columns[col].id.clone(), text: text.clone() })
+        .Tab { ix } => return .Some(.Tab(spec.tabs[ix].id.clone()))
+        .AddTab => return .Some(.AddTab)
+        .Grip { x } => s.grip = .Some(x)
+        .Drag { col, x } => s.widen(g.columns[col].id, .Some(s.width(g.columns[col]) + x - (s.grip ?? x)))
+        .Widen { col, by } => s.widen(g.columns[col].id, .Some(s.width(g.columns[col]) + by))
+        .Unsize { col } => s.widen(g.columns[col].id, .None)
+    }
+    .None
+}
+
+fn RangeGridState.copied(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec) -> Option<RangeOrder> {
+    if s.editing is .Some(_) { return .None }
+    s.message = "${spec.words.copied} ${s.range.rect().cells()} ${spec.words.cells}"
+    .Some(.Copy(copy_range(g.rows, s.range)))
+}
+
+/// Copies the range and empties it. Cells that cannot be emptied are copied all the same.
+fn RangeGridState.cut(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, read: |u64, u64, str| -> Result<CellValue, str>) -> Option<RangeOrder> {
+    if s.editing is .Some(_) || !spec.edits { return .None }
+    let range = s.range
+    let text = copy_range(g.rows, range)
+    match s.commit(g, spec, range, [[""]], range.focus, .None, read) {
+        .Some(.Commit(edits)) => .Some(.Cut { text, edits: edits.clone() })
+        _ => .Some(.Copy(text))
+    }
+}
+
+/// Saves the open cell, unless somebody else has changed it since.
+fn RangeGridState.finish(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, go: RangeGo, read: |u64, u64, str| -> Result<CellValue, str>) -> Option<RangeOrder> {
+    let at = s.range.focus
+    if s.busy() { return .None }
+    let .Some(e) = s.editing else { return .None }
+    if !spec.writes(g, at) || e.was != g.rows[at.row].cells[at.col].edited() {
+        s.message = spec.words.conflict.clone()
+        return .None
+    }
+    let next = match go {
+        .Stay => at
+        .Down => GridSpot { row: at.row + 1, ..at }
+        .Next => GridSpot { col: at.col + 1, ..at }
+        .Back => GridSpot { col: range_step(at.col, -1), ..at }
+    }
+    let text = e.text.clone()
+    s.commit(g, spec, GridRange.one(at), [[text]], next, .None, read)
+}
+
+/// What a key does at the grid itself. A letter opens the cell with it.
+fn RangeGridState.key(mut s: RangeGridState, g: RangeSheet, spec: RangeGridSpec, key: ui.KeyIn, mods: ui.Mods, read: |u64, u64, str| -> Result<CellValue, str>) -> Option<RangeOrder> {
+    if s.busy() || s.editing is .Some(_) { return .None }
+    let at = s.range.focus
+    if mods.cmd || mods.ctrl {
+        match key {
+            .Char { ch } => match std.text.from_scalar(ch).lower() {
+                "z" => return s.back(g, spec, if mods.shift { .Redo } else { .Undo })
+                "y" => return s.back(g, spec, .Redo)
+                "a" => {
+                    s.range = GridRange { anchor: GridSpot { row: g.rows.len() - 1, col: g.columns.len() - 1 }, focus: GridSpot {} }
+                    s.reveal(g, spec)
+                    return .None
+                }
+                "c" => return s.copied(g, spec)
+                "x" => return s.cut(g, spec, read)
+                "v" => if spec.edits { return .Some(.AskPaste) }
+                _ => return .None
+            }
+            .Space => return if spec.picks { .Some(.Pick(range_picked(g, spec, s.range))) } else { .None }
+            _ => ()
+        }
+    }
+    let page = (spec.height / RANGE_ROW).floor().to_i64() - 1
+    let (dy, dx): (i64, i64) = match key {
+        .Right => (0, 1)
+        .Left => (0, -1)
+        .Up => (-1, 0)
+        .Down => (1, 0)
+        .Home => (0, 0 - at.col.to_i64())
+        .End => (0, (g.columns.len() - 1 - at.col).to_i64())
+        .PageUp => (-page, 0)
+        .PageDown => (page, 0)
+        .Delete | .Backspace => {
+            let range = s.range
+            return s.commit(g, spec, range, [[""]], at, .None, read)
+        }
+        .Escape => {
+            s.select(g, spec, at, false)
+            return .None
+        }
+        .Enter | .F { n: 2 } => {
+            if spec.writes(g, at) { s.begin(g, spec, .None) } else if key == .Enter && spec.opens { return .Some(.Open(g.rows[at.row].id.clone())) }
+            return .None
+        }
+        _ => return .None
+    }
+    s.select(g, spec, GridSpot { row: range_step(at.row, dy), col: range_step(at.col, dx) }, mods.shift)
+    .None
+}

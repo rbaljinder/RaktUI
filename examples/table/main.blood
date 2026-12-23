@@ -1,0 +1,122 @@
+/// A long table.
+///
+///     table                        try it in a window
+///     table --time                 say what a frame, a sort, a filter and ticking every row cost
+///     table --rows N --look NAME   how many rows (100,000), and in which look (workshop)
+///
+/// Run it from the repository's root.
+namespace table
+
+const WORDS: [str; 8] = ["Replace rooftop valve", "Calibrate lobby sensor", "Inspect backup battery", "Repaint loading bay", "Flush the main riser", "Order new labels", "Test the alarm loop", "Regrease lift bearings"]
+const OWNERS: [str; 6] = ["Amina Yusuf", "Devon Park", "Priya Shah", "Tomas Lind", "Ines Okoro", "Karl Weiss"]
+const SITES: [str; 5] = ["North yard", "Main lobby", "Plant room", "Loading bay", "Roof"]
+const STAGES: [str; 4] = ["Open", "In review", "Done", "Late"]
+const TONES: [rakt.Tone; 4] = [.Info, .Warning, .Good, .Critical]
+
+/// One order; its other columns are worked out from its number.
+struct Order { no: u64, title: str, value: u64 }
+
+fn order(no: u64) -> Order {
+    let mixed = (no * 7919 + 13) % 100003
+    Order { no, title: "${WORDS[mixed % 8]} ${mixed}", value: mixed * 37 % 90000 }
+}
+
+fn columns() -> Vec<rakt.TableColumn> {
+    [
+        rakt.TableColumn { label: "Code", sortable: true, mono: true, hideable: false, pinned: .Left, width: 110.0 }
+        rakt.TableColumn { label: "Title", sortable: true, editable: true, width: 260.0 }
+        rakt.TableColumn { label: "Owner", sortable: true, width: 140.0 }
+        rakt.TableColumn { label: "Site", sortable: true, editable: true, width: 140.0 }
+        rakt.TableColumn { label: "Status", sortable: true, width: 130.0 }
+        rakt.TableColumn { label: "Priority", width: 110.0 }
+        rakt.TableColumn { label: "Value", sortable: true, align: .Right, width: 110.0 }
+        rakt.TableColumn { label: "Hours", sortable: true, align: .Right, width: 110.0 }
+        rakt.TableColumn { label: "Crew", align: .Right, width: 90.0 }
+        rakt.TableColumn { label: "Bay", width: 90.0 }
+        rakt.TableColumn { label: "Part", mono: true, width: 120.0 }
+        rakt.TableColumn { label: "Batch", mono: true, width: 120.0 }
+    ]
+}
+
+fn said(o: Order, col: u64) -> rakt.TableCell {
+    match col {
+        0 => .Text("WO-${o.no}")
+        1 => .Text(o.title.clone())
+        2 => .Text(OWNERS[o.value % 6].clone())
+        3 => .Text(SITES[o.value % 5].clone())
+        4 => .Status { said: STAGES[o.value % 4].clone(), tone: TONES[o.value % 4] }
+        5 => .Badge { said: if o.value % 3 == 0 { "High" } else { "Normal" }, tone: if o.value % 3 == 0 { .Critical } else { .Neutral } }
+        6 => .Text("£${o.value}")
+        7 => .Text("${o.value % 41}")
+        8 => .Text("${o.value % 9 + 1}")
+        9 => .Text("Bay ${o.value % 12}")
+        10 => .Text("P-${o.value % 977}")
+        _ => .Text("B-${o.value % 353}")
+    }
+}
+
+fn key(o: Order, col: u64) -> rakt.TableValue {
+    match col {
+        0 => .Number(o.no.to_f64())
+        1 => .Text(o.title.clone())
+        6 => .Number(o.value.to_f64())
+        7 => .Number((o.value % 41).to_f64())
+        _ => match said(o, col) { .Text(words) => .Text(words), .Status { said: words, .. } => .Text(words), .Badge { said: words, .. } => .Text(words), .Own { .. } => .None }
+    }
+}
+
+struct Page { orders: Vec<Order>, state: rakt.TableState, spec: rakt.TableSpec, opened: Option<u64> = .None }
+
+enum Msg { Table { ev: rakt.TableEvent } }
+
+fn page(rows: u64) -> Page {
+    Page {
+        orders: [order(i + 1) for i in 0..rows]
+        state: rakt.TableState {}
+        spec: rakt.TableSpec { label: "Orders", selectable: true, pressable: true, scrolls: true, tall: 640.0, bulk: [rakt.TableBulk { label: "Mark done" }] }
+    }
+}
+
+fn Page.arrange(mut s: Page, t: rakt.Theme) {
+    let state = std.mem.replace(mut s.state, rakt.TableState {})
+    state.arrange(t, s.orders.len(), s.spec, { row, col => key(s.orders[row], col) }, { _ => "" })
+    s.state = move state
+}
+
+impl rakt.App<Msg> for Page {
+    fn draw(s: Page, t: rakt.Theme, mut v: ui.View<Msg>) {
+        let ground = v.style(ui.Style { bg: .Some(t.surface()) })
+        v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill, pad: ui.Insets.all(20.0) }) { v =>
+            rakt.data_table(mut v, t, "orders", columns(), s.state, s.spec, { row, col => said(s.orders[row], col) }, { move ev => .Table { ev: move ev } }) { _v, move _piece => }
+        }
+    }
+    fn on(mut s: Page, mut t: rakt.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Table { ev } => match s.state.take(columns(), s.spec, ev.clone()) {
+                .Edit { row, col, said } => if col == 1 { s.orders[row].title = said }
+                .Open { row } => { s.opened = .Some(row) }
+                _ => ()
+            }
+        }
+        s.arrange(t)
+        t.aim(s.state.aimed())
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let look = "workshop"
+    let rows: u64 = 100000
+    let timed = false
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == "--time" { timed = true }
+        if args[i] == "--look" && i + 1 < args.len() { look = args[i + 1].clone() }
+        if args[i] == "--rows" && i + 1 < args.len() { rows = std.num.parse_u64(args[i + 1]) ?? rows }
+    }
+    provide { ui.WindowHost } {
+        let t = rakt.Theme.load("assets", look, "cobalt", .Light)?
+        let p = page(rows)
+        p.arrange(t)
+        if timed { time(move t, move p) } else { rakt.run("Orders", 1240.0, 720.0, move t, move p) }
+    }
+}

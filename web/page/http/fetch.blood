@@ -1,0 +1,69 @@
+/// Requests from a worker of `rakt.page`, which waits for each. The browser's own rules hold: which addresses may be asked, what
+/// is sent along, and who checks certificates.
+namespace rakt.page.http
+
+/// web/js/net.js. The export that uses `Fetch` provides it.
+pub extern service Net {
+    /// Sends a `Head` with `body` and returns the length of the `Answer` that `take` then copies.
+    fn send(head: [u8], body: [u8]) -> u64 = "work_http_send"
+    fn take(mut out: [u8]) = "work_http_take"
+    /// Copies on from the body of answer `slot`, and returns how much.
+    fn read(slot: u32, mut out: [u8]) -> u64 = "work_http_read"
+    fn close(slot: u32) = "work_http_close"
+}
+
+@derive(std.Json)
+struct Line { name: str, value: str }
+
+@derive(std.Json)
+struct Head { method: str, url: str, lines: Vec<Line>, wait_ms: u64 }
+
+/// `status` 0 when nothing came back.
+@derive(std.Json)
+struct Answer { slot: u32, status: u16, lines: Vec<Line> }
+
+fn payload(b: http.ClientBody) -> Vec<u8> {
+    match b {
+        .Empty => []
+        .Bytes { data } => data.clone()
+        .Text { data } | .Json { data } => std.bytes.of_str(data)
+    }
+}
+
+fn head(req: http.ClientRequest) -> Head {
+    let lines: Vec<Line> = []
+    for one in req.headers.entries() { lines.push(Line { name: one.name.clone(), value: std.text.from_utf8_slice(one.value.view_of()) catch { _ => "" } }) }
+    if !req.headers.contains("Content-Type") && req.body.default_content_type() is .Some(kind) { lines.push(Line { name: "Content-Type", value: kind.clone() }) }
+    Head { method: http.method_name(req.method), url: req.url.clone(), lines: move lines, wait_ms: 30000 }
+}
+
+fn failed(req: http.ClientRequest, detail: str) -> http.ClientError { .Request { method: req.method, url: req.url.clone(), kind: .Connect { detail: detail.clone() } } }
+
+fn lost() -> http.ClientError { http.invalid_body_handle_error(.Get, "", "not of this layer") }
+
+pub layer Fetch: http.Call needs { Net } {
+    let cap: http.BodyMintCap = http.next_client_issuer()
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        let said = std.bytes.of_str(std.json.encode<Head>(head(req)))
+        let body = payload(req.body)
+        let out: Vec<u8> = [0u8 for _ in 0..Net.send(said.view_of(), body.view_of())]
+        Net.take(mut out)
+        let got = std.json.decode_bytes<Answer>(out.view_of()) catch { _ => fail failed(req, "no answer") }
+        if got.status == 0 { fail failed(req, "the request did not go through") }
+        let headers = http.ClientHeaders.new()
+        for one in got.lines { headers.append(one.name, one.value) ?? () }
+        http.OpenedResponse.new(got.status, move headers, http.BodyHandle.mint(cap, got.slot, 0u32))
+    }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        let .Some((slot, _)) = http.BodyHandle.parts(cap, handle) else { fail lost() }
+        let into: Vec<u8> = [0u8 for _ in 0..max_bytes]
+        let n = Net.read(slot, mut into)
+        into.truncate(n)
+        http.ClientBodyChunk { data: move into, done: n < max_bytes }
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        let .Some((slot, _)) = http.BodyHandle.unpack(cap, move handle) else { fail lost() }
+        Net.close(slot)
+    }
+}

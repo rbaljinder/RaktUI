@@ -1,0 +1,236 @@
+/// Names and values in rows, as an environment or a set of headers is written: secrets as dots until they are shown, names that
+/// stand twice marked, and a pasted block of `NAME=value` lines turned into rows. mistri's KeyValueEditor.
+namespace rakt
+
+pub struct PairsSpec {
+    pub rules: PairRules = PairRules {}
+    pub read_only: bool = false
+    pub disabled: bool = false
+    /// Marked as wrong; unset, it is while its frame has a problem.
+    pub wrong: Option<bool> = .None
+    /// What there is to say instead of `empty_words`. The state is always the compact one.
+    pub empty: Option<rakt.EmptyStateSpec> = .None
+    pub empty_words: str = "No entries configured. Add a row or paste KEY=VALUE lines."
+    pub key_head: str = "Key"
+    pub value_head: str = "Value"
+    pub key_ghost: str = "KEY_NAME"
+    pub value_ghost: str = "Value"
+    /// "" for "3 entries · 1 secret".
+    pub count: str = ""
+    pub add_label: str = "Add row"
+    /// The line beside the button: words, a piece of code, and words again.
+    pub tip: str = "Tip: Paste multiline"
+    pub tip_code: str = "KEY=VALUE"
+    pub tip_rest: str = "blocks into any key field"
+    /// On a name that stands in more than one row.
+    pub twice: str = "DUPE"
+    pub show_label: str = "Reveal secret value"
+    pub hide_label: str = "Hide secret value"
+    pub mark_label: str = "Mark value as secret"
+    pub unmark_label: str = "Unmark as secret"
+}
+
+/// The tracks mistri gives the names and the values, and the icons' size.
+const PAIR_KEY: LineTrack = LineTrack { least: 136.0, share: 1.0 }
+const PAIR_VALUE: LineTrack = LineTrack { least: 160.0, share: 1.45 }
+const PAIR_ICON: f32 = 14.0
+
+/// What a secret without a value shows.
+const PAIR_HIDDEN: str = "••••••••••••"
+
+/// The parts of a disabled editor are the plain ones' in the same order.
+fn PairsSpec.id(s: PairsSpec, id: rakt.PartId) -> rakt.PartId {
+    if s.disabled { id.plus((rakt.parts.editors.PAIRS_OFF_HEAD.ix - rakt.parts.editors.PAIRS_HEAD.ix).to_u64()) } else { id }
+}
+
+fn PairsSpec.part(s: PairsSpec, t: rakt.Theme, id: rakt.PartId) -> view rakt.Part { t.part(s.id(id)) }
+
+/// The `nth` of the words typed in a row: a name, a value, and the placeholders of both.
+fn PairsSpec.words(s: PairsSpec, t: rakt.Theme, framed: bool, nth: u64) -> view rakt.Part {
+    let ways = (rakt.parts.editors.PAIRS_READ_KEY_TEXT.ix - rakt.parts.editors.PAIRS_KEY_TEXT.ix).to_u64()
+    t.part((if framed { rakt.parts.editors.PAIRS_FRAMED_KEY_TEXT } else { rakt.parts.editors.PAIRS_KEY_TEXT }).plus(nth + (if s.disabled { ways * 2 } else if s.read_only { ways } else { 0 })))
+}
+
+/// Draws the pairs in `frame`, or bare when the frame says nothing.
+pub fn key_value_editor<Msg>(
+    mut v: ui.View<Msg>, t: rakt.Theme, key: str, frame: rakt.FieldFrame, items: Vec<PairItem>, state: PairsState, spec: PairsSpec, send: |move PairEvent| -> Msg,
+) {
+    let framed = editor_framed(frame)
+    let around: Option<rakt.Framed> = if framed { .Some(rakt.field_open(mut v, t, key, editor_frame(frame))) } else { .None }
+    let outer: Option<ui.Group> = if framed { .None } else { .Some(v.open_col(key, ui.Box { w: .Fill, h: .Hug })) }
+    let wrong = spec.wrong ?? (frame.problem.len() > 0)
+    let p = t.part(if spec.disabled { if wrong { rakt.parts.editors.PAIRS_OFF_WRONG } else { rakt.parts.editors.PAIRS_OFF } }
+        else if wrong { rakt.parts.editors.PAIRS_WRONG } else { rakt.parts.editors.PAIRS })
+    let wide = match t.size_of(v.scope_id().child("editor")) { .Some(s) => s.0, .None => v.width() }
+    let room = ui.nonneg_f32(wide - p.edge.left - p.edge.right)
+    let locked = spec.read_only || spec.disabled
+    let d = rakt.open(mut v, t, "editor", p, .Col, ui.Box { w: .Fill, h: .Hug, pad: p.edge }, rakt.Wear { clip: true })
+    pairs_head(mut v, t, items, spec, room)
+    if items.len() == 0 { pairs_none(mut v, t, spec, locked, send) }
+    let twice = pairs_twice(items)
+    for i in 0..items.len() {
+        let g = v.open_col_at("pair", i, ui.Box { w: .Fill, h: .Hug })
+        pair_row(mut v, t, items[i], i, i + 1 == items.len(), twice[i], framed, state.shows(items[i].id), spec, room, send)
+        v.end(move g)
+    }
+    if !locked { pairs_foot(mut v, t, spec, room, send(.Add)) }
+    rakt.close(mut v, move d, p, rakt.Wear { clip: true })
+    if move around is .Some(f) { rakt.field_close(mut v, t, move f, editor_frame(frame)) }
+    if move outer is .Some(o) { v.end(move o) }
+}
+
+/// The widths of a name, of its value, and of what is after them, which takes `rest`.
+fn pair_widths(p: rakt.Part, room: f32, rest: f32) -> Vec<f32> {
+    line_tracks([PAIR_KEY, PAIR_VALUE, LineTrack { least: rest }], ui.nonneg_f32(room - p.pad.left - p.pad.right), p.gap)
+}
+
+fn pairs_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, items: Vec<PairItem>, spec: PairsSpec, room: f32) {
+    let p = spec.part(t, rakt.parts.editors.PAIRS_HEAD)
+    let q = spec.part(t, rakt.parts.editors.PAIRS_HEADING)
+    let c = spec.part(t, rakt.parts.editors.PAIRS_COUNT)
+    let count = if spec.count.len() > 0 && items.len() > 0 { spec.count.clone() } else { pairs_count(items) }
+    // The rows have their own tracks, whose last is as wide as their buttons and not as these words.
+    let w = pair_widths(p, room, if count.len() > 0 { v.measure_text(count, c.font()) } else { 0.0 })
+    rakt.box(mut v, t, "head", p, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center }) { v =>
+        rakt.text_in(mut v, "key", q, spec.key_head, .Fixed { pt: w[0] }, q.fg)
+        rakt.text_in(mut v, "value", q, spec.value_head, .Fixed { pt: w[1] }, q.fg)
+        if count.len() > 0 { rakt.text(mut v, "count", c, count) }
+    }
+}
+
+/// The empty editor can have the keyboard, for a block to be pasted into it.
+fn pairs_none<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: PairsSpec, locked: bool, send: |move PairEvent| -> Msg) {
+    let skin = spec.id(rakt.parts.editors.PAIRS_EMPTY)
+    let p = t.part_in(skin, if locked { .Rest } else { t.state(mut v, v.scope_id().child("none")) })
+    rakt.box(mut v, t, "none", p, .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+        if spec.empty is .Some(e) { rakt.empty_state(mut v, t, "state", rakt.EmptyStateSpec { compact: true, ..e.clone() }) } else { rakt.prose(mut v, "words", p, spec.empty_words) }
+    }
+    v.describe(if locked { ui.DISABLED } else { 0u8 }, spec.empty_words)
+    if locked { return }
+    v.on_input { move e =>
+        match e.kind {
+            .Down { .. } => .Take
+            .Paste { text } if spec.rules.blocks && pairs_block(text, spec.rules).len() > 0 => .Send(send(.Paste { row: .None, said: text.clone() }))
+            _ => .Pass
+        }
+    }
+}
+
+fn pair_row<Msg>(
+    mut v: ui.View<Msg>, t: rakt.Theme, item: PairItem, row: u64, last: bool, twice: bool, framed: bool, shown: bool, spec: PairsSpec, room: f32,
+    send: |move PairEvent| -> Msg,
+) {
+    let p = spec.part(t, rakt.parts.editors.PAIRS_ROW).to_owned()
+    if last { p.edge.bottom = 0.0 }
+    let locked = spec.read_only || spec.disabled
+    let actions = t.part(rakt.parts.editors.PAIRS_ACTIONS)
+    let button = t.part(rakt.parts.editors.PAIRS_REMOVE).w
+    let name = if item.key.len() > 0 { item.key.clone() } else { "row ${row + 1}" }
+    let w = pair_widths(p, room, if locked { 0.0 } else if spec.rules.secrets { button * 2.0 + actions.gap } else { button })
+    rakt.box(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: p.insets() }) { v =>
+        let skin = spec.id(if twice { rakt.parts.editors.PAIRS_KEY_TWICE } else { rakt.parts.editors.PAIRS_KEY })
+        let said = rakt.Entry { placeholder: spec.key_ghost.clone(), disabled: spec.disabled, read_only: spec.read_only, tall: pair_inside(t, skin) }
+        rakt.field_box(mut v, t, "key", skin, "entry", .Row, ui.Box { w: .Fixed { pt: w[0] }, h: .Fixed { pt: t.part(skin).h }, align: .Center }, rakt.Wear {}) { v, _ =>
+            rakt.entry(mut v, "entry", "Key ${row + 1}", item.key, spec.words(t, framed, 0), spec.words(t, framed, 2), said) { move now => send(pair_typed(row, item.key, move now, spec.rules)) }
+            if twice {
+                let q = spec.part(t, rakt.parts.editors.PAIRS_TWICE)
+                rakt.box(mut v, t, "twice", q, .Row, ui.Box { w: .Hug, h: .Hug }) { v => rakt.text(mut v, "words", q, spec.twice) }
+            }
+        }
+        pair_value(mut v, t, item, row, name, framed, shown, spec, w[1], send)
+        if !locked {
+            v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: actions.gap, align: .Center }) { v =>
+                if spec.rules.secrets {
+                    let on = item.secret
+                    let skin = if on { rakt.parts.editors.PAIRS_SECRET } else { rakt.parts.editors.PAIRS_BUTTON }
+                    let glyph = if on { rakt.icons.LOCK } else { rakt.icons.LOCK_SIMPLE_OPEN }
+                    pair_button(mut v, t, "secret", if on { spec.unmark_label } else { spec.mark_label }, glyph, if on { .Bold } else { .Regular }, skin, if on { ui.SELECTED } else { 0u8 }, send(.Secret { row }))
+                }
+                pair_button(mut v, t, "remove", "Delete $name", rakt.icons.TRASH, .Regular, rakt.parts.editors.PAIRS_REMOVE, 0u8, send(.Remove { row }))
+            }
+        }
+    }
+}
+
+/// The height inside a cell's borders.
+fn pair_inside(t: rakt.Theme, skin: rakt.PartId) -> f32 {
+    let p = t.part(skin)
+    p.h - p.edge.top - p.edge.bottom
+}
+
+/// What a change of a name is: typed, or a block that was pasted into it.
+fn pair_typed(row: u64, was: str, move now: str, rules: PairRules) -> PairEvent {
+    if rules.blocks && pairs_pasted(was, now) is .Some(block) && pairs_block(block, rules).len() > 0 { return .Paste { row: .Some(row), said: block } }
+    .Key { row, said: move now }
+}
+
+fn pair_value<Msg>(
+    mut v: ui.View<Msg>, t: rakt.Theme, item: PairItem, row: u64, name: str, framed: bool, shown: bool, spec: PairsSpec, w: f32, send: |move PairEvent| -> Msg,
+) {
+    let skin = spec.id(rakt.parts.editors.PAIRS_VALUE)
+    let id = v.scope_id().child("value")
+    let inner = id.child("in")
+    let eye = item.secret && spec.rules.secrets
+    // The box is ringed for the eye in it as for its text.
+    let now = if t.live.pose is .None && eye && t.live.focus == inner.child("eye") { rakt.State.Focus } else { rakt.field_state(mut v, t, id, inner.child("entry").child("input")) }
+    let p = t.part_in(skin, if spec.disabled { .Rest } else { now })
+    let masked = item.secret && !shown
+    let said = rakt.Entry {
+        placeholder: if item.secret { PAIR_HIDDEN } else { spec.value_ghost.clone() }
+        disabled: spec.disabled
+        read_only: spec.read_only
+        tall: pair_inside(t, skin)
+        caret: if masked { .Some(dots_caret) } else { .None }
+    }
+    rakt.box(mut v, t, "value", p, .Row, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        let words = if masked { rakt.dots(item.value) } else { item.value.clone() }
+        rakt.entry_at(mut v, "entry", "Value for $name", words, spec.words(t, framed, 1), spec.words(t, framed, 3), said) { move now, at =>
+            send(.Value { row, said: if masked { rakt.undot(item.value, now, at) } else { move now } })
+        }
+        if eye {
+            let label = if shown { spec.hide_label } else { spec.show_label }
+            let glyph = if shown { rakt.icons.EYE_SLASH } else { rakt.icons.EYE }
+            if spec.disabled {
+                let q = rakt.parts.editors.PAIRS_OFF_BUTTON
+                rakt.hold(mut v, t, "eye", q, pair_square(t, q), label, rakt.Wear {}) { v, p => rakt.icon(mut v, "glyph", glyph, PAIR_ICON, p.fg) }
+            } else { pair_button(mut v, t, "eye", label, glyph, .Regular, rakt.parts.editors.PAIRS_BUTTON, 0u8, send(.Show { row })) }
+        }
+    }
+}
+
+fn pair_square(t: rakt.Theme, skin: rakt.PartId) -> ui.Box {
+    let p = t.part(skin)
+    ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }
+}
+
+fn pair_button<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, glyph: str, weight: rakt.IconWeight, skin: rakt.PartId, flags: u8, move msg: Msg) {
+    rakt.press(mut v, t, key, skin, pair_square(t, skin), label, flags, rakt.Wear {}, move msg) { v, p, _ => rakt.icon(mut v, "glyph", glyph, PAIR_ICON, p.fg, weight) }
+}
+
+/// The button that adds a row, and what pasting does. Without room for both beside each other the words go under it.
+fn pairs_foot<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: PairsSpec, room: f32, move add: Msg) {
+    let p = t.part(rakt.parts.editors.PAIRS_FOOT)
+    let start = match t.size_of(v.scope_id().child("foot").child("in").child("start")) { .Some(s) => s.0, .None => 0.0 }
+    let tip = match t.size_of(v.scope_id().child("foot").child("in").child("tip")) { .Some(s) => s.0, .None => 0.0 }
+    let under = start + p.gap + tip > room - p.pad.left - p.pad.right
+    let b = ui.Box { w: .Fill, h: .Hug, gap: if under { p.row_gap } else { p.gap }, align: if under { .Start } else { .Center }, justify: if under { .Start } else { .SpaceBetween } }
+    rakt.box(mut v, t, "foot", p, if under { .Col } else { .Row }, b) { v =>
+        v.row("start", ui.Box { w: .Hug, h: .Hug }) { v =>
+            rakt.button(mut v, t, "add", spec.add_label, rakt.ButtonSpec { size: .Sm, leading: rakt.icons.PLUS, icon_weight: .Bold }, move add)
+        }
+        if spec.rules.blocks && spec.tip.len() > 0 { pairs_tip(mut v, t, spec) }
+    }
+}
+
+fn pairs_tip<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: PairsSpec) {
+    let p = t.part(rakt.parts.editors.PAIRS_TIP)
+    let code = t.part(rakt.parts.editors.PAIRS_TIP_CODE)
+    let space = v.measure_text(" ", p.font())
+    v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: p.line() }, gap: space, align: .Center }) { v =>
+        rakt.text(mut v, "words", p, spec.tip)
+        if spec.tip_code.len() > 0 {
+            rakt.box(mut v, t, "code", code, .Row, ui.Box { w: .Hug, h: .Fixed { pt: code.h }, align: .Center }) { v => rakt.text(mut v, "words", code, spec.tip_code) }
+        }
+        if spec.tip_rest.len() > 0 { rakt.text(mut v, "rest", p, spec.tip_rest) }
+    }
+}

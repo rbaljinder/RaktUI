@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Cuts mistri's icon glyphs into two fonts (regular and bold), one code point an icon from U+E000, and names them for
+Blood. The marks of the services someone can sign in with follow from U+F000, the same in every weight. An icon is then text: any size, any colour, its colour following a hover as the words beside it do.
+
+    python3 tools/icons.py      writes assets/fonts/rakt-icons.ttf, rakt-icons-bold.ttf and rakt/core/icon_names.blood
+"""
+import json, os, subprocess
+from fontTools.fontBuilder import FontBuilder
+from fontTools.pens.cu2quPen import Cu2QuPen
+from fontTools.pens.ttGlyphPen import TTGlyphPen
+from fontTools.pens.transformPen import TransformPen
+from fontTools.svgLib.path import parse_path
+
+RAKT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MISTRI = os.path.abspath(os.environ.get("MISTRI_DIR", os.path.join(RAKT, "../rbaljinder/mistri")))
+SCRIPT = f"""
+import {{ APP_ICON_GLYPHS as a }} from '{MISTRI}/packages/engine/src/shared/iconGlyphs.ts';
+import {{ CHROME_ICON_GLYPHS as c }} from '{MISTRI}/packages/kit/src/client/components/chromeIcons.ts';
+import {{ ICON_WEIGHT_GLYPHS as w }} from '{MISTRI}/packages/engine/src/shared/iconWeights.ts';
+console.log(JSON.stringify([{{ ...a, ...c }}, w]));
+"""
+glyphs, weights = json.loads(subprocess.run(["npx", "tsx", "--eval", SCRIPT, "--input-type=module"], cwd=MISTRI, check=True, capture_output=True, text=True).stdout)
+names = sorted(glyphs)
+# From mistri's sign in card, on a box of 24. Google's is four pieces, as each is drawn at a strength of its own.
+marks = {
+    "github-mark": "M12 1.75C6.34 1.75 1.75 6.34 1.75 12c0 4.53 2.94 8.37 7.01 9.73.51.09.7-.22.7-.49 0-.24-.01-1.04-.01-1.88-2.85.62-3.45-1.21-3.45-1.21-.47-1.18-1.14-1.5-1.14-1.5-.93-.64.07-.63.07-.63 1.03.07 1.57 1.06 1.57 1.06.91 1.57 2.39 1.12 2.98.85.09-.66.36-1.12.65-1.37-2.28-.26-4.67-1.14-4.67-5.07 0-1.12.4-2.03 1.05-2.75-.11-.26-.46-1.31.1-2.72 0 0 .86-.28 2.82 1.05a9.8 9.8 0 0 1 5.14 0c1.96-1.33 2.82-1.05 2.82-1.05.56 1.41.21 2.46.1 2.72.66.72 1.05 1.63 1.05 2.75 0 3.94-2.4 4.81-4.69 5.06.37.32.7.94.7 1.9 0 1.37-.01 2.47-.01 2.81 0 .27.18.59.71.49A10.26 10.26 0 0 0 22.25 12c0-5.66-4.59-10.25-10.25-10.25Z",
+    "google-mark-1": "M21.6 12.23c0-.71-.06-1.39-.18-2.05H12v3.88h5.38a4.6 4.6 0 0 1-2 3.02v2.5h3.24c1.9-1.75 2.98-4.33 2.98-7.35Z",
+    "google-mark-2": "M12 22c2.7 0 4.96-.9 6.62-2.42l-3.24-2.5c-.9.6-2.04.96-3.38.96-2.6 0-4.8-1.76-5.59-4.12H3.07v2.58A10 10 0 0 0 12 22Z",
+    "google-mark-3": "M6.41 13.92a6.02 6.02 0 0 1 0-3.84V7.5H3.07a10 10 0 0 0 0 9l3.34-2.58Z",
+    "google-mark-4": "M12 5.96c1.47 0 2.79.5 3.83 1.5l2.87-2.87C16.95 2.98 14.7 2 12 2A10 10 0 0 0 3.07 7.5l3.34 2.58C7.2 7.72 9.4 5.96 12 5.96Z",
+}
+
+
+def cut(path, pick, family):
+    order = [".notdef"] + names + list(marks)
+    fb = FontBuilder(256, isTTF=True)
+    fb.setupGlyphOrder(order)
+    fb.setupCharacterMap({0xE000 + i: n for i, n in enumerate(names)} | {0xF000 + i: n for i, n in enumerate(marks)})
+    drawn = {".notdef": TTGlyphPen(None).glyph()}
+    for n in names:
+        pen = TTGlyphPen(None)
+        # SVG's y runs down, a font's up; the box is 256 with its foot at 0. Four times the detail for the curves.
+        for d in pick(n):
+            parse_path(d, TransformPen(Cu2QuPen(pen, 0.25, reverse_direction=False), (1, 0, 0, -1, 0, 256)))
+        drawn[n] = pen.glyph(dropImpliedOnCurves=False)
+    for n, d in marks.items():
+        pen = TTGlyphPen(None)
+        k = 256 / 24
+        parse_path(d, TransformPen(Cu2QuPen(pen, 0.25, reverse_direction=False), (k, 0, 0, -k, 0, 256)))
+        drawn[n] = pen.glyph(dropImpliedOnCurves=False)
+    fb.setupGlyf(drawn)
+    fb.setupHorizontalMetrics({n: (256, 0) for n in order})
+    glyf = fb.font["glyf"]
+    fb.setupHorizontalMetrics({n: (256, getattr(glyf[n], "xMin", 0) or 0) for n in order})
+    fb.setupHorizontalHeader(ascent=256, descent=0)
+    fb.setupNameTable({"familyName": family, "styleName": "Regular", "uniqueFontIdentifier": family, "fullName": family, "psName": family.replace(" ", "")})
+    fb.setupOS2(sTypoAscender=256, sTypoDescender=0, sTypoLineGap=0, usWinAscent=256, usWinDescent=0, sCapHeight=256, fsSelection=0x80 | 0x40)
+    fb.setupPost()
+    fb.save(path)
+
+
+os.makedirs(f"{RAKT}/assets/fonts", exist_ok=True)
+os.makedirs(f"{RAKT}/rakt/core", exist_ok=True)
+cut(f"{RAKT}/assets/fonts/rakt-icons.ttf", lambda n: glyphs[n][0], "Rakt Icons")
+cut(f"{RAKT}/assets/fonts/rakt-icons-bold.ttf", lambda n: glyphs[n][1], "Rakt Icons Bold")
+cut(f"{RAKT}/assets/fonts/rakt-icons-fill.ttf", lambda n: weights[n][1] if n in weights else glyphs[n][1], "Rakt Icons Fill")
+const = lambda n: n.upper().replace("-", "_")
+with open(f"{RAKT}/rakt/core/icon_names.blood", "w") as f:
+    f.write("/// Mistri's icons (Phosphor's, MIT), one code point each in the icon faces. Written by tools/icons.py; do not edit.\nnamespace rakt.icons\n\n")
+    for i, n in enumerate(names):
+        f.write(f'pub const {const(n)}: str = "\\u{{{0xE000 + i:x}}}"\n')
+    f.write("\n")
+    for i, n in enumerate(marks):
+        f.write(f'pub const {const(n)}: str = "\\u{{{0xF000 + i:x}}}"\n')
+    f.write('/// All four pieces, for a button\'s `leading`.\npub const GOOGLE_MARK: str = "' + "".join(f"\\u{{{0xF000 + i:x}}}" for i in range(1, 5)) + '"\n')
+    f.write("\n/// The icon called `name`, as mistri names it (`magnifying-glass`), or none.\npub fn named(name: str) -> Option<str> {\n    match name {\n")
+    for n in names:
+        f.write(f'        "{n}" => .Some(rakt.icons.{const(n)})\n')
+    f.write("        _ => .None\n    }\n}\n")
+print(f"{len(names)} icons")

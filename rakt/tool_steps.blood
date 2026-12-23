@@ -1,0 +1,126 @@
+/// What the assistant did for an answer: each thing it looked up, how that went and how long it took.
+namespace rakt
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum StepState { Running, Done, Failed }
+
+@derive(Eq)
+pub struct ToolStep {
+    /// The tool's own name, such as `read_stock`.
+    pub name: str
+    pub state: StepState = .Done
+    pub said: str = ""
+    pub ms: u64 = 0
+    /// What it was asked and what came back, shown on a press; both empty for a step with nothing to show.
+    pub asked: str = ""
+    pub answered: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum StepEvent { Toggle, Detail(u64) }
+
+@derive(Eq)
+pub struct StepsState { closed: Option<bool> = .None, shown: Vec<u64> = [] }
+
+/// A list of two or fewer, or one that did not all go well, starts out open.
+pub fn StepsState.open(s: StepsState, steps: Vec<ToolStep>) -> bool {
+    if s.closed is .Some(closed) { return !closed }
+    for one in steps { if one.state != .Done { return true } }
+    steps.len() <= 2
+}
+
+pub fn StepsState.shows(s: StepsState, ix: u64) -> bool {
+    for one in s.shown { if one == ix { return true } }
+    false
+}
+
+pub fn StepsState.take(mut s: StepsState, steps: Vec<ToolStep>, ev: StepEvent) {
+    match ev {
+        .Toggle => { s.closed = .Some(s.open(steps)) }
+        .Detail(ix) => { if s.shows(ix) { s.shown = [one for one in s.shown if one != ix] } else { s.shown.push(ix) } }
+    }
+}
+
+fn steps_words(steps: Vec<ToolStep>) -> str {
+    let n = steps.len()
+    let some = if n == 1 { "step" } else { "steps" }
+    let bad = false
+    for one in steps {
+        if one.state == .Running { return "Running $n tool $some…" }
+        if one.state == .Failed { bad = true }
+    }
+    if bad { "Executed $n $some (with error)" } else { "Executed $n tool $some" }
+}
+
+pub fn tool_steps<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, steps: Vec<ToolStep>, state: StepsState, on: |StepEvent| -> Msg) {
+    let p = t.part(rakt.parts.ai.TOOLS_BOX)
+    let open = state.open(steps)
+    let said = steps_words(steps)
+    let whole: u64 = 0
+    let done = true
+    for one in steps {
+        whole += one.ms
+        if one.state != .Done { done = false }
+    }
+    let d = rakt.open(mut v, t, key, p, .Col, ui.Box { h: .Hug }, rakt.Wear { clip: true })
+    rakt.press(mut v, t, "head", rakt.parts.ai.TOOLS_HEAD, ui.Box { h: .Fixed { pt: t.part(rakt.parts.ai.TOOLS_HEAD).h }, align: .Center }, said, if open { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, on(.Toggle)) { v, q, _ =>
+        rakt.icon(mut v, "caret", if open { rakt.icons.CARET_DOWN } else { rakt.icons.CARET_RIGHT }, 11.5, t.part(rakt.parts.ai.TOOLS_CHEVRON).fg)
+        let look = t.part(rakt.parts.ai.TOOLS_ICON)
+        rakt.icon(mut v, "icon", rakt.icons.TERMINAL, look.w, look.fg)
+        rakt.text_in(mut v, "said", q, said, .Fill, q.fg)
+        if done && whole > 0 { side_exact(mut v, "took", t.part(rakt.parts.ai.TOOLS_TOOK), took_words(whole, 2)) }
+    }
+    rakt.unfold(mut v, t, "fold", open) { v =>
+        rakt.box(mut v, t, "list", t.part(rakt.parts.ai.TOOLS_LIST), .Col, ui.Box { h: .Hug }) { v =>
+            for i in 0..steps.len() { tool_step(mut v, t, i, steps[i], state.shows(i), on) }
+        }
+    }
+    rakt.close(mut v, move d, p, rakt.Wear { clip: true })
+}
+
+fn tool_step<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, i: u64, s: ToolStep, shown: bool, on: |StepEvent| -> Msg) {
+    let more = s.asked.len() > 0 || s.answered.len() > 0
+    // The first has no line over it.
+    let next = t.part(rakt.parts.ai.TOOLS_NEXT).to_owned()
+    if i == 0 { next.edge = ui.Insets.zero() }
+    let g = rakt.open(mut v, t, "s$i", next, .Col, ui.Box { h: .Hug }, rakt.Wear {})
+    // The pointer opens a row with details anywhere on it; the keyboard has its button.
+    let hit = v.open_stack("hit", ui.Box { h: .Hug })
+    if more {
+        v.on_click(on(.Detail(i)))
+        v.decorative()
+    }
+    let row = if more { t.part_in(rakt.parts.ai.TOOLS_ROW_LIVE, if v.hover_within(v.scope_id()) { .Hover } else { .Rest }) } else { t.part(rakt.parts.ai.TOOLS_ROW) }
+    let r = rakt.open(mut v, t, "row", row, .Row, ui.Box { h: .Hug, align: .Center }, rakt.Wear {})
+    tool_mark(mut v, t, s.state)
+    side_exact(mut v, "name", t.part(rakt.parts.ai.TOOLS_NAME), s.name)
+    let said = t.part(rakt.parts.ai.TOOLS_SAID)
+    rakt.text_in(mut v, "said", said, s.said, .Fill, said.fg)
+    if s.ms > 0 { side_exact(mut v, "took", t.part(rakt.parts.ai.TOOLS_TIME), took_words(s.ms, 2)) }
+    if more {
+        let b = ui.Box { w: .Hug, h: .Hug, align: .Center, justify: .Center }
+        let label = if shown { "Hide ${s.name} payload" } else { "Inspect ${s.name} payload" }
+        rakt.press(mut v, t, "more", rakt.parts.ai.TOOLS_TOGGLE, b, label, if shown { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, on(.Detail(i))) { v, q, _ =>
+            rakt.icon(mut v, "caret", if shown { rakt.icons.CARET_DOWN } else { rakt.icons.CARET_RIGHT }, 11.0, q.fg)
+        }
+    }
+    rakt.close(mut v, move r, row, rakt.Wear {})
+    v.end(move hit)
+    rakt.unfold(mut v, t, "fold", more && shown) { v => tool_detail(mut v, t, s) }
+    rakt.close(mut v, move g, next, rakt.Wear {})
+}
+
+fn tool_mark<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, state: StepState) {
+    match state {
+        .Running => rakt.spinner(mut v, "mark", t.part(rakt.parts.ai.TOOLS_SPINNER))
+        .Failed => rakt.icon(mut v, "mark", rakt.icons.WARNING, 13.0, t.part(rakt.parts.ai.TOOLS_BAD).fg, .Bold)
+        .Done => rakt.icon(mut v, "mark", rakt.icons.CHECK_CIRCLE, 13.0, t.part(rakt.parts.ai.TOOLS_GOOD).fg, .Bold)
+    }
+}
+
+fn tool_detail<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, s: ToolStep) {
+    rakt.box(mut v, t, "detail", t.part(rakt.parts.ai.TOOLS_DETAIL), .Col, ui.Box { h: .Hug }) { v =>
+        if s.asked.len() > 0 { rakt.prose(mut v, "asked", t.part(rakt.parts.ai.TOOLS_CODE), s.asked) }
+        if s.answered.len() > 0 { rakt.prose(mut v, "answered", t.part(rakt.parts.ai.TOOLS_OUTPUT), s.answered) }
+    }
+}

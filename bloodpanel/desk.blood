@@ -1,0 +1,330 @@
+/// The desk: everything about the window that is not the story itself, and what each press and key does to it.
+namespace bloodpanel
+
+/// The tabs of the panel.
+@derive(Copy, Eq, Show, ui.Choice)
+enum Tab { Controls, Actions, Source, Notes, Compare }
+
+/// What the window's own controls send.
+enum Act {
+    Open { story: u64 }
+    Step { by: i64 }
+    Fold { section: u64 }
+    /// Shows what a section sets aside, or puts it away.
+    Aside { section: u64 }
+    FindStory
+    Search { text: str }
+    Show { tab: Tab }
+    Panel
+    PanelHeight { h: f32 }
+    Shade
+    /// Opens the list of axis `axis`, or closes it.
+    Axis { axis: u64 }
+    CloseAxis
+    /// Shows the tree in a narrow window, or the story again.
+    Stories
+    Wear { axis: u64, option: u64 }
+    Edit { control: u64, value: Value }
+    Reset
+    Pose { state: State }
+    Frame { width: Width }
+    Closer
+    Farther
+    WholeAgain
+    Copy
+    ClearLog
+    See { seen: Against }
+    /// Hands the keyboard to the story, or takes it back.
+    Keyboard
+}
+
+/// What the desk knows of a story: all of it but how it is drawn.
+struct Sheet { title: str, about: str, notes: str, source: str, reference: str, size: ui.Size, fills: bool, still: bool, controls: Vec<Control>, states: Vec<State> }
+
+struct Desk {
+    title: str
+    outline: Outline
+    sheets: Vec<Sheet>
+    axes: Vec<Axis>
+    /// The option each axis is at.
+    worn: Vec<u64>
+    story: u64 = 0
+    now: Values = Values {}
+    log: Log = Log {}
+    query: str = ""
+    folded: Set<u64> = Set.new()
+    /// The sections whose set-aside stories are listed.
+    aside: Set<u64> = Set.new()
+    /// What those are called.
+    aside_title: str
+    tab: Tab = .Controls
+    /// Whether the panel is open, once somebody has said so. Until then it is for a story with controls.
+    panel: Option<bool> = .None
+    panel_h: f32 = 240.0
+    dark: bool = false
+    /// The axis whose list is open.
+    open_axis: Option<u64> = .None
+    state: State = .Rest
+    width: Width = .Own
+    /// A width given on the command line, for the first story.
+    points: f32 = 0.0
+    zoom: Option<f32> = .None
+    pan_x: f32 = 0.0
+    pan_y: f32 = 0.0
+    /// The canvas as it was last laid out.
+    canvas: ui.Rect = ui.Rect.zero()
+    /// Whether a narrow window shows the tree.
+    listing: bool = false
+    /// Whether what is typed goes to the story.
+    typing: bool = false
+    copied: bool = false
+    /// The story's reference, which of the two the canvas shows, and the share of its pixels that are visibly off.
+    reference: Option<Picture> = .None
+    seen: Against = .Story
+    off: f32 = 0.0
+    /// The picture of the story, and where it goes.
+    picture: ui.ImageId = ui.ImageId.none()
+    // What the window's loop has still to act on.
+    opened: bool = true
+    posed: bool = true
+    reveal: bool = true
+    /// The tree goes back to its first line.
+    top: bool = false
+    edited: bool = false
+    /// The story begins from the start.
+    anew: bool = true
+    clip: Option<str> = .None
+}
+
+/// More stories than this, and the tree opens with only one of its sections unfolded.
+const LONG: u64 = 40
+
+/// The field the search is typed in, for the key that goes there.
+fn search_id() -> ui.Id { ui.Id.root().child("window").child("rail").child("search").child("field") }
+
+/// The tree, and the line in it of story `story`.
+fn tree_id() -> ui.Id { ui.Id.root().child("window").child("rail").child("tree") }
+fn leaf_id(story: u64) -> ui.Id { tree_id().child("story").index(story) }
+
+/// The picker of the axis called `name`, and the list it opens.
+fn axis_id(name: str) -> ui.Id { ui.Id.root().child("window").child("main").child("toolbar").child("axis-$name") }
+fn list_id(name: str) -> ui.Id { axis_id(name).child("under").child("list") }
+
+priv fn Sheet.of(s: Story) -> Sheet {
+    Sheet {
+        title: s.title.clone()
+        about: s.about.clone()
+        notes: s.notes.clone()
+        source: s.source.clone()
+        reference: s.reference.clone()
+        size: ui.Size { w: s.w, h: s.h }
+        fills: s.fills
+        still: s.still
+        controls: s.controls.clone()
+        states: s.states.clone()
+    }
+}
+
+fn Desk.of(book: Book) -> Desk {
+    let sheets: Vec<Sheet> = []
+    for section in book.sections {
+        for s in section.stories { sheets.push(Sheet.of(s)) }
+        for s in section.aside { sheets.push(Sheet.of(s)) }
+    }
+    let d = Desk {
+        title: book.title.clone()
+        aside_title: book.aside.clone()
+        outline: Outline.of(book)
+        sheets: move sheets
+        axes: book.axes.clone()
+        worn: [a.first for a in book.axes]
+    }
+    // A long tree is read by its headings.
+    if d.outline.entries.len() > LONG { for i in 0..book.sections.len() { let _ = d.folded.insert(i) } }
+    d.unfold()
+    d.reset()
+    d
+}
+
+/// Puts the story's controls back to what they start with, and has the library do so with what else the story keeps.
+fn Desk.reset(mut d: Desk) {
+    d.now = Values { story: d.outline.entries[d.story].id.clone(), controls: d.sheets[d.story].controls.clone() }
+    d.edited = true
+    d.anew = true
+}
+
+/// Does what the story has asked of the window.
+fn Desk.answer(mut d: Desk) {
+    for ask in std.mem.take(mut d.now.asks) {
+        match ask {
+            .Go { story } => { if d.outline.find(story) is .Some(at) { d.show(at) } }
+            .Wear { axis, option } => for i in 0..d.axes.len() {
+                if d.axes[i].name != axis { continue }
+                if d.axes[i].options.find_index({ o => o == option }) is .Some(at) { d.worn[i] = at }
+            }
+        }
+    }
+}
+
+fn Desk.show(mut d: Desk, story: u64) {
+    if story == d.story { return }
+    d.story = story
+    d.reset()
+    d.log.clear()
+    d.state = .Rest
+    d.points = 0.0
+    d.pan_x = 0.0
+    d.pan_y = 0.0
+    d.copied = false
+    d.opened = true
+    d.unfold()
+}
+
+/// Unfolds the section of the story on show, and has the tree scroll to it.
+priv fn Desk.unfold(mut d: Desk) {
+    let at = d.outline.entries[d.story]
+    let _ = d.folded.remove(at.section)
+    if at.aside { let _ = d.aside.insert(at.section) }
+    d.reveal = true
+}
+
+/// Opens the story called `id`, as the first one there is; false where there is none.
+fn Desk.start(mut d: Desk, id: str) -> bool {
+    let .Some(story) = d.outline.find(id) else { return false }
+    if d.outline.entries.len() > LONG { let _ = d.folded.insert(d.outline.entries[d.story].section) }
+    d.show(story)
+    d.unfold()
+    true
+}
+
+/// What is on show: the story's id, and each axis that is not at its first option.
+fn Desk.link(d: Desk) -> str {
+    let worn = [i for i in 0..d.axes.len() if d.worn[i] != d.axes[i].first]
+    let said = std.text.join(["${d.axes[i].name}=${d.axes[i].options[d.worn[i]]}" for i in worn], "&")
+    if said.len() == 0 { d.now.story.clone() } else { "${d.now.story}?$said" }
+}
+
+/// Shows what such a link names; false where there is no such story.
+fn Desk.go(mut d: Desk, link: str) -> bool {
+    let parts = link.split("?")
+    let worn = [a.first for a in d.axes]
+    if parts.len() > 1 {
+        for pair in parts[1].split("&") {
+            for i in 0..d.axes.len() {
+                for o in 0..d.axes[i].options.len() { if pair == "${d.axes[i].name}=${d.axes[i].options[o]}" { worn[i] = o } }
+            }
+        }
+    }
+    d.worn = move worn
+    d.open_axis = .None
+    d.start(parts[0])
+}
+
+/// The areas of a window of `window` points.
+fn Desk.plan(d: Desk, window: ui.Size) -> Plan { Plan.of(window, d.panel_open(), d.panel_h) }
+
+fn Desk.panel_open(d: Desk) -> bool { d.panel ?? (d.now.controls.len() > 0) }
+
+/// Where the story is on `canvas`, and at what size.
+fn Desk.framed(d: Desk, canvas: ui.Rect) -> Framed {
+    let own = if d.sheets[d.story].fills { ui.Size { w: canvas.w, h: canvas.h } } else { d.sheets[d.story].size }
+    let w = if d.points > 0.0 && d.width == .Own { d.points } else { d.width.points(own.w, canvas.w) }
+    let zoom: Option<f32> = if d.sheets[d.story].fills && d.width == .Own { .Some(d.zoom ?? 1.0) } else { d.zoom }
+    Framed.of(ui.Size { w, h: own.h }, canvas, zoom, d.pan_x, d.pan_y)
+}
+
+/// Where the reference for the story is, in what the library wears; nothing where it has none.
+fn Desk.reference_path(d: Desk) -> str {
+    let path = d.sheets[d.story].reference.clone()
+    for i in 0..d.axes.len() { path = path.replace("{${d.axes[i].name}}", d.axes[i].options[d.worn[i]]) }
+    path
+}
+
+/// Whether the story is being held against its reference.
+fn Desk.comparing(d: Desk) -> bool { d.reference.is_some() && (d.seen != .Story || (d.tab == .Compare && d.panel_open())) }
+
+/// Moves the canvas by `dx`, `dy` over the story, as far as there is story to see.
+fn Desk.pan(mut d: Desk, dx: f32, dy: f32) {
+    let (x, y) = d.framed(d.canvas).slack(d.canvas)
+    d.pan_x = std.f32.clamp(d.pan_x + dx, 0.0, x)
+    d.pan_y = std.f32.clamp(d.pan_y + dy, 0.0, y)
+}
+
+fn Desk.edit(mut d: Desk, control: u64, value: Value) {
+    d.now.controls[control].value = value.clone()
+    d.edited = true
+    d.copied = false
+}
+
+impl ui.App<Act> for Desk {
+    fn draw(d: Desk, mut v: ui.View<Act>) { draw_window(mut v, d) }
+
+    fn on(mut d: Desk, act: Act, mut cmds: ui.Cmds<Act>) {
+        match act {
+            .Open { story } => {
+                d.show(story)
+                d.listing = false
+            }
+            .Stories => {
+                d.listing = !d.listing
+                d.open_axis = .None
+                d.typing = false
+                d.reveal = d.listing
+            }
+            .Step { by } => { if d.outline.step(d.query, d.story, by) is .Some(story) { d.show(story) } }
+            .Fold { section } => { if !d.folded.remove(section) { let _ = d.folded.insert(section) } }
+            .Aside { section } => { if !d.aside.remove(section) { let _ = d.aside.insert(section) } }
+            .FindStory => {
+                d.listing = true
+                d.typing = false
+                cmds.focus(search_id())
+            }
+            .Search { text } => {
+                d.query = text.clone()
+                // What is found is read from the first on; without a search the tree shows the story again.
+                d.top = d.query.trim_view().len() > 0
+                d.reveal = !d.top
+            }
+            .Show { tab } => {
+                d.tab = tab
+                d.panel = .Some(true)
+            }
+            .Panel => { d.panel = .Some(!d.panel_open()) }
+            .PanelHeight { h } => { d.panel_h = h }
+            .Shade => { d.dark = !d.dark }
+            .Axis { axis } => { d.open_axis = if d.open_axis == .Some(axis) { .None } else { .Some(axis) } }
+            .CloseAxis => { d.open_axis = .None }
+            .Wear { axis, option } => {
+                d.worn[axis] = option
+                d.open_axis = .None
+            }
+            .Edit { control, value } => d.edit(control, value)
+            .Reset => d.reset()
+            .Pose { state } => {
+                d.state = state
+                d.posed = true
+            }
+            .Frame { width } => {
+                d.width = width
+                d.points = 0.0
+            }
+            .Closer => { d.zoom = .Some(zoom_step(d.framed(d.canvas).zoom, true)) }
+            .Farther => { d.zoom = .Some(zoom_step(d.framed(d.canvas).zoom, false)) }
+            .WholeAgain => {
+                d.zoom = .None
+                d.pan_x = 0.0
+                d.pan_y = 0.0
+            }
+            .Copy => {
+                d.clip = .Some(d.now.fill(d.sheets[d.story].source))
+                d.copied = true
+            }
+            .ClearLog => d.log.clear()
+            .See { seen } => {
+                d.seen = seen
+                d.edited = true
+            }
+            .Keyboard => { d.typing = !d.typing }
+        }
+    }
+}

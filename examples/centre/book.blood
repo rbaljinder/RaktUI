@@ -1,0 +1,276 @@
+/// What the centre knows, and what can be done with it: every page reads this one book, so what is done on one shows on the others.
+namespace centre
+
+struct Book {
+    donors: Vec<Donor>
+    visits: Vec<Visit>
+    drives: Vec<Drive>
+    lots: Vec<Lot>
+    /// Units in and out on each of fourteen days, today last, by group.
+    came: Vec<Vec<f64>>
+    went: Vec<Vec<f64>>
+    asks: Vec<Ask>
+    shifts: Vec<Shift>
+}
+
+const GROUPS: [str; 8] = ["O+", "O−", "A+", "A−", "B+", "B−", "AB+", "AB−"]
+/// O negative can go to anyone.
+const FOR_ALL: u64 = 1
+const CHAIRS: u64 = 8
+
+/// Days are counted from today; `gave` holds the last few they came, the latest first.
+struct Donor { name: str, phone: str, group: u64, town: str, gifts: u64, gave: Vec<i64> }
+
+/// Units of one group that have to be used by one day.
+struct Lot { group: u64, units: u64, until: i64 }
+
+@derive(Copy, Eq, Show)
+enum Step { Booked, Here, Seated, Given }
+/// `at` is in minutes of the day; `chair` counts from 1.
+@derive(Copy)
+struct Visit { donor: u64, at: i64, step: Step, chair: u64 }
+
+@derive(Copy, Eq, Show)
+enum Stage { Planned, Inviting, Open, Running, Done }
+const STAGES: [Stage; 5] = [.Planned, .Inviting, .Open, .Running, .Done]
+
+struct Drive { code: str, name: str, town: str, day: i64, stage: Stage, goal: u64, invited: u64, booked: u64, given: u64, lead: u64, past: Vec<rakt.ActivityItem> }
+
+@derive(Copy, Eq, Show)
+enum Need { Now, Today, Week }
+@derive(Copy, Eq, Show)
+enum Reply { Waiting, Sent, Refused }
+struct Ask { place: str, who: str, group: u64, units: u64, need: Need, at: str, said: str, state: Reply, past: Vec<rakt.ActivityItem> }
+
+struct Person { name: str, role: str, phone: str }
+/// The same hours on each day from `from` up to `to`.
+struct Shift { id: str, who: u64, post: u64, from: i64, to: i64, start: i64, end: i64 }
+
+fn Book.new() -> Book {
+    let b = Book { donors: donors(), visits: visits(), drives: drives(), lots: lots(), came: [fortnight(g, false) for g in 0..8], went: [fortnight(g, true) for g in 0..8], asks: asks(), shifts: shifts() }
+    // What came in today is what those who have been gave.
+    for g in 0..8 { b.came[g][13] = 0.0 }
+    for i in b.now(.Given) { b.came[b.donors[b.visits[i].donor].group][13] += 1.0 }
+    b
+}
+
+fn did(who: str, when: str, what: str, tone: rakt.Tone, icon: str) -> rakt.ActivityItem {
+    rakt.ActivityItem { who: who.clone(), when: when.clone(), did: what.clone(), tone, icon: icon.clone() }
+}
+
+// The shelf.
+
+/// Under this many days a group is low, and under three it is short.
+const TARGET: f64 = 7.0
+@derive(Copy, Eq, Show)
+enum Level { Short, Low, Enough }
+
+fn Level.said(x: Level) -> str { match x { .Short => "Short", .Low => "Low", .Enough => "Enough" } }
+
+fn Level.tone(x: Level) -> rakt.Tone { match x { .Short => .Critical, .Low => .Warning, .Enough => .Good } }
+
+fn Book.units(b: Book, group: u64) -> u64 {
+    let sum: u64 = 0
+    for l in b.lots { if l.group == group { sum += l.units } }
+    sum
+}
+
+/// How many days it lasts at what goes out in a usual one.
+fn Book.days(b: Book, group: u64) -> f64 { b.units(group).to_f64() / USE[group] }
+
+fn Book.level(b: Book, group: u64) -> Level {
+    let days = b.days(group)
+    if days < 3.0 { .Short } else if days < TARGET { .Low } else { .Enough }
+}
+
+fn Book.at(b: Book, level: Level) -> Vec<u64> { [g for g in 0..8 if b.level(g) == level] }
+
+fn Book.put_in(mut b: Book, group: u64) {
+    b.lots.push(Lot { group, units: 1, until: 35 })
+    b.came[group][13] += 1.0
+}
+
+/// What has to be used first goes first.
+fn Book.take_out(mut b: Book, group: u64, units: u64) {
+    let left = units
+    while left > 0 {
+        let first: Option<u64> = .None
+        for i in 0..b.lots.len() {
+            if b.lots[i].group == group && b.lots[i].units > 0 && (first is .None || b.lots[i].until < b.lots[first ?? 0].until) { first = .Some(i) }
+        }
+        let .Some(i) = first else { break }
+        let n = if b.lots[i].units < left { b.lots[i].units } else { left }
+        b.lots[i].units -= n
+        b.went[group][13] += n.to_f64()
+        left -= n
+    }
+    b.lots.retain { l => l.units > 0 }
+}
+
+// Today's visits.
+
+fn Book.now(b: Book, step: Step) -> Vec<u64> { [i for i in 0..b.visits.len() if b.visits[i].step == step] }
+
+/// Who is in a chair, if anyone.
+fn Book.seated(b: Book, chair: u64) -> Option<u64> {
+    for i in 0..b.visits.len() { if b.visits[i].step == .Seated && b.visits[i].chair == chair { return .Some(i) } }
+    .None
+}
+
+fn Book.free_chair(b: Book) -> Option<u64> {
+    for c in 1..CHAIRS + 1 { if b.seated(c) is .None { return .Some(c) } }
+    .None
+}
+
+/// The next step of a visit, said as it is done. The last one puts a unit on the shelf and a gift in the donor's history.
+fn Book.step_on(mut b: Book, ix: u64) -> str {
+    let x = b.visits[ix]
+    let who = b.donors[x.donor].name.clone()
+    match x.step {
+        .Booked => {
+            b.visits[ix].step = .Here
+            "$who is here"
+        }
+        .Here => {
+            let .Some(chair) = b.free_chair() else { return "Every chair is taken" }
+            b.visits[ix].step = .Seated
+            b.visits[ix].chair = chair
+            "$who is in chair $chair"
+        }
+        .Seated => {
+            let group = b.donors[x.donor].group
+            b.visits[ix].step = .Given
+            b.visits[ix].chair = 0
+            b.donors[x.donor].gifts += 1
+            b.donors[x.donor].gave.insert(0, 0) ?? ()
+            b.put_in(group)
+            "$who has given. ${GROUPS[group]} goes up by one"
+        }
+        .Given => ""
+    }
+}
+
+/// Puts a donor down for a time today, in the order of the day.
+fn Book.add_visit(mut b: Book, donor: u64, at: i64) {
+    b.visits.push(Visit { donor, at, step: .Booked, chair: 0 })
+    b.visits.sort_by { x, y => x.at.cmp(y.at) }
+}
+
+fn Book.is_booked(b: Book, donor: u64) -> bool {
+    for x in b.visits { if x.donor == donor && x.step != .Given { return true } }
+    false
+}
+
+/// Gifts today, here and at the drives that are out.
+fn Book.today(b: Book) -> u64 {
+    let sum = b.now(.Given).len()
+    for d in b.drives { if d.day == 0 { sum += d.given } }
+    sum
+}
+
+fn Book.week(b: Book) -> u64 {
+    let sum = b.today()
+    for n in WEEK { sum += n }
+    sum
+}
+
+// Donors.
+
+@derive(Copy, Eq, Show)
+enum Standing { New, Regular, Away }
+const STANDINGS: [Standing; 3] = [.New, .Regular, .Away]
+
+fn Standing.said(x: Standing) -> str { match x { .New => "New", .Regular => "Regular", .Away => "Not for a year" } }
+
+fn Standing.tone(x: Standing) -> rakt.Tone { match x { .New => .Info, .Regular => .Good, .Away => .Warning } }
+
+fn Donor.standing(d: Donor) -> Standing { if d.gifts < 2 { .New } else if d.gave[0] < -365 { .Away } else { .Regular } }
+
+fn Donor.last(d: Donor) -> str { if d.gave.len() == 0 { "Not yet" } else { day_words(d.gave[0]) } }
+
+/// "amina.yusuf@post.example"
+fn Donor.mail(d: Donor) -> str { "${std.text.lower(d.name).replace(" ", ".")}@post.example" }
+
+// Drives.
+
+fn Stage.ix(s: Stage) -> u64 { match s { .Planned => 0, .Inviting => 1, .Open => 2, .Running => 3, .Done => 4 } }
+
+fn Stage.said(s: Stage) -> str { match s { .Planned => "Planned", .Inviting => "Inviting", .Open => "Open", .Running => "Running", .Done => "Done" } }
+
+fn Stage.tone(s: Stage) -> rakt.Tone { match s { .Planned => .Neutral, .Inviting => .Info, .Open => .Warning, .Running => .Accent, .Done => .Good } }
+
+fn Drive.move_to(mut d: Drive, stage: Stage) {
+    d.stage = stage
+    d.past.push(did(ME, "Just now", "moved it to ${std.text.lower(stage.said())}", stage.tone(), if stage == .Done { rakt.icons.CHECK } else { rakt.icons.KANBAN }))
+}
+
+/// Invites go out: a drive that was only planned is being invited to from now on.
+fn Drive.invite(mut d: Drive, n: u64) {
+    d.invited += n
+    d.past.push(did(ME, "Just now", if n == 1 { "sent an invite" } else { "sent $n invites" }, .Info, rakt.icons.PAPER_PLANE_TILT))
+    if d.stage == .Planned { d.stage = .Inviting }
+}
+
+// Requests.
+
+fn Need.said(x: Need) -> str { match x { .Now => "Urgent", .Today => "Today", .Week => "This week" } }
+
+fn Need.tone(x: Need) -> rakt.Tone { match x { .Now => .Critical, .Today => .Warning, .Week => .Info } }
+
+fn Book.waiting(b: Book) -> Vec<u64> { [i for i in 0..b.asks.len() if b.asks[i].state == .Waiting] }
+
+/// Sends the units off, from the group asked for or from another that may stand in for it.
+fn Book.send(mut b: Book, ix: u64, group: u64) {
+    let units = b.asks[ix].units
+    b.take_out(group, units)
+    b.asks[ix].state = .Sent
+    b.asks[ix].past.push(did(ME, "Just now", "sent $units ${GROUPS[group]}", .Good, rakt.icons.TRUCK))
+}
+
+fn Book.refuse(mut b: Book, ix: u64) {
+    b.asks[ix].state = .Refused
+    b.asks[ix].past.push(did(ME, "Just now", "said it cannot be done", .Neutral, rakt.icons.PROHIBIT))
+}
+
+// Days and hours.
+
+/// Whose window it is.
+const ME: str = "Maren Okafor"
+/// Thursday 14 May 2026, counted from 1970, and 10:42 in the morning.
+const TODAY: i64 = 20587
+const NOW: i64 = 642
+
+fn date_of(day: i64) -> std.time.Date { std.time.civil_from_days(TODAY + day) }
+
+/// "14 May"
+fn day_short(day: i64) -> str {
+    let d = date_of(day)
+    "${d.day.to_u64()} ${std.time.month_short(d.month)}"
+}
+
+/// "Today", "Sat 16 May", and with its year once it is long ago.
+fn day_words(day: i64) -> str {
+    if day == 0 { return "Today" }
+    if day == 1 { return "Tomorrow" }
+    if day == -1 { return "Yesterday" }
+    let d = date_of(day)
+    let words = day_short(day)
+    if day < -300 { "$words ${d.year}" } else if day < -30 { words } else { "${std.time.weekday_short(std.time.weekday(d))} $words" }
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// 640 as "10:40".
+fn clock(minutes: i64) -> str { "${two(minutes / 60)}:${two(minutes % 60)}" }
+
+/// `2026-05-14`, as the calendars write a day.
+fn iso(day: i64) -> str {
+    let d = date_of(day)
+    "${d.year}-${two(d.month.to_i64())}-${two(d.day.to_i64())}"
+}
+
+fn from_iso(day: str) -> Option<i64> {
+    // A year either way is as far as anything here is planned.
+    for n in 0..731 { if iso(n.to_i64() - 365) == day { return .Some(n.to_i64() - 365) } }
+    .None
+}

@@ -1,0 +1,245 @@
+/// Input masks: a field keeps the raw value, usually its digits; `show` writes it in the box and `read` takes what was
+/// typed back to raw, so a mask never has to know where the caret is.
+namespace rakt
+
+@derive(Eq)
+pub enum Mask {
+    /// 678-678-6781
+    Phone
+    /// Typed MM/DD/YYYY.
+    Date
+    /// Typed MM/YYYY.
+    Month
+    Ssn
+    Zip
+    Digits
+    /// "$2,500", "$1,250.50". The raw value is a plain decimal: `2500`, `1250.5`, `-5`.
+    Money { symbol: str }
+    /// A whole number with its thousands apart.
+    Grouped
+}
+
+fn Mask.keys(m: Mask) -> ui.Keys {
+    match m { .Phone => .Phone, .Money { symbol: _ } => .Decimal, _ => .Number }
+}
+
+fn mask_digit(b: u8) -> bool { b >= '0' && b <= '9' }
+
+/// The digits of `s`, in order.
+pub fn digits(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() { if mask_digit(s.byte(i)) { out.push(s[i..i + 1]) } }
+    out
+}
+
+fn mask_first(s: str, n: u64) -> str { if s.len() > n { s[0..n].clone() } else { s.clone() } }
+
+fn mask_cut(raw: str, sizes: [u64], between: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    for size in sizes {
+        if at >= raw.len() { break }
+        if at > 0 { out.push(between) }
+        let to = if at + size < raw.len() { at + size } else { raw.len() }
+        out.push(raw[at..to])
+        at += size
+    }
+    out
+}
+
+/// A plain decimal with its thousands apart; anything else as it is.
+pub fn grouped(plain: str) -> str {
+    let s = plain.trim()
+    let from: u64 = if s.len() > 0 && s.byte(0) == '-' { 1 } else { 0 }
+    let point = from
+    while point < s.len() && mask_digit(s.byte(point)) { point += 1 }
+    if point == from { return s.clone() }
+    let out = s[0..from].clone()
+    let whole = from
+    while whole + 1 < point && s.byte(whole) == '0' { whole += 1 }
+    for i in whole..point {
+        if i > whole && (point - i) % 3 == 0 { out.push(",") }
+        out.push(s[i..i + 1])
+    }
+    out.push(s[point..s.len()])
+    out
+}
+
+/// What the box says for the raw value.
+pub fn Mask.show(m: Mask, raw: str) -> str {
+    match m {
+        .Phone => mask_cut(raw, [3, 3, 4], "-")
+        .Date => mask_cut(raw, [2, 2, 4], "/")
+        .Month => mask_cut(raw, [2, 4], "/")
+        .Ssn => mask_cut(raw, [3, 2, 4], "-")
+        .Zip => mask_first(raw, 5)
+        .Digits => raw.clone()
+        .Money { symbol } => show_money(symbol, raw)
+        .Grouped => grouped(raw)
+    }
+}
+
+fn show_money(symbol: str, raw: str) -> str {
+    let s = raw.trim()
+    if s.len() == 0 { return "" }
+    let minus = s.byte(0) == '-'
+    let plain = if minus { s[1..s.len()].clone() } else { s.clone() }
+    if plain.len() == 0 { return "-" }
+    let out = if minus { "-" } else { "" }
+    out.push(symbol)
+    let point = plain.len()
+    for i in 0..plain.len() { if plain.byte(i) == '.' { point = i } }
+    out.push(grouped(if point == 0 { "0" } else { plain[0..point].clone() }))
+    if point < plain.len() {
+        out.push(".")
+        // A point just typed waits for its cents; one with cents has two of them.
+        let cents = plain[point + 1..plain.len()].clone()
+        if cents.len() > 0 { out.push(if cents.len() == 1 { "${cents}0" } else { mask_first(cents, 2) }) }
+    }
+    out
+}
+
+/// The raw value of what was typed.
+pub fn Mask.read(m: Mask, typed: str) -> str {
+    match m {
+        .Phone => mask_first(digits(typed), 10)
+        .Date => mask_first(digits(typed), 8)
+        .Month => mask_first(digits(typed), 6)
+        .Ssn => mask_first(digits(typed), 9)
+        .Zip => mask_first(digits(typed), 5)
+        .Digits => mask_first(digits(typed), 30)
+        .Money { symbol } => read_money(symbol, typed)
+        .Grouped => mask_first(digits(typed), 20)
+    }
+}
+
+fn read_money(symbol: str, typed: str) -> str {
+    // The symbol goes first: one with a point in it ("Rs.") is not where the cents start.
+    let body = if symbol.len() > 0 { typed.replace(symbol, "") } else { typed.clone() }
+    let out = ""
+    let point = body.len()
+    for i in 0..body.len() {
+        let b = body.byte(i)
+        if mask_digit(b) || b == '.' { break }
+        if b == '-' { out = "-" }
+    }
+    for i in 0..body.len() {
+        if body.byte(i) == '.' {
+            point = i
+            break
+        }
+    }
+    let whole = mask_first(digits(body[0..point].clone()), 20)
+    if point == body.len() {
+        out.push(whole)
+        return out
+    }
+    let cents = mask_first(digits(body[point + 1..body.len()].clone()), 2)
+    if whole.len() == 0 && cents.len() == 0 { return out }
+    out.push(if whole.len() == 0 { "0" } else { whole })
+    out.push(".")
+    out.push(cents)
+    out
+}
+
+/// What the mask asks for while the box is empty.
+pub fn Mask.asks(m: Mask) -> str { match m { .Date => "MM/DD/YYYY", .Month => "MM/YYYY", _ => "" } }
+
+/// The raw value after an edit turned the box's text into `typed`. Taking away a separator alone takes the digit before
+/// it, or the box could never be emptied from its end.
+pub fn Mask.edit(m: Mask, raw: str, typed: str) -> str {
+    let next = m.read(typed)
+    let shown = m.show(raw)
+    if next != raw || typed.len() >= shown.len() || digits(raw) != raw { return next }
+    let at: u64 = 0
+    let before: u64 = 0
+    while at < typed.len() && typed.byte(at) == shown.byte(at) {
+        if mask_digit(typed.byte(at)) { before += 1 }
+        at += 1
+    }
+    if before == 0 { return next }
+    let out = raw[0..before - 1].clone()
+    out.push(raw[before..raw.len()])
+    out
+}
+
+/// Where the caret goes in `shown`, what a mask made of `typed` with its caret at `at`: after as many digits as it was after.
+fn mask_caret(typed: str, at: u64, shown: str) -> u64 {
+    let k = digits(typed[0..at]).len()
+    let was = digits(typed)
+    let now = digits(shown)
+    // The mask took the digit before the caret, for a separator that was deleted.
+    if k > 0 && now.len() + 1 == was.len() && now != was[0..now.len()] && now == "${was[0..k - 1]}${was[k..was.len()]}" { k -= 1 }
+    let to: u64 = 0
+    let seen: u64 = 0
+    while to < shown.len() && (seen < k || (k == 0 && at > 0 && !mask_digit(shown.byte(to)))) {
+        if mask_digit(shown.byte(to)) { seen += 1 }
+        to += 1
+    }
+    // A point just typed is behind the caret too.
+    if k > 0 && to < shown.len() && !mask_digit(typed.byte(at - 1)) && shown.byte(to) == typed.byte(at - 1) { to += 1 }
+    to
+}
+
+/// The same for dots: after as many characters.
+fn dots_caret(typed: str, at: u64, shown: str) -> u64 {
+    let to = dots(typed[0..at]).len()
+    if to < shown.len() { to } else { shown.len() }
+}
+
+/// A typed MM/DD/YYYY, or its eight digits, as YYYY-MM-DD; "" when it is not a real day.
+pub fn iso_day(typed: str) -> str {
+    let d = digits(typed)
+    if d.len() != 8 || (typed.len() != 8 && typed.len() != 10) { return "" }
+    let month = d[0..2].clone().parse_u64() ?? 0
+    let day = d[2..4].clone().parse_u64() ?? 0
+    let year = d[4..8].clone().parse_u64() ?? 0
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    let long: u64 = if month == 2 { if leap { 29 } else { 28 } } else if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+    if month == 0 || month > 12 || day == 0 || day > long { return "" }
+    "${d[4..8].clone()}-${d[0..2].clone()}-${d[2..4].clone()}"
+}
+
+const DOT: str = "•"
+
+/// `s` with every character a dot.
+pub fn dots(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() { if (s.byte(i) & 192) != 128 { out.push(DOT) } }
+    out
+}
+
+fn dots_at(s: str, from: u64) -> u64 {
+    let n: u64 = 0
+    while from + (n + 1) * 3 <= s.len() && s[from + n * 3..from + n * 3 + 3] == DOT { n += 1 }
+    n
+}
+
+/// Where character `n` of `s` starts.
+fn mask_char_at(s: str, n: u64) -> u64 {
+    let seen: u64 = 0
+    for i in 0..s.len() {
+        if (s.byte(i) & 192) != 128 {
+            if seen == n { return i }
+            seen += 1
+        }
+    }
+    s.len()
+}
+
+/// The hidden text `was` after an edit to its dots left `typed`, with the caret at `at`: the dots that stayed stand for the
+/// characters that did.
+pub fn undot(was: str, typed: str, at: u64) -> str {
+    let n = dots(was).len() / 3
+    let lead = dots_at(typed[0..at], 0)
+    let from = lead * 3
+    let tail: u64 = 0
+    while typed.len() >= (tail + 1) * 3 + from && typed[typed.len() - (tail + 1) * 3..typed.len() - tail * 3] == DOT { tail += 1 }
+    let to = typed.len() - tail * 3
+    if lead > n { lead = n }
+    if tail > n - lead { tail = n - lead }
+    let out = was[0..mask_char_at(was, lead)].clone()
+    out.push(typed[from..to])
+    out.push(was[mask_char_at(was, n - tail)..was.len()])
+    out
+}

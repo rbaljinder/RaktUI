@@ -1,0 +1,185 @@
+/// Taking back what was done: the bar, and the states it walks through.
+namespace rakt
+
+/// The states a thing went through, and which one it is in.
+pub struct History<T> {
+    /// The oldest first. Always at least one: what it was at the start.
+    states: Vec<T>
+    /// What led to each state after the first.
+    said: Vec<str>
+    /// The state it is in.
+    pub step: u64
+    /// When the last one was recorded, in milliseconds.
+    at: u64
+    limit: u64
+}
+
+/// How long the same thing done again counts as one change: typing, dragging.
+const HISTORY_JOIN_MS: u64 = 350
+
+/// Keeps the last `limit` changes.
+pub fn History.new<T: std.Clone>(first: T, limit: u64 = 100) -> History<T> { History { states: [first.clone()], said: [], step: 0, at: 0, limit: if limit == 0 { 1 } else { limit } } }
+
+pub fn History.now<T: std.Clone>(h: History<T>) -> T { h.states[h.step].clone() }
+
+/// How many changes there are, those taken back included.
+pub fn History.total<T: std.Clone>(h: History<T>) -> u64 { h.said.len() }
+
+pub fn History.can_undo<T: std.Clone>(h: History<T>) -> bool { h.step > 0 }
+
+pub fn History.can_redo<T: std.Clone>(h: History<T>) -> bool { h.step < h.said.len() }
+
+/// What was done last, or "" at the start.
+pub fn History.latest<T: std.Clone>(h: History<T>) -> str { if h.step == 0 { "" } else { h.said[h.step - 1].clone() } }
+
+/// Records a change. What had been taken back is gone. The same words again within a third of a second are one change.
+pub fn History.record<T: std.Clone>(mut h: History<T>, next: T, said: str, now_ms: u64) {
+    h.states.truncate(h.step + 1)
+    h.said.truncate(h.step)
+    let joins = h.step > 0 && h.said[h.step - 1] == said && now_ms >= h.at && now_ms - h.at < HISTORY_JOIN_MS
+    h.at = now_ms
+    if joins {
+        h.states[h.step] = next.clone()
+        return
+    }
+    h.states.push(next.clone())
+    h.said.push(said.clone())
+    h.step += 1
+    if h.said.len() > h.limit {
+        h.states = h.states[1..].to_vec()
+        h.said = h.said[1..].to_vec()
+        h.step -= 1
+    }
+}
+
+pub fn History.undo<T: std.Clone>(mut h: History<T>) { h.seek(if h.step > 0 { h.step - 1 } else { 0 }) }
+
+pub fn History.redo<T: std.Clone>(mut h: History<T>) { h.seek(h.step + 1) }
+
+/// Goes to the state after `step` changes.
+pub fn History.seek<T: std.Clone>(mut h: History<T>, step: u64) {
+    h.step = if step > h.said.len() { h.said.len() } else { step }
+    // A change made after going back is a new one, whatever its words.
+    h.at = 0
+}
+
+/// Forgets the changes and keeps what it is now.
+pub fn History.clear<T: std.Clone>(mut h: History<T>) {
+    let kept = h.now()
+    h.states = [kept]
+    h.said = []
+    h.step = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum UndoEvent { Undo, Redo, Clear }
+
+pub struct UndoRedoSpec {
+    pub can_undo: bool = false
+    pub can_redo: bool = false
+    pub step: u64 = 0
+    pub total: u64 = 0
+    /// What was done last.
+    pub latest: str = ""
+    /// Said while there is nothing to say of the last change.
+    pub empty: str = "No changes recorded"
+    /// Lifted over the page. The app places it.
+    pub floating: bool = false
+    /// The keys on the buttons. A window narrower than 640 has no room for them.
+    pub keys: bool = true
+    /// A button that forgets the changes.
+    pub clears: bool = false
+}
+
+/// The bar. An app binds Ctrl+Z and Ctrl+Shift+Z itself, to what its `Undo` and `Redo` do. Where it does not fit on a line it
+/// takes two; floating, it takes at most half the window.
+pub fn undo_redo_bar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: UndoRedoSpec, send: |UndoEvent| -> Msg) {
+    let p = t.part(if spec.floating { rakt.parts.shell.UNDO_FLOAT } else { rakt.parts.shell.UNDO })
+    let keys = spec.keys && v.width() > 640.0
+    let room = if spec.floating { v.width() / 2.0 } else { head_size(t, v.scope_id().child(key), v.width()) }
+    let around = p.insets().left + p.insets().right
+    let widths = undo_widths(mut v, t, spec, keys)
+    let starts = filter_lines(widths, p.gap, ui.nonneg_f32(room - around))
+    let whole: f32 = around
+    for n in 0..starts.len() {
+        let end = if n + 1 < starts.len() { starts[n + 1] } else { widths.len() }
+        let line: f32 = around + p.gap * (end - starts[n] - 1).to_f32()
+        for i in starts[n]..end { line += widths[i] }
+        if line > whole { whole = line }
+    }
+    // What does not fit on one line takes all the room it may.
+    if starts.len() > 1 { whole = room }
+    v.stack(key, ui.Box { w: if spec.floating { .Hug } else { .Fill }, h: .Hug }) { v =>
+        rakt.box(mut v, t, "bar", p, .Col, ui.Box { w: .Fixed { pt: whole }, h: .Hug, gap: p.gap }) { v =>
+            v.describe(0u8, "History controls")
+            for n in 0..starts.len() {
+                let end = if n + 1 < starts.len() { starts[n + 1] } else { widths.len() }
+                v.row("l$n", ui.Box { h: .Hug, gap: p.gap, align: .Center }) { v => for i in starts[n]..end { undo_piece(mut v, t, spec, keys, i, send) } }
+            }
+        }
+    }
+}
+
+fn undo_piece<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: UndoRedoSpec, keys: bool, i: u64, send: |UndoEvent| -> Msg) {
+    if i == 0 {
+        v.row("verbs", ui.Box { w: .Hug, h: .Hug, gap: t.part(rakt.parts.shell.UNDO_BUTTONS).gap, align: .Center }) { v =>
+            undo_button(mut v, t, "undo", "Undo", rakt.icons.ARROW_COUNTER_CLOCKWISE, if keys { "mod+z" } else { "" }, !spec.can_undo, send(.Undo))
+            undo_button(mut v, t, "redo", "Redo", rakt.icons.ARROW_CLOCKWISE, if keys { "mod+shift+z" } else { "" }, !spec.can_redo, send(.Redo))
+        }
+    } else if i == 1 {
+        let rule = t.part(rakt.parts.shell.UNDO_RULE)
+        v.rect("rule", ui.Box { style: v.style(ui.Style { bg: rule.bg }), w: .Fixed { pt: rule.w }, h: .Fixed { pt: rule.h } })
+    } else if i == 2 { undo_said(mut v, t, spec) } else { undo_clear(mut v, t, send(.Clear)) }
+}
+
+/// The buttons, the rule, what was done, and the button that forgets it.
+fn undo_widths<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: UndoRedoSpec, keys: bool) -> Vec<f32> {
+    let b = t.part(rakt.parts.shell.UNDO_BUTTON)
+    let cap = t.part(rakt.parts.shell.UNDO_KEYS)
+    let verbs = (b.insets().left + b.insets().right + 14.0 + b.gap) * 2.0 + t.part(rakt.parts.shell.UNDO_BUTTONS).gap + v.measure_text("Undo", b.font()) + v.measure_text("Redo", b.font())
+    if keys { for k in ["mod+z", "mod+shift+z"] { verbs += b.gap + cap.insets().left + cap.insets().right + v.measure_text(rakt.chord_text(k), cap.font()) } }
+    let step = t.part(rakt.parts.shell.UNDO_STEP)
+    let meta = t.part(rakt.parts.shell.UNDO_META)
+    let said = v.measure_text(undo_latest(spec), t.part(rakt.parts.shell.UNDO_SAID).font())
+    let out = [verbs, t.part(rakt.parts.shell.UNDO_RULE).w, meta.insets().left + meta.insets().right + meta.gap + step.insets().left + step.insets().right + v.measure_text(undo_step(spec), step.font()) + said]
+    if spec.clears && spec.total > 0 { out.push(t.part(rakt.parts.shell.UNDO_CLEAR).w) }
+    out
+}
+
+fn undo_step(spec: UndoRedoSpec) -> str { "${spec.step} / ${spec.total}" }
+
+fn undo_latest(spec: UndoRedoSpec) -> str { if spec.latest.len() == 0 { spec.empty.clone() } else { spec.latest.clone() } }
+
+fn undo_clear<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, move msg: Msg) {
+    let p = t.part(rakt.parts.shell.UNDO_CLEAR)
+    let b = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }
+    rakt.press(mut v, t, "clear", rakt.parts.shell.UNDO_CLEAR, b, "Clear history", 0u8, rakt.Wear {}, move msg) { v, x, _ => rakt.icon(mut v, "x", rakt.icons.TRASH, 13.0, x.fg) }
+}
+
+fn undo_said<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: UndoRedoSpec) {
+    let meta = t.part(rakt.parts.shell.UNDO_META)
+    rakt.box(mut v, t, "meta", meta, .Row, ui.Box { w: .Hug, h: .Fixed { pt: meta.h }, align: .Center, gap: meta.gap }) { v =>
+        let step = t.part(if spec.total > 0 { rakt.parts.shell.UNDO_STEP } else { rakt.parts.shell.UNDO_STEP_NONE })
+        rakt.box(mut v, t, "step", step, .Row, ui.Box { w: .Hug, h: .Fixed { pt: step.h }, align: .Center }) { v => side_exact(mut v, "n", step, undo_step(spec)) }
+        let none = spec.latest.len() == 0
+        side_exact(mut v, "said", t.part(if none { rakt.parts.shell.UNDO_SAID_NONE } else { rakt.parts.shell.UNDO_SAID }), undo_latest(spec))
+    }
+}
+
+fn undo_button<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, glyph: str, keys: str, held: bool, move msg: Msg) {
+    let skin = if held { rakt.parts.shell.UNDO_BUTTON_HELD } else { rakt.parts.shell.UNDO_BUTTON }
+    let rest = t.part(skin)
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: rest.h }, align: .Center, gap: rest.gap }
+    if held {
+        let _ = move msg
+        rakt.hold(mut v, t, key, skin, b, label, rakt.Wear {}) { v, p => undo_face(mut v, t, p, label, glyph, keys, held) }
+    } else {
+        rakt.press(mut v, t, key, skin, b, label, 0u8, rakt.Wear {}, move msg) { v, p, _ => undo_face(mut v, t, p, label, glyph, keys, held) }
+    }
+}
+
+fn undo_face<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, label: str, glyph: str, keys: str, held: bool) {
+    rakt.icon(mut v, "icon", glyph, 14.0, p.fg, .Bold)
+    side_exact(mut v, "label", p, label)
+    if keys.len() > 0 { keycap(mut v, t, "keys", t.part(if held { rakt.parts.shell.UNDO_KEYS_HELD } else { rakt.parts.shell.UNDO_KEYS }), rakt.chord_text(keys)) }
+}

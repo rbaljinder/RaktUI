@@ -1,0 +1,122 @@
+/// What stands over the page: search, alerts, how the window looks, and the drawers and forms of the pages.
+namespace centre
+
+fn over(mut v: ui.View<Msg>, t: rakt.Theme, s: Centre) {
+    match s.over {
+        .Find => rakt.command_palette(mut v, t, "find", s.commands(), s.find, rakt.CommandSpec { name: "Search", placeholder: "Find a donor or a drive, or do something…" }, .Open(.Nothing)) { move e => .Find(move e) }
+        .Looks => looks(mut v, t, s)
+        .Book => book_form(mut v, t, s)
+        .Donor { at } => donor_drawer(mut v, t, s, at)
+        .Invite => invite_form(mut v, t, s)
+        .Drive { at } => if at < s.book.drives.len() { drive_drawer(mut v, t, s, at) }
+        .NewDrive => drive_form(mut v, t, s.form)
+        .Person { at } => person_drawer(mut v, t, s, at)
+        .Shift { post, day, start, end } => shift_form(mut v, t, s.form, post, day, start, end)
+        .Alerts | .Nothing => ()
+    }
+}
+
+const PAGES: [(str, str); 8] = [
+    ("today", rakt.icons.CALENDAR_CHECK), ("donors", rakt.icons.USERS), ("drives", rakt.icons.MEGAPHONE), ("stock", rakt.icons.DROP)
+    ("requests", rakt.icons.HOSPITAL), ("reports", rakt.icons.CHART_BAR), ("team", rakt.icons.IDENTIFICATION_CARD), ("rota", rakt.icons.CLOCK)
+]
+
+fn Centre.commands(s: Centre) -> Vec<rakt.CommandGroup> {
+    [
+        rakt.CommandGroup { heading: "Do", items: [
+            rakt.Command { id: "book", label: "Book a visit", keywords: ["appointment", "check in"], icon: rakt.icons.PLUS }
+            rakt.Command { id: "new", label: "New drive", keywords: ["campaign"], icon: rakt.icons.MEGAPHONE }
+            rakt.Command { id: "looks", label: "Change the look", keywords: ["theme", "palette", "colour", "settings"], icon: rakt.icons.SLIDERS }
+            rakt.Command { id: "mode", label: "Turn light and dark round", keywords: ["night", "day"], icon: rakt.icons.EYE }
+        ] }
+        rakt.CommandGroup { heading: "Go to", items: [rakt.Command { id: p.0.clone(), label: title(p.0), icon: p.1.clone() } for p in PAGES] }
+        rakt.CommandGroup { heading: "Drives", items: [rakt.Command { id: d.code.clone(), label: d.name.clone(), keywords: [d.code.clone(), d.town.clone()], icon: rakt.icons.MAP_PIN, badge: d.stage.said() } for d in s.book.drives] }
+        rakt.CommandGroup { heading: "Donors", items: [rakt.Command { id: d.name.clone(), label: d.name.clone(), keywords: [GROUPS[d.group].replace("−", "-"), d.town.clone()], icon: rakt.icons.USER, badge: GROUPS[d.group].clone() } for d in s.book.donors] }
+    ]
+}
+
+/// A command by its id; `--open` on the command line takes the same ones.
+fn Centre.run(mut s: Centre, mut t: rakt.Theme, id: str) {
+    s.over = .Nothing
+    match id {
+        "book" => s.open(.Book)
+        "new" => s.open(.NewDrive)
+        "looks" => s.open(.Looks)
+        "find" => s.open(.Find)
+        "alerts" => s.open(.Alerts)
+        "mode" => t.ask(t.look, t.palette, if t.mode == .Dark { .Light } else { .Dark })
+        _ => {
+            for p in PAGES { if p.0 == id { s.go(mut t, id) } }
+            for i in 0..s.book.drives.len() { if s.book.drives[i].code == id { s.open(.Drive { at: i }) } }
+            for i in 0..s.book.donors.len() { if s.book.donors[i].name == id { s.open(.Donor { at: i }) } }
+            for i in 0..CREW.len() { if CREW[i].name == id { s.open(.Person { at: i }) } }
+        }
+    }
+}
+
+/// The bell in the bar, and under it what someone should see to.
+fn alerts(mut v: ui.View<Msg>, t: rakt.Theme, s: Centre) {
+    let b = s.book
+    let open = s.over == .Alerts
+    let short = b.at(.Short)
+    let urgent = [i for i in b.waiting() if b.asks[i].need == .Now]
+    let bell = v.scope_id().child("alerts")
+    let n = short.len() + urgent.len()
+    rakt.button(mut v, t, "alerts", if n == 0 { "Alerts" } else { "$n alerts" }, rakt.ButtonSpec { size: .Sm, variant: .Ghost, leading: rakt.icons.BELL, open }, .Open(if open { .Nothing } else { .Alerts }))
+    if !open { return }
+    rakt.popover(mut v, t, "news", "Alerts", bell, rakt.AnchorSpec { along: .End, gap: 8.0 }, .Open(.Nothing)) { v =>
+        v.col("news", ui.Box { w: .Fixed { pt: 320.0 }, h: .Hug, gap: t.space(.S2) }) { v =>
+            rakt.popover_title(mut v, t, if n == 0 { "Nothing needs you now" } else { "Needs you now" })
+            let rows = rakt.ItemsSpec { lead: .Icon, flush: true, bordered: false }
+            if n > 0 {
+                rakt.item_list(mut v, t, "list", rows) { v =>
+                    for i in 0..urgent.len() {
+                        let x = b.asks[urgent[i]]
+                        rakt.item_press(mut v, t, rows.at(i, n), rakt.Item { title: "${x.place} waits", note: "${many(x.units, "unit", "units")} of ${GROUPS[x.group]}, asked ${x.at}", icon: rakt.icons.HOSPITAL }, .Ask(urgent[i])) { _ => }
+                    }
+                    for i in 0..short.len() {
+                        rakt.item_press(mut v, t, rows.at(urgent.len() + i, n), rakt.Item { title: "${GROUPS[short[i]]} is short", note: "${many(b.units(short[i]), "unit", "units")} left, ${tenths(b.days(short[i]))} days", icon: rakt.icons.WARNING }, .Group(short[i])) { _ => }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The page stays lit beside it, so each choice is seen as it is made.
+fn looks(mut v: ui.View<Msg>, t: rakt.Theme, s: Centre) {
+    rakt.drawer(mut v, t, "looks", "Appearance", rakt.DrawerSpec { beside: true }, .Open(.Nothing), { _ => () }, { v =>
+        v.col("looks", ui.Box { gap: t.space(.Section) }) { v =>
+            rakt.field(mut v, t, "mode", rakt.FieldFrame { label: "Mode", reserve: false }) { v =>
+                rakt.segmented_control(mut v, t, "modes", "Mode", [rakt.Segment { label: "Light" }, rakt.Segment { label: "Dark" }], .Some(if t.mode == .Dark { 1 } else { 0 }), rakt.SegmentedSpec { block: true }) { i => .Dark(i == 1) }
+            }
+            rakt.field(mut v, t, "look", rakt.FieldFrame { label: "Look", reserve: false }) { v =>
+                rakt.select(mut v, t, "select", "Look", [rakt.ListOption { label: capital(x) } for x in rakt.LOOKS], place(rakt.LOOKS[..], t.look), s.list, rakt.SelectSpec { framed: true }) { move p => .Look(move p) }
+            }
+            rakt.field(mut v, t, "size", rakt.FieldFrame { label: "Density", reserve: false }) { v =>
+                rakt.segmented_control(mut v, t, "sizes", "Density", [rakt.Segment { label: "Compact" }, rakt.Segment { label: "Regular" }, rakt.Segment { label: "Roomy" }], .Some(match t.density { .Compact => 0, .Comfortable => 1, .Spacious => 2 }), rakt.SegmentedSpec { block: true }) { i => .Density(i) }
+            }
+            rakt.field(mut v, t, "palette", rakt.FieldFrame { label: "Palette", trailing: capital(t.palette), reserve: false }) { v =>
+                rakt.flow(mut v, t, "palettes", rakt.FlowSpec { gap: .Xs }, rakt.PALETTES.len()) { v, ix => dot(mut v, t, ix) }
+            }
+        }
+    }, { _ => () })
+}
+
+/// "porcelain" as a name: "Porcelain".
+fn capital(name: str) -> str { "${std.text.upper(name[0..1])}${name[1..name.len()]}" }
+
+/// A palette to press: its colour, ringed while it is worn. A control of the app's own, made as the library makes its.
+fn dot(mut v: ui.View<Msg>, t: rakt.Theme, ix: u64) {
+    let name = capital(rakt.PALETTES[ix])
+    let on = rakt.PALETTES[ix] == t.palette
+    let id = v.scope_id().child(name)
+    let state = t.state(mut v, id)
+    let ring = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 18.0, tr: 18.0, br: 18.0, bl: 18.0 }), border_w: 2.0, border: .Some(if on || state == .Focus { t.ink() } else if state == .Hover { t.ink_subtle() } else { ui.Color.clear() }) })
+    v.stack(name, ui.Box { style: ring, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 36.0 }, pad: ui.Insets.all(5.0) }) { v =>
+        v.on_click(.Palette(ix))
+        v.describe(if on { ui.SELECTED } else { 0u8 }, name)
+        let fill = v.style(ui.Style { radii: .Some(ui.CornerRadii { tl: 13.0, tr: 13.0, br: 13.0, bl: 13.0 }), bg: .Some(ui.Color.from_rgb(rakt.PALETTE_COLORS[ix], 1.0)) })
+        v.stack("fill", ui.Box { style: fill, w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 } }) { _v => }
+    }
+}

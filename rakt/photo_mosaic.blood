@@ -1,0 +1,108 @@
+/// Up to four photos as one picture, each with its title over its foot. A press asks to see one large.
+namespace rakt
+
+pub struct MosaicPhoto {
+    pub title: str
+    /// Said under the first photo's title.
+    pub caption: str = ""
+    pub picture: Option<rakt.Picture> = .None
+    /// The drawing in place of a missing picture; 0 to take them in turn.
+    pub art: u64 = 0
+}
+
+/// As wide as it is given and nine sixteenths as high. Photos past the fourth are left out. `on` gets the place of the one
+/// pressed.
+pub fn photo_mosaic<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, photos: Vec<MosaicPhoto>, empty: str, on: |u64| -> Msg) {
+    let n = if photos.len() < 4 { photos.len() } else { 4u64 }
+    let id = v.scope_id().child(key)
+    let wide = (t.size_of(id) ?? (0.0, 0.0)).0
+    v.stack(key, ui.Box { h: .Hug }) { v =>
+        if n == 0 { media_empty(mut v, t, rakt.icons.IMAGE, if empty.len() > 0 { empty } else { "No photos to display." }, 16.0) }
+        else if wide > 0.0 {
+            let p = t.part(rakt.parts.media.MOSAIC)
+            let h = wide * 9.0 / 16.0
+            let st = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()), radii: .Some(p.radii) })
+            v.stack("tiles", ui.Box { style: st, w: .Fill, h: .Fixed { pt: h } }) { v =>
+                for i in 0..n {
+                    let r = mosaic_place(n, i, wide, h, p.gap)
+                    v.col_ix(i, ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) { v => mosaic_tile(mut v, t, photos[i], i, r.w, r.h, on(i)) }
+                }
+            }
+        }
+    }
+    v.describe(0u8, name)
+}
+
+/// Where tile `i` of `n` stands: the first takes the whole height on the left.
+fn mosaic_place(n: u64, i: u64, w: f32, h: f32, gap: f32) -> ui.Rect {
+    if n == 1 { return ui.Rect.new(0.0, 0.0, w, h) }
+    let half = (h - gap) / 2.0
+    if n < 4 {
+        let left = (w - gap) * 1.45 / 2.45
+        if i == 0 { return ui.Rect.new(0.0, 0.0, left, h) }
+        let right = w - gap - left
+        return if n == 2 { ui.Rect.new(left + gap, 0.0, right, h) } else { ui.Rect.new(left + gap, (half + gap) * (i - 1).to_f32(), right, half) }
+    }
+    let part = (w - gap * 2.0) / 3.5
+    let left = part * 1.5
+    match i {
+        0 => ui.Rect.new(0.0, 0.0, left, h)
+        1 => ui.Rect.new(left + gap, 0.0, part * 2.0 + gap, half)
+        2 => ui.Rect.new(left + gap, half + gap, part, half)
+        _ => ui.Rect.new(left + part + gap * 2.0, half + gap, part, half)
+    }
+}
+
+fn mosaic_tile<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, f: MosaicPhoto, ix: u64, w: f32, h: f32, move msg: Msg) {
+    rakt.press(mut v, t, "tile", rakt.parts.media.MOSAIC_TILE, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }, f.title, 0u8, rakt.Wear { clip: true }, move msg) { v, p, state =>
+        let iw = w - p.edge.left - p.edge.right
+        let ih = h - p.edge.top - p.edge.bottom
+        v.stack("inside", ui.Box.fixed(iw, ih)) { v =>
+            media_preview(mut v, t, "picture", "", f.picture, art_at(f.art, ix), iw, ih)
+            mosaic_foot(mut v, t, f, ix, state == .Hover || state == .Press)
+        }
+    }
+}
+
+/// The foot of a tile: the lightbox's dark, thinning out upwards, with the title on it.
+fn mosaic_foot<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, f: MosaicPhoto, ix: u64, over: bool) {
+    let title = t.part(rakt.parts.media.MOSAIC_TITLE)
+    let words = t.part(rakt.parts.media.MOSAIC_CAPTION)
+    let p = t.part(rakt.parts.media.MOSAIC_OVERLAY)
+    let ground = match f.picture { .Some(q) => q.foot, .None => t.part(rakt.parts.media.ART_BG).bg ?? t.raised() }
+    let dark = t.lightbox_ground()
+    v.col("foot", ui.Box { h: .Fill, justify: .End }) { v =>
+        let (_, tall) = t.size_of(v.scope_id().child("over")) ?? (0.0, 0.0)
+        let wide = (t.size_of(v.scope_id().child("over")) ?? (0.0, 0.0)).0
+        v.stack("over", ui.Box { h: .Hug }) { v =>
+            // A point at a time: the toolkit's own fade is mixed in linear light and comes out paler than a browser's.
+            for y in 0..tall.ceil().to_u64() {
+                let y = y.to_f32()
+                let h = if y + 1.0 > tall { tall - y } else { 1.0 }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, y, wide, h), fill: chart_veil(dark, (y + h / 2.0) / tall, ground) })
+            }
+            v.row("row", ui.Box { h: .Hug, align: .End, justify: .SpaceBetween, gap: p.gap, pad: p.pad }) { v =>
+                v.col("copy", ui.Box { h: .Hug, gap: t.part(rakt.parts.media.MOSAIC_COPY).row_gap }) { v =>
+                    rakt.prose(mut v, "title", title, f.title)
+                    if ix == 0 && f.caption.len() > 0 { rakt.text_in(mut v, "caption", words, f.caption, .Fill, words.fg) }
+                }
+                let seen = if tall > 0.0 { chart_blend(dark, 1.0 - (p.pad.bottom + 12.0) / tall, ground) } else { dark }
+                mosaic_expand(mut v, t, over, seen)
+            }
+        }
+    }
+}
+
+/// At rest the mark is a little smaller than the room it has, and lets some of `ground` through.
+fn mosaic_expand<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, over: bool, ground: ui.Color) {
+    let p = t.part_in(rakt.parts.media.MOSAIC_EXPAND, if over { .Hover } else { .Rest })
+    let room = t.part_in(rakt.parts.media.MOSAIC_EXPAND, .Hover).w
+    let strong: f32 = if over { 1.0 } else { 0.8 }
+    let plate = chart_blend(t.surface(), 0.88 * strong, ground)
+    v.row("mark", ui.Box { w: .Fixed { pt: room }, h: .Fixed { pt: room }, align: .Center, justify: .Center }) { v =>
+        let st = v.style(ui.Style { bg: .Some(plate), radii: .Some(p.radii) })
+        v.row("plate", ui.Box { style: st, w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v =>
+            rakt.icon(mut v, "glyph", rakt.icons.ARROWS_OUT_SIMPLE, 13.0 * p.w / room, chart_blend(t.lightbox_ink(), strong, plate), .Bold)
+        }
+    }
+}

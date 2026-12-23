@@ -1,0 +1,217 @@
+/// A grid of values told apart by how strong their colour is.
+namespace rakt
+
+pub struct HeatmapSpec {
+    pub width: f32 = 0.0
+    pub cell_height: f32 = 30.0
+    /// Writes each value in its cell.
+    pub values: bool = false
+    /// The scale under the grid.
+    pub scale: bool = true
+    pub min: Option<f64> = .None
+    pub max: Option<f64> = .None
+    pub format: fn(f64) -> str = rakt.chart_words()
+    pub value: str = "Value"
+    pub intensity: str = "Intensity"
+    pub low: str = "Low"
+    pub peak: str = "Peak"
+}
+
+/// `values` holds a list for each of `rows`, a value for each of `columns`. `hover` is the cell being read, counted along
+/// the rows. `send` says what reading or pressing one sends.
+pub fn heatmap_matrix<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, rows: Vec<str>, columns: Vec<str>, values: Vec<Vec<f64>>, hover: Option<u64>, spec: rakt.HeatmapSpec, send: |rakt.ChartEvent| -> Msg) {
+    let id = v.scope_id().child(key)
+    let asked = chart_width(t, id, spec.width)
+    let n = columns.len()
+    let stage = t.part(rakt.parts.charts.HEAT_STAGE)
+    let row = t.part(rakt.parts.charts.HEAT_ROW)
+    let label_w = heat_label_width(mut v, t, rows, asked, (30.0 + row.gap) * n.to_f32())
+    let head_h = t.part(rakt.parts.charts.HEAT_CORNER).h
+    let least = label_w + (14.0 + row.gap) * n.to_f32()
+    let w = if asked > least { asked } else { least }
+    let cell_w = if n > 0 { (w - label_w) / n.to_f32() - row.gap } else { 0.0 }
+    let scale = heat_scale(values, spec)
+    let say = spec.format
+    let count = rows.len() * n
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
+        v.col("c", ui.Box { gap: t.part(rakt.parts.charts.HEAT).row_gap }) { v =>
+            let grid = v.scope_id().child("grid")
+            let g = v.open_stack("grid", ui.Box { w: .Fixed { pt: w }, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: stage.pad.bottom } })
+            v.describe(0u8, heat_said(name, rows, columns, values, hover, spec))
+            // The keyboard is on the grid, and its ring round the cell it has come to.
+            let keyed = t.state(mut v, grid) == .Focus
+            v.col("rows", ui.Box { gap: stage.row_gap }) { v =>
+                v.row("head", ui.Box { h: .Fixed { pt: head_h }, gap: row.gap, align: .Center }) { v =>
+                    v.spacer("corner", .Fixed { pt: label_w }, .Fixed { pt: head_h })
+                    let p = t.part(rakt.parts.charts.HEAT_COL)
+                    for c in 0..n { heat_word(mut v, "c$c", p, columns[c], cell_w, p.h, p.fg) }
+                }
+                for r in 0..rows.len() {
+                    v.row_ix(r, ui.Box { h: .Fixed { pt: spec.cell_height }, gap: row.gap, align: .Center }) { v =>
+                        let p = t.part(rakt.parts.charts.HEAT_LABEL)
+                        v.row("name", ui.Box { w: .Fixed { pt: label_w }, pad: p.insets() }) { v => rakt.text_in(mut v, "t", p, rows[r], .Fill, p.fg) }
+                        for c in 0..n {
+                            let x = heat_at(values, r, c)
+                            heat_cell(mut v, t, "c$c", scale.mix(x), hover == .Some(r * n + c), keyed, cell_w, spec.cell_height, if spec.values { say(x) } else { "" })
+                        }
+                    }
+                }
+            }
+            if hover is .Some(i) && i < count { heat_tip(mut v, t, rows, columns, values, i, scale, spec, w, head_h + (stage.row_gap + spec.cell_height) * rows.len().to_f32() + stage.pad.bottom) }
+            v.end(move g)
+            let top = head_h.to_f64()
+            let step_y = (spec.cell_height + stage.row_gap).to_f64()
+            let step_x = (cell_w + row.gap).to_f64()
+            let from = label_w.to_f64()
+            v.on_input { move e =>
+                let x = (e.x.to_f64() - from) / step_x
+                let y = (e.y.to_f64() - top) / step_y
+                // The space before a cell counts as its own.
+                let hit: Option<u64> = if x >= 0.0 && y >= 0.0 && x < n.to_f64() && y < rows.len().to_f64() { .Some(y.to_u64() * n + x.to_u64()) } else { .None }
+                match heat_event(e.kind, hit, hover, rows.len(), n) { .Some(what) => ui.Reply.Send(send(what)), .None => ui.Reply.Pass }
+            }
+            v.grab(.Across)
+            if spec.scale { heat_foot(mut v, t, scale, spec) }
+        }
+    }
+}
+
+/// Arrows go a cell over or a row on, Home and End to the ends of the row or, with Control, of the grid.
+fn heat_event(kind: ui.InputKind, hit: Option<u64>, hover: Option<u64>, rows: u64, n: u64) -> Option<ChartEvent> {
+    if rows == 0 || n == 0 { return .None }
+    if kind is .Key { key, .. } {
+        let now = hover ?? 0
+        let r = now / n
+        let c = now % n
+        let to: Option<u64> = match key {
+            .Right => .Some(if c + 1 < n { now + 1 } else { now })
+            .Left => .Some(if c > 0 { now - 1 } else { now })
+            .Down => .Some(if r + 1 < rows { now + n } else { now })
+            .Up => .Some(if r > 0 { now - n } else { now })
+            .Home => .Some(r * n)
+            .End => .Some(r * n + n - 1)
+            _ => .None
+        }
+        if to is .Some(i) { return .Some(ChartEvent.Hover(.Some(i))) }
+    }
+    if kind is .Move && hit is .None && hover is .Some(_) { return .Some(ChartEvent.Hover(.None)) }
+    plot_event(kind, hit, rows * n, ChartState { hover }, false)
+}
+
+@derive(Copy)
+struct HeatScale { min: f64, max: f64 }
+
+fn heat_at(values: Vec<Vec<f64>>, r: u64, c: u64) -> f64 {
+    if r >= values.len() || c >= values[r].len() { return 0.0 }
+    if std.f64.is_finite(values[r][c]) { values[r][c] } else { 0.0 }
+}
+
+fn heat_scale(values: Vec<Vec<f64>>, spec: rakt.HeatmapSpec) -> HeatScale {
+    let some = false
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    for row in values {
+        for x in row {
+            if !std.f64.is_finite(x) { continue }
+            if !some || x < lo { lo = x }
+            if !some || x > hi { hi = x }
+            some = true
+        }
+    }
+    if !some { hi = 100.0 }
+    let min = spec.min ?? std.f64.min(0.0, lo)
+    HeatScale { min, max: spec.max ?? (if hi <= min { min + 1.0 } else { hi }) }
+}
+
+fn HeatScale.share(s: HeatScale, x: f64) -> f64 { std.f64.clamp((x - s.min) / std.f64.max(1.0e-9, s.max - s.min), 0.0, 1.0) }
+
+/// How much of the accent a value's cell holds, in percent.
+fn HeatScale.mix(s: HeatScale, x: f64) -> f64 {
+    let n = s.share(x)
+    if n <= 0.0 { 0.0 } else { std.f64.min(96.0, std.f64.round(10.0 + n * 86.0)) }
+}
+
+fn heat_ink(t: rakt.Theme, mix: f64) -> ui.Color { oklab_mix(t.raised(), t.accent(), (mix / 100.0).to_f32()) }
+
+/// A cell in its own colour, its edge the look's own unless given.
+fn heat_skin(p: rakt.Part, bg: ui.Color, edge: Option<ui.Color>) -> rakt.Part {
+    let out = p.clone()
+    out.bg = .Some(bg)
+    if edge is .Some(_) { out.ink = [edge, edge, edge, edge] }
+    out
+}
+
+fn heat_cell<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, mix: f64, on: bool, keyed: bool, w: f32, h: f32, said: str) {
+    let id = v.scope_id().child(key)
+    let state = t.state(mut v, id)
+    let lit = on || state == .Hover || state == .Press
+    let p = if on && !keyed { t.part(rakt.parts.charts.HEAT_CELL_ON) } else { t.part_in(rakt.parts.charts.HEAT_CELL, if on { .Focus } else { state }) }
+    let bg = heat_ink(t, mix)
+    let skin = heat_skin(p, bg, if lit { .None } else { .Some(chart_blend(t.line(), 0.72, bg)) })
+    rakt.box(mut v, t, key, skin, .Row, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, align: .Center, justify: .Center }) { v =>
+        v.decorative()
+        if said.len() > 0 { rakt.text_in(mut v, "t", p, said, .Hug, if mix >= 58.0 { t.part(rakt.parts.charts.HEAT_CELL_HIGH).fg } else { p.fg }) }
+    }
+}
+
+/// Where the cells would get narrow, the names of the rows take no more room than they need.
+fn heat_label_width<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, rows: Vec<str>, w: f32, cells: f32) -> f32 {
+    let whole = t.part(rakt.parts.charts.HEAT_CORNER).w
+    if whole + cells <= w { return whole }
+    let p = t.part(rakt.parts.charts.HEAT_LABEL)
+    let most: f32 = 0.0
+    for r in rows { most = std.f32.max(most, v.measure_text(r, p.font())) }
+    std.f32.min(whole, most + p.insets().left + p.insets().right + 6.0)
+}
+
+fn heat_word<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, said: str, w: f32, h: f32, ink: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, justify: .Center }) { v => rakt.text_in(mut v, "t", p, said, .Hug, ink) }
+}
+
+fn heat_tip<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, rows: Vec<str>, columns: Vec<str>, values: Vec<Vec<f64>>, i: u64, scale: HeatScale, spec: rakt.HeatmapSpec, w: f32, h: f32) {
+    let r = i / columns.len()
+    let c = i % columns.len()
+    let x = heat_at(values, r, c)
+    let say = spec.format
+    let lines: Vec<TipLine> = [
+        TipLine { ink: .None, name: spec.value.clone(), figure: say(x) }
+        TipLine { ink: .None, name: spec.intensity.clone(), figure: "${chart_fixed(scale.share(x) * 100.0, 0)}%" }
+    ]
+    let across = std.f32.clamp((c.to_f32() + 0.5) / columns.len().to_f32(), 0.18, 0.82)
+    let down = (r + 1).to_f32() / (rows.len() + 1).to_f32()
+    chart_tip(mut v, t, TipAt { x: across * w, y: down * h + 8.0, by: .Middle }, 0.0, "${rows[r]} · ${columns[c]}", lines, .None, false)
+}
+
+fn heat_foot<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, scale: HeatScale, spec: rakt.HeatmapSpec) {
+    let foot = t.part(rakt.parts.charts.HEAT_FOOT)
+    let words = t.part(rakt.parts.charts.HEAT_CAPTION)
+    let say = spec.format
+    v.row("foot", ui.Box { gap: foot.gap, align: .Center, justify: .End }) { v =>
+        rakt.text(mut v, "low", words, "${say(scale.min)} (${spec.low})")
+        v.row("scale", ui.Box { w: .Hug, gap: t.part(rakt.parts.charts.HEAT_SWATCHES).gap }) { v =>
+            v.decorative()
+            let p = t.part(rakt.parts.charts.HEAT_SWATCH)
+            let steps: [f64; 5] = [0.0, 22.0, 46.0, 70.0, 94.0]
+            for i in 0..5 {
+                let bg = heat_ink(t, steps[i])
+                rakt.box(mut v, t, "s$i", heat_skin(p, bg, .Some(chart_blend(t.line(), 0.72, bg))), .Row, ui.Box.fixed(p.w, p.h)) { _v => () }
+            }
+        }
+        rakt.text(mut v, "peak", words, "${say(scale.max)} (${spec.peak})")
+    }
+}
+
+fn heat_said(name: str, rows: Vec<str>, columns: Vec<str>, values: Vec<Vec<f64>>, hover: Option<u64>, spec: rakt.HeatmapSpec) -> str {
+    let out = if name.len() > 0 { name.clone() } else { "Intensity heatmap matrix" }
+    let say = spec.format
+    if hover is .Some(i) && i < rows.len() * columns.len() {
+        let r = i / columns.len()
+        let c = i % columns.len()
+        return "$out. ${rows[r]}, ${columns[c]}: ${say(heat_at(values, r, c))}"
+    }
+    for r in 0..rows.len() {
+        out = "$out. ${rows[r]}: "
+        for c in 0..columns.len() { out = "$out${if c > 0 { ", " } else { "" }}${columns[c]} ${say(heat_at(values, r, c))}" }
+    }
+    out
+}

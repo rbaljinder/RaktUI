@@ -1,0 +1,124 @@
+/// The screen: a page of the orders at a time, searched, sorted and edited, and a switch for where they come from. It does not
+/// know what is behind the switch.
+namespace records
+
+@derive(Copy, Eq, Show, std.Json)
+pub enum Source { Memory, Sqlite, Api }
+
+/// What the screen asks for, and of whom.
+@derive(std.Json)
+pub struct Want { pub from: Source, pub ask: Ask }
+
+@derive(std.Json)
+pub enum Ask { Page { ask: rakt.PageAsk }, Save { order: Order } }
+
+@derive(std.Json)
+pub enum Got { Page { page: rakt.Page<Order>, note: str }, Saved { order: Order } }
+
+pub enum Msg {
+    Start
+    From { source: Source }
+    Search { said: str }
+    Table { ev: rakt.TableEvent }
+    Again
+    Came { want: Want, got: Result<Got, str> }
+    Toast { id: u64 }
+}
+
+/// Does what was asked for, wherever the orders are.
+pub fn work(ask: Ask) -> Result<Got, str> needs { Orders } {
+    try {
+        .Ok(match ask {
+            .Page { ask } => .Page { page: Orders.page(ask)?, note: Orders.note() }
+            .Save { order } => .Saved { order: Orders.save(order)? }
+        })
+    } catch { Refused { why } => .Err(why) }
+}
+
+pub struct Screen { from: Source, orders: rakt.RemoteTable<Order>, note: str, toasts: rakt.Toasts }
+
+pub fn Screen.new(from: Source) -> Screen { Screen { from, orders: orders_table(), note: "", toasts: rakt.Toasts.new() } }
+
+fn orders_table() -> rakt.RemoteTable<Order> { rakt.RemoteTable.new(["id", "customer", "city", "status", "total"]) }
+
+fn columns() -> Vec<rakt.TableColumn> {
+    [
+        rakt.TableColumn { label: "Order", sortable: true, mono: true }
+        rakt.TableColumn { label: "Customer", sortable: true, editable: true }
+        rakt.TableColumn { label: "City", sortable: true, editable: true }
+        rakt.TableColumn { label: "Status", sortable: true }
+        rakt.TableColumn { label: "Total", sortable: true, align: .Right, mono: true }
+    ]
+}
+
+fn spec() -> rakt.TableSpec { rakt.TableSpec { label: "Orders", page_size: 10, tall: 700.0 } }
+
+fn cell(o: Order, col: u64) -> rakt.TableCell {
+    match col {
+        0 => .Text("#${o.id}")
+        1 => .Text(o.customer.clone())
+        2 => .Text(o.city.clone())
+        3 => .Status { said: o.status.clone(), tone: match o.status { "Paid" => .Good, "Late" => .Critical, _ => .Neutral } }
+        _ => .Text(std.text.fmt_f64_fixed(o.total, 2))
+    }
+}
+
+const SOURCES: [Source; 3] = [Source.Memory, Source.Sqlite, Source.Api]
+
+impl rakt.LiveApp<Msg, Want, Got> for Screen {
+    fn draw(s: Screen, t: rakt.Theme, mut v: ui.View<Msg>) {
+        let ground = v.style(ui.Style { bg: .Some(t.ground()) })
+        v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.all(24.0) }) { v =>
+            v.row("bar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { v =>
+                rakt.input(mut v, t, "search", "Search orders", s.orders.search, rakt.InputSpec { placeholder: "Search by customer or city" }, { move said => .Search { said: move said } })
+                let segments = [rakt.Segment { label: name.clone() } for name in ["Memory", "SQLite", "API"]]
+                rakt.segmented_control(mut v, t, "from", "Where the orders are", segments, .Some(match s.from { .Memory => 0, .Sqlite => 1, .Api => 2 }), rakt.SegmentedSpec {}, { i => .From { source: SOURCES[i] } })
+            }
+            rakt.trouble(mut v, t, "trouble", s.orders.page.trouble, .Again)
+            if !s.orders.page.lost() {
+                rakt.data_table(mut v, t, "orders", columns(), s.orders.table, s.orders.spec(spec()), { row, col => cell(s.orders.row(row), col) }, { move ev => .Table { ev: move ev } }) { _, move _ => }
+            }
+            if s.note.len() > 0 { rakt.text(mut v, "note", t.part(rakt.parts.settings.FOOT_HINT), s.note) }
+        }
+        rakt.toast_region(mut v, t, "toasts", s.toasts, { id, _ => .Toast { id } })
+    }
+
+    fn on(mut s: Screen, mut t: rakt.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>, mut wants: rakt.Wants<Want>) {
+        match msg {
+            .Start => {}
+            .From { source } => {
+                wants.forget_all()
+                s.from = source
+                s.orders = orders_table()
+                s.note = ""
+            }
+            .Search { said } => { s.orders.search = said.clone() }
+            .Table { ev } => if s.orders.take(t, columns(), spec(), ev.clone()) is .Edit { row, col, said } {
+                let was = s.orders.row(row).to_owned()
+                let now = if col == 1 { Order { customer: said, ..was.clone() } } else { Order { city: said, ..was.clone() } }
+                wants.write("order ${now.id}", Want { from: s.from, ask: .Save { order: now.clone() } })
+                s.orders.edit(move now)
+            }
+            .Again => s.orders.refresh()
+            .Came { want, got } => match got {
+                .Ok(.Page { page, note }) => {
+                    s.note = note.clone()
+                    s.orders.got(t, spec(), .Ok(page.clone()))
+                }
+                .Ok(.Saved { order }) => s.orders.saved(order, .Some(order.clone()))
+                .Err(why) => match want.ask {
+                    .Page { .. } => s.orders.got(t, spec(), .Err(why.clone()))
+                    .Save { order } => {
+                        s.orders.saved(order, .None)
+                        let _ = s.toasts.show(rakt.Toast { kind: .Error, title: "Not saved", said: why.clone(), stay_ms: 0 })
+                    }
+                }
+            }
+            .Toast { id } => s.toasts.drop(id)
+        }
+        t.aim(s.orders.table.aimed())
+        if s.orders.due(spec()) is .Some((ask, after)) { wants.read("orders", Want { from: s.from, ask: .Page { ask } }, after) }
+    }
+
+    fn came(want: Want, got: Result<Got, str>) -> Msg { .Came { want: want.clone(), got: got.clone() } }
+}

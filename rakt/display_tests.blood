@@ -1,0 +1,115 @@
+namespace rakt.tests
+
+test "initials are the first two words'" {
+    assert rakt.initials("Ada Lovelace") == "AL"
+    assert rakt.initials("Ada") == "A"
+    assert rakt.initials("grace brewster hopper") == "GB"
+    assert rakt.initials("") == ""
+}
+
+test "numbers, money, shares and sizes read as mistri writes them" {
+    assert rakt.number_words("1234567") == "1,234,567"
+    assert rakt.number_words("-1234.5") == "-1,234.5"
+    assert rakt.number_words("12") == "12"
+    assert rakt.money_words(1234.5, "$$") == "$$1,234.50"
+    assert rakt.bytes_words(512.0) == "512 B"
+}
+
+test "a tone said outright beats the one a change suggests" {
+    assert rakt.StatSpec { delta: "-3%" }.delta_tone() == .Critical
+    assert rakt.StatSpec { delta: "-3%", trend: .Down, tone: .Some(.Good) }.delta_tone() == .Good
+}
+
+test "flipping a branch twice leaves it as it was" {
+    let open: Vec<str> = []
+    rakt.json_flip(mut open, "a.b")
+    rakt.json_flip(mut open, "c")
+    rakt.json_flip(mut open, "a.b")
+    assert open.len() == 1 && open[0] == "c"
+}
+
+const PHOTO: rakt.CropSpec = rakt.CropSpec { picture: ui.Size { w: 320.0, h: 240.0 } }
+
+test "a crop starts on the middle four fifths and keeps its shape" {
+    let free = PHOTO.first().crop
+    assert free == rakt.Crop { x: 32.0, y: 24.0, w: 256.0, h: 192.0 }
+    let square = rakt.CropSpec { aspect: 1.0, ..PHOTO }.first().crop
+    assert square.w == 192.0 && square.h == 192.0 && square.x == 64.0
+}
+
+test "a drag starts from where the box stood, stops at the picture's edge and can be called off" {
+    let k = PHOTO.first()
+    assert !k.take(PHOTO, rakt.CropAct.Drag { grip: .Whole, dx: 10.0, dy: 0.0 })
+    assert !k.take(PHOTO, rakt.CropAct.Drag { grip: .Whole, dx: 20.0, dy: 0.0 })
+    assert k.crop.x == 52.0
+    assert !k.take(PHOTO, rakt.CropAct.Drag { grip: .Whole, dx: 900.0, dy: 900.0 })
+    assert k.crop.x == 64.0 && k.crop.y == 48.0
+    assert !k.take(PHOTO, rakt.CropAct.Drop { kept: false })
+    assert k.crop.x == 32.0
+}
+
+test "a corner pulls both sides, and holds the box's shape where it has one" {
+    let k = PHOTO.first()
+    assert k.take(PHOTO, rakt.CropAct.Step { grip: .TopLeft, dx: 6.0, dy: 4.0 })
+    assert k.crop == rakt.Crop { x: 38.0, y: 28.0, w: 250.0, h: 188.0 }
+    let square = rakt.CropSpec { aspect: 1.0, ..PHOTO }
+    let q = square.first()
+    assert q.take(square, rakt.CropAct.Step { grip: .Right, dx: -20.0, dy: 0.0 })
+    assert q.crop.w == 172.0 && q.crop.h == 172.0
+}
+
+test "zoom keeps to its limits and turning four times comes back" {
+    let k = PHOTO.first()
+    let _ = k.take(PHOTO, rakt.CropAct.Zoom { to: 99.0 })
+    assert k.crop.w == 64.0 && k.crop.h == 48.0
+    let was = k.crop
+    for _ in 0..4 { assert k.take(PHOTO, rakt.CropAct.Turn { back: false }) }
+    assert k.crop == was
+    let _ = k.take(PHOTO, rakt.CropAct.Flip)
+    assert k.crop.flip_x
+}
+
+test "a strip goes down to half its columns, then to one, as its room gets narrow" {
+    assert rakt.kpi_columns(4, 900.0) == 4
+    assert rakt.kpi_columns(4, 895.0) == 2
+    assert rakt.kpi_columns(4, 400.0) == 1
+    assert rakt.kpi_columns(3, 671.0) == 1
+}
+
+struct Card { t: rakt.Theme, wide: f32 }
+
+fn draw_card(s: Card, mut v: ui.View<u8>) {
+    // The outermost box always fills the window, so the narrow one stands in it.
+    v.row("page", ui.Box {}) { v => v.col("room", ui.Box { w: .Fixed { pt: s.wide } }) { v => rakt.stat_card(mut v, s.t, "s", "Billed", "£71.0K", rakt.StatSpec { delta: "+24.6%" }) } }
+}
+
+/// How large the figure is drawn, how wide its room is, and how far under its top the change stands.
+fn figure_in(wide: f32) -> (f32, f32, f32) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let s = Card { t: rakt.Theme.load("assets", "parlor", "cobalt", .Light)?, wide }
+    let w = ui.Scene.open<u8>(256u64, 600.0, 400.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    for _ in 0..4 {
+        w.invalidate()
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_card)
+        let _ = s.t.follow(w)
+    }
+    let all = ui.key("page").child("room").child("s").child("in").child("fits").child("middle")
+    let none = ui.Rect.zero()
+    let mid = w.rect_of(all.child("mid")) ?? none
+    let words = w.rect_of(all.child("mid").child("figure").child("value").child("v")) ?? none
+    let beside = w.rect_of(all.child("mid").child("mark")) ?? none
+    let under = w.rect_of(all.child("under").child("mark")) ?? none
+    (words.w, mid.w, if under.w > 0.0 { under.y - mid.y } else { beside.y - mid.y })
+}
+
+test "a figure is never cut short: its change goes under it, then its letters get smaller" {
+    provide { std.sys.Host } {
+        let (full, room, drop) = figure_in(400.0)?
+        assert full > 0.0 && full < room && drop < 1.0
+        let (same, tight, below) = figure_in(full + 60.0)?
+        assert same == full && same <= tight && below > 10.0
+        let (less, least, _) = figure_in(full)?
+        assert less < full && less <= least + 0.1 && less > 0.0
+    }
+}

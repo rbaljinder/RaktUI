@@ -1,0 +1,123 @@
+/// Drives away from the centre: one set of them as a board to move along or as a table, and a drawer for one.
+namespace centre
+
+const CODE: u64 = 0
+const DRIVE: u64 = 1
+const WHEN: u64 = 2
+const LEAD: u64 = 3
+const STAGE: u64 = 4
+const BOOKED: u64 = 5
+
+fn drive_columns() -> Vec<rakt.TableColumn> {
+    [
+        rakt.TableColumn { label: "Code", mono: true, sortable: true }
+        rakt.TableColumn { label: "Drive", sortable: true }
+        rakt.TableColumn { label: "When", sortable: true }
+        rakt.TableColumn { label: "Lead", sortable: true }
+        rakt.TableColumn { label: "Stage", sortable: true }
+        rakt.TableColumn { label: "Booked of goal", align: .Right, sortable: true }
+    ]
+}
+
+fn drive_table() -> rakt.TableSpec { rakt.TableSpec { label: "Drives", pressable: true, bar: .Never, card_first: 1, card_columns: 2 } }
+
+fn drive_cell(d: Drive, col: u64) -> rakt.TableCell {
+    match col {
+        CODE => .Text(d.code.clone())
+        DRIVE => .Text(d.name.clone())
+        WHEN => .Text(day_words(d.day))
+        LEAD => .Text(CREW[d.lead].name.clone())
+        STAGE => .Status { said: d.stage.said(), tone: d.stage.tone() }
+        _ => .Text("${d.booked} of ${d.goal}")
+    }
+}
+
+fn drive_sorts(d: Drive, col: u64) -> rakt.TableValue {
+    match col {
+        CODE => .Text(d.code.clone())
+        DRIVE => .Text(d.name.clone())
+        WHEN => .Number(d.day.to_f64())
+        LEAD => .Text(CREW[d.lead].name.clone())
+        STAGE => .Number(d.stage.ix().to_f64())
+        _ => .Number(d.booked.to_f64() / d.goal.to_f64())
+    }
+}
+
+/// How a drive does against its goal: what has been given once it runs, and what is booked before that.
+fn Drive.reached(d: Drive) -> u64 { if d.stage == .Running || d.stage == .Done { d.given } else { d.booked } }
+
+fn drives_page(mut v: ui.View<Msg>, t: rakt.Theme, s: Centre) {
+    let b = s.book
+    head(mut v, t, "drives", "Days away from the centre, from the first idea to the last cup of tea.") { v =>
+        let ways = [rakt.Segment { label: "Board", icon: rakt.icons.KANBAN }, rakt.Segment { label: "Table", icon: rakt.icons.TABLE }]
+        rakt.segmented_control(mut v, t, "ways", "Show drives as", ways, .Some(if s.board { 0 } else { 1 }), rakt.SegmentedSpec { size: .Sm }) { i => .ShowBoard(i == 0) }
+        rakt.button(mut v, t, "new", "New drive", rakt.ButtonSpec { size: .Sm, variant: .Primary, leading: rakt.icons.PLUS }, .Open(.NewDrive))
+    }
+    drive_figures(mut v, t, b)
+    if s.board { drive_board(mut v, t, s) }
+    else { rakt.data_table(mut v, t, "drives", drive_columns(), s.drives, drive_table(), { row, col => drive_cell(b.drives[row], col) }, { move e => .Drives(move e) }) { _, move _p => } }
+}
+
+fn drive_figures(mut v: ui.View<Msg>, t: rakt.Theme, b: Book) {
+    let coming: u64 = 0
+    let invited: u64 = 0
+    let booked: u64 = 0
+    let given: u64 = 0
+    for d in b.drives {
+        if date_of(d.day).month == date_of(0).month { given += d.given }
+        if d.stage != .Done {
+            coming += 1
+            invited += d.invited
+            booked += d.booked
+        }
+    }
+    let four: Vec<rakt.Kpi> = [
+        rakt.Kpi { label: "Coming up", value: "$coming", spec: rakt.StatSpec { caption: "The next is ${next_drive(b)}" } }
+        rakt.Kpi { label: "Invites sent", value: "$invited", spec: rakt.StatSpec { caption: "For drives still to come" } }
+        rakt.Kpi { label: "Booked", value: "$booked", spec: rakt.StatSpec { caption: if invited == 0 { "" } else { "${booked * 100 / invited} of every 100 invited" } } }
+        rakt.Kpi { label: "Given in May", value: "$given", spec: rakt.StatSpec { caption: "Up to and with today" } }
+    ]
+    rakt.kpi_strip(mut v, t, "figures", 4, four) { _ => .Nothing }
+}
+
+fn next_drive(b: Book) -> str {
+    let next: Option<u64> = .None
+    for i in 0..b.drives.len() {
+        let d = b.drives[i]
+        if d.stage != .Done && d.day > 0 && (next is .None || d.day < b.drives[next ?? 0].day) { next = .Some(i) }
+    }
+    match next { .Some(i) => day_words(b.drives[i].day), .None => "not planned yet" }
+}
+
+fn drive_board(mut v: ui.View<Msg>, t: rakt.Theme, s: Centre) {
+    let b = s.book
+    let lanes = [rakt.BoardLane { name: stage.said(), tone: stage.tone() } for stage in STAGES]
+    let cards = [rakt.BoardCard { title: d.name.clone(), code: d.code.clone(), said: d.town.clone(), who: CREW[d.lead].name.clone(), due: day_words(d.day), meta: true } for d in b.drives]
+    rakt.kanban_board(mut v, t, "board", lanes, cards, s.lanes, rakt.BoardSpec { label: "Drives by stage", layout: .Detailed, pressable: true, tall: 0.0, none: "No drives here" }, { _, _ => true }, { move e => .Board(move e) }) { v, move piece =>
+        if piece is .Meta { card } { rakt.words(mut v, t, "goal", "${b.drives[card].reached()} of ${b.drives[card].goal}", rakt.WordsSpec { size: .Sm, face: .Tabular }) }
+    }
+}
+
+fn drive_drawer(mut v: ui.View<Msg>, t: rakt.Theme, s: Centre, at: u64) {
+    let d = s.book.drives[at]
+    let known: Vec<rakt.Fact> = [
+        rakt.Fact { label: "When", value: day_words(d.day) }, rakt.Fact { label: "Where", value: d.town.clone() }
+        rakt.Fact { label: "Lead", value: CREW[d.lead].name.clone() }, rakt.Fact { label: "Invited", value: "${d.invited}", tabular: true }
+        rakt.Fact { label: "Booked", value: "${d.booked}", tabular: true }, rakt.Fact { label: "Given", value: "${d.given}", tabular: true }
+    ]
+    let steps = [rakt.Step { label: x.said() } for x in STAGES]
+    rakt.drawer(mut v, t, "drive", d.name, rakt.DrawerSpec { footed: true }, .Open(.Nothing), { _ => () }, { v =>
+        v.col("drive", ui.Box { gap: t.gap(.Field) }) { v =>
+            rakt.stepper(mut v, t, "steps", "How far it is", steps, if d.stage == .Done { STAGES.len() } else { d.stage.ix() })
+            rakt.meter(mut v, t, "goal", d.reached().to_f64(), rakt.MeterSpec { max: d.goal.to_f64(), label: if d.stage == .Running || d.stage == .Done { "Given" } else { "Booked" }, shown: "${d.reached()} of ${d.goal}" })
+            rakt.facts(mut v, t, "facts", known, rakt.FactsSpec {}) { _, _ => .Nothing }
+            rakt.field(mut v, t, "stage", rakt.FieldFrame { label: "Stage", reserve: false }) { v =>
+                rakt.select(mut v, t, "select", "Stage", [rakt.ListOption { label: x.said() } for x in STAGES], .Some(d.stage.ix()), s.list, rakt.SelectSpec { framed: true }) { move p => .Stage(move p) }
+            }
+            rakt.activity_feed(mut v, t, "past", "What happened", d.past, rakt.FeedSpec {}) { move _ => .Nothing }
+        }
+    }, { v =>
+        rakt.button(mut v, t, "close", "Close", rakt.ButtonSpec {}, .Open(.Nothing))
+        rakt.button(mut v, t, "invite", "Send 25 invites", rakt.ButtonSpec { variant: .Primary, leading: rakt.icons.PAPER_PLANE_TILT, disabled: d.stage == .Done }, .Invite { drive: at, n: 25 })
+    })
+}

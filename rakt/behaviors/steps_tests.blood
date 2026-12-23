@@ -1,0 +1,88 @@
+/// Every state on its own, with no window: what each event makes of it and asks of the app.
+namespace rakt.steps_tests
+
+fn hand(far: bool) -> rakt.Hand { rakt.Hand { x: 0.0, y: 0.0, from_x: 0.0, from_y: 0.0, rect: ui.Rect.zero(), far } }
+
+test "transfer: a card let go over no list, or where it was, has not moved" {
+    let s = rakt.TransferState {}
+    let _ = s.take(.Take { id: 7, list: 1, to: 2, hand: .Some(hand(false)), fixed: false })
+    assert s.carried() is .None
+    assert s.take(.Drop { list: 1, from: 2 }) == .Some(rakt.TransferChange.Pressed { id: 7 })
+    let _ = s.take(.Take { id: 7, list: 1, to: 2, hand: .Some(hand(false)), fixed: false })
+    let _ = s.take(.Carry { list: .None, to: 0, hand: .Some(hand(true)) })
+    assert s.take(.Drop { list: 1, from: 2 }) is .None && s.carry is .None
+    let _ = s.take(.Take { id: 7, list: 1, to: 2, hand: .None, fixed: false })
+    assert s.take(.Drop { list: 1, from: 2 }) is .None
+    let _ = s.take(.Take { id: 7, list: 1, to: 2, hand: .None, fixed: false })
+    let _ = s.take(.Carry { list: .Some(3), to: 0, hand: .None })
+    assert s.take(.Drop { list: 1, from: 2 }) == .Some(rakt.TransferChange.Moved { id: 7, list: 1, from: 2, into: 3, to: 0, by: .Keys })
+}
+
+test "spans: one let go in a wall, or as it was, has not moved" {
+    let was = rakt.SpansSpan { id: 1, name: "Early", track: 1, start: 8.0, end: 10.0 }
+    let to = rakt.SpansSpan { start: 9.0, end: 11.0, ..was.clone() }
+    let s = rakt.SpansState {}
+    let _ = s.take(.Take { span: was.clone(), hold: .Whole, hand: .None })
+    assert s.carrying() && s.take(.Drop { was: was.clone() }) is .None
+    let _ = s.take(.Take { span: was.clone(), hold: .Whole, hand: .None })
+    let _ = s.take(.Carry { span: to.clone(), shut: true, hand: .None })
+    assert s.take(.Drop { was: was.clone() }) is .None && !s.carrying()
+    let _ = s.take(.Take { span: was.clone(), hold: .Whole, hand: .None })
+    let _ = s.take(.Carry { span: to.clone(), shut: false, hand: .None })
+    assert s.take(.Drop { was: was.clone() }) == .Some(rakt.SpansChange.Moved { span: to.clone(), by: .Keys })
+    assert s.take(.Set { span: to.clone() }) == .Some(rakt.SpansChange.Moved { span: to.clone(), by: .Keys })
+}
+
+test "scrub: the same place twice is told once, and leaving keeps where the keys go on from" {
+    let s = rakt.ScrubState {}
+    assert s.take(.At { at: 4, held: true, by: .Pointer }) == .Some(rakt.ScrubChange.Read { at: .Some(4), by: .Pointer })
+    assert s.take(.At { at: 4, held: true, by: .Pointer }) is .None
+    assert s.take(.Press { at: 4 }) == .Some(rakt.ScrubChange.Pressed { at: 4 }) && !s.held
+    assert s.take(.Leave) == .Some(rakt.ScrubChange.Read { at: .None, by: .Pointer })
+    assert s.take(.Leave) is .None && s.last == 4
+    assert rakt.ScrubSpec { count: 5, ends: true }.share(4) == 1.0 && rakt.ScrubSpec { count: 5 }.share(2) == 0.5
+}
+
+test "days: another month is told of, another day in the same one is not" {
+    let day = rakt.date_of("2025-01-31") ?? 0
+    let s = rakt.DaysState {}
+    assert s.take(.At { day: day - 1, from: day }) is .None
+    assert s.take(.Turn { by: 1, from: day }) == .Some(rakt.DaysChange.Turned { month: rakt.date_month(day) + 1 })
+    assert s.at is .Some(d) && rakt.date_iso(d) == "2025-02-28"
+    assert s.take(.Press { day }) == .Some(rakt.DaysChange.Pressed { day })
+}
+
+test "pick: going to one picks it only where the pane is in view" {
+    let s = rakt.PickState {}
+    assert s.take(.At { id: 2, picks: false }) is .None && s.at == .Some(2)
+    assert s.take(.At { id: 3, picks: true }) == .Some(rakt.PickChange.Picked { id: 3 })
+    assert s.take(.Press { id: 3, goal: ui.key("pane") }) == .Some(rakt.PickChange.Picked { id: 3 }) && s.goal == ui.key("pane")
+    assert s.take(.Back { goal: ui.key("list") }) == .Some(rakt.PickChange.Left) && s.goal == ui.key("list")
+}
+
+test "editable: a value left as it was is not told of, and one refused opens again" {
+    let edit = rakt.EditableEdit { id: 1, text: "Asha", was: "Asha", field: ui.key("field") }
+    let s = rakt.EditableState {}
+    assert s.take(.Start { edit: edit.clone() }) is .None && s.goal == ui.key("field")
+    assert s.take(.Keep { id: 1, next: .None, goal: ui.Id.none() }) is .None && s.edit is .None
+    let _ = s.take(.Start { edit: edit.clone() })
+    let _ = s.take(.Type { text: "Ash" })
+    // The field that lost the keyboard says so after the next one opened.
+    assert s.take(.Keep { id: 9, next: .None, goal: ui.Id.none() }) is .None && s.edit is .Some(_)
+    assert s.take(.Keep { id: 1, next: .None, goal: ui.Id.none() }) == .Some(rakt.EditableChange.Kept { id: 1, text: "Ash" })
+    s.refuse()
+    assert s.edit is .Some(e) && e.text == "Ash" && s.goal == ui.key("field")
+    assert s.take(.Back { goal: ui.key("list") }) is .None && s.edit is .None
+}
+
+test "turns, rove and popup: what is so already is not told of" {
+    let s = rakt.TurnsState {}
+    assert s.take(.At { id: 1 }) == .Some(rakt.TurnsChange.Reached { id: 1 }) && s.take(.At { id: 1 }) is .None
+    assert s.take(.Finish { id: 1, next: .Some(2) }) == .Some(rakt.TurnsChange.Finished { id: 1 }) && s.at == .Some(2)
+    let r = rakt.RoveState {}
+    assert r.take(.At { id: 1 }) == .Some(rakt.RoveChange.Reached { id: 1 }) && r.take(.At { id: 1 }) is .None
+    assert r.take(.Press { id: 1 }) == .Some(rakt.RoveChange.Pressed { id: 1 })
+    let p = rakt.PopupState {}
+    assert p.take(.Back) is .None && p.take(.Open) == .Some(rakt.PopupChange.Opened) && p.take(.Open) is .None
+    assert p.take(.Back) == .Some(rakt.PopupChange.Closed) && !p.open
+}

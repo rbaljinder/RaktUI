@@ -1,0 +1,287 @@
+/// What a form is laid out with: a step's heading, sections and rows of fields, the review of earlier answers, and the bars
+/// its buttons stand on.
+namespace rakt
+
+/// Draws a form's fields and buttons with `body`. Enter in any one-line field of it sends `submit`; on a button it presses
+/// that button, and in a text area it makes a new line. Ctrl+Enter sends from any of them.
+@inline
+pub fn form<Msg: std.Clone>(mut v: ui.View<Msg>, submit: Msg, body: |mut ui.View<Msg>| -> ()) {
+    let from = v.fields.len()
+    let marked = v.decl.marks.len()
+    body(mut v)
+    for i in from..v.fields.len() {
+        form_key(mut v, v.fields[i].id, ui.Mods {}, submit.clone())
+        form_key(mut v, v.fields[i].id, ui.Mods { cmd: true }, submit.clone())
+    }
+    // What edits its own text.
+    for i in marked..v.decl.marks.len() {
+        let m = v.decl.marks[i]
+        if m.input_handler { form_key(mut v, v.decl.id[m.node.to_u64()], ui.Mods { cmd: true }, submit.clone()) }
+    }
+}
+
+/// Binds Enter with `mods` to the control `owner`, as the toolkit's own `on_key` binds it to the one declared last.
+fn form_key<Msg>(mut v: ui.View<Msg>, owner: ui.Id, mods: ui.Mods, move msg: Msg) {
+    let at = v.msgs.len().to_u32()
+    v.msgs.push(move msg)
+    v.decl.has_routes = true
+    let id = owner.child("on_key").index(ui.KeyIn.Enter.hash()).index(mods.hash())
+    v.decl.keys.push(ui.engine.KeyBind { key: .Enter, mods, msg: at, id, scope: owner, owner })
+}
+
+/// The control of the `text_field` keyed `key` in `scope`, for `cmds.focus`: the first field that is wrong.
+pub fn text_field_id(scope: ui.Id, key: str) -> ui.Id {
+    scope.child(key).child("control").child("box").child("in").child("entry").child("input")
+}
+
+pub struct StepHeaderSpec {
+    /// The quiet sentence under the title.
+    pub lead: str = ""
+    /// An icon before the title.
+    pub mark: str = ""
+    /// In a dialog that has a title of its own.
+    pub low: bool = false
+}
+
+/// A step's title and the lead under it.
+pub fn step_header<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, title: str, spec: StepHeaderSpec) {
+    let p = t.part(if spec.low { rakt.parts.forms.STEP_TITLE_LOW } else { rakt.parts.forms.STEP_TITLE })
+    rakt.box(mut v, t, key, t.part(rakt.parts.forms.STEP), .Col, ui.Box {}) { v =>
+        v.row("head", ui.Box { pad: p.margin }) { v =>
+            if spec.mark.len() > 0 {
+                let g = t.part(rakt.parts.forms.STEP_GLYPH)
+                v.col("mark", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, top: g.y + t.part(rakt.parts.forms.STEP_MARK).y, right: 0.0, bottom: 0.0 } }) { v =>
+                    rakt.icon(mut v, "glyph", spec.mark, g.w, p.fg)
+                }
+            }
+            rakt.prose(mut v, "title", p, title)
+        }
+        if spec.lead.len() > 0 { rakt.prose(mut v, "lead", t.part(rakt.parts.forms.STEP_LEAD), spec.lead) }
+    }
+}
+
+pub struct ActionBarSpec {
+    pub label: str = "Continue"
+    /// Icons from `rakt.icons`: after the way on, before the way back.
+    pub icon: str = ""
+    pub back_icon: str = ""
+    pub back_label: str = "Back"
+    pub disabled: bool = false
+    pub loading: bool = false
+    /// Said instead of `label` while it is loading.
+    pub busy_label: str = ""
+}
+
+/// The bar that ends a step: the way back as a quiet word, if there is one, and the filled way on. On a phone the way on
+/// takes the rest of the row.
+pub fn action_bar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: ActionBarSpec, move back: Option<Msg>, move go: Msg) {
+    rakt.box(mut v, t, key, t.part(rakt.parts.forms.BAR), .Row, ui.Box { align: .Center, justify: .End }) { v =>
+        let icon_px = t.part(rakt.parts.forms.BAR_GLYPH).w
+        if move back is .Some(msg) {
+            rakt.button(mut v, t, "back", spec.back_label, rakt.ButtonSpec { variant: .Ghost, size: .Lg, leading: spec.back_icon.clone(), icon_px }, move msg)
+        }
+        let label = if spec.loading && spec.busy_label.len() > 0 { spec.busy_label.clone() } else { spec.label.clone() }
+        rakt.button(mut v, t, "go", label, rakt.ButtonSpec {
+            variant: .Primary
+            size: .Lg
+            trailing: spec.icon.clone()
+            disabled: spec.disabled
+            loading: spec.loading
+            block: v.width() <= 640.0
+            icon_px
+        }, move go)
+    }
+}
+
+/// Fields side by side, each as wide as its share of the row: `[1.0, 1.4]`. `each` draws one.
+@inline
+pub fn columns<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, shares: [f32], each: |mut ui.View<Msg>, u64| -> ()) {
+    let tracks = [ui.GridTrack.fr(if v.width() <= 352.0 { 1.0 } else { shares[i] }) for i in 0..(if v.width() <= 352.0 { 1 } else { shares.len() })]
+    let all = v.open_grid(key, ui.Box { gap: t.part(rakt.parts.forms.COLUMNS).gap }, tracks)
+    for i in 0..shares.len() {
+        let one = v.open_col_ix(i, ui.Box {})
+        each(mut v, i)
+        v.end(move one)
+    }
+    v.end(move all)
+}
+
+/// The narrowest a field of `columns_free` gets before the row breaks: the stylesheet's own, the same in every look.
+const COLUMN_LEAST: f32 = 144.0
+
+/// As many fields side by side as fit, all of one width.
+@inline
+pub fn columns_free<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, count: u64, each: |mut ui.View<Msg>, u64| -> ()) {
+    let gap = t.part(rakt.parts.forms.COLUMNS_FREE).gap
+    let w = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let n = rakt.columns_in(w, COLUMN_LEAST, gap, count)
+    let whole = v.open_stack(key, ui.Box {})
+    let tracks = [ui.GridTrack.fr(1.0) for _i in 0..n]
+    let all = v.open_grid("all", ui.Box { gap }, tracks)
+    for i in 0..count {
+        let one = v.open_col_ix(i, ui.Box {})
+        each(mut v, i)
+        v.end(move one)
+    }
+    v.end(move all)
+    v.end(move whole)
+}
+
+/// Earlier answers to look over before they are sent, one under another in a box with lines between them. `each` draws the
+/// control of one; its label stands before it.
+@inline
+pub fn review_list<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, labels: [str], each: |mut ui.View<Msg>, u64| -> ()) {
+    let p = t.part(rakt.parts.forms.REVIEW)
+    let whole = rakt.open(mut v, t, key, p, .Col, ui.Box {}, rakt.Wear {})
+    v.describe(0u8, name)
+    for i in 0..labels.len() {
+        let r = t.part(if i == 0 { rakt.parts.forms.REVIEW_ROW } else { rakt.parts.forms.REVIEW_NEXT })
+        let row = rakt.open(mut v, t, "r$i", r, .Stack, ui.Box {}, rakt.Wear {})
+        let cells = v.open_grid("cells", ui.Box { gap: r.gap }, [ui.GridTrack.fr(0.6), ui.GridTrack.fr(1.0), ui.GridTrack.fixed(60.0)])
+        review_label(mut v, t, labels[i])
+        let one = v.open_col("control", ui.Box {})
+        each(mut v, i)
+        v.end(move one)
+        v.end(move cells)
+        rakt.close(mut v, move row, r, rakt.Wear {})
+    }
+    rakt.close(mut v, move whole, p, rakt.Wear {})
+}
+
+fn review_label<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, words: str) {
+    let p = t.part(rakt.parts.forms.REVIEW_FIELD)
+    let top = p.y - t.part(rakt.parts.forms.REVIEW_ROW).pad.top
+    v.col("head", ui.Box { pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { v => rakt.field_head(mut v, t, rakt.FieldFrame { label: words.clone() }) }
+}
+
+pub struct FormSectionSpec {
+    pub title: str = ""
+    pub said: str = ""
+    /// The words over the fields instead of beside them. A window under 760 points stacks every section.
+    pub stacked: bool = false
+    /// The first section of a form stands at its top.
+    pub first: bool = false
+    /// A line over it, parting it from the section before.
+    pub ruled: bool = false
+}
+
+/// A titled group of fields: its words on the left, what `fields` draws on the right, and the buttons `foot` draws under
+/// them, over a line.
+@inline
+pub fn form_section<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: FormSectionSpec, footed: bool, fields: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> ()) {
+    rakt.form_section_with(mut v, t, key, spec, footed, false, { _v => }, { v => fields(mut v) }, { v => foot(mut v) })
+}
+
+/// A section with something under its words too: a button, a link.
+@inline
+pub fn form_section_with<Msg>(
+    mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: FormSectionSpec, footed: bool, sided: bool,
+    aside: |mut ui.View<Msg>| -> (), fields: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> (),
+) {
+    let titled = spec.title.len() + spec.said.len() > 0 || sided
+    let wide = titled && !spec.stacked && v.width() >= 760.0
+    let p = form_section_part(t, spec, wide)
+    let whole = rakt.open(mut v, t, key, p, if wide { .Row } else { .Col }, ui.Box { gap: if wide { p.gap } else { p.row_gap } }, rakt.Wear {})
+    if titled {
+        let intro = v.open_col("intro", ui.Box {
+            w: if wide { .Fixed { pt: t.part(rakt.parts.forms.SECTION_INTRO).w } } else { .Fill }
+            gap: t.part(rakt.parts.forms.SECTION_INTRO).row_gap
+        })
+        form_section_words(mut v, t, spec)
+        if sided {
+            let row = v.open_row("aside", ui.Box {})
+            aside(mut v)
+            v.end(move row)
+        }
+        v.end(move intro)
+    }
+    let body = v.open_col("body", ui.Box { gap: t.part(rakt.parts.forms.SECTION_BODY).row_gap })
+    let list = v.open_col("fields", ui.Box { gap: t.part(rakt.parts.forms.SECTION_FIELDS).row_gap })
+    fields(mut v)
+    v.end(move list)
+    if footed {
+        let f = t.part(rakt.parts.forms.SECTION_FOOT)
+        let end = rakt.open(mut v, t, "foot", f, .Row, ui.Box { align: .Center, justify: .End }, rakt.Wear {})
+        foot(mut v)
+        rakt.close(mut v, move end, f, rakt.Wear {})
+    }
+    v.end(move body)
+    rakt.close(mut v, move whole, p, rakt.Wear {})
+}
+
+fn form_section_part(t: rakt.Theme, spec: FormSectionSpec, wide: bool) -> rakt.Part {
+    let p = t.part(if wide { rakt.parts.forms.SECTION } else { rakt.parts.forms.SECTION_STACKED }).to_owned()
+    let next = t.part(rakt.parts.forms.SECTION_NEXT)
+    if !spec.first { p.pad.top = next.pad.top }
+    if spec.ruled {
+        p.edge = next.edge
+        p.ink = next.ink
+    }
+    p
+}
+
+fn form_section_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: FormSectionSpec) {
+    v.col("words", ui.Box { gap: t.part(rakt.parts.forms.SECTION_HEADING).row_gap }) { v =>
+        if spec.title.len() > 0 { rakt.prose(mut v, "title", t.part(rakt.parts.forms.SECTION_TITLE), spec.title) }
+        if spec.said.len() > 0 { rakt.prose(mut v, "said", t.part(rakt.parts.forms.SECTION_SAID), spec.said) }
+    }
+}
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum FormGap { Sm, Md, Lg }
+
+@derive(Copy)
+pub struct FormColumnsSpec {
+    /// One to four; fewer stand side by side in a narrow window.
+    pub columns: u64 = 2
+    pub gap: FormGap = .Md
+    /// How the fields of a row line up.
+    pub align: ui.Align = .Start
+}
+
+/// `count` fields in equal columns.
+@inline
+pub fn form_columns<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: FormColumnsSpec, count: u64, each: |mut ui.View<Msg>, u64| -> ()) {
+    let win = v.width()
+    let n: u64 = if spec.columns >= 4 { if win >= 880.0 { 4 } else if win >= 560.0 { 2 } else { 1 } }
+        else if spec.columns == 3 { if win >= 720.0 { 3 } else { 1 } }
+        else if spec.columns == 2 && win >= 560.0 { 2 } else { 1 }
+    let gap = t.part(match spec.gap { .Sm => rakt.parts.forms.GRID_SM, .Md => rakt.parts.forms.GRID_MD, .Lg => rakt.parts.forms.GRID_LG }).gap
+    // Not in rows of their own, or a field would lose the keyboard when the window gets narrow.
+    let tracks = [ui.GridTrack.fr(1.0) for _i in 0..n]
+    let all = v.open_grid(key, ui.Box { gap }, tracks)
+    let justify: ui.Justify = match spec.align { .Center => .Center, .End => .End, _ => .Start }
+    for i in 0..count {
+        let one = v.open_col_ix(i, ui.Box { h: .Fill, justify })
+        each(mut v, i)
+        v.end(move one)
+    }
+    v.end(move all)
+}
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum ActionsAlign { Start, End, Between }
+
+@derive(Copy)
+pub struct FormActionsSpec {
+    pub align: ActionsAlign = .End
+    pub ruled: bool = true
+    /// Stands over the form's end while it scrolls: opaque, and to be drawn after the scrolling part.
+    pub sticky: bool = false
+}
+
+/// The buttons that end a form.
+@inline
+pub fn form_actions<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: FormActionsSpec, body: |mut ui.View<Msg>| -> ()) {
+    let p = form_actions_part(t, spec)
+    let justify: ui.Justify = match spec.align { .Start => .Start, .End => .End, .Between => .SpaceBetween }
+    let d = rakt.open(mut v, t, key, p, .Row, ui.Box { align: .Center, justify }, rakt.Wear {})
+    body(mut v)
+    rakt.close(mut v, move d, p, rakt.Wear {})
+}
+
+fn form_actions_part(t: rakt.Theme, spec: FormActionsSpec) -> rakt.Part {
+    let p = t.part(if spec.sticky { rakt.parts.forms.ACTIONS_STICKY } else { rakt.parts.forms.ACTIONS }).to_owned()
+    if !spec.ruled { p.edge = t.part(rakt.parts.forms.ACTIONS_BARE).edge }
+    p
+}

@@ -1,0 +1,114 @@
+/// An app in a web page: the same window as `rakt.run` opens, but the page fetches the looks and says when to draw. The
+/// toolkit reaches the browser as it reaches any other host, through `ui.WindowHost`, which web/js/host.js fills in.
+namespace rakt.page
+
+/// Starts each part of the one file `web/build.py` makes of a look: the name of an area, or `palettes`, follows on the line.
+const MARK: u8 = '='
+
+const TIP_LOOK_MS: f64 = 50.0
+
+pub struct Page<S, Msg> {
+    pub win: rakt.Opened<S, Msg>
+    look: str = ""
+}
+
+fn text(bytes: [u8]) -> str { try { std.text.from_utf8_slice(bytes)? } catch { std.Malformed => "" } }
+
+/// Puts on a look whose tables are in `tables`.
+fn put_on(mut t: rakt.Theme, look: str, palette: str, dark: bool, tables: str) {
+    t.begin(look, palette, if dark { .Dark } else { .Light })
+    let own = section(tables, "palettes")
+    if own.len() > 0 { t.palettes_are(own) }
+    for area in rakt.parts.AREAS { t.area(section(tables, area)) }
+}
+
+fn spaced(density: u32) -> rakt.Density { match density { 0u32 => .Compact, 1u32 => .Comfortable, _ => .Spacious } }
+
+/// What stands in `tables` under `name`.
+pub fn section(tables: str, name: str) -> str {
+    let at: u64 = 0
+    while at < tables.len() {
+        let end = line_end(tables, at)
+        let here = tables.byte(at) == MARK && tables[at + 1..end] == name
+        let from = if end < tables.len() { end + 1 } else { end }
+        at = from
+        while at < tables.len() && tables.byte(at) != MARK { at = std.num.min(line_end(tables, at) + 1, tables.len()) }
+        if here { return tables[from..at].clone() }
+    }
+    ""
+}
+
+fn line_end(s: str, from: u64) -> u64 {
+    let at = from
+    while at < s.len() && s.byte(at) != '\n' { at += 1 }
+    at
+}
+
+/// A theme for the page's first look. `assets` is where the page finds the fonts, `density` 0 for compact, 1 and 2,
+/// `still` whether whoever looks at it asked for less movement.
+pub fn theme(assets: [u8], look: [u8], palette: [u8], dark: bool, density: u32, still: bool, tables: [u8]) -> rakt.Theme {
+    let t = rakt.Theme.empty(text(assets))
+    t.density = spaced(density)
+    if still { t.motion = .Still }
+    put_on(mut t, text(look), text(palette), dark, text(tables))
+    t
+}
+
+pub fn Page.open<S: rakt.App<Msg>, Msg: std.Clone>(title: str, width: f32, height: f32, move t: rakt.Theme, move app: S) -> Page<S, Msg> needs { ui.WindowHost } {
+    Page { win: rakt.Opened.new(title, width, height, move t, move app) }
+}
+
+/// Takes what has happened and draws what it changed. The milliseconds until it should be called again though nothing
+/// happens: 0 for the next frame, less than 0 for never.
+pub fn Page.turn<S: rakt.App<Msg>, Msg: std.Clone>(mut p: Page<S, Msg>) -> f64 needs { ui.WindowHost } {
+    if !p.win.take(0) { return -1.0 }
+    if p.win.app.theme.asks() is .Some(want) { p.look = "${want.0} ${want.1} ${want.2.name()}" }
+    p.win.show()
+    let next = until(if p.win.scene.wants_frame_now() { .Some(0) } else { p.win.scene.next_deadline_ns() })
+    // A tooltip comes once the pointer has rested, which only `show` can tell.
+    if p.win.app.theme.waits() && (next < 0.0 || next > TIP_LOOK_MS) { TIP_LOOK_MS } else { next }
+}
+
+/// The milliseconds until `due` on the host's clock, less than 0 for never.
+pub fn until(due: Option<u64>) -> f64 needs { ui.WindowHost } {
+    let .Some(at) = due else { return -1.0 }
+    let now = ui.WindowHost.now_ns()
+    if at > now { (at - now).to_f64() / 1000000.0 } else { 0.0 }
+}
+
+/// The look the app asked for since the last call, as `look palette mode`, for the page to fetch and hand to `dress`. Its
+/// length; 0 where it asked for none.
+pub fn Page.asks<S, Msg>(mut p: Page<S, Msg>, mut out: [u8]) -> u32 {
+    hand_out(std.mem.replace(mut p.look, ""), mut out)
+}
+
+pub fn Page.dress<S, Msg>(mut p: Page<S, Msg>, look: [u8], palette: [u8], dark: bool, density: u32, tables: [u8]) {
+    p.win.app.theme.density = spaced(density)
+    put_on(mut p.win.app.theme, text(look), text(palette), dark, text(tables))
+}
+
+/// Measures and draws anew, now that fonts have come that the last frame had to do without.
+pub fn Page.refont<S, Msg>(mut p: Page<S, Msg>) needs { ui.WindowHost } {
+    p.win.app.theme.register(mut p.win.sh)
+    p.win.scene.invalidate()
+}
+
+/// The emoji's pictures, which the page fetches once it has something to show.
+pub fn Page.emoji<S, Msg>(mut p: Page<S, Msg>, rgba: [u8]) needs { ui.WindowHost } {
+    p.win.app.theme.emoji_are(rgba.to_vec())
+    p.win.app.theme.register(mut p.win.sh)
+    p.win.scene.invalidate()
+}
+
+/// What a finger at `x`, `y` is on, in words for web/js/touch.js: where to press for it, and which of its ways it has.
+pub fn finger_words(f: ui.Finger) -> str {
+    let grab = match f.grab { .Some(.Across) => " across", .Some(.Down) => " down", .Some(.Any) => " any", .None => "" }
+    "${f.x} ${f.y}$grab${if f.taken { " taken" } else { "" }}${if f.menus { " menus" } else { "" }}${if f.plain { " plain" } else { "" }}"
+}
+
+/// Copies `words` into `out`; their length, 0 where they do not fit.
+pub fn hand_out(words: str, mut out: [u8]) -> u32 {
+    if words.len() > out.len() { return 0u32 }
+    for i in 0..words.len() { out[i] = words.byte(i) }
+    words.len().to_u32()
+}

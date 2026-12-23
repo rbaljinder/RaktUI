@@ -1,0 +1,319 @@
+/// What a rectangle of cells does, in one place for the pointer, the keyboard and the clipboard: copied, pasted, filled,
+/// dragged further and added up.
+namespace rakt
+
+/// A place in a grid, counted from 0.
+@derive(Copy, Eq, Show)
+pub struct GridSpot { pub row: u64 = 0, pub col: u64 = 0 }
+
+/// The cells between two corners. `focus` is the one the keyboard is at.
+@derive(Copy, Eq, Show)
+pub struct GridRange { pub anchor: GridSpot = GridSpot {}, pub focus: GridSpot = GridSpot {} }
+
+pub fn GridRange.one(at: GridSpot) -> GridRange { GridRange { anchor: at, focus: at } }
+
+/// A range by its sides, the last row and column among them.
+@derive(Copy, Eq, Show)
+pub struct GridRect { pub top: u64, pub bottom: u64, pub left: u64, pub right: u64 }
+
+pub fn GridRange.rect(r: GridRange) -> GridRect {
+    let (a, b) = (r.anchor, r.focus)
+    GridRect {
+        top: if a.row < b.row { a.row } else { b.row }
+        bottom: if a.row < b.row { b.row } else { a.row }
+        left: if a.col < b.col { a.col } else { b.col }
+        right: if a.col < b.col { b.col } else { a.col }
+    }
+}
+
+pub fn GridRect.has(r: GridRect, row: u64, col: u64) -> bool { row >= r.top && row <= r.bottom && col >= r.left && col <= r.right }
+
+pub fn GridRect.cells(r: GridRect) -> u64 { (r.bottom - r.top + 1) * (r.right - r.left + 1) }
+
+/// What a cell holds.
+@derive(Eq)
+pub enum CellValue { Empty, Words(str), Number(f64) }
+
+/// The value as text, nothing where it is empty.
+pub fn CellValue.text(c: CellValue) -> str {
+    match c { .Empty => "", .Words(s) => s.clone(), .Number(n) => range_number(n) }
+}
+
+/// A number as mistri writes it: no point where there is nothing after it.
+fn range_number(n: f64) -> str {
+    let said = "$n"
+    if said.ends_with(".0") { said[0..said.len() - 2].clone() } else { said }
+}
+
+pub struct RangeCell {
+    /// What is drawn, copied and added up.
+    pub shown: CellValue
+    /// What an edit begins from, such as the formula the shown value comes from; what is shown where there is none.
+    pub written: Option<CellValue> = .None
+    /// Not to be changed, though its column can be.
+    pub locked: bool = false
+}
+
+pub fn RangeCell.edited(c: RangeCell) -> CellValue { if c.written is .Some(w) { w.clone() } else { c.shown.clone() } }
+
+/// What a column comes to, under it.
+@derive(Eq)
+pub enum ColumnSum {
+    Sum
+    Average
+    /// How many cells are not empty.
+    Count
+    /// Worked out by the app.
+    Said(CellValue)
+}
+
+pub struct RangeColumn {
+    /// No two columns share one.
+    pub id: str
+    pub label: str
+    /// Its width in points before anyone changes it.
+    pub width: f32 = 152.0
+    /// Whether its cells can be changed.
+    pub editable: bool = false
+    pub sortable: bool = true
+    pub filterable: bool = true
+    pub sum: Option<ColumnSum> = .None
+}
+
+pub struct RangeRow {
+    /// No two rows share one.
+    pub id: str
+    /// A cell for each column.
+    pub cells: Vec<RangeCell>
+    /// The group it stands in, for a grid that has groups.
+    pub group: str = ""
+}
+
+/// One cell changed. Rows and columns are named by their ids, which stay when the grid is sorted.
+@derive(Eq)
+pub struct CellEdit { pub row: str, pub column: str, pub value: CellValue }
+
+/// The letters a spreadsheet gives a column: A, Z, AA.
+pub fn column_letter(ix: u64) -> str {
+    let out = ""
+    let n = ix + 1
+    while n > 0 {
+        let c = std.text.from_scalar((65 + (n - 1) % 26).to_u32())
+        out = "$c$out"
+        n = (n - 1) / 26
+    }
+    out
+}
+
+/// A value for the clipboard. Words a spreadsheet would take for a formula get a mark before them.
+fn range_copied(c: CellValue) -> str {
+    let s = c.text()
+    if c is .Words(_) {
+        let bare = s.trim_start()
+        if bare.starts_with("=") || bare.starts_with("+") || bare.starts_with("@") || bare.starts_with("-") { s = "'$s" }
+    }
+    if s.contains("\"") || s.contains("\t") || s.contains("\r") || s.contains("\n") { "\"${s.replace("\"", "\"\"")}\"" } else { s }
+}
+
+/// The range as a spreadsheet copies it: a line for each row, tabs between the cells.
+pub fn copy_range(rows: [RangeRow], range: GridRange) -> str {
+    let r = range.rect()
+    let out = ""
+    for y in r.top..r.bottom + 1 {
+        if y > r.top { out.push("\n") }
+        for x in r.left..r.right + 1 {
+            if x > r.left { out.push("\t") }
+            out.push(range_copied(rows[y].cells[x].shown))
+        }
+    }
+    out
+}
+
+/// Why a paste or an edit is not taken, as it is said to whoever tried.
+@derive(Eq)
+pub struct RangeRefused { pub said: str }
+
+/// The most a paste may hold, in bytes and in cells.
+const PASTE_BYTES: u64 = 1000000
+const PASTE_CELLS: u64 = 10000
+
+fn range_no(said: str) -> RangeRefused { RangeRefused { said: said.clone() } }
+
+/// Reads what a spreadsheet copied, with quoted cells that hold quotes, tabs and line breaks of their own.
+pub fn read_cells(input: str) -> Vec<Vec<str>> fails { RangeRefused } {
+    if input.len() > PASTE_BYTES { fail range_no("Paste a smaller range.") }
+    let text = input.replace("\r\n", "\n").replace("\r", "\n")
+    if text.ends_with("\n") { text = text[0..text.len() - 1].clone() }
+    let out: Vec<Vec<str>> = [[]]
+    let field = ""
+    let quoted = false
+    let count: u64 = 0
+    let from: u64 = 0
+    let i: u64 = 0
+    // `from` is where the letters not yet in `field` begin.
+    while i <= text.len() {
+        let end = i == text.len()
+        let c = if end { 0u8 } else { text.byte(i) }
+        if quoted && !end && c == '"' {
+            field.push(text[from..i])
+            from = i + 1
+            if i + 1 < text.len() && text.byte(i + 1) == '"' {
+                field.push("\"")
+                i += 1
+                from = i + 1
+            } else {
+                quoted = false
+                if i + 1 < text.len() && text.byte(i + 1) != '\n' && text.byte(i + 1) != '\t' { fail range_no("Invalid quoted cell.") }
+            }
+        } else if !quoted && !end && c == '"' && field.len() == 0 && from == i {
+            quoted = true
+            from = i + 1
+        } else if !quoted && (end || c == '\t' || c == '\n') {
+            count += 1
+            if count > PASTE_CELLS { fail range_no("Paste at most 10,000 cells.") }
+            field.push(text[from..i])
+            from = i + 1
+            out[out.len() - 1].push(field.clone())
+            field = ""
+            if !end && c == '\n' { out.push([]) }
+        }
+        i += 1
+    }
+    if quoted { fail range_no("Paste a rectangular selection.") }
+    for line in out { if line.len() != out[0].len() { fail range_no("Paste a rectangular selection.") } }
+    out
+}
+
+/// The changes that write `values` from the range's first cell on, or a single value in all of it. `read` makes a value of
+/// what was written for a row and a column, or says why it cannot be one. Nothing is changed unless everything can be.
+pub fn prepare_edits(rows: [RangeRow], columns: [RangeColumn], range: GridRange, values: [Vec<str>], read: |u64, u64, str| -> Result<CellValue, str>) -> Vec<CellEdit> fails { RangeRefused } {
+    let r = range.rect()
+    let fills = values.len() == 1 && values[0].len() == 1
+    let high = if fills { r.bottom - r.top + 1 } else { values.len() }
+    let wide = if fills { r.right - r.left + 1 } else if values.len() > 0 { values[0].len() } else { 0 }
+    let even = true
+    for line in values { if !fills && line.len() != wide { even = false } }
+    if high == 0 || wide == 0 || !even || high * wide > PASTE_CELLS || r.top + high > rows.len() || r.left + wide > columns.len() { fail range_no("Selection exceeds the editable area.") }
+    let out: Vec<CellEdit> = []
+    for y in 0..high {
+        for x in 0..wide {
+            let (row, col) = (r.top + y, r.left + x)
+            let cell = rows[row].cells[col]
+            if !columns[col].editable || cell.locked { fail range_no("${columns[col].label} is read-only.") }
+            match read(row, col, if fills { values[0][0] } else { values[y][x] }) {
+                .Ok(value) => if value != cell.edited() { out.push(CellEdit { row: rows[row].id.clone(), column: columns[col].id.clone(), value }) }
+                .Err(why) => fail range_no(why)
+            }
+        }
+    }
+    out
+}
+
+/// Where a range that is dragged further goes on, and what with.
+@derive(Eq)
+pub struct RangeFill { pub range: GridRange, pub values: Vec<Vec<str>> }
+
+/// The range `from` dragged to `to`, along the way it goes farther. Two numbers or more with even steps go on in those
+/// steps; anything else repeats.
+pub fn drag_fill(rows: [RangeRow], columns: [RangeColumn], from: GridRange, to: GridSpot) -> Option<RangeFill> {
+    let s = from.rect()
+    let down = if to.row > s.bottom { to.row - s.bottom } else if to.row < s.top { s.top - to.row } else { 0 }
+    let along = if to.col > s.right { to.col - s.right } else if to.col < s.left { s.left - to.col } else { 0 }
+    if down == 0 && along == 0 { return .None }
+    if to.row >= rows.len() || to.col >= columns.len() { return .None }
+    let upright = down >= along
+    let forward = if upright { to.row > s.bottom } else { to.col > s.right }
+    let r = if upright {
+        GridRect { top: if forward { s.bottom + 1 } else { to.row }, bottom: if forward { to.row } else { s.top - 1 }, ..s }
+    } else {
+        GridRect { left: if forward { s.right + 1 } else { to.col }, right: if forward { to.col } else { s.left - 1 }, ..s }
+    }
+    let high = r.bottom - r.top + 1
+    let wide = r.right - r.left + 1
+    let values: Vec<Vec<str>> = []
+    for y in 0..high {
+        let line: Vec<str> = []
+        for x in 0..wide {
+            let seeds: Vec<str> = if upright { [rows[i].cells[r.left + x].edited().text() for i in s.top..s.bottom + 1] } else { [rows[r.top + y].cells[i].edited().text() for i in s.left..s.right + 1] }
+            let n = if upright { y } else { x }
+            let far = if upright { high } else { wide }
+            line.push(range_next(seeds, if forward { n } else { far - 1 - n }, forward))
+        }
+        values.push(move line)
+    }
+    .Some(RangeFill { range: GridRange { anchor: GridSpot { row: r.top, col: r.left }, focus: GridSpot { row: r.bottom, col: r.right } }, values })
+}
+
+/// The `n`th value after the seeds, or before them.
+fn range_next(seeds: [str], n: u64, forward: bool) -> str {
+    let numbers: Vec<f64> = []
+    for s in seeds { if range_parsed(s) is .Some(x) { numbers.push(x) } }
+    if seeds.len() >= 2 && numbers.len() == seeds.len() {
+        let step = numbers[1] - numbers[0]
+        let even = true
+        for i in 1..numbers.len() { if (numbers[i] - numbers[i - 1] - step).abs() >= 0.000000001 { even = false } }
+        if even {
+            let by = step * (n + 1).to_f64()
+            return range_number(range_places(if forward { numbers[numbers.len() - 1] + by } else { numbers[0] - by }, 10000000000.0))
+        }
+    }
+    let k = n % seeds.len()
+    seeds[if forward { k } else { seeds.len() - 1 - k }].clone()
+}
+
+fn range_parsed(s: str) -> Option<f64> {
+    let bare = s.trim().clone()
+    if bare.len() == 0 { return .None }
+    let got: Option<f64> = try { .Some(std.num.parse_f64(bare)?) } catch { std.Malformed { .. } => .None }
+    if got is .Some(x) && std.f64.is_finite(x) { .Some(x) } else { .None }
+}
+
+/// `x` rounded to so many parts of one.
+fn range_places(x: f64, parts: f64) -> f64 { std.f64.round(x * parts) / parts }
+
+/// What a column comes to over all rows; nothing where there is nothing to add up.
+pub fn column_sum(columns: [RangeColumn], rows: [RangeRow], col: u64) -> CellValue {
+    let .Some(way) = columns[col].sum else { return .Empty }
+    let sum: f64 = 0.0
+    let numbers: u64 = 0
+    let filled: u64 = 0
+    for row in rows {
+        match row.cells[col].shown {
+            .Number(n) => {
+                filled += 1
+                if std.f64.is_finite(n) {
+                    sum += n
+                    numbers += 1
+                }
+            }
+            .Words(s) => if s.len() > 0 { filled += 1 }
+            .Empty => ()
+        }
+    }
+    match way {
+        .Said(v) => v.clone()
+        .Count => .Number(filled.to_f64())
+        .Sum => if numbers > 0 { .Number(range_places(sum, 100.0)) } else { .Empty }
+        .Average => if numbers > 0 { .Number(range_places(sum / numbers.to_f64(), 100.0)) } else { .Empty }
+    }
+}
+
+/// What a range comes to: how many cells, how many of them numbers, and those added up.
+@derive(Eq)
+pub struct RangeSums { pub cells: u64, pub count: u64, pub total: f64 }
+
+pub fn RangeSums.average(s: RangeSums) -> Option<f64> { if s.count > 0 { .Some(s.total / s.count.to_f64()) } else { .None } }
+
+pub fn range_sums(rows: [RangeRow], range: GridRange) -> RangeSums {
+    let r = range.rect()
+    let out = RangeSums { cells: r.cells(), count: 0, total: 0.0 }
+    for y in r.top..r.bottom + 1 {
+        for x in r.left..r.right + 1 {
+            if rows[y].cells[x].shown is .Number(n) && std.f64.is_finite(n) {
+                out.total += n
+                out.count += 1
+            }
+        }
+    }
+    out
+}

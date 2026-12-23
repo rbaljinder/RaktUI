@@ -1,0 +1,365 @@
+/// The charts, cell for cell as reference/areas/charts.tsx draws them.
+namespace gallery.charts
+
+const WEB: [f64; 8] = [4200.0, 5100.0, 4800.0, 6300.0, 7200.0, 6900.0, 8100.0, 9400.0]
+const SHOP: [f64; 8] = [2400.0, 2100.0, 2900.0, 3100.0, 2800.0, 3600.0, 3300.0, 4100.0]
+const FIELD: [f64; 8] = [900.0, 1300.0, 1100.0, 1700.0, 1500.0, 2100.0, 2600.0, 2300.0]
+const SPARK: [f64; 9] = [12.0, 18.0, 14.0, 22.0, 19.0, 27.0, 31.0, 28.0, 36.0]
+const TONES: [rakt.Tone; 6] = [.Accent, .Neutral, .Info, .Good, .Warning, .Critical]
+
+fn months() -> Vec<str> { ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug"] }
+
+fn quarters() -> Vec<str> { ["Q1", "Q2", "Q3", "Q4", "Q5"] }
+
+fn three(a: [f64], b: [f64], c: [f64]) -> Vec<rakt.ChartSeries> {
+    [
+        rakt.ChartSeries { label: "Web orders", values: rakt.chart_values(a) }
+        rakt.ChartSeries { label: "Shop", values: rakt.chart_values(b) }
+        rakt.ChartSeries { label: "Field sales", values: rakt.chart_values(c) }
+    ]
+}
+
+fn two(a: [f64], b: [f64]) -> Vec<rakt.ChartSeries> {
+    [rakt.ChartSeries { label: "Web orders", values: rakt.chart_values(a) }, rakt.ChartSeries { label: "Shop", values: rakt.chart_values(b) }]
+}
+
+fn one(a: [f64]) -> Vec<rakt.ChartSeries> { [rakt.ChartSeries { label: "Web orders", values: rakt.chart_values(a) }] }
+
+/// The readings with holes in them: nought stands for none.
+fn holes() -> Vec<rakt.ChartSeries> {
+    let out = two([42.0, 51.0, 0.0, 63.0, 0.0, 69.0, 81.0, 94.0], [24.0, 21.0, 29.0, 0.0, 0.0, 36.0, 33.0, 41.0])
+    for s in mut out { for x in mut s.values { if x == .Some(0.0) { x = .None } } }
+    out
+}
+
+fn signed() -> Vec<rakt.ChartSeries> { three([32.0, -14.0, 21.0, -28.0, 40.0], [-12.0, 18.0, -9.0, 15.0, 24.0], [8.0, -6.0, 12.0, -4.0, 10.0]) }
+
+fn regions() -> Vec<str> { ["North America", "Europe", "Asia Pacific", "Latin America"] }
+
+fn by_region() -> Vec<rakt.ChartSeries> { three([820.0, 640.0, 510.0, 230.0], [420.0, 510.0, 280.0, 160.0], [120.0, 90.0, 210.0, 60.0]) }
+
+fn speed() -> Vec<rakt.ChartSeries> {
+    let out = two([420.0, 510.0, 480.0, 630.0, 720.0, 690.0, 810.0, 940.0], [82.0, 74.0, 91.0, 68.0, 88.0, 72.0, 64.0, 59.0])
+    out[1].right = true
+    out
+}
+
+/// The state a chart opens in, then what was done to it, kept in one number.
+fn state_of(s: gallery.Stage, key: str, first: rakt.ChartState) -> rakt.ChartState {
+    let n = s.at(key, 0)
+    if n == 0 { return first }
+    let hover = n & 0xFF
+    let from = (n >> 16) & 0xFF
+    let to = (n >> 24) & 0xFF
+    rakt.ChartState { hover: if hover > 0 { .Some(hover - 1) } else { .None }, hidden: (n >> 8) & 0xFF, brush: if from > 0 { .Some((from - 1, to - 1)) } else { .None } }
+}
+
+fn after(key: str, state: rakt.ChartState, e: rakt.ChartEvent) -> gallery.Msg {
+    let next = state
+    next.take(e)
+    let hover = match next.hover { .Some(i) => i + 1, .None => 0 }
+    let brush = match next.brush { .Some(b) => ((b.0 + 1) << 16) | ((b.1 + 1) << 24), .None => 0 }
+    gallery.set(key, hover | (next.hidden << 8) | brush | (1u64 << 40))
+}
+
+fn dollars(x: f64) -> str { "${rakt.chart_money(x)}.00" }
+
+pub fn draw(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    if cell.starts_with("area") || cell.starts_with("line") { lines(mut v, t, s, cell) }
+    if cell.starts_with("bar") || cell.starts_with("stack") || cell.starts_with("composed") { bars(mut v, t, s, cell) }
+    if cell.starts_with("spark") || cell.starts_with("minibars") { strips(mut v, t, s, cell) }
+    if cell.starts_with("donut") { donuts(mut v, t, s, cell) }
+    if cell.starts_with("breakdown") { breakdowns(mut v, t, s, cell) }
+    if cell.starts_with("funnel") || cell.starts_with("steps") { funnels(mut v, t, cell) }
+    if cell.starts_with("heat") { heat(mut v, t, s, cell) }
+    if cell.starts_with("radar") { radar(mut v, t, s, cell) }
+    if cell.starts_with("gauge") { gauges(mut v, t, cell) }
+    if cell.starts_with("scatter") { scatter(mut v, t, s, cell) }
+}
+
+fn lines(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let spec = rakt.ChartSpec { height: 220.0 }
+    let first = rakt.ChartState {}
+    let names = months()
+    let sets = three(WEB, SHOP, FIELD)
+    match cell {
+        "area" | "area-gaps" => { sets = if cell == "area" { two(WEB, SHOP) } else { holes() } }
+        "area-stacked" => { spec.stacked = true }
+        "area-linear" => {
+            sets = one(WEB)
+            spec.smooth = false
+            spec.dots = true
+        }
+        "area-hover" => {
+            spec.stacked = true
+            first.hover = .Some(2)
+        }
+        "line-dots" => {
+            sets = two(WEB, SHOP)
+            spec.smooth = false
+            spec.dots = true
+        }
+        "line-gaps" => { sets = holes() }
+        "line-target" => {
+            sets = two(WEB, SHOP)
+            spec.references = [rakt.ChartReference { value: 7500.0, label: "Target" }, rakt.ChartReference { value: 4.0, upright: true, label: "Launch" }]
+        }
+        "line-right" => {
+            sets = speed()
+            spec.right_unit = "ms"
+        }
+        "line-negative" => {
+            names = quarters()
+            sets = signed()
+        }
+        "line-long" => {
+            names = ["$i Mar" for i in 1..31]
+            sets = [rakt.ChartSeries { label: "Web orders", values: [.Some((40 + (i * 37 % 23) * 3 + i).to_f64()) for i in 0..30] }]
+        }
+        "line-money" => {
+            sets = one([124000.0, 151000.0, 148000.0, 163000.0, 172000.0, 169000.0, 181000.0, 194000.0])
+            spec.format = dollars
+        }
+        "line-hover" => { first.hover = .Some(5) }
+        "line-brush" => {
+            sets = two(WEB, SHOP)
+            spec.range = true
+            first.brush = .Some((2, 5))
+            first.hover = .Some(5)
+        }
+        "line-muted" => { first.hidden = 2 }
+        "line-empty" => {
+            sets = two([], [])
+            names = []
+        }
+        _ => ()
+    }
+    let state = state_of(s, cell, first)
+    if cell.starts_with("area") {
+        rakt.area_chart(mut v, t, "c", "", names, sets, state, spec) { e => after(cell, state, e) }
+    } else {
+        rakt.line_chart(mut v, t, "c", "", names, sets, state, spec) { e => after(cell, state, e) }
+    }
+}
+
+fn bars(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let spec = rakt.ChartSpec { height: 220.0, across: cell.contains("across"), stacked: cell.starts_with("stack") }
+    let first = rakt.ChartState { hover: if cell == "bar-hover" { .Some(1) } else if cell == "stack-hover" { .Some(2) } else { .None } }
+    let names = months()
+    let sets = if cell == "bar" || cell.starts_with("stack") { three(WEB, SHOP, FIELD) } else { two(WEB, SHOP) }
+    match cell {
+        "bar-single" => {
+            names = ["Enterprise accounts", "Small business", "Education and research", "Government", "Partners", "Others"]
+            sets = one([82.0, 64.0, 51.0, 23.0, 47.0, 12.0])
+            spec.references = [rakt.ChartReference { value: 60.0, label: "Goal" }]
+        }
+        "bar-negative" | "bar-across-negative" | "stack-negative" => {
+            names = quarters()
+            sets = signed()
+            if cell.starts_with("bar") { sets.truncate(2) }
+        }
+        "bar-across" | "stack-across" => {
+            names = regions()
+            sets = by_region()
+            if cell == "bar-across" { sets.truncate(2) }
+        }
+        "bar-empty" => {
+            names = []
+            sets = one([])
+        }
+        "composed" => {
+            sets = three(WEB, FIELD, FIELD)
+            sets[1].label = "Field sales"
+            sets[1].line = true
+            sets.truncate(2)
+            spec.references = [rakt.ChartReference { value: 8000.0, label: "Target" }]
+        }
+        "composed-right" => {
+            sets = speed()
+            sets[1].line = true
+            spec.right_unit = "%"
+        }
+        _ => ()
+    }
+    let state = state_of(s, cell, first)
+    if cell.starts_with("composed") {
+        rakt.composed_chart(mut v, t, "c", "", names, sets, state, spec) { e => after(cell, state, e) }
+    } else {
+        rakt.bar_chart(mut v, t, "c", "", names, sets, state, spec) { e => after(cell, state, e) }
+    }
+}
+
+fn numbers(all: [f64]) -> Vec<f64> { [all[i] for i in 0..all.len()] }
+
+fn strips(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let state = state_of(s, cell, rakt.ChartState { hover: .Some(4) })
+    if cell.ends_with("hover") {
+        v.col("at", ui.Box { pad: ui.Insets { left: 40.0, right: 40.0, top: if cell == "spark-hover" { 42.0 } else { 34.0 }, bottom: 0.0 } }) { v =>
+            if cell == "spark-hover" {
+                rakt.sparkline_read(mut v, t, "s", "", numbers(SPARK), state.hover, rakt.SparkSpec { width: 120.0, height: 32.0 }) { i => after(cell, state, rakt.ChartEvent.Hover(i)) }
+            } else {
+                rakt.mini_bars_read(mut v, t, "s", "", months(), rakt.mini_values(SPARK), state.hover, rakt.MiniBarsSpec { width: 120.0 }) { i => after(cell, state, rakt.ChartEvent.Hover(i)) }
+            }
+        }
+        return
+    }
+    // mistri hangs a sparkline 8 under what is over it.
+    let hung = ui.Insets { left: 0.0, right: 0.0, top: if cell == "minibars" { 0.0 } else { 8.0 }, bottom: 0.0 }
+    v.row("line", ui.Box { h: .Fill, gap: 20.0, align: if cell == "minibars" { .Center } else { .Start }, pad: hung }) { v =>
+        match cell {
+            "spark" => {
+                rakt.sparkline(mut v, t, "a", "", numbers(SPARK), rakt.SparkSpec {})
+                rakt.sparkline(mut v, t, "b", "", numbers(SPARK), rakt.SparkSpec { fill: false })
+                rakt.sparkline(mut v, t, "c", "", numbers(SPARK), rakt.SparkSpec { smooth: false, end_dot: true })
+                rakt.sparkline(mut v, t, "d", "", [4.0, -3.0, 6.0, -8.0, 2.0, 9.0], rakt.SparkSpec { tone: .Info })
+                rakt.sparkline(mut v, t, "e", "", [5.0, 5.0, 5.0, 5.0], rakt.SparkSpec { tone: .Good })
+                rakt.sparkline(mut v, t, "f", "", [7.0], rakt.SparkSpec { tone: .Warning })
+                rakt.sparkline(mut v, t, "g", "", numbers(SPARK), rakt.SparkSpec { width: 160.0, height: 48.0, end_dot: true })
+                rakt.sparkline(mut v, t, "h", "", [], rakt.SparkSpec {})
+            }
+            "spark-tones" => for i in 0..TONES.len() { v.stack_ix(i, ui.Box { w: .Hug, h: .Hug }) { v => rakt.sparkline(mut v, t, "s", "", numbers(SPARK), rakt.SparkSpec { tone: TONES[i], end_dot: true }) } }
+            _ => {
+                let all = rakt.mini_values(SPARK)
+                rakt.mini_bars(mut v, t, "a", "Week", all, rakt.MiniBarsSpec { snug: true })
+                rakt.mini_bars(mut v, t, "b", "Week", all, rakt.MiniBarsSpec { snug: true, highlight: .Some(6) })
+                rakt.mini_bars(mut v, t, "c", "Week", all, rakt.MiniBarsSpec { tone: .Some(.Good), width: 140.0, height: 44.0 })
+                rakt.mini_bars(mut v, t, "d", "Week", all, rakt.MiniBarsSpec { snug: true, tone: .Some(.Warning), highlight: .Some(3) })
+                rakt.mini_bars(mut v, t, "e", "Week", rakt.mini_values([4.0, -3.0, 6.0, -8.0, 0.0, 9.0]), rakt.MiniBarsSpec { width: 120.0, height: 44.0 })
+                rakt.mini_bars(mut v, t, "f", "Week", [
+                    rakt.MiniBar { value: 5.0, tone: .Some(.Good) }, rakt.MiniBar { value: 8.0, tone: .Some(.Critical) }, rakt.MiniBar { value: 3.0, tone: .Some(.Info) }, rakt.MiniBar { value: 0.0 }
+                ], rakt.MiniBarsSpec { snug: true })
+            }
+        }
+    }
+}
+
+fn scatter(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let xs: [f64; 8] = [12.0, 25.0, 38.0, 47.0, 58.0, 66.0, 81.0, 90.0]
+    let ys: [f64; 8] = [34.0, 52.0, 41.0, 78.0, 63.0, 91.0, 72.0, 38.0]
+    let sizes: [f64; 8] = [10.0, 30.0, 55.0, 24.0, 80.0, 42.0, 66.0, 18.0]
+    let names: [str; 8] = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta"]
+    let points: Vec<rakt.ScatterPoint> = []
+    for i in 0..8 {
+        points.push(rakt.ScatterPoint { x: xs[i], y: ys[i], label: names[i].clone(), group: if i >= 3 && i <= 5 { "b" } else { "" }, size: if cell == "scatter-bubbles" { .Some(sizes[i]) } else { .None } })
+    }
+    let state = state_of(s, cell, rakt.ChartState { hover: if cell == "scatter-hover" { .Some(3) } else { .None } })
+    let spec = rakt.ScatterSpec { height: 220.0 }
+    if cell == "scatter-hover" {
+        spec.x_name = "Cost"
+        spec.y_name = "Score"
+    }
+    rakt.scatter_chart(mut v, t, "c", "", points, state, spec) { e => after(cell, state, e) }
+}
+
+fn visits() -> Vec<rakt.Slice> {
+    [rakt.Slice { label: "Direct", value: 4200.0 }, rakt.Slice { label: "Search", value: 2800.0 }, rakt.Slice { label: "Referral", value: 1400.0 }, rakt.Slice { label: "Social", value: 620.0 }]
+}
+
+fn donuts(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let state = state_of(s, cell, rakt.ChartState { hover: if cell == "donut-active" { .Some(1) } else { .None } })
+    match cell {
+        "donut-small" => v.row("line", ui.Box { h: .Fill, gap: 20.0, align: .Center }) { v =>
+            rakt.donut_chart(mut v, t, "a", "", visits(), state.hover, rakt.DonutSpec { size: 120.0, thickness: 14.0, legend: false, label: "Visits" }) { e => after(cell, state, e) }
+            let done: Vec<rakt.Slice> = [rakt.Slice { label: "Done", value: 72.0, tone: .Some(.Good) }, rakt.Slice { label: "Left", value: 28.0, tone: .Some(.Neutral) }]
+            rakt.donut_chart(mut v, t, "b", "", done, .None, rakt.DonutSpec { size: 96.0, thickness: 10.0, legend: false, value: "72%" }) { _e => gallery.Msg.Nothing }
+            rakt.donut_chart(mut v, t, "c", "", [rakt.Slice { label: "All", value: 5.0 }], .None, rakt.DonutSpec { size: 110.0, legend: false }) { _e => gallery.Msg.Nothing }
+        }
+        "donut-empty" => rakt.donut_chart(mut v, t, "c", "", [], .None, rakt.DonutSpec {}) { _e => gallery.Msg.Nothing }
+        _ => rakt.donut_chart(mut v, t, "c", "", visits(), state.hover, rakt.DonutSpec { label: if cell != "donut-active" { "Visits" } else { "" } }) { e => after(cell, state, e) }
+    }
+}
+
+fn breakdowns(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let names: [str; 4] = ["Invoices", "Quotes", "Receipts", "Credit notes"]
+    let plain: [f64; 4] = [1840.0, 1210.0, 640.0, 85.0]
+    let toned: [f64; 4] = [18400.5, 12100.0, 6400.0, 40.0]
+    let tones: [rakt.Tone; 4] = [.Good, .Info, .Warning, .Critical]
+    let notes: [str; 4] = ["12 this week", "", "Due Friday", ""]
+    let rich = cell == "breakdown-notes" || cell == "breakdown-wide"
+    let items: Vec<rakt.BreakdownItem> = []
+    for i in 0..4 {
+        items.push(if rich { rakt.BreakdownItem { label: names[i].clone(), value: toned[i], tone: .Some(tones[i]), note: notes[i].clone() } } else { rakt.BreakdownItem { label: names[i].clone(), value: plain[i] } })
+    }
+    let spec = rakt.BreakdownSpec { percent: cell != "breakdown" }
+    if cell == "breakdown-notes" {
+        spec.format = rakt.chart_money
+        spec.total = .Some(40000.0)
+    }
+    if cell == "breakdown-active" {
+        let state = state_of(s, cell, rakt.ChartState { hover: .Some(1) })
+        rakt.breakdown_pick(mut v, t, "c", "", items, state.hover, spec) { i => after(cell, state, rakt.ChartEvent.Hover(i)) }
+    } else {
+        rakt.breakdown_list(mut v, t, "c", "", items, spec)
+    }
+}
+
+fn funnels(mut v: ui.View<gallery.Msg>, t: rakt.Theme, cell: str) {
+    if cell.starts_with("funnel") {
+        rakt.funnel_chart(mut v, t, "c", "", [
+            rakt.FunnelStage { label: "Visited", value: 12400.0 }
+            rakt.FunnelStage { label: "Signed up", value: 5200.0, hint: "Last 30 days" }
+            rakt.FunnelStage { label: "Activated", value: 3100.0 }
+            rakt.FunnelStage { label: "Paid", value: 860.0 }
+        ], rakt.FunnelSpec { lit: if cell == "funnel-hover" { .Some(1) } else { .None } })
+        return
+    }
+    let titles: [str; 5] = ["Lead in", "Qualified", "Demo booked", "Proposal sent", "Won"]
+    let counts: [f64; 5] = [1240.0, 820.0, 310.0, 460.0, 12.0]
+    let bases: [Option<u64>; 5] = [.None, .Some(0), .Some(1), .Some(1), .Some(3)]
+    let steps: Vec<rakt.FunnelStep> = []
+    let doors = cell == "steps-doors"
+    for i in 0..5 {
+        steps.push(rakt.FunnelStep { title: titles[i].clone(), count: if cell == "steps-waiting" { .None } else { .Some(counts[i]) }, basis: bases[i], optional: i == 2, reached: doors, dropped: doors })
+    }
+    rakt.funnel_steps(mut v, t, "c", "", steps, rakt.FunnelStepsSpec {}) { _d => gallery.Msg.Nothing }
+}
+
+fn heat(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let values: Vec<Vec<f64>> = [
+        [12.0, 18.0, 25.0, 31.0, 22.0, 6.0, 3.0]
+        [28.0, 35.0, 41.0, 48.0, 39.0, 14.0, 9.0]
+        [22.0, 30.0, 37.0, 44.0, 33.0, 11.0, 0.0]
+        [8.0, 12.0, 15.0, 19.0, 26.0, 21.0, 17.0]
+    ]
+    let state = state_of(s, cell, rakt.ChartState { hover: if cell == "heat-hover" { .Some(2) } else { .None } })
+    let spec = rakt.HeatmapSpec { values: cell == "heat-values", cell_height: if cell == "heat-values" { 36.0 } else { 30.0 } }
+    rakt.heatmap_matrix(mut v, t, "c", "", ["Morning", "Midday", "Afternoon", "Evening"], ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], values, state.hover, spec) { e => after(cell, state, e) }
+}
+
+fn radar(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let axes: Vec<rakt.RadarAxis> = [rakt.RadarAxis { label: x.clone(), max: .Some(100.0) } for x in ["Speed", "Quality", "Reach", "Cost", "Support", "Trust"]]
+    let series: Vec<rakt.ChartSeries> = [
+        rakt.ChartSeries { label: "This year", values: rakt.chart_values([82.0, 74.0, 61.0, 55.0, 88.0, 79.0]) }
+        rakt.ChartSeries { label: "Last year", values: rakt.chart_values([64.0, 81.0, 48.0, 70.0, 62.0, 66.0]) }
+    ]
+    let spec = rakt.RadarSpec {}
+    if cell == "radar-narrow" {
+        axes.truncate(5)
+        series.truncate(1)
+        spec.levels = 3
+        spec.dots = false
+    }
+    let state = state_of(s, cell, rakt.ChartState { hover: if cell == "radar-hover" { .Some(0) } else { .None } })
+    rakt.radar_chart(mut v, t, "c", "", axes, series, state, spec) { e => after(cell, state, e) }
+}
+
+fn gauges(mut v: ui.View<gallery.Msg>, t: rakt.Theme, cell: str) {
+    v.row("line", ui.Box { h: .Fill, gap: 20.0, align: .Center }) { v =>
+        match cell {
+            "gauge" => {
+                rakt.radial_gauge(mut v, t, "a", 82.0, rakt.GaugeSpec { label: "Health", sublabel: "Last 7 days" })
+                rakt.radial_gauge(mut v, t, "b", 48.0, rakt.GaugeSpec { label: "Capacity" })
+                rakt.radial_gauge(mut v, t, "c", 18.0, rakt.GaugeSpec {})
+            }
+            "gauge-half" => {
+                rakt.radial_gauge(mut v, t, "a", 71.0, rakt.GaugeSpec { half: true, label: "Load", invert: true })
+                rakt.radial_gauge(mut v, t, "b", 340.0, rakt.GaugeSpec { half: true, max: 500.0, tone: .Some(.Info), ends: false, label: "Seats", sublabel: "of 500" })
+                rakt.radial_gauge(mut v, t, "c", 0.0, rakt.GaugeSpec { half: true, tone: .Some(.Accent), label: "Idle" })
+            }
+            _ => {
+                rakt.radial_gauge(mut v, t, "a", 1250.0, rakt.GaugeSpec { max: 2000.0, size: 140.0, thickness: 10.0, tone: .Some(.Accent) })
+                rakt.radial_gauge(mut v, t, "b", 100.0, rakt.GaugeSpec { size: 130.0, thickness: 18.0, tone: .Some(.Neutral) })
+            }
+        }
+    }
+}

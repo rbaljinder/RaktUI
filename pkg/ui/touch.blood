@@ -1,0 +1,169 @@
+/// What a finger needs to know of a frame that a mouse does not (RaktUI): what may be dragged at once and what only after a
+/// moment, how near a small control counts as on it, and which keyboard its text wants.
+namespace ui
+
+/// Which way a finger drags a control at once. The other ways, and any other control, it has to be held on first: until then
+/// the finger scrolls what is under it.
+@derive(Copy, Eq, Show)
+pub enum Grab { Across, Down, Any }
+
+/// The keyboard a phone shows for a text.
+@derive(Copy, Eq, Show)
+pub enum Keys {
+    /// Sentences, each begun with a capital.
+    Text
+    /// Text that is taken as it is typed: a name in code, a date.
+    Plain
+    Email
+    Url
+    Phone
+    /// Digits alone, and a number with a decimal point.
+    Number
+    Decimal
+    Search
+    Secret
+}
+
+pub fn Keys.code(k: Keys) -> u32 {
+    match k { .Text => 0u32, .Plain => 1u32, .Email => 2u32, .Url => 3u32, .Phone => 4u32, .Number => 5u32, .Decimal => 6u32, .Search => 7u32, .Secret => 8u32 }
+}
+
+/// Lets a finger drag the box just closed at once, that way. It comes after `View.on_drag` or `View.on_input`.
+pub fn View.grab<Msg>(mut v: ui.View<Msg>, way: Grab) {
+    let said = ui.engine.Mark { node: 0u32, grab: .Some(way), flags: 0u8, value_at: 0u32, value_len: 0u32 }
+    let n = v.decl.len()
+    // What `on_drag` marks is the last thing declared, which may be in that box.
+    if n > 0 && ui.engine.is_draggable_node(v.decl, n - 1) { v.decl.marks.push(ui.engine.Mark { node: (n - 1).to_u32(), ..said }) }
+    else { ui.mark_control(mut v, said) }
+}
+
+/// Says that the box just closed answers the right button with a menu, which a finger held on it opens too.
+pub fn View.menus<Msg>(mut v: ui.View<Msg>) { ui.mark_control(mut v, ui.engine.Mark { node: 0u32, menus: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }) }
+
+/// The keyboard for the text field just declared.
+pub fn View.keyboard<Msg>(mut v: ui.View<Msg>, keys: Keys) {
+    if keys != .Text { ui.mark_control(mut v, ui.engine.Mark { node: 0u32, keys, flags: 0u8, value_at: 0u32, value_len: 0u32 }) }
+}
+
+/// The least a control measures for a finger, whatever it is drawn as.
+pub const FINGER: f32 = 44.0
+
+/// What there is where a finger came down.
+@derive(Copy, Eq, Show)
+pub struct Finger {
+    /// Where to press for it: the finger's own place, or the nearest of a small control beside it.
+    pub x: f32
+    pub y: f32
+    pub grab: Option<Grab> = .None
+    /// The last press took hold of something, which goes along with the finger.
+    pub taken: bool = false
+    pub menus: bool = false
+    /// A press does nothing but press: it can be shown before it is known whether the finger scrolls.
+    pub plain: bool = false
+}
+
+namespace ui.engine
+
+fn keys_of(d: Decl, id: ui.Id) -> u32 {
+    let .Some(node) = d.find(id) else { return 0u32 }
+    for m in d.marks { if m.node == node && m.keys != .Text { return m.keys.code() } }
+    0u32
+}
+
+/// How far `x` is outside `from` to `from + size`.
+@inline
+fn beside(x: f32, from: f32, size: f32) -> f32 { if x < from { from - x } else { ui.nonneg_f32(x - from - size) } }
+
+/// The place in `from` to `from + size` nearest to `x`, a little in from the edge.
+fn within(x: f32, from: f32, size: f32) -> f32 {
+    let edge: f32 = if size < 2.0 { size / 2.0 } else { 1.0 }
+    std.f32.max(from + edge, std.f32.min(x, from + size - edge))
+}
+
+namespace ui
+
+/// Whether a press on `i` itself does anything; a box that only listens on behalf of what is in it does not count.
+fn presses(d: ui.engine.Decl, i: u64) -> bool {
+    if d.kind[i] is .Button || d.msg[i] is .Some(_) || ui.engine.is_draggable_node(d, i) { return true }
+    for m in d.marks { if m.node.to_u64() == i && m.grab is .Some(_) { return true } }
+    false
+}
+
+/// What a finger at `x`, `y` is on. A control smaller than `FINGER` is taken for that large, but not over another one, unless it
+/// stands in that.
+pub fn Scene.finger<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Finger {
+    let d = w.slab.v.decl
+    let near: Option<(u64, ui.Rect)> = .None
+    let least: f32 = FINGER
+    let hit: Option<u64> = .None
+    let rows = w.latch.routes().rows
+    let k = rows.len()
+    while k > 0 {
+        k -= 1
+        let r = rows[k]
+        if r.lane != .Control { continue }
+        let (dx, dy) = (ui.engine.beside(x, r.x, r.w), ui.engine.beside(y, r.y, r.h))
+        let on_it = dx == 0.0 && dy == 0.0
+        let .Some(target) = r.target else { if on_it { break } else { continue } }
+        if !on_it && (dx > ui.nonneg_f32(FINGER - r.w) / 2.0 || dy > ui.nonneg_f32(FINGER - r.h) / 2.0) { continue }
+        let .Some(node) = d.find(ui.Id { bits: target.owner.key }) else { continue }
+        let i = node.to_u64()
+        if on_it {
+            hit = .Some(i)
+            break
+        }
+        let far = (dx * dx + dy * dy).sqrt()
+        if far < least && presses(d, i) {
+            least = far
+            near = .Some((i, ui.Rect.new(r.x, r.y, r.w, r.h)))
+        }
+    }
+    let f = Finger { x, y, taken: w.eph.drag is .Some(_) || w.eph.input_grip is .Some(_) }
+    let at = hit
+    if near is .Some((i, r)) {
+        let free = match hit { .Some(h) => !presses(d, h) || (i > h && i < d.end[h].to_u64()), .None => true }
+        if free {
+            at = .Some(i)
+            f.x = ui.engine.within(x, r.x, r.w)
+            f.y = ui.engine.within(y, r.y, r.h)
+        }
+    }
+    let .Some(from) = at else { return f }
+    f.plain = d.msg[from] is .Some(_) && !ui.engine.is_draggable_node(d, from)
+    let up = from.to_u32()
+    let boxed = false
+    let inside = false
+    while up != ui.NO_NODE {
+        let i = up.to_u64()
+        let grab: Option<Grab> = .None
+        let held = false
+        for m in d.marks {
+            if m.node != up { continue }
+            if m.menus { f.menus = true }
+            if m.grab is .Some(way) { grab = .Some(way) }
+            if m.draggable || m.input_handler { held = true }
+        }
+        // The innermost of what can be dragged has the finger, and nothing round a box that scrolls.
+        if !boxed && !inside && f.grab is .None { f.grab = grab }
+        if held {
+            inside = true
+            f.plain = false
+        }
+        if d.kind[i] is .Scroll { boxed = true }
+        up = d.parent[i]
+    }
+    f
+}
+
+/// Turns the wheel at `x`, `y` for a finger, without the pointer going there. False when nothing there scrolls that way.
+pub fn Scene.flick<S: ui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut app: S, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+    let was = w.pending
+    let (px, py) = (w.eph.pointer_x, w.eph.pointer_y)
+    w.pending = .Idle
+    w.input(mut app, .Wheel { x, y, dx, dy, phase: .Changed, precise: true })
+    let moved = !(w.pending is .Idle) || w.input_stashed is .Some(_)
+    w.pending = w.pending.join(was)
+    w.eph.pointer_x = px
+    w.eph.pointer_y = py
+    moved
+}

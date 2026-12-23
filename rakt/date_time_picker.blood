@@ -1,0 +1,180 @@
+/// A day, a time and a zone in one box: mistri's DateTimePicker.
+namespace rakt
+
+/// What the app keeps of it. Start with `DateTimeState {}`.
+@derive(Eq)
+pub struct DateTimeState {
+    pub date: rakt.DateState = rakt.DateState {}
+    pub zones: rakt.ListState = rakt.ListState {}
+}
+
+/// What someone did: the state to keep, and the value and the zone when that changed them.
+pub struct DateTimePick { pub state: rakt.DateTimeState, pub value: Option<str> = .None, pub zone: Option<str> = .None }
+
+/// A zone: its name in the world's list, the words that tell it, and the few it is shown by once chosen.
+@derive(Eq)
+pub struct TimeZone { pub value: str, pub label: str, pub short: str = "" }
+
+/// The zones mistri offers.
+pub fn time_zones() -> Vec<TimeZone> {
+    [
+        TimeZone { value: "UTC", label: "UTC \u{b7} Coordinated Universal Time", short: "UTC" }
+        TimeZone { value: "America/Los_Angeles", label: "America/Los_Angeles (PT)", short: "PT \u{b7} LA" }
+        TimeZone { value: "America/Denver", label: "America/Denver (MT)", short: "MT \u{b7} DEN" }
+        TimeZone { value: "America/Chicago", label: "America/Chicago (CT)", short: "CT \u{b7} CHI" }
+        TimeZone { value: "America/New_York", label: "America/New_York (ET)", short: "ET \u{b7} NYC" }
+        TimeZone { value: "America/Sao_Paulo", label: "America/Sao_Paulo (BRT)", short: "BRT \u{b7} GRU" }
+        TimeZone { value: "Europe/London", label: "Europe/London (GMT/BST)", short: "UK \u{b7} LON" }
+        TimeZone { value: "Europe/Berlin", label: "Europe/Berlin (CET)", short: "CET \u{b7} BER" }
+        TimeZone { value: "Asia/Dubai", label: "Asia/Dubai (GST)", short: "GST \u{b7} DXB" }
+        TimeZone { value: "Asia/Kolkata", label: "Asia/Kolkata (IST)", short: "IST \u{b7} BLR" }
+        TimeZone { value: "Asia/Singapore", label: "Asia/Singapore (SGT)", short: "SGT \u{b7} SIN" }
+        TimeZone { value: "Asia/Tokyo", label: "Asia/Tokyo (JST)", short: "JST \u{b7} TYO" }
+        TimeZone { value: "Australia/Sydney", label: "Australia/Sydney (AET)", short: "AET \u{b7} SYD" }
+    ]
+}
+
+pub struct DateTimeSpec {
+    pub size: rakt.ControlSize = .Md
+    pub placeholder: str = "Select date"
+    pub grain: rakt.TimeGrain = .Minute
+    pub clock12: bool = false
+    /// The time a day takes when it is chosen before one; nine in the morning.
+    pub default_time: str = ""
+    /// The zones to choose from; none for no zone.
+    pub zones: Vec<rakt.TimeZone> = []
+    pub order: rakt.DateOrder = .MonthFirst
+    /// The four near days beside the month.
+    pub presets: bool = true
+    pub clearable: bool = true
+    pub wrong: bool = false
+    pub disabled: bool = false
+}
+
+/// `2025-06-12T14:30+05:30` in its three parts, each empty when it is not there.
+fn when_parts(value: str) -> (str, str, str) {
+    let s = value.trim()
+    if date_of(s) is .None { return ("", "", "") }
+    let day = s[0..10].clone()
+    if s.len() < 16 || !(s.byte(10) == 'T' || s.byte(10) == ' ') { return (day, "", "") }
+    let end: u64 = if s.len() >= 19 && s.byte(16) == ':' { 19 } else { 16 }
+    let clock = s[11..end].clone()
+    if clock_of(clock) is .None { return (day, "", "") }
+    let from = end
+    if from < s.len() && s.byte(from) == '.' {
+        from += 1
+        while from < s.len() && s.byte(from) >= '0' && s.byte(from) <= '9' { from += 1 }
+    }
+    (day, clock, s[from..s.len()].trim().clone())
+}
+
+/// The zone a time was written in goes when the time does.
+fn when_join(day: str, clock: str, zone: str) -> str { if day.len() == 0 { "" } else if clock.len() == 0 { day.clone() } else { "${day}T$clock$zone" } }
+
+/// The time as fine as the clock shows it.
+fn when_clock(clock: str, grain: TimeGrain) -> str {
+    if clock.len() == 0 { return "" }
+    match grain { .Second => if clock.len() == 5 { "$clock:00" } else { clock.clone() }, _ => clock[0..5].clone() }
+}
+
+/// A day and a time. `value` is `2025-06-12T14:30`, a day alone while it has no time, or empty; a zone written after the
+/// time stays there. `zone` is the `value` of the zone chosen.
+pub fn date_time_picker<Msg>(
+    mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, value: str, zone: str, today: str, state: rakt.DateTimeState, spec: DateTimeSpec,
+    send: |move rakt.DateTimePick| -> Msg,
+) {
+    v.scope(key, { move p => send(move p) }) { v => when_box(mut v, t, label, value, zone, today, state, spec) }
+}
+
+fn when_box(mut v: ui.View<DateTimePick>, t: rakt.Theme, label: str, value: str, zone: str, today: str, state: DateTimeState, spec: DateTimeSpec) {
+    let (day, clock, off) = when_parts(value)
+    let clock = when_clock(clock, spec.grain)
+    let first = if spec.default_time.len() > 0 { spec.default_time.clone() } else if spec.grain == .Second { "09:00:00" } else { "09:00" }
+    let days: Vec<str> = if day.len() > 0 { [day.clone()] } else { [] }
+    let pick = DatePickerSpec { placeholder: spec.placeholder.clone(), order: spec.order, clearable: spec.clearable, disabled: spec.disabled, presets: if spec.presets { date_presets(today) } else { [] } }
+    let c = picker_ctl(days, today, state.date, pick, false)
+    let n = if spec.size.ix() == 0 { 0 } else { spec.size.ix() - 1 }
+    v.stack("box", ui.Box { w: .Fill, h: .Hug }) { v =>
+        let id = v.scope_id().child("box")
+        let line = id.child("in")
+        let at = line.child("day").child("entry").child("input")
+        let near = [line.child("day").child("open"), line.child("day").child("end").child("clear"), line.child("clock").child("time"), line.child("zone").child("room").child("button")]
+        for n in near { if t.live.focus == n { at = n } }
+        let skin = if spec.disabled { rakt.parts.pickers.WHEN_OFF_SM.plus(n) } else if spec.wrong || state.date.bad { rakt.parts.pickers.WHEN_WRONG } else { rakt.parts.pickers.WHEN_SM.plus(n) }
+        let look = t.part_in(skin, if spec.disabled { .Rest } else if state.date.time.here { .Focus } else { rakt.field_state(mut v, t, id, at) })
+        let p = dressed_as(t.part(rakt.parts.pickers.WHEN_SM.plus(n)), look)
+        let d = rakt.open(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }, rakt.Wear {})
+        let tall = p.h - p.edge.top - p.edge.bottom
+        // What the day sends: a day chosen before a time is one of nine o'clock.
+        v.scope("day", { move a: DatePick =>
+            let value: Option<str> = match a.value {
+                .None => .None
+                .Some(d) => .Some(if d.len() == 0 { "" } else { when_join(d[0], if clock.len() > 0 { clock } else { first }, off) })
+            }
+            DateTimePick { state: DateTimeState { date: a.state.clone(), zones: state.zones.clone() }, value }
+        }) { v =>
+            let part = t.part(rakt.parts.pickers.WHEN_PICK_SM.plus(n))
+            let row = v.open_row("line", ui.Box { w: .Fill, h: .Fixed { pt: tall }, align: .Center, gap: part.gap })
+            picker_line(mut v, t, label, c, pick, PickSkin {
+                input: if spec.disabled { rakt.parts.pickers.WHEN_INPUT_OFF_SM.plus(n) } else { rakt.parts.pickers.WHEN_INPUT_SM.plus(n) }
+                ghost: rakt.parts.pickers.WHEN_GHOST_SM.plus(n), button: rakt.parts.pickers.WHEN_BUTTON_SM.plus(n), cross: rakt.parts.pickers.WHEN_CROSS_SM.plus(n), glyph: part.size * 1.1
+                faint: if spec.disabled { .Some(t.part(rakt.parts.pickers.WHEN_INPUT_OFF_SM.plus(n)).fg) } else { .None }
+            })
+            v.end(move row)
+        }
+        let rule = t.part(rakt.parts.pickers.WHEN_TIME_SM.plus(n))
+        let ink = (if spec.disabled { p.ink[0] } else { rule.ink[3] }) ?? p.fg
+        when_rule(mut v, "rule", ink, tall)
+        v.scope("clock", { move a: TimePick =>
+            let value: Option<str> = match a.value {
+                .None => .None
+                .Some(w) => if w.len() > 0 { .Some(when_join(if day.len() > 0 { day } else { today }, w, off)) } else if day.len() > 0 { .Some(day.clone()) } else { .None }
+            }
+            DateTimePick { state: DateTimeState { date: DateState { time: a.state.clone(), ..state.date.clone() }, zones: state.zones.clone() }, value }
+        }) { v => clock_box(mut v, t, "time", "Time", Clock.of(clock, state.date.time, spec.grain, spec.clock12), when_skin(t, n, spec.disabled)) }
+        if spec.zones.len() > 0 { when_zone(mut v, t, value, zone, state, spec, ink) }
+        rakt.close(mut v, move d, p, rakt.Wear {})
+        if state.date.open && !spec.disabled {
+            v.scope("month", { move a: DatePick =>
+                let value: Option<str> = match a.value {
+                    .None => .None
+                    .Some(d) => .Some(if d.len() == 0 { "" } else { when_join(d[0], if clock.len() > 0 { clock } else { first }, off) })
+                }
+                DateTimePick { state: DateTimeState { date: a.state.clone(), zones: state.zones.clone() }, value }
+            }) { v => picker_panel(mut v, t, line.child("day").child("line").child("entry"), c, pick) }
+        }
+    }
+}
+
+fn when_skin(t: rakt.Theme, n: u64, off: bool) -> ClockSkin {
+    ClockSkin {
+        box: if off { rakt.parts.pickers.WHEN_CLOCK_OFF_SM.plus(n) } else { rakt.parts.pickers.WHEN_CLOCK_SM.plus(n) }
+        part: if off { rakt.parts.pickers.TIME_PART_OFF_SM.plus(n) } else { rakt.parts.pickers.TIME_PART_SM.plus(n) }
+        ghost: rakt.parts.pickers.TIME_GHOST_SM.plus(n), colon: rakt.parts.pickers.TIME_COLON, disabled: off
+        faint: if off { .Some(t.part(rakt.parts.pickers.WHEN_INPUT_OFF_SM.plus(n)).fg) } else { .None }
+    }
+}
+
+fn when_rule(mut v: ui.View<DateTimePick>, key: str, ink: ui.Color, tall: f32) {
+    v.col(key, ui.Box { style: v.style(ui.Style { bg: .Some(ink) }), w: .Fixed { pt: 1.0 }, h: .Fixed { pt: tall } }) { _ => () }
+}
+
+fn when_zone(mut v: ui.View<DateTimePick>, t: rakt.Theme, value: str, zone: str, state: DateTimeState, spec: DateTimeSpec, ink: ui.Color) {
+    let n = if spec.size.ix() == 0 { 0 } else { spec.size.ix() - 1 }
+    let p = t.part(rakt.parts.pickers.WHEN_ZONE_SM.plus(n))
+    let options = [rakt.ListOption { label: if z.short.len() > 0 { z.short.clone() } else { z.label.clone() }, detail: if z.short.len() > 0 { z.label.clone() } else { "" } } for z in spec.zones]
+    let at: Option<u64> = .None
+    for i in 0..spec.zones.len() { if spec.zones[i].value == zone { at = .Some(i) } }
+    when_rule(mut v, "edge", ink, p.h)
+    v.scope("zone", { move a: Picked =>
+        let next: Option<str> = match a.pick { .Option { ix } => .Some(spec.zones[ix].value.clone()), _ => .None }
+        DateTimePick { state: DateTimeState { date: state.date.clone(), zones: a.state.clone() }, zone: next }
+    }) { v =>
+        // In a narrow window the button is taller than the box it is in, and reaches out of it above and below alike.
+        let high = t.part(rakt.parts.pickers.WHEN_TRIGGER_SM.plus(n)).h
+        let align: ui.Align = if finger(mut v, t, high, false) > high { .Center } else { .End }
+        v.row("room", ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align, min_w: p.w - p.edge.left }) { v =>
+            select_worn(mut v, t, "Timezone", options, at, state.zones, rakt.parts.pickers.WHEN_TRIGGER_SM.plus(n), rakt.SelectSpec { placeholder: "TZ", disabled: spec.disabled, size: if n == 0 { .Sm } else if n == 1 { .Md } else { .Lg } }) { move a => a }
+        }
+    }
+}

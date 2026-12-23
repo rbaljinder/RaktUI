@@ -1,0 +1,386 @@
+/// Figures as bars: beside one another, on one another, or a strip of them no taller than a line of text.
+namespace rakt
+
+/// Bars for the figures of each label, a bar a series. `spec.stacked` or `stacked_bar_chart` stands them on one another,
+/// and `spec.across` runs them along rows.
+pub fn bar_chart<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, labels: Vec<str>, series: Vec<rakt.ChartSeries>, state: rakt.ChartState, spec: rakt.ChartSpec, send: |rakt.ChartEvent| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let h = spec.height
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
+        v.col("c", ui.Box { gap: t.part(rakt.parts.charts.CHART).row_gap }) { v =>
+            if spec.legend && series.len() > 1 { chart_legend(mut v, t, w, [s.label.clone() for s in series], series_inks(t, series), state, send) }
+            let n = labels.len()
+            let run = bar_layout(n, series, state, spec, w.to_f64(), h.to_f64())
+            let id = v.scope_id().child("plot")
+            let now = chart_moving(mut v, t, id, series, state, run.plot.y.ends(), run.plot.y.ends(), spec.stacked)
+            let cross = chart_cross(mut v, state.hover, [run.bands.mid(i) for i in 0..n])
+            let marks = bar_marks(t, run, labels, now, state, spec, cross)
+            let plot = v.open_stack("plot", ui.Box.fixed(w, h))
+            v.describe(0u8, chart_said(name, labels, series, state, spec))
+            paint_chart(mut v, t, "marks", w, h, marks)
+            plot_ring(mut v, t, id, w, h)
+            if state.hover is .Some(i) && i < n {
+                series_tip(mut v, t, w, if spec.across { w.to_f64() / 2.0 } else { cross }, i, labels[i], series, state, spec, spec.stacked)
+            }
+            v.end(move plot)
+            let left = run.plot.left
+            let wide = run.plot.wide
+            let tall = run.plot.tall
+            let bands = run.bands
+            let across = spec.across
+            plot_input(mut v, n, state, false, { x, y =>
+                if x < left || x > left + wide || y < CHART_TOP || y > CHART_TOP + tall { .None } else {
+                    let i = std.f64.floor(((if across { y } else { x }) - bands.start) / bands.band).to_u64()
+                    .Some(if i < n { i } else { n - 1 })
+                }
+            }) { e => send(e) }
+        }
+    }
+}
+
+/// `bar_chart` with each label's figures on one another, those under nought hanging from the zero line.
+pub fn stacked_bar_chart<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, labels: Vec<str>, series: Vec<rakt.ChartSeries>, state: rakt.ChartState, spec: rakt.ChartSpec, send: |rakt.ChartEvent| -> Msg) {
+    let stacked = spec
+    stacked.stacked = true
+    bar_chart(mut v, t, key, name, labels, series, state, stacked) { e => send(e) }
+}
+
+struct BarLayout { plot: ChartPlot, bands: Bands, words: Vec<str> }
+
+const BAR_RIGHT: f64 = 18.0
+
+fn bar_layout(n: u64, series: Vec<rakt.ChartSeries>, state: rakt.ChartState, spec: rakt.ChartSpec, w: f64, h: f64) -> BarLayout {
+    let shown: Vec<u64> = []
+    for k in 0..series.len() { if state.shows(k) { shown.push(k) } }
+    let e = with_references(if spec.stacked { stack_extent(series, shown, n) } else { series_extent(series, shown) }, spec.references, true)
+    let y = value_scale(e.0, e.1, 4)
+    let gutter = value_gutter(y.levels, { x => spec.left_say(x) }, w)
+    let left = if spec.across { 96.0 } else { gutter.pad }
+    let wide = room_left(w, left + BAR_RIGHT)
+    let tall = room_left(h, CHART_TOP + CHART_FOOT)
+    let bands = if spec.across { bands_along(n, CHART_TOP, tall, 0.68) } else { bands_along(n, left, wide, 0.68) }
+    BarLayout { plot: ChartPlot { w, h, left, wide, tall, y: move y, right: .None }, bands, words: gutter.words }
+}
+
+/// Which side of a bar is away from the zero line, and so has round corners.
+@derive(Copy, Eq)
+enum BarTip { None, Top, Bottom, Left, Right }
+
+/// A bar with its far corners round by about 4. The browser's are quadratic curves, which come nearest to a round corner a
+/// little smaller.
+fn bar_block(mut out: Vec<ChartMark>, x: f64, y: f64, w: f64, h: f64, tip: BarTip, ink: ui.Color) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let r = std.f64.min(4.0, std.f64.min(w / 2.0, h / 2.0))
+    let round: f32 = if tip == .None { 0.0 } else { (r * 0.8536).to_f32() }
+    out.push(ChartMark.Block { at: chart_rect(x, y, w, h), ink, radius: round })
+    match tip {
+        .None => ()
+        .Top => out.push(ChartMark.Block { at: chart_rect(x, y + r, w, h - r), ink, radius: 0.0 })
+        .Bottom => out.push(ChartMark.Block { at: chart_rect(x, y, w, h - r), ink, radius: 0.0 })
+        .Left => out.push(ChartMark.Block { at: chart_rect(x + r, y, w - r, h), ink, radius: 0.0 })
+        .Right => out.push(ChartMark.Block { at: chart_rect(x, y, w - r, h), ink, radius: 0.0 })
+    }
+}
+
+fn chart_rect(x: f64, y: f64, w: f64, h: f64) -> ui.Rect { ui.Rect.new(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()) }
+
+fn bar_marks(t: rakt.Theme, run: BarLayout, labels: Vec<str>, series: Vec<rakt.ChartSeries>, state: rakt.ChartState, spec: rakt.ChartSpec, cross: f64) -> Vec<ChartMark> {
+    let out: Vec<ChartMark> = []
+    let p = run.plot
+    let base = spec.base ?? t.ground()
+    let n = labels.len()
+    let bands = run.bands
+    let across = spec.across
+    if across { bar_rules(mut out, t, p, spec) } else { value_axis(mut out, t, p, run.words, [], spec, true, true) }
+    for r in spec.references {
+        if across {
+            let x = p.left + p.y.share(r.value) * p.wide
+            reference_line(mut out, t, r, ChartPt { x, y: CHART_TOP }, ChartPt { x, y: p.foot() })
+        } else {
+            let y = p.at(r.value)
+            reference_line(mut out, t, r, ChartPt { x: p.left, y }, ChartPt { x: p.left + p.wide, y })
+        }
+    }
+    let shown: Vec<u64> = []
+    for k in 0..series.len() { if state.shows(k) { shown.push(k) } }
+    let count = if shown.len() > 0 { shown.len() } else { 1 }
+    let gap: f64 = if count > 1 { 3.0 } else { 0.0 }
+    let one = std.f64.max(2.0, (bands.bar - gap * (count - 1).to_f64()) / count.to_f64())
+    if state.hover is .Some(i) && i < n {
+        let ink = oklab_mix(t.surface(), t.ink(), 0.05)
+        let own = bands.start + bands.band * i.to_f64()
+        let at = if cross == bands.mid(i) { own } else { cross - bands.band / 2.0 }
+        out.push(ChartMark.Block { at: if across { chart_rect(p.left, at, p.wide, bands.band) } else { chart_rect(at, CHART_TOP, bands.band, p.tall) }, ink, radius: 4.0 })
+    }
+    for i in 0..n {
+        let lit = state.hover == .Some(i)
+        let up: f64 = 0.0
+        let down: f64 = 0.0
+        let parts: Vec<StackPart> = []
+        for j in 0..shown.len() {
+            let k = shown[j]
+            let x = series[k].at(i) ?? 0.0
+            if x == 0.0 { continue }
+            let solid = chart_ink(t, k, series[k].color)
+            let ink = if state.hover is .None || lit { solid } else { chart_blend(solid, 0.72, base) }
+            let start = bands.bar_start(i)
+            if !spec.stacked {
+                let off = start + j.to_f64() * (one + gap)
+                bar_from_zero(mut out, p, across, off, one, x, ink)
+                continue
+            }
+            // The one furthest from the zero line is round, the rest stand half a point apart.
+            let last = true
+            for m in j + 1..shown.len() {
+                let other = series[shown[m]].at(i) ?? 0.0
+                if (x > 0.0 && other > 0.0) || (x < 0.0 && other < 0.0) { last = false }
+            }
+            let from = if x > 0.0 { up } else { down }
+            let a = if across { p.left + p.y.share(from) * p.wide } else { p.at(from) }
+            let b = if across { p.left + p.y.share(from + x) * p.wide } else { p.at(from + x) }
+            parts.push(StackPart { lo: std.f64.min(a, b), hi: std.f64.max(a, b), last, up: x > 0.0, ink })
+            if x > 0.0 { up = from + x } else { down = from + x }
+        }
+        if spec.stacked { stack_marks(mut out, parts, across, bands.bar_start(i), bands.bar, base, grid_ink(t, spec.base), if across { p.left + p.y.share(0.0) * p.wide } else { p.at(0.0) }) }
+    }
+    if across {
+        for i in 0..n { axis_words(mut out, t, chart_cut(labels[i], 12), p.left - 8.0, bands.mid(i) + 4.0, .End) }
+    } else {
+        let most = std.f64.max(4.0, std.f64.floor(p.wide / 2.0 / AXIS_CHAR)).to_u64()
+        let cut: Vec<str> = [chart_cut(x, most) for x in labels]
+        let mids: Vec<f64> = [bands.mid(i) for i in 0..n]
+        for m in pick_axis_labels(cut, mids, 0.0, p.w) { axis_words(mut out, t, cut[m.index].clone(), mids[m.index], p.h - 6.0, .Middle) }
+    }
+    out
+}
+
+/// A bar from the zero line to `x`, `thick` wide at `off` along the labels.
+fn bar_from_zero(mut out: Vec<ChartMark>, p: ChartPlot, across: bool, off: f64, thick: f64, x: f64, ink: ui.Color) {
+    if across {
+        let x0 = p.left + p.y.share(std.f64.min(0.0, x)) * p.wide
+        let x1 = p.left + p.y.share(std.f64.max(0.0, x)) * p.wide
+        bar_block(mut out, x0, off, x1 - x0, thick, if x > 0.0 { .Right } else { .Left }, ink)
+    } else {
+        let y0 = p.at(std.f64.max(0.0, x))
+        let y1 = p.at(std.f64.min(0.0, x))
+        bar_block(mut out, off, y0, thick, y1 - y0, if x > 0.0 { .Top } else { .Bottom }, ink)
+    }
+}
+
+/// One part of a stack on the screen: where it runs along the values, and whether it is the last from the zero line.
+@derive(Copy)
+struct StackPart { lo: f64, hi: f64, last: bool, up: bool, ink: ui.Color }
+
+/// A label's stack, `thick` wide at `off` along the labels, with half a point between its parts.
+fn stack_marks(mut out: Vec<ChartMark>, parts: Vec<StackPart>, across: bool, off: f64, thick: f64, base: ui.Color, rule: ui.Color, zero: f64) {
+    for q in parts {
+        if across {
+            bar_block(mut out, q.lo, off, q.hi - q.lo, thick, if !q.last { .None } else if q.up { .Right } else { .Left }, q.ink)
+        } else {
+            bar_block(mut out, off, q.lo, thick, q.hi - q.lo, if !q.last { .None } else if q.up { .Top } else { .Bottom }, q.ink)
+        }
+    }
+    // Boxes stand on whole pixels, and the space between two parts seldom does. It is drawn as the half points it falls on,
+    // each as much of either part and of what is behind as it holds.
+    for q in parts {
+        if q.last { continue }
+        let end = q.hi - 0.5
+        let next: Option<ui.Color> = .None
+        for o in parts { if (o.lo - q.hi).abs() < 0.01 { next = .Some(o.ink) } }
+        let behind = if (q.hi - zero).abs() < 0.01 { rule } else { base }
+        let row = std.f64.floor(end * 2.0) / 2.0
+        let mine = ((end - row) * 2.0).to_f32()
+        for k in 0..2 {
+            let at = row + k.to_f64() / 2.0
+            let ink = if k == 0 { chart_blend(q.ink, mine, behind) } else { chart_blend(next ?? base, 1.0 - mine, behind) }
+            if k == 1 && mine < 0.02 { continue }
+            out.push(ChartMark.Block { at: if across { chart_rect(at, off, 0.5, thick) } else { chart_rect(off, at, thick, 0.5) }, ink, radius: 0.0 })
+        }
+    }
+}
+
+/// The upright lines and the values under a chart that runs across.
+fn bar_rules(mut out: Vec<ChartMark>, t: rakt.Theme, p: ChartPlot, spec: rakt.ChartSpec) {
+    for x in p.y.levels {
+        let at = p.left + p.y.share(x) * p.wide
+        if spec.grid { out.push(grid_line(t, ChartPt { x: at, y: CHART_TOP }, ChartPt { x: at, y: p.foot() }, x.abs() < 1.0e-9, spec.base)) }
+    }
+    for x in p.y.levels { axis_words(mut out, t, spec.left_say(x), p.left + p.y.share(x) * p.wide, p.h - 6.0, .Middle) }
+}
+
+// Bars with a line
+
+/// Bars and lines on one plot: a series is a line where its `line` says so, and measured at the right where `right` does.
+pub fn composed_chart<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, labels: Vec<str>, series: Vec<rakt.ChartSeries>, state: rakt.ChartState, spec: rakt.ChartSpec, send: |rakt.ChartEvent| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let h = spec.height
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
+        v.col("c", ui.Box {}) { v =>
+            if spec.legend && series.len() > 1 { chart_legend(mut v, t, w, [s.label.clone() for s in series], series_inks(t, series), state, send) }
+            let run = run_layout(labels, series, state, spec, w.to_f64(), h.to_f64(), false, BAR_RIGHT)
+            let now = chart_moving(mut v, t, v.scope_id().child("plot"), series, state, run.plot.y.ends(), run.plot.ends_right(), false)
+            v.stack("plot", ui.Box.fixed(w, h)) { v =>
+                v.describe(0u8, chart_said(if name.len() > 0 { name } else { "Composed chart" }, labels, series, state, spec))
+                paint_chart(mut v, t, "marks", w, h, composed_marks(t, run, labels, now, state, spec))
+            }
+        }
+    }
+}
+
+fn composed_marks(t: rakt.Theme, run: RunLayout, labels: Vec<str>, series: Vec<rakt.ChartSeries>, state: rakt.ChartState, spec: rakt.ChartSpec) -> Vec<ChartMark> {
+    let out: Vec<ChartMark> = []
+    let p = run.plot
+    let n = labels.len()
+    let base = spec.base ?? t.ground()
+    value_axis(mut out, t, p, run.left_words, run.right_words, spec, false, run.left)
+    for r in spec.references {
+        if r.upright { continue }
+        let y = p.at(r.value)
+        reference_line(mut out, t, r, ChartPt { x: p.left, y }, ChartPt { x: p.left + p.wide, y })
+    }
+    let bands = bands_along(n, p.left, p.wide, 0.64)
+    let mids: Vec<f64> = [bands.mid(i) for i in 0..n]
+    for m in pick_axis_labels(labels, mids, 0.0, p.w) { label_mark(mut out, t, labels[m.index], mids[m.index], p.h - 6.0, m.anchor) }
+    let bars: Vec<u64> = []
+    for k in 0..series.len() { if state.shows(k) && !series[k].line { bars.push(k) } }
+    let count = if bars.len() > 0 { bars.len() } else { 1 }
+    let one = std.f64.max(2.0, (bands.bar - (count - 1).to_f64() * 3.0) / count.to_f64())
+    for i in 0..n {
+        for j in 0..bars.len() {
+            let s = series[bars[j]]
+            let x = s.at(i) ?? 0.0
+            let y0 = if s.right { p.at_right(0.0) } else { p.at(0.0) }
+            let y1 = if s.right { p.at_right(x) } else { p.at(x) }
+            let tall = (y1 - y0).abs()
+            if tall > 0.0 { out.push(ChartMark.Block { at: chart_rect(bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall), ink: chart_ink(t, bars[j], s.color), radius: std.f64.min(3.0, tall / 2.0).to_f32() }) }
+        }
+    }
+    for k in 0..series.len() {
+        if !state.shows(k) || !series[k].line { continue }
+        let ink = chart_ink(t, k, series[k].color)
+        let pts: Vec<ChartPt> = []
+        for i in 0..n { if series[k].at(i) is .Some(x) { pts.push(ChartPt { x: mids[i], y: if series[k].right { p.at_right(x) } else { p.at(x) } }) } }
+        stroke_through(mut out, pts, true, 2.2, ink)
+        for q in pts { chart_dot(mut out, q.x, q.y, 3.25, t.surface(), ink, 1.75) }
+    }
+    out
+}
+
+// The strip
+
+/// One bar of a strip, in its own tone where it has one.
+@derive(Copy)
+pub struct MiniBar { pub value: f64, pub tone: Option<rakt.Tone> = .None }
+
+pub fn mini_values(all: [f64]) -> Vec<MiniBar> { [MiniBar { value: all[i] } for i in 0..all.len()] }
+
+pub struct MiniBarsSpec {
+    /// Unset, as wide as its place.
+    pub width: f32 = 0.0
+    /// As narrow as its bars can be.
+    pub snug: bool = false
+    pub height: f32 = 28.0
+    /// The one bar in full colour, the rest quieter; unset, all of them are.
+    pub highlight: Option<u64> = .None
+    pub tone: Option<rakt.Tone> = .None
+    pub format: fn(f64) -> str = rakt.chart_words()
+    pub base: Option<ui.Color> = .None
+}
+
+/// A strip of bars the height of a line, for a table or a tile.
+pub fn mini_bars<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, bars: Vec<rakt.MiniBar>, spec: rakt.MiniBarsSpec) {
+    let w = strip_width(t, v.scope_id().child(key), bars.len(), spec)
+    v.stack(key, ui.Box { w: if spec.width > 0.0 || spec.snug { .Fixed { pt: w } } else { .Fill }, h: .Fixed { pt: spec.height } }) { v =>
+        v.describe(0u8, strip_said(name, bars, spec))
+        paint_chart(mut v, t, "marks", w, spec.height, strip_marks(t, bars, spec, w.to_f64()))
+    }
+}
+
+/// `mini_bars` that says the bar under the pointer. `labels` names them; `send` is given the bar being read.
+pub fn mini_bars_read<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, labels: Vec<str>, bars: Vec<rakt.MiniBar>, hover: Option<u64>, spec: rakt.MiniBarsSpec, send: |Option<u64>| -> Msg) {
+    let n = bars.len()
+    let w = strip_width(t, v.scope_id().child(key), n, spec)
+    let g = v.open_stack(key, ui.Box { w: if spec.width > 0.0 || spec.snug { .Fixed { pt: w } } else { .Fill }, h: .Fixed { pt: spec.height } })
+    v.describe(0u8, strip_said(name, bars, spec))
+    paint_chart(mut v, t, "marks", w, spec.height, strip_marks(t, bars, spec, w.to_f64()))
+    if hover is .Some(i) && i < n {
+        let f = spec.format
+        let said = f(bars[i].value)
+        spark_tip(mut v, t, (i.to_f32() + 0.5) / n.to_f32() * w, if i < labels.len() { "${labels[i]}: $said" } else { said })
+    }
+    v.end(move g)
+    plot_input(mut v, n, rakt.ChartState { hover }, false, { x, _y => .Some(std.f64.clamp(std.f64.floor(x / w.to_f64() * n.to_f64()), 0.0, (n - 1).to_f64()).to_u64()) }) { e =>
+        send(match e { .Hover(i) => i, _ => hover })
+    }
+}
+
+fn strip_said(name: str, bars: Vec<rakt.MiniBar>, spec: rakt.MiniBarsSpec) -> str {
+    let out = name.clone()
+    let f = spec.format
+    for i in 0..bars.len() { out = "$out${if i == 0 && name.len() == 0 { "" } else if i == 0 { ": " } else { ", " }}${f(bars[i].value)}" }
+    out
+}
+
+/// Bars given no room are 2 wide, the least they may be.
+fn strip_width(t: rakt.Theme, id: ui.Id, n: u64, spec: rakt.MiniBarsSpec) -> f32 {
+    if spec.width > 0.0 { return spec.width }
+    let gap = t.part(rakt.parts.charts.BARS).gap
+    let least = if n > 0 { n.to_f32() * 2.0 + (n - 1).to_f32() * gap } else { 0.0 }
+    if spec.snug { return least }
+    match t.size_of(id) { .Some(s) => if s.0 > least { s.0 } else { least }, .None => least }
+}
+
+fn strip_marks(t: rakt.Theme, bars: Vec<rakt.MiniBar>, spec: rakt.MiniBarsSpec, w: f64) -> Vec<ChartMark> {
+    let out: Vec<ChartMark> = []
+    let n = bars.len()
+    let h = spec.height.to_f64()
+    let base = spec.base ?? t.ground()
+    let round = t.part(rakt.parts.charts.BAR_LIT).radii.tl.to_f64()
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    for b in bars {
+        if !std.f64.is_finite(b.value) { continue }
+        if b.value < lo { lo = b.value }
+        if b.value > hi { hi = b.value }
+    }
+    let span = if hi - lo == 0.0 { 1.0 } else { hi - lo }
+    let signed = lo < 0.0
+    let zero = if signed { h * (1.0 + lo / span) } else { h }
+    if signed { out.push(ChartMark.Block { at: chart_rect(0.0, zero - 1.0, w, 1.0), ink: t.part(rakt.parts.charts.BAR_ZERO).bg ?? t.line(), radius: 0.0 }) }
+    let gap = t.part(rakt.parts.charts.BARS).gap.to_f64()
+    let one = std.f64.max(2.0, (w - gap * (if n > 0 { n - 1 } else { 0 }).to_f64()) / (if n > 0 { n.to_f64() } else { 1.0 }))
+    for i in 0..n {
+        let x = if std.f64.is_finite(bars[i].value) { bars[i].value } else { 0.0 }
+        let lit = spec.highlight is .None || spec.highlight == .Some(i)
+        let solid = chart_tone(t, bars[i].tone ?? spec.tone ?? .Accent)
+        let ink = if lit { solid } else { chart_blend(solid, 0.35, base) }
+        let at = i.to_f64() * (one + gap)
+        let share = if signed {
+            let room = if x >= 0.0 { 1.0 + lo / span } else { -lo / span }
+            std.f64.min(room, if x == 0.0 { 0.04 } else { std.f64.max(0.04, x.abs() / span) })
+        } else if hi > 0.0 { std.f64.max(4.0, std.f64.round(std.f64.max(x, 0.0) / hi * 100.0)) / 100.0 } else { 0.04 }
+        let tall = share * h
+        strip_block(mut out, at, if x >= 0.0 { zero - tall } else { zero }, one, tall, round, x < 0.0, ink)
+    }
+    out
+}
+
+/// A strip's bar, its far corners as round as the look's.
+fn strip_block(mut out: Vec<ChartMark>, x: f64, y: f64, w: f64, h: f64, round: f64, down: bool, ink: ui.Color) {
+    let r = std.f64.min(round, std.f64.min(w / 2.0, h))
+    out.push(ChartMark.Block { at: chart_rect(x, y, w, h), ink, radius: r.to_f32() })
+    if r > 0.0 && h > r { out.push(ChartMark.Block { at: chart_rect(x, if down { y } else { y + r }, w, h - r), ink, radius: 0.0 }) }
+}
+
+/// The small readout over a strip or a sparkline, its middle at `x`.
+fn spark_tip<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, x: f32, said: str) {
+    let p = t.part(rakt.parts.charts.SPARK_TIP)
+    let over = v.style(ui.Style { overlay: true, blocks_input: false })
+    // What ends at the foot of a box with no height stands over it.
+    let at = v.open_col("tip", ui.Box { style: over, w: .Fixed { pt: ui.nonneg_f32(x * 2.0) }, h: .Fixed { pt: 0.0 }, align: .Center, justify: .End })
+    v.decorative()
+    v.col("lift", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: 4.0 } }) { v =>
+        rakt.box(mut v, t, "box", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h } }) { v => rakt.text(mut v, "t", p, said) }
+    }
+    v.end(move at)
+}

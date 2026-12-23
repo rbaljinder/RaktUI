@@ -1,0 +1,189 @@
+/// Charts are read with a pointer and with the keyboard, and say what was pressed.
+namespace rakt.charts_tests
+
+enum Msg { Chart(rakt.ChartEvent), Row(Option<u64>), Door(rakt.FunnelDoor) }
+
+struct Desk {
+    t: rakt.Theme
+    kind: str
+    range: bool = false
+    state: rakt.ChartState = rakt.ChartState {}
+    picked: Vec<u64> = []
+    ranged: Vec<(u64, u64)> = []
+    row: Option<u64> = .None
+    doors: Vec<rakt.FunnelDoor> = []
+}
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Chart(e) => {
+            s.state.take(e)
+            match e {
+                .Pick(i) => s.picked.push(i)
+                .Range { from, to } => s.ranged.push((from, to))
+                _ => ()
+            }
+        }
+        .Row(i) => { s.row = i }
+        .Door(d) => s.doors.push(d)
+    }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    let labels: Vec<str> = ["Jan", "Feb", "Mar", "Apr"]
+    let series: Vec<rakt.ChartSeries> = [
+        rakt.ChartSeries { label: "Won", values: rakt.chart_values([4.0, 8.0, 6.0, 9.0]) }
+        rakt.ChartSeries { label: "Lost", values: rakt.chart_values([2.0, 1.0, 5.0, 3.0]) }
+    ]
+    let spec = rakt.ChartSpec { width: 400.0, range: s.range }
+    match s.kind {
+        "line" => rakt.line_chart(mut v, t, "c", "", labels, series, s.state, spec) { e => Msg.Chart(e) }
+        "bar" => rakt.bar_chart(mut v, t, "c", "", labels, series, s.state, spec) { e => Msg.Chart(e) }
+        "heat" => rakt.heatmap_matrix(mut v, t, "c", "", ["a", "b"], ["x", "y", "z"], [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], s.state.hover, rakt.HeatmapSpec { width: 400.0 }) { e => Msg.Chart(e) }
+        "radar" => rakt.radar_chart(mut v, t, "c", "", [rakt.RadarAxis { label: "N" }, rakt.RadarAxis { label: "E" }, rakt.RadarAxis { label: "S" }, rakt.RadarAxis { label: "W" }], series, s.state,
+            rakt.RadarSpec { width: 426.0, legend: false }) { e => Msg.Chart(e) }
+        "list" => rakt.breakdown_pick(mut v, t, "c", "", [rakt.BreakdownItem { label: "One", value: 5.0 }, rakt.BreakdownItem { label: "Two", value: 3.0 }], s.row, rakt.BreakdownSpec {}) { i => Msg.Row(i) }
+        "steps" => rakt.funnel_steps(mut v, t, "c", "", [
+            rakt.FunnelStep { title: "In", count: .Some(10.0), reached: true, dropped: true }
+            rakt.FunnelStep { title: "Won", count: .Some(4.0), basis: .Some(0), reached: true, dropped: true }
+        ], rakt.FunnelStepsSpec { width: 560.0 }) { d => Msg.Door(d) }
+        _ => ()
+    }
+}
+
+fn desk(kind: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone() }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(256u64, 600.0, 460.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    for _ in 0..4 {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(w)
+    }
+    Stand { w: move w, sh: move sh }
+}
+
+fn spot(a: Stand, id: ui.Id, x: f32, y: f32) -> (f32, f32) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    (r.x + r.w * x, r.y + r.h * y)
+}
+
+fn hover(mut a: Stand, mut s: Desk, p: (f32, f32)) { a.w.input_with(mut s, .Move { x: p.0, y: p.1 }, draw, on) }
+fn down(mut a: Stand, mut s: Desk, p: (f32, f32)) { a.w.input_with(mut s, .Down { x: p.0, y: p.1 }, draw, on) }
+fn up(mut a: Stand, mut s: Desk, p: (f32, f32)) { a.w.input_with(mut s, .Up { x: p.0, y: p.1 }, draw, on) }
+fn redraw(mut a: Stand, s: Desk) { let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw) }
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) { a.w.input_with(mut s, .Key { key: move k }, draw, on) }
+
+fn plot() -> ui.Id { ui.key("c").child("c").child("plot") }
+
+test "a pointer reads the point it is nearest, and pressing picks it" {
+    provide { std.sys.Host } {
+        for kind in ["line", "bar"] {
+            let s = desk(kind)?
+            let a = stand(mut s)
+            let left = spot(a, plot(), 0.2, 0.5)
+            let right = spot(a, plot(), 0.95, 0.5)
+            hover(mut a, mut s, left)
+            assert s.state.hover == .Some(0)
+            hover(mut a, mut s, right)
+            assert s.state.hover == .Some(3)
+            down(mut a, mut s, right)
+            up(mut a, mut s, right)
+            assert s.picked.len() == 1 && s.picked[0] == 3
+            hover(mut a, mut s, (590.0, 450.0))
+            assert s.state.hover is .None
+        }
+    }
+}
+
+test "drawing over a plot picks a range, whichever way it was drawn" {
+    provide { std.sys.Host } {
+        let s = desk("line")?
+        s.range = true
+        let a = stand(mut s)
+        let left = spot(a, plot(), 0.2, 0.5)
+        let right = spot(a, plot(), 0.95, 0.5)
+        down(mut a, mut s, right)
+        hover(mut a, mut s, left)
+        assert s.state.brush == .Some((3, 0))
+        up(mut a, mut s, left)
+        assert s.ranged.len() == 1 && s.ranged[0].0 == 0 && s.ranged[0].1 == 3
+        assert s.state.brush is .None && s.picked.len() == 0
+    }
+}
+
+test "the legend puts a series away, but never the last" {
+    provide { std.sys.Host } {
+        let s = desk("line")?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Space)
+        assert !s.state.shows(0) && s.state.shows(1)
+        redraw(mut a, s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Space)
+        assert s.state.shows(1)
+    }
+}
+
+test "the arrows walk a heatmap both ways, and stop at its edges" {
+    provide { std.sys.Host } {
+        let s = desk("heat")?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        assert s.state.hover == .Some(0)
+        key(mut a, mut s, .Right)
+        key(mut a, mut s, .Down)
+        assert s.state.hover == .Some(4)
+        key(mut a, mut s, .End)
+        key(mut a, mut s, .Right)
+        key(mut a, mut s, .Down)
+        assert s.state.hover == .Some(5)
+        key(mut a, mut s, .Up)
+        key(mut a, mut s, .Home)
+        assert s.state.hover == .Some(0)
+        key(mut a, mut s, .Escape)
+        assert s.state.hover is .None
+        let cell = spot(a, ui.key("c").child("c").child("grid"), 0.95, 0.9)
+        hover(mut a, mut s, cell)
+        assert s.state.hover == .Some(5)
+        down(mut a, mut s, cell)
+        up(mut a, mut s, cell)
+        assert s.picked.len() == 1 && s.picked[0] == 5
+    }
+}
+
+test "the end of an axis is what a radar reads" {
+    provide { std.sys.Host } {
+        let s = desk("radar")?
+        let a = stand(mut s)
+        hover(mut a, mut s, spot(a, plot(), 0.5, 0.18))
+        assert s.state.hover == .Some(0)
+        hover(mut a, mut s, spot(a, plot(), 0.5, 0.82))
+        assert s.state.hover == .Some(2)
+    }
+}
+
+test "the steps of a funnel open who reached them and who was lost" {
+    provide { std.sys.Host } {
+        let s = desk("steps")?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        // The first step lost no one, so its next stop is the second's.
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.doors.len() == 3
+        assert s.doors[0] == rakt.FunnelDoor.Reached(0) && s.doors[1] == rakt.FunnelDoor.Reached(1) && s.doors[2] == rakt.FunnelDoor.Dropped(1)
+    }
+}

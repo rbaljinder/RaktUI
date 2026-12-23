@@ -1,0 +1,194 @@
+/// The assistant asks the app for what it was told to, and the queue settles one thing after another.
+namespace rakt.ai_tests
+
+enum Msg { Review { ev: rakt.ReviewEvent }, Prompt { ev: rakt.PromptEvent }, Steps { ev: rakt.StepEvent }, Chip { ev: rakt.DecisionEvent } }
+
+struct Desk {
+    t: rakt.Theme, kind: str, review: rakt.ReviewState = rakt.ReviewState {}, asked: u64 = 0, prompt: rakt.PromptState = rakt.PromptState {}, said: str = "",
+    steps: rakt.StepsState = rakt.StepsState {}, open: bool = false, chip: Vec<rakt.DecisionEvent> = [],
+}
+
+fn item(id: str) -> rakt.ReviewItem { rakt.ReviewItem { id: id.clone(), title: "Item $id", asker: "Mira Kaur", summary: "To be decided." } }
+
+fn items() -> Vec<rakt.ReviewItem> { [item("a"), item("b"), item("c")] }
+
+fn spec() -> rakt.ReviewSpec { rakt.ReviewSpec { reasons: [rakt.DiscardReason { id: "twice", label: "Asked twice" }] } }
+
+fn steps() -> Vec<rakt.ToolStep> { [rakt.ToolStep { name: "read_stock", asked: "oak 22", answered: "7" }, rakt.ToolStep { name: "read_calendar" }] }
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Review { ev } => { if s.review.take(spec(), items(), move ev, "09:41") is .Some(_) { s.asked += 1 } }
+        .Prompt { ev } => { if s.prompt.take(rakt.PromptSpec {}, move ev) is .Some(.Send(words)) { s.said = move words } }
+        .Steps { ev } => s.steps.take(steps(), ev)
+        .Chip { ev } => {
+            if ev == .Open { s.open = true } else if ev == .Close { s.open = false } else { s.chip.push(ev) }
+        }
+    }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    match s.kind {
+        "review" => rakt.review_queue(mut v, t, "c", spec(), items(), s.review, { move ev => Msg.Review { ev: move ev } })
+        "prompt" => rakt.composer(mut v, t, "c", rakt.PromptSpec {}, s.prompt, { move ev => Msg.Prompt { ev: move ev } })
+        "steps" => rakt.tool_steps(mut v, t, "c", steps(), s.steps, { ev => Msg.Steps { ev } })
+        "chip" => rakt.decision_chip(mut v, t, "c", rakt.Decision { value: "Thursday", was: "Tuesday", field: "delivery_day", why: "The oak comes late." }, s.open, { ev => Msg.Chip { ev } })
+        _ => ()
+    }
+}
+
+fn desk(kind: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone() }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+/// What `rakt.run` does after input: a control that the last frame told something new is drawn again.
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        a.w.invalidate()
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+    }
+}
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(1024u64, 1000.0, 700.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) {
+    a.w.input_with(mut s, .Key { key: move k }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn letter(mut a: Stand, mut s: Desk, ch: u32) { key(mut a, mut s, .Char { ch }) }
+
+fn focus(mut a: Stand, mut s: Desk, id: ui.Id) {
+    a.w.input_with(mut s, .Focus { id }, draw, on)
+    settle(mut a, mut s)
+    assert a.w.focused() == id
+}
+
+test "letters decide while the keyboard is on the queue, and not in the note" {
+    provide { std.sys.Host } {
+        let s = desk("review")?
+        let a = stand(mut s)
+        letter(mut a, mut s, 97u32)
+        assert s.asked == 0
+        focus(mut a, mut s, rakt.review_name(ui.Id.root(), "c"))
+        letter(mut a, mut s, 115u32)
+        assert s.review.current(spec(), items()) == .Some(1)
+        letter(mut a, mut s, 97u32)
+        assert s.asked == 1
+        assert s.review.record("b") is .Some(_) && s.review.record("a") is .None
+        let stage = ui.key("c").child("in").child("split").child("stage")
+        focus(mut a, mut s, rakt.area_input(stage.child("body").child("in").child("note").child("field").child("control"), "area"))
+        letter(mut a, mut s, 97u32)
+        letter(mut a, mut s, 115u32)
+        assert s.asked == 1 && s.review.current(spec(), items()) == .Some(2)
+    }
+}
+
+test "what was skipped comes round again, and a reset begins anew" {
+    let s = rakt.ReviewState {}
+    let _ = s.take(spec(), items(), .Skip, "")
+    let _ = s.take(spec(), items(), .Decide(.Approved), "")
+    assert s.current(spec(), items()) == .Some(2)
+    let _ = s.take(spec(), items(), .Decide(.ChangesRequested), "")
+    assert s.current(spec(), items()) == .Some(0)
+    let _ = s.take(spec(), items(), .Note(rakt.Draft.of(" Seen before. ")), "")
+    let asked = s.take(spec(), items(), .Discard(0), "10:02")
+    if asked is .Some(.Decided(r)) { assert r.id == "a" && r.verdict == .Discarded && r.note == "Seen before." && r.reason == "twice" && r.at == "10:02" } else { assert false }
+    assert s.current(spec(), items()) is .None
+    let _ = s.take(spec(), items(), .Reset, "")
+    assert s.current(spec(), items()) == .Some(0) && s.record("a") is .None
+}
+
+test "a queue shows its own items, and one with nothing tagged shows all" {
+    let two = rakt.ReviewSpec { queues: [rakt.ReviewQueue { id: "x", label: "X" }, rakt.ReviewQueue { id: "y", label: "Y" }] }
+    let some: Vec<rakt.ReviewItem> = [rakt.ReviewItem { queue: "x", ..item("a") }, rakt.ReviewItem { queue: "y", ..item("b") }]
+    let s = rakt.ReviewState {}
+    assert s.current(two, some) == .Some(0)
+    assert s.take(two, some, .Queue(1), "") is .Some(.Queue(_))
+    assert s.current(two, some) == .Some(1)
+    assert s.current(two, items()) == .Some(0)
+}
+
+test "Enter sends what is written and empties the box; nothing is not sent" {
+    provide { std.sys.Host } {
+        let s = desk("prompt")?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.said == "" && s.prompt.draft.text == ""
+        a.w.input_with(mut s, .Commit { text: "Is the oak in?" }, draw, on)
+        settle(mut a, mut s)
+        assert s.prompt.draft.text == "Is the oak in?"
+        key(mut a, mut s, .Enter)
+        assert s.said == "Is the oak in?" && s.prompt.draft.text == ""
+    }
+}
+
+test "a busy composer sends nothing" {
+    let s = rakt.PromptState.of("Wait")
+    assert s.take(rakt.PromptSpec { busy: true }, .Send) is .None
+    assert s.draft.text == "Wait"
+}
+
+test "steps fold as a list and open one by one" {
+    provide { std.sys.Host } {
+        let s = desk("steps")?
+        let a = stand(mut s)
+        assert s.steps.open(steps())
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.steps.shows(0)
+        let many: Vec<rakt.ToolStep> = [rakt.ToolStep { name: "a" }, rakt.ToolStep { name: "b" }, rakt.ToolStep { name: "c" }]
+        assert !rakt.StepsState {}.open(many)
+    }
+}
+
+test "a decision's card opens from its chip and takes the answer" {
+    provide { std.sys.Host } {
+        let s = desk("chip")?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.open
+        key(mut a, mut s, .Escape)
+        assert !s.open
+    }
+}
+
+test "the thread asks for a source, and copies what was said" {
+    let all: Vec<rakt.Message> = [rakt.Message { id: "m", said: "Seven.", sources: ["Ledger"] }]
+    let s = rakt.ThreadState {}
+    assert s.take(all, rakt.ThreadSpec {}, .Copy { turn: 0 }) is .Some(.Copy(_))
+    assert s.copied == "m"
+    if s.take(all, rakt.ThreadSpec {}, .Source { turn: 0, nth: 0 }) is .Some(.Source { id, nth }) { assert id == "m" && nth == 0 } else { assert false }
+    assert s.take(all, rakt.ThreadSpec {}, .Again { turn: 3 }) is .None
+}
+
+test "asking brings the reader back to the end of the thread" {
+    let s = rakt.AssistantState { composer: rakt.PromptState.of("More?") }
+    let spec = rakt.AssistantSpec { starters: [rakt.Starter { title: "Stock", prompt: "What is low?" }] }
+    if s.take(spec, [], .Composer(.Send)) is .Some(.Say(words)) { assert words == "More?" } else { assert false }
+    if s.take(spec, [], .Start(0)) is .Some(.Say(words)) { assert words == "What is low?" } else { assert false }
+}
+
+test "leaving full screen goes back to where the assistant stood, and elsewhere closes it" {
+    let s = rakt.SurfaceState {}
+    s.stands(.Floating)
+    assert s.take(rakt.SurfaceSpec { place: .Fullscreen }, .Leave, 1200.0) == .Some(.Place(.Floating))
+    assert s.take(rakt.SurfaceSpec { place: .Sidebar }, .Leave, 1200.0) == .Some(.Close)
+    s.rail = true
+    assert s.take(rakt.SurfaceSpec { place: .Page }, .Leave, 1200.0) is .None
+    assert !s.rail
+}

@@ -1,0 +1,293 @@
+/// One panel at a time, chosen from a row of tabs.
+namespace rakt
+
+/// How a row of tabs is drawn. `.Plain` is the usual one, in a look's own manner.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum TabsVariant { Plain, Line, Underline, Enclosed, Pills }
+
+fn TabsVariant.ix(x: TabsVariant) -> u64 { match x { .Plain => 1, .Line => 2, .Underline => 3, .Enclosed => 4, .Pills => 5 } }
+
+pub struct Tab {
+    pub label: str
+    /// An icon from `rakt.icons`; empty for none.
+    pub icon: str = ""
+    /// The icon's size, where it is not the usual one.
+    pub icon_px: f32 = 0.0
+    /// A figure after the word; empty for none.
+    pub count: str = ""
+    pub disabled: bool = false
+}
+
+pub struct TabsSpec {
+    pub variant: TabsVariant = .Plain
+    /// Every tab as wide as the next, filling the row, or the rail of a vertical set, with its words at the start.
+    pub fitted: bool = false
+    /// The tabs one under another, the panel beside them.
+    pub vertical: bool = false
+    /// The width of the tabs of a vertical set; 0 for what their words need.
+    pub rail: f32 = 0.0
+}
+
+/// How many parts each kind of tabs has.
+const TAB_PARTS: u64 = 5
+
+/// Tabs and the panel of the chosen one, which `panel` draws. Pressing the `i`th tab, or walking to it with the arrows,
+/// sends `pick(i)`.
+pub fn tabs<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, items: [Tab], chosen: Option<u64>, spec: TabsSpec, pick: |u64| -> Msg,
+    panel: |mut ui.View<Msg>| -> ()) {
+    if spec.vertical {
+        v.row(key, ui.Box { gap: t.part(rakt.parts.navigation.TABS_TALL).gap }) { v =>
+            tab_list(mut v, t, "list", name, items, chosen, spec, pick)
+            v.col("panel", ui.Box { pad: t.part(rakt.parts.navigation.TALL_PANEL).insets() }) { v => panel(mut v) }
+        }
+    } else {
+        v.col(key, ui.Box { gap: t.part(rakt.parts.navigation.TABS).row_gap }) { v =>
+            tab_list(mut v, t, "list", name, items, chosen, spec, pick)
+            v.col("panel", ui.Box { pad: t.part(rakt.parts.navigation.TAB_PANEL).insets() }) { v => panel(mut v) }
+        }
+    }
+}
+
+/// The words of a panel.
+pub fn tab_text<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, words: str) { rakt.prose(mut v, key, t.part(rakt.parts.navigation.TAB_PANEL), words) }
+
+/// The row of tabs alone, for a panel that is drawn elsewhere.
+pub fn tab_list<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, items: [Tab], chosen: Option<u64>, spec: TabsSpec, pick: |u64| -> Msg) {
+    let rich = spec.variant != .Plain || spec.fitted
+    for i in 0..items.len() { if items[i].icon.len() > 0 || items[i].count.len() > 0 { rich = true } }
+    // With nothing but words the plain tabs are the look's own, tighter ones.
+    let kind = if rich { spec.variant.ix() } else { 0u64 }
+    if spec.vertical { tall_list(mut v, t, key, name, items, chosen, kind, spec.rail, spec.fitted, pick) } else { wide_list(mut v, t, key, name, items, chosen, kind, spec.fitted, pick) }
+}
+
+/// How far below the middle of a box `h` high a child stands that begins at `y` and is `own` high.
+fn tab_sunk(h: f32, y: f32, own: f32) -> f32 { y + own / 2.0 - h / 2.0 }
+
+/// The padding that moves a centred child by `down`.
+fn tab_sink(down: f32) -> ui.Insets {
+    if down >= 0.0 { ui.Insets { left: 0.0, top: down * 2.0, right: 0.0, bottom: 0.0 } } else { ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 - down * 2.0 } }
+}
+
+fn tab_far(x: f32) -> f32 { if x < 0.0 { 0.0 - x } else { x } }
+
+fn wide_list<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, items: [Tab], chosen: Option<u64>, kind: u64, fitted: bool, pick: |u64| -> Msg) {
+    let base = rakt.parts.navigation.TAB_BARE_LIST.plus(kind * TAB_PARTS)
+    let list = t.part(base)
+    let whole = t.part(rakt.parts.navigation.TABS).w
+    let gap = if fitted && kind > 1 { t.part(rakt.parts.navigation.TAB_FIT_LINE.plus(kind - 2)).gap } else if fitted { 0.0 } else { list.gap }
+    let w: ui.Sizing = if fitted || list.w > whole - 1.0 { .Fill } else { .Hug }
+    if kind > 0 && !fitted && w is .Fill && t.size_of(v.scope_id().child(key)) is .Some(room) {
+        let widths: Vec<f32> = [tab_width(mut v, t, items[i], chosen == .Some(i), base, kind) for i in 0..items.len()]
+        let lines = filter_lines(widths, gap, room.0)
+        if lines.len() > 1 { tab_lines(mut v, t, key, name, items, chosen, base, kind, lines, pick); return }
+    }
+    v.stack(key, ui.Box { w, h: .Fixed { pt: list.h } }) { v =>
+        v.describe(0u8, name)
+        tab_frame(mut v, t, list)
+        if kind > 0 { wide_tabs(mut v, t, items, chosen, base, kind, fitted, w, gap, pick); return }
+        // The bare list scrolls, so whatever reaches past it, a ring too, is cut off where its rule begins.
+        let clip = v.style(ui.Style { clip_children: true })
+        v.col("cut", ui.Box { style: clip, w, h: .Fixed { pt: list.h - list.edge.bottom } }) { v => wide_tabs(mut v, t, items, chosen, base, kind, fitted, w, gap, pick) }
+    }
+}
+
+/// How wide a tab is, `one_tab` measured.
+fn tab_width<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, it: Tab, on: bool, base: rakt.PartId, kind: u64) -> f32 {
+    let p = t.part(if it.disabled { base.plus(3) } else if on { base.plus(2) } else { base.plus(1) })
+    let w = p.insets().left + p.insets().right + v.measure_text(it.label, p.font())
+    if it.icon.len() > 0 { w += p.gap + (if it.icon_px > 0.0 { it.icon_px } else { t.part(rakt.parts.navigation.TAB_ICON).w }) }
+    if it.count.len() == 0 { return w }
+    let c = t.part(rakt.parts.navigation.TAB_PLAIN_COUNT_OFF.plus((kind - 1) * 2 + (if on { 1 } else { 0 })))
+    let own = c.insets().left + c.insets().right + v.measure_text(it.count, c.font())
+    let least = t.part(rakt.parts.navigation.TAB_PLAIN_COUNT_ON).w
+    w + p.gap + c.margin.left + (if own > least { own } else { least })
+}
+
+/// Tabs too many for one line, in as many as they need, each with its mark under it.
+fn tab_lines<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, items: [Tab], chosen: Option<u64>, base: rakt.PartId, kind: u64, lines: Vec<u64>, pick: |u64| -> Msg) {
+    let list = t.part(base)
+    let first = t.part(base.plus(2))
+    let bar = t.part(base.plus(4))
+    let step = first.h + first.margin.bottom + list.row_gap
+    v.stack(key, ui.Box { h: .Fixed { pt: list.h + step * (lines.len() - 1).to_f32() } }) { v =>
+        v.describe(0u8, name)
+        tab_frame(mut v, t, list)
+        v.col("lines", ui.Box { h: .Fill, pad: ui.Insets { left: list.pad.left + list.edge.left, top: ui.nonneg_f32(first.y), right: 0.0, bottom: 0.0 } }) { v =>
+            for n in 0..lines.len() {
+                v.row_ix(n, ui.Box { h: .Fixed { pt: step }, gap: list.gap, align: .Start }) { v =>
+                    for i in lines[n]..(if n + 1 < lines.len() { lines[n + 1] } else { items.len() }) {
+                        v.stack_ix(i, ui.Box { w: .Hug, h: .Fixed { pt: first.h } }) { v =>
+                            if chosen == .Some(i) && bar.present {
+                                v.col("low", ui.Box { w: .Fill, h: .Fill, justify: .End }) { v => rakt.box(mut v, t, "bar", unshifted(bar), .Row, ui.Box { h: .Fixed { pt: bar.h } }) { v => v.decorative() } }
+                            }
+                            one_tab(mut v, t, items, i, chosen, base, kind, .Hug, .Start, pick)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn wide_tabs<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, items: [Tab], chosen: Option<u64>, base: rakt.PartId, kind: u64, fitted: bool, w: ui.Sizing, gap: f32, pick: |u64| -> Msg) {
+    let list = t.part(base)
+    let first = t.part(base.plus(2))
+    let side = list.pad.left + list.edge.left
+    let down = tab_sunk(list.h, first.y, first.h)
+    v.row("tabs", ui.Box { w, h: .Fixed { pt: list.h }, gap, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 0.0 } }) { v =>
+        let group = v.scope_id()
+        let way = rakt.sliding(mut v, chosen)
+        for i in 0..items.len() {
+            let across: ui.Sizing = if fitted { .Fill } else { .Hug }
+            v.stack_ix(i, ui.Box { w: across, h: .Fill }) { v =>
+                if i == 0 && rakt.slide_to(mut v, t, group, way) is .Some(g) {
+                    tab_mark(mut v, t, base.plus(4), list, kind)
+                    rakt.slid(mut v, move g)
+                }
+                if chosen == .Some(i) && way is .None { tab_mark(mut v, t, base.plus(4), list, kind) }
+                v.col("at", ui.Box { w: across, h: .Fill, justify: .Center }) { v =>
+                    v.col("sunk", ui.Box { w: across, h: .Fixed { pt: first.h + tab_far(down) * 2.0 }, pad: tab_sink(down) }) { v =>
+                        one_tab(mut v, t, items, i, chosen, base, kind, across, if fitted { .Center } else { .Start }, pick)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// What the tabs stand on. The mark and the chosen tab cover its rule, so it is drawn under them.
+fn tab_frame<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, list: rakt.Part) {
+    rakt.box(mut v, t, "frame", list, .Row, ui.Box { w: .Fill, h: .Fill }) { _v => }
+}
+
+/// The mark under a tab. The bare list's stands where it was measured, for the list to cut it.
+fn tab_mark<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, skin: rakt.PartId, list: rakt.Part, kind: u64) {
+    if kind > 0 { tab_bar(mut v, t, skin, list.h, .Fill); return }
+    let p = t.part(skin)
+    if !p.present { return }
+    v.col("low", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, top: p.y, right: 0.0, bottom: 0.0 } }) { v => rakt.box(mut v, t, "bar", p, .Row, ui.Box { h: .Fixed { pt: p.h } }) { _v => } }
+    v.decorative()
+}
+
+/// The mark of the chosen tab, where the look draws it down a list `h` high.
+fn tab_bar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, skin: rakt.PartId, h: f32, w: ui.Sizing) {
+    let p = t.part(skin).to_owned()
+    if !p.present { return }
+    p.shift_x = 0.0
+    p.shift_y = 0.0
+    let down = tab_sunk(h, p.y, p.h)
+    v.col("mark", ui.Box { w, h: .Fill, justify: .Center }) { v =>
+        v.decorative()
+        v.col("sunk", ui.Box { w, h: .Fixed { pt: p.h + tab_far(down) * 2.0 }, pad: tab_sink(down) }) { v => rakt.box(mut v, t, "bar", p, .Row, ui.Box { w, h: .Fixed { pt: p.h } }) { _v => } }
+    }
+}
+
+fn tall_list<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, items: [Tab], chosen: Option<u64>, kind: u64, rail: f32, fitted: bool, pick: |u64| -> Msg) {
+    let base = rakt.parts.navigation.TALL_BARE_LIST.plus(kind * TAB_PARTS)
+    let list = t.part(base)
+    let first = t.part(base.plus(2))
+    let step = t.part(base.plus(1)).y - first.y
+    // What the list has over its tabs: three stood in the one that was measured.
+    let h = list.h + step * (items.len().to_f32() - 3.0)
+    if kind > 0 {
+        let w: ui.Sizing = if rail > 0.0 { .Fixed { pt: rail } } else { .Hug }
+        v.stack(key, ui.Box { w, h: .Fixed { pt: h } }) { v =>
+            v.describe(0u8, name)
+            tab_frame(mut v, t, list)
+            tall_tabs(mut v, t, items, chosen, base, kind, if rail > 0.0 { .Fill } else { .Hug }, h, fitted && rail > 0.0, pick)
+        }
+        return
+    }
+    // The bare list is as wide as its widest tab, less the point by which the tabs lie over its edge, and cuts them there.
+    let widest = 0.0
+    for i in 0..items.len() {
+        let one = t.part(base.plus(if chosen == .Some(i) { 2 } else { 1 }))
+        let w = v.measure_text(items[i].label, one.font()) + one.pad.left + one.pad.right
+        if w > widest { widest = w }
+    }
+    let lead = ui.nonneg_f32(first.x)
+    let whole = lead + widest + first.margin.right + list.pad.right + list.edge.right
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack(key, ui.Box { w: .Fixed { pt: whole }, h: .Fixed { pt: h } }) { v =>
+        v.describe(0u8, name)
+        tab_frame(mut v, t, list)
+        v.col("over", ui.Box { style: clip, w: .Fill, h: .Fixed { pt: h - list.edge.bottom }, align: .Center }) { v =>
+            // A point of room on either side, for the end of the tabs that is cut off.
+            v.col("wide", ui.Box { w: .Fixed { pt: whole + 2.0 }, h: .Fixed { pt: h }, align: .Start, pad: ui.Insets { left: 1.0 + lead, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                tall_tabs(mut v, t, items, chosen, base, kind, .Fixed { pt: widest }, h, true, pick)
+            }
+        }
+    }
+}
+
+fn tall_tabs<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, items: [Tab], chosen: Option<u64>, base: rakt.PartId, kind: u64, w: ui.Sizing, h: f32, filled: bool, pick: |u64| -> Msg) {
+    let list = t.part(base)
+    let first = t.part(base.plus(2))
+    let bar = t.part(base.plus(4))
+    let step = t.part(base.plus(1)).y - first.y
+    let long = bar.h > first.h - 1.0
+    // The stylesheet pulls each tab over the list's edge, which moves centred ones by half of that.
+    let pull = if kind == 0 { 0.0 } else { 0.0 - first.margin.right }
+    let side = if kind == 0 { 0.0 } else { list.pad.left + list.edge.left }
+    let align: ui.Align = if filled { .Start } else { .Center }
+    v.stack("tabs", ui.Box { w, h: .Fill }) { v =>
+        if !long && chosen is .Some(i) {
+            let set = v.scope_id().child("set")
+            let wide = match t.size_of(set.index(i)) { .Some(s) => s.0, .None => 0.0 }
+            v.col("under", ui.Box { w, h: .Fill, align, pad: ui.Insets { left: pull, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => tab_bar(mut v, t, base.plus(4), h * 2.0 - list.h, .Fixed { pt: wide }) }
+        }
+        v.col("set", ui.Box { w, h: .Fill, gap: ui.nonneg_f32(step - first.h), align, pad: ui.Insets { left: side + pull, top: ui.nonneg_f32(first.y), right: side, bottom: 0.0 } }) { v =>
+            let group = v.scope_id()
+            let way = rakt.sliding(mut v, if long && bar.present { chosen } else { .None })
+            for i in 0..items.len() {
+                v.stack_ix(i, ui.Box { w: if filled { .Fill } else { .Hug }, h: .Fixed { pt: first.h } }) { v =>
+                    if i == 0 && rakt.slide_to(mut v, t, group, way) is .Some(g) {
+                        rakt.box(mut v, t, "mark", unshifted(bar), .Row, ui.Box { w: .Fill, h: .Fill }) { _v => }
+                        rakt.slid(mut v, move g)
+                    }
+                    if long && chosen == .Some(i) && way is .None && bar.present { rakt.box(mut v, t, "mark", unshifted(bar), .Row, ui.Box { w: .Fill, h: .Fill }) { v => v.decorative() } }
+                    one_tab(mut v, t, items, i, chosen, base, kind, if filled { .Fill } else { .Hug }, .Start, pick)
+                }
+            }
+        }
+    }
+}
+
+/// A part without the shift the stylesheet moves it by.
+fn unshifted(p: rakt.Part) -> rakt.Part {
+    let q = p.clone()
+    q.shift_x = 0.0
+    q.shift_y = 0.0
+    q
+}
+
+fn one_tab<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, items: [Tab], i: u64, chosen: Option<u64>, base: rakt.PartId, kind: u64, w: ui.Sizing, justify: ui.Justify, pick: |u64| -> Msg) {
+    let it = items[i]
+    let on = chosen == .Some(i)
+    let skin = if it.disabled { base.plus(3) } else if on { base.plus(2) } else { base.plus(1) }
+    let rest = t.part(skin)
+    choice_hit(mut v, t, "tab", .Stack, ui.Box { w, h: .Fixed { pt: rest.h } }, it.label, ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }), it.disabled, pick(i),
+        { v => choice_arrows(mut v, i, items.len(), chosen, { j => items[j].disabled }, pick) }) { v, state =>
+        let p = t.part_in(skin, state)
+        let pill = t.part_in(rakt.parts.navigation.TAB_PLAIN_PILL_OFF.plus(if on { 1 } else { 0 }), state)
+        if kind == 1 && !it.disabled && pill.present { rakt.box(mut v, t, "pill", pill, .Row, ui.Box { w: .Fill, h: .Fill }) { _v => } }
+        rakt.box(mut v, t, "face", p, .Row, ui.Box { w, h: .Fill, align: .Center, justify, gap: rest.gap, pad: rest.insets() }) { v =>
+            if it.icon.len() > 0 {
+                let g = t.part(rakt.parts.navigation.TAB_ICON)
+                let px = if it.icon_px > 0.0 { it.icon_px } else { g.w }
+                v.col("glyph", ui.Box { w: .Fixed { pt: px }, h: .Fixed { pt: rest.line() }, pad: ui.Insets { left: 0.0, top: ui.nonneg_f32(g.y - (px - g.w) / 2.0), right: 0.0, bottom: 0.0 } }) { v =>
+                    rakt.icon(mut v, "icon", it.icon, px, p.fg)
+                }
+            }
+            rakt.text(mut v, "label", p, it.label)
+            if it.count.len() > 0 {
+                let ix = (if kind == 0 { 0u64 } else { kind - 1 }) * 2
+                let c = t.part_in(rakt.parts.navigation.TAB_PLAIN_COUNT_OFF.plus(ix + (if on { 1 } else { 0 })), state)
+                let least = t.part(rakt.parts.navigation.TAB_PLAIN_COUNT_ON).w
+                v.row("count", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: c.margin.left, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                    rakt.box(mut v, t, "pill", c, .Row, ui.Box { w: .Hug, h: .Fixed { pt: c.h }, min_w: least, align: .Center, justify: .Center }) { v => rakt.text(mut v, "n", c, it.count) }
+                }
+            }
+        }
+    }
+}

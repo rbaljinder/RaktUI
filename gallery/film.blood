@@ -1,0 +1,83 @@
+/// A film strip of one cell: someone does something to it, and it is drawn at moments after.
+///
+///     gallery --film FILE        one strip a line: `area cell look palette mode out width height step...`
+///
+/// A step is `move:x,y`, `down:x,y`, `up:x,y`, `press:x,y`, `key:Escape`, `wait:ms`
+/// or `set:key,number`, which sets a value of the cell. The pictures are of what follows the last, each in `out.<ms>.png`.
+/// tools/film.py puts them side by side. The scenes of area `reel` are made for it.
+namespace gallery
+
+const FILM: [u64; 6] = [0, 40, 80, 120, 160, 240]
+
+const FRAME_NS: u64 = 8_000_000
+
+struct Camera { scene: ui.Scene<gallery.Msg>, app: rakt.Dressed<Shown>, sh: ui.Window, now: u64 }
+
+fn Camera.settle(mut c: Camera) needs { ui.WindowHost } {
+    if c.app.theme.follow(c.scene) { c.scene.invalidate() }
+    let kind = rakt.settle(mut c.scene, mut c.sh, mut c.app)
+    let _ = c.sh.present_offscreen(mut c.scene, kind, false)
+}
+
+fn Camera.wait(mut c: Camera, ms: u64) needs { ui.WindowHost } {
+    let end = c.now + ms * 1_000_000
+    while c.now < end {
+        c.now = if c.now + FRAME_NS < end { c.now + FRAME_NS } else { end }
+        c.scene.input(mut c.app, .Tick { now_ns: c.now })
+        c.settle()
+    }
+}
+
+fn Camera.take(mut c: Camera, step: str) needs { ui.WindowHost } {
+    let words = step.split(":")
+    if words.len() < 2 { return }
+    if words[0] == "wait" { return c.wait(words[1].parse_u64() ?? 0) }
+    if words[0] == "key" {
+        let key: ui.KeyIn = match words[1] { "Escape" => .Escape, "Enter" => .Enter, "Down" => .Down, "Up" => .Up, "Left" => .Left, "Right" => .Right, _ => .Tab }
+        c.scene.input(mut c.app, .Key { key: move key })
+        return c.settle()
+    }
+    let at = words[1].split(",")
+    if at.len() < 2 { return }
+    if words[0] == "set" {
+        c.app.app.stage.take(gallery.set(at[0], at[1].parse_u64() ?? 0))
+        c.scene.invalidate()
+        return c.settle()
+    }
+    let x = (at[0].parse_u64() ?? 0).to_f32()
+    let y = (at[1].parse_u64() ?? 0).to_f32()
+    c.scene.input(mut c.app, .Move { x, y })
+    c.settle()
+    if words[0] == "down" || words[0] == "press" { c.scene.input(mut c.app, .Down { x, y }) }
+    if words[0] == "up" || words[0] == "press" { c.scene.input(mut c.app, .Up { x, y }) }
+    c.settle()
+}
+
+fn film(assets: str, file: str) -> u8 needs { ui.WindowHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for line in std.sys.Fs.read_text(file)?.split("\n") {
+        let job = line.split(" ")
+        if job.len() < 9 { continue }
+        let t = rakt.Theme.load(assets, job[2], job[3], if job[4] == "dark" { .Dark } else { .Light })?
+        t.density = .Compact
+        let w = (job[6].parse_u64() ?? 640).to_f32()
+        let h = (job[7].parse_u64() ?? 400).to_f32()
+        let sh = ui.Window.open(w, h, "gallery", if t.mode == .Dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, ui.SurfaceMode.Headless {})
+        if !sh.is_open() { return 2u8 }
+        t.register(mut sh)
+        gallery.hang(assets, mut t)?
+        let _ = t.upload(mut sh)
+        let shown = Shown { stage: gallery.Stage.new(), area: job[0].clone(), only: job[1].clone(), cells: gallery.cells(assets, job[0])? }
+        let c = Camera { scene: ui.Scene.new<gallery.Msg>(w, h), app: rakt.Dressed { app: move shown, theme: move t }, sh: move sh, now: FRAME_NS }
+        c.scene.input(mut c.app, .Tick { now_ns: c.now })
+        c.settle()
+        c.wait(400)
+        for i in 8..job.len() { c.take(job[i]) }
+        for i in 0..FILM.len() {
+            if i > 0 { c.wait(FILM[i] - FILM[i - 1]) }
+            let name = "${job[5]}.${FILM[i]}.png"
+            if !c.sh.screenshot(name) { return 3u8 }
+        }
+        c.sh.close()
+    }
+    0u8
+}

@@ -1,0 +1,176 @@
+/// The choice controls answer presses and keys, and stay silent while they are disabled.
+namespace rakt.choices_tests
+
+enum Msg { Got { n: u64 }, Moved { to: f64 }, Ranged { low: f64, high: f64 }, Other }
+
+struct Desk { t: rakt.Theme, kind: str, off: bool = false, got: Vec<u64> = [], moved: Vec<f64> = [], ranged: Vec<(f64, f64)> = [] }
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Got { n } => s.got.push(n)
+        .Moved { to } => s.moved.push(to)
+        .Ranged { low, high } => s.ranged.push((low, high))
+        .Other => ()
+    }
+    cmds
+}
+
+fn three() -> Vec<rakt.Choice> { [rakt.Choice { label: "One" }, rakt.Choice { label: "Two", disabled: true }, rakt.Choice { label: "Three" }] }
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    match s.kind {
+        "box" => rakt.checkbox(mut v, t, "c", "Tick", .Off, rakt.CheckboxSpec { disabled: s.off }, Msg.Got { n: 7 })
+        "radio" => rakt.radio_group(mut v, t, "c", three(), .Some(0), rakt.ChoiceGroupSpec { disabled: s.off }) { i => Msg.Got { n: i } }
+        "switch" => rakt.switch_(mut v, t, "c", "Text", false, rakt.SwitchSpec { loading: s.off }, Msg.Got { n: 7 })
+        "segments" => rakt.segmented_control(mut v, t, "c", "View", [rakt.Segment { label: "Day" }, rakt.Segment { label: "Week" }, rakt.Segment { label: "Month" }], .Some(1),
+            rakt.SegmentedSpec { disabled: s.off }) { i => Msg.Got { n: i } }
+        "slider" => rakt.slider(mut v, t, "c", "Budget", 40.0, rakt.SliderSpec { span: rakt.Span { max: 200.0, step: 10.0 }, disabled: s.off }) { to => Msg.Moved { to } }
+        "range" => rakt.range_slider(mut v, t, "c", "Price", (20.0, 60.0), .None, rakt.RangeSpec { inputs: false, bounds: false, apart: 5.0, disabled: s.off }) { e =>
+            match e { .Set { low, high } => Msg.Ranged { low, high }, _ => .Other }
+        }
+        "stars" => rakt.rating(mut v, t, "c", "Score", .Some(2.0), rakt.RatingSpec { read_only: s.off }) { to => Msg.Moved { to } }
+        "chip" => rakt.chip_removable(mut v, t, "c", "Late", rakt.ChipSpec { disabled: s.off }, .None, Msg.Got { n: 7 })
+        _ => ()
+    }
+}
+
+fn desk(kind: str, off: bool) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone(), off }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(256u64, 400.0, 300.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    for _ in 0..4 {
+        let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(w)
+    }
+    Stand { w: move w, sh: move sh }
+}
+
+fn press(mut a: Stand, mut s: Desk, id: ui.Id, share: f32) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    let x = r.x + r.w * share
+    let y = r.y + r.h / 2.0
+    a.w.input_with(mut s, .Down { x, y }, draw, on)
+    a.w.input_with(mut s, .Up { x, y }, draw, on)
+}
+
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) { a.w.input_with(mut s, .Key { key: move k }, draw, on) }
+
+test "a press answers, and a disabled control does not" {
+    provide { std.sys.Host } {
+        for kind in ["box", "switch"] {
+            for off in [false, true] {
+                let s = desk(kind, off)?
+                let a = stand(mut s)
+                press(mut a, mut s, ui.key("c"), 0.5)
+                assert s.got.len() == (if off { 0 } else { 1 })
+            }
+        }
+    }
+}
+
+test "the cross of a chip lets it go" {
+    provide { std.sys.Host } {
+        let s = desk("chip", false)?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("in").child("drop"), 0.5)
+        assert s.got.len() == 1 && s.got[0] == 7
+    }
+}
+
+test "arrows walk a radio group past what is disabled, and round its ends" {
+    provide { std.sys.Host } {
+        let s = desk("radio", false)?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Down)
+        key(mut a, mut s, .Up)
+        assert s.got.len() == 2 && s.got[0] == 2 && s.got[1] == 2
+        let held = desk("radio", true)?
+        let b = stand(mut held)
+        key(mut b, mut held, .Tab)
+        key(mut b, mut held, .Down)
+        assert held.got.len() == 0
+    }
+}
+
+test "arrows, Home and End choose a segment" {
+    provide { std.sys.Host } {
+        let s = desk("segments", false)?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Right)
+        key(mut a, mut s, .Left)
+        key(mut a, mut s, .Home)
+        key(mut a, mut s, .End)
+        assert s.got.len() == 4 && s.got[0] == 2 && s.got[1] == 0 && s.got[2] == 0 && s.got[3] == 2
+    }
+}
+
+test "a slider steps with the keys and goes where it is pressed" {
+    provide { std.sys.Host } {
+        let s = desk("slider", false)?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Right)
+        key(mut a, mut s, .Left)
+        key(mut a, mut s, .PageUp)
+        key(mut a, mut s, .End)
+        assert s.moved.len() == 4 && s.moved[0] == 50.0 && s.moved[1] == 30.0 && s.moved[2] == 60.0 && s.moved[3] == 200.0
+        press(mut a, mut s, ui.key("c").child("line").child("range"), 0.5)
+        assert s.moved.len() > 4 && s.moved[4] == 100.0
+    }
+}
+
+test "the handles of a range keep their distance" {
+    provide { std.sys.Host } {
+        let s = desk("range", false)?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .End)
+        assert s.ranged.len() == 1 && s.ranged[0].0 == 55.0 && s.ranged[0].1 == 60.0
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Home)
+        assert s.ranged.len() == 2 && s.ranged[1].0 == 20.0 && s.ranged[1].1 == 25.0
+    }
+}
+
+test "stars score, and do not while they are only read" {
+    provide { std.sys.Host } {
+        for still in [false, true] {
+            let s = desk("stars", still)?
+            let a = stand(mut s)
+            key(mut a, mut s, .Tab)
+            key(mut a, mut s, .Right)
+            if still { assert s.moved.len() == 0 } else { assert s.moved.len() == 1 && s.moved[0] == 3.0 }
+        }
+    }
+}
+
+test "one card that stands alone clears the rest, and the rest clear it" {
+    let a = rakt.cards_after([true, true, false], 2, .Some(2))
+    assert !a[0] && !a[1] && a[2]
+    let b = rakt.cards_after([false, false, true], 0, .Some(2))
+    assert b[0] && !b[1] && !b[2]
+    let c = rakt.cards_after([true, false, false], 1, .Some(2))
+    assert c[0] && c[1] && !c[2]
+}
+
+test "amounts are said as mistri says them" {
+    assert rakt.Amount.Number.say(12500.0) == "12,500"
+    assert rakt.Amount.Number.say(0.25) == "0.25"
+    assert rakt.Amount.Money.say(1800.0) == "$$1,800"
+    assert rakt.Amount.Money.say(-40.0) == "-$$40"
+    assert rakt.Amount.Percent.say(35.0) == "35%"
+}
+
+test "a span snaps to its steps and its ends" {
+    let s = rakt.Span { min: 5.0, max: 27.0, step: 10.0 }
+    assert s.snap(0.0) == 5.0 && s.snap(11.0) == 15.0 && s.snap(26.0) == 25.0 && s.snap(99.0) == 25.0
+}

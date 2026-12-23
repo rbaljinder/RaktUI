@@ -1,0 +1,419 @@
+namespace gallery.selects
+
+fn size_of(cell: str) -> rakt.ControlSize {
+    if cell.ends_with("-xs") { .Xs } else if cell.ends_with("-sm") { .Sm } else if cell.ends_with("-lg") { .Lg } else { .Md }
+}
+
+fn cities() -> Vec<rakt.ListOption> {
+    let out = rakt.options_of(["Lisbon", "Porto", "Madrid", "Oslo", "Berlin"])
+    out[3].disabled = true
+    out
+}
+
+fn plans() -> Vec<rakt.ListOption> {
+    [
+        rakt.ListOption { label: "Free", detail: "Three seats", icon: rakt.icons.USER }
+        rakt.ListOption { label: "Team", detail: "Twenty seats", badge: "New", icon: rakt.icons.USERS }
+        rakt.ListOption { label: "Overdue", tone: .Critical, swatches: [ui.Color.from_rgb(0xb4232a, 1.0), ui.Color.from_rgb(0xf0b429, 1.0)] }
+        rakt.ListOption { label: "Paid", tone: .Good, badge: "12" }
+        rakt.ListOption { label: "Due soon", tone: .Warning }
+        rakt.ListOption { label: "Sent", tone: .Info, disabled: true }
+    ]
+}
+
+/// What a specimen keeps: the choices, and the list's state as one line of numbers and then what is typed.
+struct Kept { chosen: Vec<u64>, state: rakt.ListState }
+
+fn kept(s: gallery.Stage, slot: str, chosen: Vec<u64>, state: rakt.ListState) -> Kept {
+    let said = s.text(slot, "")
+    if said.len() == 0 { return Kept { chosen: chosen.clone(), state: state.clone() } }
+    let head = said.split("\n")[0].clone()
+    let n = head.split(" ")
+    let now = rakt.ListState {
+        open: n[0] == "1"
+        lit: if n[1] == "-" { .None } else { .Some(n[1].parse_u64() ?? 0) }
+        top: (n[2].parse_u64() ?? 0).to_f32() / 64.0
+        follow: n[5] == "1"
+        text: if n[3] == "1" { .Some(said[head.len() + 1..said.len()].clone()) } else { .None }
+    }
+    Kept { chosen: [w.parse_u64() ?? 0 for w in n[4].split(",") if w.len() > 0], state: now }
+}
+
+fn keep(slot: str, chosen: Vec<u64>, state: rakt.ListState) -> gallery.Msg {
+    let list = ""
+    for c in chosen { list = "$list,$c" }
+    let lit = match state.lit { .Some(ix) => "$ix", .None => "-" }
+    let top = (state.top * 64.0).to_u64()
+    let open = if state.open { "1" } else { "0" }
+    let follow = if state.follow { "1" } else { "0" }
+    let typed = match state.text { .Some(_) => "1", .None => "0" }
+    let words = match state.text { .Some(w) => w.clone(), .None => "" }
+    .Say { key: slot.clone(), text: "$open $lit $top $typed $list $follow\n$words" }
+}
+
+/// `n` specimens side by side, `w` wide.
+@inline
+fn line(mut v: ui.View<gallery.Msg>, n: u64, w: f32, each: |mut ui.View<gallery.Msg>, u64| -> ()) {
+    v.row("row", ui.Box { gap: 16.0 }) { v =>
+        for i in 0..n { v.col_ix(i, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { v => each(mut v, i) } }
+    }
+}
+
+/// A control alone, as wide as it is in a row.
+@inline
+fn one(mut v: ui.View<gallery.Msg>, body: |mut ui.View<gallery.Msg>| -> ()) {
+    v.stack("one", ui.Box { w: .Fixed { pt: 260.0 }, h: .Hug }) { v => body(mut v) }
+}
+
+/// A control alone in a wide window, its list open.
+@inline
+fn opened(mut v: ui.View<gallery.Msg>, w: f32, body: |mut ui.View<gallery.Msg>| -> ()) {
+    v.stack("at", ui.Box { w: .Fixed { pt: 20.0 + w }, h: .Hug, pad: ui.Insets { left: 20.0, top: 20.0, right: 0.0, bottom: 0.0 } }) { v => body(mut v) }
+}
+
+fn lit(ix: u64) -> rakt.ListState { rakt.ListState { open: true, lit: .Some(ix) } }
+
+fn select(
+    mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, options: Vec<rakt.ListOption>, chosen: Vec<u64>, state: rakt.ListState,
+    several: bool, spec: rakt.SelectSpec,
+) {
+    let k = kept(s, slot, chosen, state)
+    if several {
+        rakt.multi_select(mut v, t, "select", "City", options, k.chosen, k.state, spec) { move p => keep(slot, p.pick.several(k.chosen), p.state) }
+    } else {
+        let one: Option<u64> = if k.chosen.len() > 0 { .Some(k.chosen[0]) } else { .None }
+        rakt.select(mut v, t, "select", "City", options, one, k.state, spec) { move p =>
+            keep(slot, match p.pick.one(one) { .Some(ix) => [ix], .None => [] }, p.state)
+        }
+    }
+}
+
+fn selects(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let shut = rakt.ListState {}
+    if cell == "select-one" || cell == "select-one-wrong" {
+        select(mut v, t, s, cell, cities(), [1], shut, false, rakt.SelectSpec { wrong: cell.ends_with("wrong") })
+        return
+    }
+    line(mut v, 4, 260.0) { v, i =>
+        if cell == "select-more" { select_more(mut v, t, s, "$cell.$i", i) }
+        else if cell == "select-field" { select_field(mut v, t, s, "$cell.$i", i) }
+        else {
+            let spec = rakt.SelectSpec { size: size_of(cell), placeholder: "Choose a city", wrong: i == 2, disabled: i == 3 }
+            select(mut v, t, s, "$cell.$i", cities(), if i == 0 { [] } else { [1] }, shut, false, spec)
+        }
+    }
+}
+
+fn select_more(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, i: u64) {
+    let shut = rakt.ListState {}
+    match i {
+        0 => select(mut v, t, s, slot, cities(), [1], shut, false, rakt.SelectSpec { pill: true })
+        1 => select(mut v, t, s, slot, plans(), [1], shut, false, rakt.SelectSpec {})
+        2 => select(mut v, t, s, slot, plans(), [2], shut, false, rakt.SelectSpec {})
+        _ => select(mut v, t, s, slot, cities(), [0, 2, 4], shut, true, rakt.SelectSpec {})
+    }
+}
+
+fn select_field(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, i: u64) {
+    let shut = rakt.ListState {}
+    if i == 3 {
+        select(mut v, t, s, slot, cities(), [], shut, false, rakt.SelectSpec {})
+        return
+    }
+    let frame = match i {
+        0 => rakt.FieldFrame { label: "City", hint: "Where invoices are sent from.", required: true }
+        1 => rakt.FieldFrame { label: "City", problem: "Choose a city." }
+        _ => rakt.FieldFrame { label: "Cities" }
+    }
+    rakt.field(mut v, t, "field", frame) { v =>
+        let spec = rakt.SelectSpec { framed: true, wrong: i == 1, placeholder: "Choose" }
+        select(mut v, t, s, slot, cities(), if i == 0 { [1] } else if i == 1 { [] } else { [0, 1] }, shut, i == 2, spec)
+    }
+}
+
+fn select_open(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let plain = rakt.SelectSpec {}
+    opened(mut v, 260.0) { v =>
+        match cell {
+            "select-open" => select(mut v, t, s, cell, cities(), [1], lit(2), false, plain)
+            "select-open-rest" => select(mut v, t, s, cell, plans(), [1], rakt.ListState { open: true }, false, plain)
+            "select-open-chosen" => select(mut v, t, s, cell, plans(), [2], lit(1), false, plain)
+            "select-open-actions" => select(mut v, t, s, cell, cities(), [0], lit(5), false, rakt.SelectSpec { actions: ["Add a city", "Edit the list"] })
+            "multi-open" => select(mut v, t, s, cell, cities(), [0, 2], lit(1), true, plain)
+            _ => select(mut v, t, s, cell, plans(), [1, 2], lit(1), true, plain)
+        }
+    }
+}
+
+fn people() -> Vec<rakt.ListOption> {
+    [
+        rakt.ListOption { label: "Ana Duarte", detail: "Finance", icon: rakt.icons.USER, group: "Lisbon" }
+        rakt.ListOption { label: "Bo Lindqvist", detail: "Operations", icon: rakt.icons.USER, group: "Lisbon" }
+        rakt.ListOption { label: "Cy Okafor", icon: rakt.icons.USER, group: "Oslo", disabled: true }
+        rakt.ListOption { label: "Di Marsh", icon: rakt.icons.USER, group: "Oslo" }
+    ]
+}
+
+fn combo(
+    mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, options: Vec<rakt.ListOption>, chosen: Vec<u64>, state: rakt.ListState,
+    several: bool, spec: rakt.ComboSpec,
+) {
+    let k = kept(s, slot, chosen, state)
+    let spec = rakt.ComboSpec { placeholder: "Find a city", ..spec.clone() }
+    if several {
+        rakt.combobox_multi(mut v, t, "combo", "City", options, k.chosen, k.state, spec) { move p => keep(slot, p.pick.several(k.chosen), p.state) }
+    } else {
+        let one: Option<u64> = if k.chosen.len() > 0 { .Some(k.chosen[0]) } else { .None }
+        rakt.combobox(mut v, t, "combo", "City", options, one, k.state, spec) { move p =>
+            keep(slot, match p.pick.one(one) { .Some(ix) => [ix], .None => [] }, p.state)
+        }
+    }
+}
+
+fn combos(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let shut = rakt.ListState {}
+    let several = cell.starts_with("chips-")
+    if cell.contains("-one") {
+        one(mut v) { v => combo(mut v, t, s, cell, cities(), if several { [0] } else { [1] }, shut, several, rakt.ComboSpec { wrong: cell.ends_with("wrong") }) }
+        return
+    }
+    if cell == "chips-field" {
+        line(mut v, 3, 260.0) { v, i => chips_field(mut v, t, s, "$cell.$i", i) }
+        return
+    }
+    line(mut v, if cell == "chips-more" { 3 } else { 4 }, 260.0) { v, i =>
+        let slot = "$cell.$i"
+        if cell == "combo-more" { combo_more(mut v, t, s, slot, i) }
+        else if cell == "chips-more" {
+            let spec = rakt.ComboSpec { wrong: i == 0, read_only: i == 1, clearable: i != 2 }
+            combo(mut v, t, s, slot, cities(), if i == 2 { [0] } else { [0, 1] }, shut, true, spec)
+        } else if several {
+            let chosen: Vec<u64> = match i { 0 => [], 1 => [0], 2 => [0, 1, 2, 4], _ => [0, 1] }
+            combo(mut v, t, s, slot, cities(), chosen, shut, true, rakt.ComboSpec { size: size_of(cell), disabled: i == 3 })
+        } else {
+            combo(mut v, t, s, slot, cities(), if i == 0 { [] } else { [1] }, shut, false, rakt.ComboSpec { size: size_of(cell), wrong: i == 2, disabled: i == 3 })
+        }
+    }
+}
+
+fn chips_field(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, i: u64) {
+    let frame = rakt.FieldFrame {
+        label: if i == 2 { "Records" } else { "Cities" }, hint: if i == 0 { "Any number of them." } else { "" }, problem: if i == 1 { "Choose a city." } else { "" }
+        shell: true, reserve: false
+    }
+    rakt.field(mut v, t, "field", frame) { v =>
+        if i == 2 { entity(mut v, t, s, slot, records(true), [2], rakt.ListState {}, true, rakt.EntitySpec { framed: true }) }
+        else { combo(mut v, t, s, slot, cities(), if i == 0 { [0] } else { [] }, rakt.ListState {}, true, rakt.ComboSpec { wrong: i == 1, framed: true }) }
+    }
+}
+
+fn combo_more(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, i: u64) {
+    let shut = rakt.ListState {}
+    match i {
+        0 => combo(mut v, t, s, slot, people(), [0], shut, false, rakt.ComboSpec {})
+        1 => combo(mut v, t, s, slot, cities(), [1], shut, false, rakt.ComboSpec { read_only: true })
+        2 => rakt.field(mut v, t, "field", rakt.FieldFrame { label: "City", hint: "Where invoices are sent from.", shell: true, reserve: false }) { v =>
+            combo(mut v, t, s, slot, cities(), [1], shut, false, rakt.ComboSpec { clearable: false, framed: true })
+        }
+        _ => rakt.field(mut v, t, "field", rakt.FieldFrame { label: "City", problem: "Choose a city.", shell: true, reserve: false }) { v =>
+            combo(mut v, t, s, slot, cities(), [], shut, false, rakt.ComboSpec { wrong: true, framed: true })
+        }
+    }
+}
+
+fn typing(words: str, at: Option<u64>) -> rakt.ListState { rakt.ListState { open: true, text: .Some(words.clone()), lit: at } }
+
+fn combo_open(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let plain = rakt.ComboSpec {}
+    opened(mut v, 260.0) { v =>
+        match cell {
+            "combo-open" => combo(mut v, t, s, cell, cities(), [1], lit(2), false, plain)
+            "combo-open-groups" => combo(mut v, t, s, cell, people(), [0], lit(1), false, plain)
+            "combo-open-chosen" => combo(mut v, t, s, cell, people(), [0], lit(0), false, plain)
+            "combo-open-create" => combo(mut v, t, s, cell, cities(), [], typing("Turin", .Some(5)), false, rakt.ComboSpec { creatable: true })
+            "combo-open-create-rest" => combo(mut v, t, s, cell, cities(), [], typing("Turin", .None), false, rakt.ComboSpec { creatable: true })
+            "combo-open-empty" => combo(mut v, t, s, cell, cities(), [], typing("Turin", .None), false, plain)
+            "combo-open-query" => combo(mut v, t, s, cell, cities(), [], typing("o", .Some(1)), false, plain)
+            "combo-open-query-groups" => combo(mut v, t, s, cell, people(), [], typing("an", .None), false, plain)
+            "combo-open-spec" => combo(mut v, t, s, cell, [], [], rakt.ListState { open: true }, false, rakt.ComboSpec { empty: "No cities yet", empty_body: "Add the first one in settings." })
+            _ => combo(mut v, t, s, cell, cities(), [0, 2], lit(1), true, plain)
+        }
+    }
+}
+
+/// An autocomplete: its words are the value.
+fn auto(
+    mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, options: Vec<rakt.ListOption>, first: str, state: rakt.ListState, spec: rakt.AutocompleteSpec,
+) {
+    let k = kept(s, slot, [], state)
+    let value = match k.state.text { .Some(w) => w.clone(), .None => first.clone() }
+    rakt.autocomplete(mut v, t, "auto", "City", options, value, k.state, spec) { move p =>
+        let now = match p.pick { .Say { text } => text.clone(), _ => value.clone() }
+        keep(slot, [], rakt.ListState { text: .Some(now), ..p.state.clone() })
+    }
+}
+
+fn autos(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let shut = rakt.ListState {}
+    let two = rakt.options_of(["Lisbon", "Porto"])
+    if cell == "auto-one" {
+        one(mut v) { v => auto(mut v, t, s, cell, two, "Porto", shut, rakt.AutocompleteSpec {}) }
+        return
+    }
+    if cell == "auto-open" {
+        let four = rakt.options_of(["Lisbon", "Porto", "Madrid", "Oslo"])
+        four[1].detail = "On the Douro"
+        four[1].icon = rakt.icons.MAP_PIN
+        four[3].disabled = true
+        opened(mut v, 260.0) { v => auto(mut v, t, s, cell, four, "", lit(1), rakt.AutocompleteSpec {}) }
+        return
+    }
+    line(mut v, if cell == "auto-more" { 3 } else { 4 }, 260.0) { v, i =>
+        let slot = "$cell.$i"
+        if cell == "auto-more" {
+            let frame = rakt.FieldFrame { label: "City", hint: if i == 0 { "Any city will do." } else { "" }, problem: if i == 1 { "Name a city." } else { "" }, shell: true, reserve: false }
+            if i == 2 { auto(mut v, t, s, slot, two, "Porto", shut, rakt.AutocompleteSpec { leading: rakt.icons.MAP_PIN, read_only: true }) }
+            else {
+                rakt.field(mut v, t, "field", frame) { v =>
+                    auto(mut v, t, s, slot, two, if i == 0 { "" } else { "Porto" }, shut, if i == 0 { rakt.AutocompleteSpec { leading: "", framed: true } } else { rakt.AutocompleteSpec { wrong: true, clearable: false, framed: true } })
+                }
+            }
+        } else {
+            auto(mut v, t, s, slot, two, if i == 0 { "" } else { "Porto" }, shut, rakt.AutocompleteSpec { size: size_of(cell), wrong: i == 2, disabled: i == 3 })
+        }
+    }
+}
+
+fn records(grouped: bool) -> Vec<rakt.Entity> {
+    let out = [
+        rakt.Entity { code: "CUS-104", label: "Northwind Traders", subtitle: "Lisbon, Portugal", badge: "Active", tone: .Good, group: "Customers" }
+        rakt.Entity { code: "CUS-118", label: "Harbor Supply", subtitle: "Oslo, Norway", badge: "On hold", tone: .Warning, group: "Customers" }
+        rakt.Entity { label: "Ana Duarte", subtitle: "Finance", group: "Contacts" }
+        rakt.Entity { code: "VEN-007", label: "North Mill", group: "Vendors" }
+    ]
+    if !grouped { for i in 0..out.len() { out[i].group = "" } }
+    out
+}
+
+fn entity(
+    mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, list: Vec<rakt.Entity>, chosen: Vec<u64>, state: rakt.ListState,
+    several: bool, spec: rakt.EntitySpec,
+) {
+    let k = kept(s, slot, chosen, state)
+    if several {
+        rakt.entity_picker_multi(mut v, t, "entity", "Record", list, k.chosen, k.state, spec) { move p => keep(slot, p.pick.several(k.chosen), p.state) }
+    } else {
+        let one: Option<u64> = if k.chosen.len() > 0 { .Some(k.chosen[0]) } else { .None }
+        rakt.entity_picker(mut v, t, "entity", "Record", list, one, k.state, spec) { move p =>
+            keep(slot, match p.pick.one(one) { .Some(ix) => [ix], .None => [] }, p.state)
+        }
+    }
+}
+
+fn entity_cells(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let shut = rakt.ListState {}
+    let several = cell.starts_with("entities-")
+    if cell == "entity-one" {
+        one(mut v) { v => entity(mut v, t, s, cell, records(true), [2], shut, false, rakt.EntitySpec {}) }
+        return
+    }
+    line(mut v, 4, 320.0) { v, i =>
+        let slot = "$cell.$i"
+        if cell == "entity-more" {
+            if i == 2 { entity(mut v, t, s, slot, [], [], shut, false, rakt.EntitySpec { busy: true }) }
+            else if i == 3 { entity(mut v, t, s, slot, records(true), [0], shut, false, rakt.EntitySpec { read_only: true }) }
+            else {
+                let frame = rakt.FieldFrame { label: "Customer", hint: if i == 0 { "Who is billed." } else { "" }, problem: if i == 1 { "Choose a customer." } else { "" }, shell: true, reserve: false }
+                rakt.field(mut v, t, "field", frame) { v => entity(mut v, t, s, slot, records(true), if i == 0 { [2] } else { [] }, shut, false, rakt.EntitySpec { wrong: i == 1, framed: true }) }
+            }
+        } else if several {
+            let chosen: Vec<u64> = match i { 0 => [], 1 => [2], 2 => [0, 1, 2], _ => [0] }
+            entity(mut v, t, s, slot, records(true), chosen, shut, true, rakt.EntitySpec { size: size_of(cell), disabled: i == 3 })
+        } else {
+            entity(mut v, t, s, slot, records(true), if i == 0 { [] } else { [0] }, shut, false, rakt.EntitySpec { size: size_of(cell), wrong: i == 2, disabled: i == 3 })
+        }
+    }
+}
+
+fn entity_open(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let plain = rakt.EntitySpec {}
+    opened(mut v, 380.0) { v =>
+        match cell {
+            "entity-open" => entity(mut v, t, s, cell, records(true), [0], lit(1), false, plain)
+            "entity-open-query" => entity(mut v, t, s, cell, records(true), [], typing("nor", .Some(1)), false, plain)
+            "entities-open" => entity(mut v, t, s, cell, records(false), [0], lit(1), true, plain)
+            "entity-open-create" => entity(mut v, t, s, cell, records(false), [], typing("Fern", .Some(4)), false, rakt.EntitySpec { creatable: true })
+            "entity-open-empty" => entity(mut v, t, s, cell, records(false), [], typing("Fern", .None), false, plain)
+            _ => entity(mut v, t, s, cell, [], [], typing("Fern", .None), false, rakt.EntitySpec { busy: true })
+        }
+    }
+}
+
+fn listbox(
+    mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, options: Vec<rakt.ListOption>, chosen: Vec<u64>, several: bool, spec: rakt.ListboxSpec,
+) {
+    let k = kept(s, slot, chosen, rakt.ListState {})
+    if several {
+        rakt.listbox_multi(mut v, t, "listbox", "City", options, k.chosen, k.state, spec) { move p => keep(slot, p.pick.several(k.chosen), p.state) }
+    } else {
+        let one: Option<u64> = if k.chosen.len() > 0 { .Some(k.chosen[0]) } else { .None }
+        rakt.listbox(mut v, t, "listbox", "City", options, one, k.state, spec) { move p => keep(slot, match p.pick.one(one) { .Some(ix) => [ix], .None => [] }, p.state) }
+    }
+}
+
+fn some_cities(n: u64) -> Vec<rakt.ListOption> {
+    let all = cities()
+    [all[i].clone() for i in 0..n]
+}
+
+fn listboxes(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let plain = rakt.ListboxSpec {}
+    let more = cell == "listbox-more"
+    if cell == "listbox-one" {
+        one(mut v) { v => listbox(mut v, t, s, cell, some_cities(1), [], false, plain) }
+        return
+    }
+    line(mut v, if more { 3 } else { 4 }, if more { 350.0 } else { 260.0 }) { v, i =>
+        let slot = "$cell.$i"
+        if more && i == 1 {
+            rakt.field(mut v, t, "field", rakt.FieldFrame { label: "City", hint: "Pick one.", shell: true, reserve: false }) { v =>
+                listbox(mut v, t, s, slot, some_cities(2), [], false, plain)
+            }
+        } else if more { listbox(mut v, t, s, slot, if i == 0 { [] } else { some_cities(3) }, if i == 0 { [] } else { [0] }, false, plain) }
+        else {
+            listbox(mut v, t, s, slot, if i == 1 { people() } else { cities() }, match i { 0 => [1], 1 => [0], 2 => [0, 4], _ => [1] }, i == 2, rakt.ListboxSpec { disabled: i == 3 })
+        }
+    }
+}
+
+/// The caller's side of a typeahead: it finds the rows.
+fn typeahead(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, slot: str, first: str, names: Vec<str>, state: rakt.ListState) {
+    let k = kept(s, slot, [], state)
+    let text = match k.state.text { .Some(w) => w.clone(), .None => first.clone() }
+    v.stack("wide", ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug }) { v => rakt.typeahead(mut v, t, "type", "City", text, rakt.options_of(names), k.state, rakt.TypeaheadSpec { placeholder: "Find a city", empty: "No city by that name" }) { move p =>
+        let now = match p.pick { .Say { text } => text.clone(), .Option { ix } => names[ix].clone(), _ => text.clone() }
+        keep(slot, [], rakt.ListState { text: .Some(now), ..p.state.clone() })
+    } }
+}
+
+fn types(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    let three: Vec<str> = ["Lisbon", "Porto", "Madrid"]
+    let none: Vec<str> = []
+    if cell == "type" {
+        line(mut v, 2, 260.0) { v, i => typeahead(mut v, t, s, "$cell.$i", if i == 0 { "" } else { "Lis" }, three, rakt.ListState {}) }
+        return
+    }
+    opened(mut v, 260.0) { v => typeahead(mut v, t, s, cell, if cell == "type-open" { "Lis" } else { "Turin" }, if cell == "type-open" { three } else { none }, lit(1)) }
+}
+
+pub fn draw(mut v: ui.View<gallery.Msg>, t: rakt.Theme, s: gallery.Stage, cell: str) {
+    if cell.starts_with("select-open") || cell.starts_with("multi-open") { select_open(mut v, t, s, cell) }
+    else if cell.starts_with("select-") { selects(mut v, t, s, cell) }
+    else if cell.starts_with("combo-open") || cell == "chips-open" { combo_open(mut v, t, s, cell) }
+    else if cell.starts_with("combo-") || cell.starts_with("chips-") { combos(mut v, t, s, cell) }
+    else if cell.starts_with("auto-") { autos(mut v, t, s, cell) }
+    else if cell.starts_with("entity-open") || cell == "entities-open" { entity_open(mut v, t, s, cell) }
+    else if cell.starts_with("listbox") { listboxes(mut v, t, s, cell) }
+    else if cell.starts_with("type") { types(mut v, t, s, cell) }
+    else if cell.starts_with("entit") { entity_cells(mut v, t, s, cell) }
+}

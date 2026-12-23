@@ -1,0 +1,567 @@
+/// Importing a CSV in three steps: give it, say what each column is, check every row and commit.
+namespace rakt
+
+pub struct CsvSpec {
+    /// Offers a sample to try the wizard with.
+    pub samples: bool = false
+    /// Commit goes by a plan: what would happen to each row is asked for and shown first.
+    pub plans: bool = false
+    /// The field that names a record in the other system, shown beside each row's number.
+    pub known_by: Option<u64> = .None
+    pub commit: str = "Commit import"
+}
+
+/// The most rows the check draws. The counts over it, and the import, go by every row.
+const CSV_SHOWN: u64 = 200
+
+/// `fields` is what the import can fill.
+pub fn csv_wizard<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, spec: CsvSpec, send: |move rakt.CsvEvent| -> Msg) {
+    let p = t.part(rakt.parts.workflows.WIZARD)
+    let wear = rakt.Wear { clip: true }
+    let whole = rakt.open(mut v, t, key, p, .Col, ui.Box {}, wear)
+    rakt.box(mut v, t, "head", t.part(rakt.parts.workflows.WIZARD_HEAD), .Col, ui.Box {}) { v => csv_steps(mut v, t, s.step, send) }
+    let page = t.part(rakt.parts.workflows.WIZARD_STEP)
+    let body = v.open_col("page", ui.Box { style: rakt.dawning(mut v, s.step), gap: page.row_gap, pad: page.insets() })
+    if s.step == 0 { csv_source(mut v, t, s, spec, send) }
+    else if s.step == 1 { csv_columns(mut v, t, fields, s, send) }
+    else if s.done is .Some(out) { csv_finished(mut v, t, out, send(.Again)) }
+    else { csv_checked(mut v, t, fields, s, spec, send) }
+    v.end(move body)
+    rakt.close(mut v, move whole, p, wear)
+}
+
+fn csv_steps<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, now: u64, send: |move rakt.CsvEvent| -> Msg) {
+    let steps: [(str, str); 3] = [("Source CSV", "Paste, upload, or load sample"), ("Column mapping", "Match headers to target schema"), ("Dry run and commit", "Validate types & commit import")]
+    v.row("steps", ui.Box { gap: t.part(rakt.parts.workflows.STEPS_ROW).gap, align: .Center }) { v =>
+        v.describe(0u8, "Import progress")
+        for i in 0..3 {
+            let nth: u64 = if i < now { 0 } else if i == now { 1 } else { 2 }
+            v.row_ix(i, ui.Box { w: if i == 2 { .Hug } else { .Fill }, gap: t.part(rakt.parts.workflows.STEP_ITEM).gap, align: .Center }) { v =>
+                rakt.press(mut v, t, "go", rakt.parts.workflows.STEP_PRESS, ui.Box { w: .Hug, align: .Center }, steps[i].0, if nth == 1 { ui.SELECTED } else { 0u8 }, rakt.Wear {}, send(.Step { ix: i })) { v, _, _ => csv_step(mut v, t, i, steps[i].0, steps[i].1, nth * 3) }
+                let rail = t.part(rakt.parts.workflows.WIZ_RAIL_DONE.plus(nth * 3))
+                if i < 2 && rail.present { rakt.box(mut v, t, "rail", rail, .Row, ui.Box { h: .Fixed { pt: rail.h } }) { _v => } }
+            }
+        }
+    }
+}
+
+fn csv_step<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, i: u64, title: str, said: str, at: u64) {
+    let dot = t.part(rakt.parts.workflows.WIZ_DOT_DONE.plus(at))
+    rakt.box(mut v, t, "dot", dot, .Row, ui.Box { w: .Fixed { pt: dot.w }, h: .Fixed { pt: dot.h }, align: .Center, justify: .Center }) { v =>
+        if at == 0 { rakt.icon(mut v, "check", rakt.icons.CHECK, 12.0, dot.fg, .Bold) } else { rakt.text(mut v, "nth", dot, "${i + 1}") }
+    }
+    v.decorative()
+    v.col("copy", ui.Box { w: .Hug, gap: t.part(rakt.parts.workflows.STEP_COPY).row_gap }) { v =>
+        rakt.text(mut v, "title", t.part(rakt.parts.workflows.WIZ_TITLE_DONE.plus(at)), title)
+        rakt.text(mut v, "said", t.part(rakt.parts.workflows.STEP_TOLD), said)
+    }
+}
+
+fn csv_many(n: u64, one: str, many: str) -> str { if n == 1 { "$n $one" } else { "$n $many" } }
+
+/// A step's title and what it is about, `w` wide.
+fn csv_copy<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, title: str, runs: Vec<rakt.Run>, w: f32) {
+    v.col("copy", ui.Box { w: .Fixed { pt: w }, gap: t.part(rakt.parts.workflows.COPY).row_gap }) { v =>
+        rakt.block(mut v, t, "title", rakt.parts.workflows.CSV_TITLE, title)
+        rakt.rich(mut v, t, "said", t.part(rakt.parts.workflows.CSV_DESC), runs)
+    }
+}
+
+fn csv_source<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, s: rakt.CsvWizard, spec: CsvSpec, send: |move rakt.CsvEvent| -> Msg) {
+    let bar = t.part(rakt.parts.workflows.TOOLBAR)
+    let words = rakt.parts.workflows.CSV_DESC
+    let chip = rakt.parts.workflows.CSV_CODE
+    let last = if spec.samples { " file, paste comma-separated rows directly, or load sample records to test dry-run validation." } else { " file or paste comma-separated rows directly." }
+    let drop: Option<f32> = .Some(t.part(chip).y)
+    let runs: Vec<rakt.Run> = [
+        rakt.Run { said: "Upload a ", part: words }
+        rakt.Run { said: ".csv", part: chip, chip: true, drop }
+        rakt.Run { said: " or ", part: words }
+        rakt.Run { said: ".xlsx", part: chip, chip: true, drop }
+        rakt.Run { said: last, part: words }
+    ]
+    let id = v.scope_id().child("bar")
+    let room = (t.size_of(id) ?? (t.part(rakt.parts.workflows.TOOLBAR).w, 0.0)).0
+    let acts = (t.size_of(id.child("line").child("acts")) ?? (0.0, 0.0)).0
+    // The words are wider than their most, so they take it, and the buttons go under them when what is left is too little.
+    let most = t.part(rakt.parts.workflows.COPY).w
+    let w = if room < most { room } else { most }
+    let under = room - w - bar.gap < acts + 0.05
+    let loaded = s.text.text.len() > 0 || s.file.len() > 0
+    let shelf = v.open_stack("bar", ui.Box {})
+    let line = if under { v.open_col("line", ui.Box { gap: bar.row_gap }) } else { v.open_row("line", ui.Box { justify: .SpaceBetween, align: .Start }) }
+    csv_copy(mut v, t, "Provide source data", runs, w)
+    let hold = v.open_stack("acts", ui.Box { w: .Hug, h: .Hug })
+    let row = v.open_row("row", ui.Box { w: .Hug, gap: t.part(rakt.parts.workflows.SOURCE_ACTIONS).gap })
+    if spec.samples { rakt.button(mut v, t, "sample", "Load sample dataset", rakt.ButtonSpec { variant: .Soft, size: .Sm, leading: rakt.icons.SPARKLE, icon_weight: .Bold }, send(.Sample)) }
+    if loaded { rakt.button(mut v, t, "clear", "Clear", rakt.ButtonSpec { variant: .Ghost, size: .Sm, leading: rakt.icons.TRASH }, send(.Clear)) }
+    v.end(move row)
+    v.end(move hold)
+    v.end(move line)
+    v.end(move shelf)
+    csv_drop(mut v, t, s.file, send(.Browse))
+    if s.sheets.len() > 1 { csv_sheets(mut v, t, s, true, send) }
+    if s.unread.len() > 0 { rakt.callout(mut v, t, "unread", rakt.CalloutSpec { tone: .Critical, title: "This workbook could not be read", said: s.unread.clone() }, .None) }
+    rakt.text_area(mut v, t, "raw", rakt.FieldFrame { label: "Raw CSV Content" }, s.text, rakt.TextAreaSpec { placeholder: "column_a,column_b\nvalue_1,value_2", rows: 7, mono: true }) { move d => send(.Write(move d)) }
+    if s.parsed.problem.len() > 0 { rakt.callout(mut v, t, "broken", rakt.CalloutSpec { tone: .Critical, title: "This CSV could not be read to the end", said: s.parsed.problem.clone() }, .None) }
+    let go = rakt.ButtonSpec { variant: .Primary, trailing: rakt.icons.ARROW_RIGHT, icon_weight: .Bold, disabled: !s.has_rows() }
+    let foot = csv_foot_open(mut v, t)
+    csv_found(mut v, t, s.parsed)
+    rakt.button(mut v, t, "go", "Map columns", go, send(.Step { ix: 1 }))
+    rakt.close(mut v, move foot, t.part(rakt.parts.workflows.CSV_FOOT), rakt.Wear {})
+}
+
+fn csv_foot_open<Msg>(mut v: ui.View<Msg>, t: rakt.Theme) -> rakt.Drawn {
+    rakt.open(mut v, t, "foot", t.part(rakt.parts.workflows.CSV_FOOT), .Row, ui.Box { align: .Center, justify: .SpaceBetween }, rakt.Wear {})
+}
+
+fn csv_drop<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, file: str, move msg: Msg) {
+    let held = file.len() > 0
+    let title = if held { "Loaded $file" } else { "Drop a .csv or .xlsx file here, or click to browse" }
+    rakt.press(mut v, t, "drop", rakt.parts.workflows.DROP, ui.Box { align: .Center, justify: .Center }, title, 0u8, rakt.Wear {}, move msg) { v, _, _ =>
+        let disc = t.part(rakt.parts.workflows.DROP_ICON)
+        rakt.box(mut v, t, "icon", disc, .Row, ui.Box { w: .Fixed { pt: disc.w }, h: .Fixed { pt: disc.h }, align: .Center, justify: .Center }) { v =>
+            let glyph = t.part(if held { rakt.parts.workflows.DROP_GLYPH_FILE } else { rakt.parts.workflows.DROP_GLYPH }).w
+            rakt.icon(mut v, "glyph", if held { rakt.icons.FILE_CSV } else { rakt.icons.UPLOAD_SIMPLE }, glyph, disc.fg, .Bold)
+        }
+        v.decorative()
+        v.col("copy", ui.Box { w: .Hug, gap: t.part(rakt.parts.workflows.DROP_COPY).row_gap }) { v =>
+            rakt.text(mut v, "title", t.part(rakt.parts.workflows.DROP_FIRST), title)
+            rakt.text(mut v, "said", t.part(rakt.parts.workflows.DROP_SECOND), if held { "Click or drop another .csv or .xlsx file to replace" } else { "Supports Excel (.xlsx) workbooks and RFC-4180 CSV text" })
+        }
+    }
+}
+
+fn csv_sheets<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, s: rakt.CsvWizard, named: bool, send: |move rakt.CsvEvent| -> Msg) {
+    let options: Vec<rakt.ListOption> = [rakt.ListOption { label: "${x.name} (${csv_many(x.rows, "row", "rows")})" } for x in s.sheets]
+    v.row("sheets", ui.Box { w: .Hug, align: .Center, gap: t.part(rakt.parts.workflows.SHEETS).gap }) { v =>
+        if named { rakt.text(mut v, "label", t.part(rakt.parts.workflows.SCHEMA_LABEL), "Worksheet") }
+        rakt.badge(mut v, t, "count", "${s.sheets.len()} sheets", rakt.BadgeSpec { pill: true })
+        rakt.select(mut v, t, "sheet", "Select worksheet", options, .Some(s.sheet), s.sheet_list, rakt.SelectSpec { size: .Sm }) { move p => send(.Sheet(move p)) }
+    }
+}
+
+/// What the text turned out to hold.
+fn csv_found<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, parsed: rakt.CsvParsed) {
+    if parsed.headers.len() == 0 {
+        v.row("found", ui.Box { w: .Fill }) { v => rakt.block(mut v, t, "none", rakt.parts.workflows.NOTE, "Paste or upload CSV rows with a header line to continue.") }
+        return
+    }
+    v.row("found", ui.Box { w: .Hug, align: .Center, gap: t.part(rakt.parts.workflows.FOOT_START).gap }) { v =>
+        rakt.badge(mut v, t, "columns", "${parsed.headers.len()} columns", rakt.BadgeSpec { tone: .Good, pill: true })
+        rakt.badge(mut v, t, "rows", csv_many(parsed.rows.len(), "data row", "data rows"), rakt.BadgeSpec { tone: if parsed.rows.len() > 0 { .Accent } else { .Warning }, pill: true })
+        if parsed.delimiter != ',' { rakt.badge(mut v, t, "by", if parsed.delimiter == ';' { "Semicolon-separated" } else { "Tab-separated" }, rakt.BadgeSpec { pill: true }) }
+    }
+}
+
+fn csv_columns<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, send: |move rakt.CsvEvent| -> Msg) {
+    let bar = t.part(rakt.parts.workflows.TOOLBAR)
+    let room = (t.size_of(v.scope_id().child("bar")) ?? (bar.w, 0.0)).0
+    let most = t.part(rakt.parts.workflows.COPY).w
+    let runs: Vec<rakt.Run> = [rakt.Run { said: "Columns were auto-matched by header similarity. Ensure all required schema fields are mapped before running dry-run validation.", part: rakt.parts.workflows.CSV_DESC }]
+    let shelf = v.open_stack("bar", ui.Box {})
+    let line = v.open_row("line", ui.Box { justify: .SpaceBetween, align: .Start })
+    csv_copy(mut v, t, "Map CSV columns to target schema", runs, if room < most * 1.3 { room / 1.3 } else { most })
+    rakt.button(mut v, t, "match", "Auto-Match", rakt.ButtonSpec { size: .Sm, leading: rakt.icons.ARROWS_LEFT_RIGHT }, send(.Match))
+    v.end(move line)
+    v.end(move shelf)
+    let tray = t.part(rakt.parts.workflows.SCHEMA)
+    if s.file.len() > 0 || s.sheets.len() > 1 {
+        let d = rakt.open(mut v, t, "file", tray, .Row, ui.Box { align: .Center, justify: .SpaceBetween }, rakt.Wear {})
+        rakt.text(mut v, "name", t.part(rakt.parts.workflows.SCHEMA_LABEL), "${if s.file.len() > 0 { s.file } else { "Imported data" }} · ${csv_many(s.parsed.rows.len(), "row", "rows")}")
+        if s.sheets.len() > 1 { csv_sheets(mut v, t, s, false, send) }
+        rakt.close(mut v, move d, tray, rakt.Wear {})
+    }
+    rakt.box(mut v, t, "schema", tray, .Col, ui.Box {}) { v => csv_schema(mut v, t, fields, s) }
+    let doubled = s.doubled(fields)
+    if doubled.len() > 0 { rakt.callout(mut v, t, "doubled", rakt.CalloutSpec { tone: .Critical, title: "Duplicate column mapping", said: "Each target field can only be mapped once: $doubled." }, .None) }
+    csv_map(mut v, t, fields, s, send)
+    let back = send(.Step { ix: 0 })
+    let missing = s.missing(fields)
+    let foot = csv_foot_open(mut v, t)
+    rakt.button(mut v, t, "back", "Back", rakt.ButtonSpec { leading: rakt.icons.ARROW_LEFT, icon_weight: .Bold }, move back)
+    let end = v.open_row("end", ui.Box { w: .Hug, align: .Center, gap: t.part(rakt.parts.workflows.FOOT_END).gap })
+    if missing.len() > 0 { rakt.text(mut v, "missing", t.part(rakt.parts.workflows.MISSING), "Missing required: $missing") }
+    rakt.button(mut v, t, "go", "Run dry-run validation", rakt.ButtonSpec { variant: .Primary, trailing: rakt.icons.ARROW_RIGHT, icon_weight: .Bold, disabled: !s.is_mapped(fields) }, send(.Step { ix: 2 }))
+    v.end(move end)
+    rakt.close(mut v, move foot, t.part(rakt.parts.workflows.CSV_FOOT), rakt.Wear {})
+}
+
+/// The fields there are to fill, and how each stands.
+fn csv_schema<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard) {
+    let needed: u64 = 0
+    let met: u64 = 0
+    for i in 0..fields.len() { if fields[i].required { needed += 1; if s.fills(i) > 0 { met += 1 } } }
+    v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+        rakt.text(mut v, "label", t.part(rakt.parts.workflows.SCHEMA_LABEL), "Target schema fields")
+        rakt.text(mut v, "tally", t.part(rakt.parts.workflows.SCHEMA_TALLY), "$met of $needed required mapped")
+    }
+    let gap = t.part(rakt.parts.workflows.SCHEMA_PILLS).gap
+    let room = (t.size_of(v.scope_id().child("pills")) ?? (t.part(rakt.parts.workflows.SCHEMA_PILLS).w, 0.0)).0
+    let marks: Vec<(str, rakt.BadgeSpec)> = []
+    let widths: Vec<f32> = []
+    for i in 0..fields.len() {
+        let n = s.fills(i)
+        let mark = rakt.BadgeSpec {
+            tone: if n > 1 { .Critical } else if n == 1 { .Good } else if fields[i].required { .Warning } else { .Neutral }
+            icon: if n == 1 { rakt.icons.CHECK } else if fields[i].required { rakt.icons.WARNING } else { "" }
+            icon_weight: .Bold
+        }
+        let said = if fields[i].required { "${fields[i].label} *" } else { fields[i].label.clone() }
+        widths.push(rakt.badge_width(mut v, t, said, mark))
+        marks.push((move said, move mark))
+    }
+    let lines = filter_lines(widths, gap, room)
+    v.stack("pills", ui.Box {}) { v =>
+        v.col("lines", ui.Box { gap }) { v =>
+            for n in 0..lines.len() {
+                v.row_ix(n, ui.Box { gap, align: .Center }) { v => for i in lines[n]..(if n + 1 < lines.len() { lines[n + 1] } else { marks.len() }) { rakt.badge(mut v, t, "b$i", marks[i].0, marks[i].1) } }
+            }
+        }
+    }
+}
+
+/// The widths of a table's columns, whose contents are `own` wide, in `room`: what is over goes to those that `grow`, by
+/// how wide they are, as a browser shares it.
+fn csv_widths(own: Vec<f32>, grow: Vec<bool>, room: f32) -> Vec<f32> {
+    let all: f32 = 0.0
+    let part: f32 = 0.0
+    for i in 0..own.len() { all += own[i]; if grow[i] { part += own[i] } }
+    if all >= room || part <= 0.0 { return own.clone() }
+    [if grow[i] { own[i] * (1.0 + (room - all) / part) } else { own[i] } for i in 0..own.len()]
+}
+
+fn csv_cased(p: rakt.Part, said: str) -> str { if p.upper { said.upper() } else { said.clone() } }
+
+/// How far from its row's middle the middle of `p` stands in a browser, whose table cells hang text on a baseline.
+fn csv_off(p: rakt.Part, row: f32) -> f32 { p.y + p.h / 2.0 - row / 2.0 }
+
+/// Borders of a table are shared, half in each of two rows. The row that was measured is the first, which holds half the
+/// header's, and that can be thicker: by this much it is taller than one between two rows.
+fn csv_extra(t: rakt.Theme) -> f32 { (t.part(rakt.parts.workflows.TH).edge.bottom - t.part(rakt.parts.workflows.TD).edge.bottom) / 2.0 }
+
+/// `body`'s column of a row, its content in the middle but for `off`.
+@inline
+fn csv_cell_at<Msg>(mut v: ui.View<Msg>, key: str, w: f32, pad: ui.Insets, off: f32, body: |mut ui.View<Msg>| -> ()) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let cell = v.open_row(key, ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fill, align: .Center, pad: ui.Insets { left: pad.left, right: pad.right, top: ui.nonneg_f32(off * 2.0), bottom: ui.nonneg_f32(-off * 2.0) } })
+    body(mut v)
+    v.end(move cell)
+}
+
+fn csv_rule<Msg>(mut v: ui.View<Msg>, p: rakt.Part) {
+    let st = v.style(ui.Style { bg: p.ink[2] })
+    v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: p.edge.bottom } })
+}
+
+fn csv_map<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, send: |move rakt.CsvEvent| -> Msg) {
+    let frame = t.part(rakt.parts.workflows.TABLE)
+    let th = t.part(rakt.parts.workflows.TH)
+    let td = t.part(rakt.parts.workflows.TD)
+    let heads: [str; 4] = ["CSV Header", "Sample values", "", "Target schema field"]
+    let id = v.scope_id().child("map")
+    let room = (t.size_of(id) ?? (frame.w, 0.0)).0 - frame.edge.left - frame.edge.right
+    let own: Vec<f32> = [th.pad.left + th.pad.right + v.measure_text(csv_cased(th, x), th.font()) for x in heads]
+    let column = t.part(rakt.parts.workflows.COLUMN)
+    let nth = t.part(rakt.parts.workflows.COLUMN_NTH)
+    let sides = td.pad.left + td.pad.right
+    let rows = id.child("in").child("rows")
+    for i in 0..s.parsed.headers.len() {
+        let line = rows.index(i).child("cells")
+        let name = v.measure_text("#${i + 1}", nth.font()) + column.gap + v.measure_text(s.parsed.headers[i], column.font()) + sides
+        let samples = (t.size_of(line.child("samples").child("own")) ?? (0.0, 0.0)).0 + sides
+        let choice = (t.size_of(line.child("choice").child("own")) ?? (0.0, 0.0)).0 + sides
+        if name > own[0] { own[0] = name }
+        if samples > own[1] { own[1] = samples }
+        if choice > own[3] { own[3] = choice }
+    }
+    own[2] = t.part(rakt.parts.workflows.ARROW).w
+    if own[3] < CSV_CHOICE { own[3] = CSV_CHOICE }
+    let all = own[0] + own[1] + own[2] + own[3]
+    if all > room { own[1] = if own[1] - (all - room) > 80.0 { own[1] - (all - room) } else { 80.0 } }
+    let grow: Vec<bool> = [true, true, false, true]
+    let w = csv_widths(own, grow, room)
+    rakt.box(mut v, t, "map", frame, .Col, ui.Box {}) { v =>
+        let st = v.style(ui.Style { bg: th.bg, radius: ui.nonneg_f32(frame.radii.tl - frame.edge.top) })
+        v.row("head", ui.Box { style: st, h: .Fixed { pt: th.h - th.edge.bottom / 2.0 } }) { v =>
+            for i in 0..4 { csv_cell_at(mut v, "h$i", w[i], th.pad, 0.0) { v => rakt.text(mut v, "t", th, heads[i]) } }
+        }
+        csv_rule(mut v, th)
+        v.col("rows", ui.Box {}) { v => for i in 0..s.parsed.headers.len() { csv_map_row(mut v, t, fields, s, i, w, send) } }
+    }
+}
+
+/// The least the column of choices is wide, `15rem` in the stylesheet.
+const CSV_CHOICE: f32 = 240.0
+
+fn csv_map_row<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, i: u64, w: Vec<f32>, send: |move rakt.CsvEvent| -> Msg) {
+    let td = t.part(rakt.parts.workflows.TD)
+    let field = s.mapping[i]
+    let extra = csv_extra(t)
+    let around = td.h + extra
+    let row = v.open_col_ix(i, ui.Box { h: .Fixed { pt: td.h - extra } })
+    let faint = v.style(ui.Style { opacity: if field is .None { 0.62 } else { 1.0 } })
+    let cells = v.open_row("cells", ui.Box { style: faint, h: .Fill })
+    csv_cell_at(mut v, "name", w[0], td.pad, csv_off(t.part(rakt.parts.workflows.COLUMN), around)) { v =>
+        let p = t.part(rakt.parts.workflows.COLUMN)
+        v.row("own", ui.Box { w: .Hug, align: .Center, gap: p.gap }) { v =>
+            rakt.text(mut v, "nth", t.part(rakt.parts.workflows.COLUMN_NTH), "#${i + 1}")
+            rakt.text(mut v, "words", p, s.parsed.headers[i])
+        }
+    }
+    csv_cell_at(mut v, "samples", w[1], td.pad, csv_off(t.part(rakt.parts.workflows.SAMPLES), around)) { v => csv_samples(mut v, t, s.parsed.rows, i) }
+    csv_cell_at(mut v, "arrow", w[2], td.pad, csv_off(t.part(rakt.parts.workflows.ARROW_GLYPH), around)) { v => rakt.icon(mut v, "glyph", rakt.icons.ARROW_RIGHT, t.part(rakt.parts.workflows.ARROW_GLYPH).w, t.part(rakt.parts.workflows.ARROW).fg) }
+    csv_cell_at(mut v, "choice", w[3], td.pad, csv_off(t.part(rakt.parts.workflows.MAP_ROW), around)) { v => csv_choice(mut v, t, fields, s, i, send) }
+    v.end(move cells)
+    csv_rule(mut v, td)
+    v.end(move row)
+}
+
+fn csv_samples<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, rows: Vec<Vec<str>>, column: u64) {
+    v.stack("own", ui.Box { w: .Hug, h: .Hug }) { v =>
+        v.row("row", ui.Box { w: .Hug, gap: t.part(rakt.parts.workflows.SAMPLES).gap }) { v =>
+            let any = false
+            for r in 0..2 {
+                if r >= rows.len() || rows[r][column].len() == 0 { continue }
+                rakt.code(mut v, t, "s$r", rows[r][column])
+                any = true
+            }
+            if !any { rakt.text(mut v, "none", t.part(rakt.parts.workflows.NOTE), "Empty") }
+        }
+    }
+}
+
+fn csv_choice<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, i: u64, send: |move rakt.CsvEvent| -> Msg) {
+    let options: Vec<rakt.ListOption> = [rakt.ListOption { label: "— Ignore column —" }]
+    for f in fields { options.push(rakt.ListOption { label: "${f.label}${if f.required { " *" } else { "" }} (${f.kind.name()})" }) }
+    let chosen: u64 = match s.mapping[i] { .Some(f) => f + 1, .None => 0 }
+    let hold = v.open_stack("own", ui.Box { w: .Hug, h: .Hug })
+    let row = v.open_row("row", ui.Box { w: .Hug, align: .Center, gap: t.part(rakt.parts.workflows.MAP_ROW).gap })
+    rakt.select(mut v, t, "field", "Target schema field for ${s.parsed.headers[i]}", options, .Some(chosen), s.lists[i], rakt.SelectSpec { size: .Sm }) { move picked => send(.Map(move picked)) }
+    if s.mapping[i] is .Some(f) { rakt.badge(mut v, t, "kind", fields[f].kind.name(), rakt.BadgeSpec { tone: .Good, pill: true, icon: rakt.icons.CHECK, icon_weight: .Bold }) }
+    v.end(move row)
+    v.end(move hold)
+}
+
+fn csv_finished<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, out: rakt.CsvResult, move again: Msg) {
+    let n = out.records.len()
+    let said = if out.skipped > 0 { "${out.valid} clean rows committed and ${out.skipped} rows with validation issues were skipped." } else { "All $n rows passed dry-run checks and were committed cleanly." }
+    rakt.empty_state_with(mut v, t, "done", rakt.EmptyStateSpec { title: "Import committed — ${csv_many(n, "record", "records")} imported", said, icon: rakt.icons.CHECK_CIRCLE, icon_px: .Some(28.0), icon_weight: .Bold }) { v =>
+        rakt.button(mut v, t, "again", "Import another CSV", rakt.ButtonSpec {}, move again)
+    }
+}
+
+fn csv_checked<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, spec: CsvSpec, send: |move rakt.CsvEvent| -> Msg) {
+    let (flawed, cells) = s.flaws()
+    let n = s.rows.len()
+    let stats: Vec<(str, str)> = [
+        ("Total rows", "$n")
+        ("Valid rows", "${n - flawed}")
+        ("Warnings / type mismatches", if cells > 0 { "$flawed (${csv_many(cells, "cell", "cells")})" } else { "$flawed " })
+    ]
+    v.row("stats", ui.Box { gap: t.part(rakt.parts.workflows.STATS).gap }) { v =>
+        for i in 0..3 {
+            let tone: u64 = if i == 2 && flawed == 0 { 0 } else { i }
+            rakt.box(mut v, t, "stat$i", t.part(rakt.parts.workflows.STAT.plus(tone)), .Col, ui.Box {}) { v =>
+                rakt.text(mut v, "label", t.part(rakt.parts.workflows.STAT_LABEL), stats[i].0)
+                rakt.text(mut v, "value", t.part(rakt.parts.workflows.STAT_VALUE.plus(tone)), stats[i].1)
+            }
+        }
+    }
+    let bar = t.part(rakt.parts.workflows.CONTROLS)
+    let every = send(.Only { flawed: false })
+    let some = send(.Only { flawed: true })
+    let skip = send(.Skip)
+    let row = v.open_row("controls", ui.Box { align: .Center, justify: .SpaceBetween, gap: bar.gap })
+    rakt.box(mut v, t, "filter", t.part(rakt.parts.workflows.FILTER), .Row, ui.Box { w: .Hug, align: .Center }) { v =>
+        rakt.button(mut v, t, "all", "All rows ($n)", rakt.ButtonSpec { size: .Xs, variant: if s.only { .Ghost } else { .Secondary } }, move every)
+        rakt.button(mut v, t, "some", "Issues only ($flawed)", rakt.ButtonSpec { size: .Xs, variant: if s.only { .Secondary } else { .Ghost }, disabled: flawed == 0 }, move some)
+    }
+    if flawed > 0 { check_line(mut v, t, "skip", "Skip ${csv_many(flawed, "row", "rows")} with issues on commit", if s.skip { .On } else { .Off }, rakt.CheckboxSpec { size: .Sm }, .Hug, false, move skip) }
+    v.end(move row)
+    if s.problem.len() > 0 { rakt.callout(mut v, t, "failed", rakt.CalloutSpec { tone: .Critical, title: "Import plan error", said: s.problem.clone() }, .None) }
+    csv_preview(mut v, t, fields, s, spec, send)
+    let of = if s.only { flawed } else { n }
+    if of > CSV_SHOWN { rakt.block(mut v, t, "capped", rakt.parts.workflows.NOTE, "Showing the first $CSV_SHOWN of $of rows. Every row is validated and counted above, whether or not it is drawn here.") }
+
+    let count = s.count()
+    let foot = csv_foot_open(mut v, t)
+    rakt.button(mut v, t, "back", "Back to Mapping", rakt.ButtonSpec { leading: rakt.icons.ARROW_LEFT, icon_weight: .Bold }, send(.Step { ix: 1 }))
+    if spec.plans {
+        let staged = s.plan is .Some(_)
+        let end = v.open_row("end", ui.Box { w: .Hug, align: .Center, gap: t.part(rakt.parts.workflows.FOOT_END).gap })
+        rakt.button(mut v, t, "plan", if staged { "Re-plan" } else { "Preview plan" }, rakt.ButtonSpec { variant: if staged { .Secondary } else { .Primary }, disabled: s.busy || count == 0 }, send(.Plan))
+        if staged { rakt.button(mut v, t, "apply", "Apply plan", rakt.ButtonSpec { variant: .Primary, leading: rakt.icons.CHECK, icon_weight: .Bold, disabled: s.busy }, send(.Apply)) }
+        v.end(move end)
+    } else {
+        rakt.button(mut v, t, "commit", "${spec.commit} (${csv_many(count, "row", "rows")})", rakt.ButtonSpec { variant: .Primary, leading: rakt.icons.CHECK, icon_weight: .Bold, disabled: count == 0 }, send(.Commit))
+    }
+    rakt.close(mut v, move foot, t.part(rakt.parts.workflows.CSV_FOOT), rakt.Wear {})
+}
+
+/// A row as the preview says it.
+struct CsvPlace { ix: u64, known_as: str, status: str, mark: rakt.BadgeSpec, why: str }
+
+fn csv_place(fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, spec: CsvSpec, ix: u64) -> CsvPlace {
+    let row = s.rows[ix]
+    let known = ""
+    if spec.known_by is .Some(f) { for i in 0..s.used.len() { if s.used[i] == f { known = row.raw[i].clone() } } }
+    if s.plan is .Some(plan) {
+        for one in plan {
+            if one.row != ix + 1 { continue }
+            let (said, tone) = match one.deed { .Create => ("Create", rakt.Tone.Good), .Update => ("Update", rakt.Tone.Info), .Skip => ("Skip", rakt.Tone.Warning), .Error => ("Error", rakt.Tone.Critical) }
+            return CsvPlace { ix, known_as: if one.known_as.len() > 0 { one.known_as.clone() } else { move known }, status: said, mark: rakt.BadgeSpec { tone, fill: true }, why: one.why.clone() }
+        }
+    }
+    let grave = false
+    for i in 0..row.problems.len() { if row.problems[i].len() > 0 && fields[s.used[i]].required { grave = true } }
+    let clean = row.clean()
+    let (said, tone, icon) = if clean { ("Valid", rakt.Tone.Good, rakt.icons.CHECK) } else if grave { ("Type error", rakt.Tone.Critical, rakt.icons.WARNING) } else { ("Warning", rakt.Tone.Warning, rakt.icons.WARNING) }
+    CsvPlace { ix, known_as: move known, status: said, mark: rakt.BadgeSpec { tone, icon, icon_weight: .Bold, fill: true }, why: "" }
+}
+
+/// The most a column is wide, `30rem` in the stylesheet, and the least the one of row numbers is, `3rem`.
+const CSV_WIDEST: f32 = 480.0
+const CSV_NUMBER: f32 = 48.0
+
+fn csv_preview<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, spec: CsvSpec, send: |move rakt.CsvEvent| -> Msg) {
+    let frame = t.part(rakt.parts.workflows.PREVIEW)
+    let th = t.part(rakt.parts.workflows.PREVIEW_TH)
+    let td = t.part(rakt.parts.workflows.PREVIEW_TD)
+    let name = t.part(rakt.parts.workflows.PREVIEW_NAME)
+    let kind = t.part(rakt.parts.workflows.PREVIEW_KIND)
+    let value = t.part(rakt.parts.workflows.CELL_VALUE)
+    let said = t.part(rakt.parts.workflows.CELL_SAID)
+    let room = (t.size_of(v.scope_id().child("preview")) ?? (frame.w, 0.0)).0 - frame.edge.left - frame.edge.right
+    let sides = td.pad.left + td.pad.right
+    let own: Vec<f32> = [th.pad.left + th.pad.right + v.measure_text(csv_cased(th, "Row"), th.font()), th.pad.left + th.pad.right + v.measure_text(csv_cased(th, "Status"), th.font())]
+    for f in s.used { own.push(th.pad.left + th.pad.right + v.measure_text(csv_cased(th, fields[f].label), name.font()) + kind.margin.left + v.measure_text(fields[f].kind.name(), kind.font())) }
+    if own[0] < CSV_NUMBER { own[0] = CSV_NUMBER }
+    let places: Vec<CsvPlace> = []
+    for ix in 0..s.rows.len() {
+        if s.only && s.rows[ix].clean() { continue }
+        if places.len() == CSV_SHOWN { break }
+        let at = csv_place(fields, s, spec, ix)
+        let number = csv_number_width(mut v, t, at) + sides
+        let status = rakt.badge_width(mut v, t, at.status, at.mark)
+        let why = if at.why.len() > 0 { v.measure_text(at.why, t.part(rakt.parts.workflows.REASON).font()) } else { 0.0 }
+        if number > own[0] { own[0] = number }
+        if (if why > status { why } else { status }) + sides > own[1] { own[1] = (if why > status { why } else { status }) + sides }
+        for i in 0..s.used.len() {
+            let raw = s.rows[ix].raw[i]
+            let problem = s.rows[ix].problems[i]
+            let a = v.measure_text(if raw.len() > 0 { raw.clone() } else { "empty" }, value.font())
+            let b = if problem.len() > 0 { v.measure_text(problem, said.font()) } else { 0.0 }
+            let w = (if a > b { a } else { b }) + sides
+            if w > own[i + 2] { own[i + 2] = if w < CSV_WIDEST { w } else { CSV_WIDEST } }
+        }
+        places.push(move at)
+    }
+    let grow: Vec<bool> = [i > 0 for i in 0..own.len()]
+    let w = csv_widths(own, grow, room)
+    let all: f32 = 0.0
+    for one in w { all += one }
+    let whole = rakt.open(mut v, t, "preview", frame, .Col, ui.Box {}, rakt.Wear {})
+    let rows = rakt.scroll_open(mut v, t, "rows", "Rows as they would be imported", s.across, rakt.ScrollSpec { wide: if all > room + 0.5 { all } else { 0.0 }, bare: true })
+    csv_preview_rows(mut v, t, fields, s, places, w)
+    rakt.scroll_close(mut v, t, move rows) { act => send(.Across(act)) }
+    rakt.close(mut v, move whole, frame, rakt.Wear {})
+}
+
+fn csv_number_width<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, at: CsvPlace) -> f32 {
+    let w = v.measure_text("#${at.ix + 1}", t.part(rakt.parts.workflows.NUM).font())
+    if at.known_as.len() == 0 { w } else { w + csv_known_gap(t) + csv_known_width(mut v, t, at.known_as) }
+}
+
+/// The name's badge, which speaks in the row number's typeface.
+fn csv_known_width<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, said: str) -> f32 {
+    let p = t.part(rakt.parts.workflows.EXT_BADGE)
+    let led = t.part(rakt.parts.workflows.EXT_LED)
+    p.insets().left + p.insets().right + (if led.present { led.w + p.gap } else { 0.0 }) + v.measure_text(said, t.part(rakt.parts.workflows.EXT_WORDS).font())
+}
+
+/// The space between a row's number and its name: a word space and the margin.
+fn csv_known_gap(t: rakt.Theme) -> f32 {
+    let num = t.part(rakt.parts.workflows.PLAN_NUM)
+    t.part(rakt.parts.workflows.EXT_REF).x - num.x - num.w
+}
+
+fn csv_preview_rows<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, places: Vec<CsvPlace>, w: Vec<f32>) {
+    let th = t.part(rakt.parts.workflows.PREVIEW_TH)
+    let tall = th.h - th.edge.bottom / 2.0
+    let st = v.style(ui.Style { bg: th.bg })
+    v.row("head", ui.Box { style: st, h: .Fixed { pt: tall } }) { v =>
+        csv_cell_at(mut v, "row", w[0], th.pad, 0.0) { v => rakt.text(mut v, "t", th, "Row") }
+        csv_cell_at(mut v, "status", w[1], th.pad, 0.0) { v => rakt.text(mut v, "t", th, "Status") }
+        let name = t.part(rakt.parts.workflows.PREVIEW_NAME)
+        let kind = t.part(rakt.parts.workflows.PREVIEW_KIND)
+        for i in 0..s.used.len() {
+            let f = fields[s.used[i]]
+            csv_cell_at(mut v, "f$i", w[i + 2], th.pad, csv_off(name, tall)) { v =>
+                rakt.text(mut v, "name", name, f.label)
+                let off = (csv_off(kind, tall) - csv_off(name, tall)) * 2.0
+                v.col("kind", ui.Box { w: .Hug, pad: ui.Insets { left: kind.margin.left, right: 0.0, top: ui.nonneg_f32(off), bottom: ui.nonneg_f32(-off) } }) { v => rakt.text(mut v, "t", kind, f.kind.name()) }
+            }
+        }
+    }
+    csv_rule(mut v, th)
+    for n in 0..places.len() { csv_preview_row(mut v, t, fields, s, places[n], n, w) }
+}
+
+fn csv_preview_row<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, fields: Vec<rakt.CsvField>, s: rakt.CsvWizard, at: CsvPlace, n: u64, w: Vec<f32>) {
+    let td = t.part(rakt.parts.workflows.PREVIEW_TD)
+    let row = s.rows[at.ix]
+    let known = at.known_as.len() > 0
+    let around = td.pad.top + td.pad.bottom + td.edge.bottom
+    let first = if known { t.part(rakt.parts.workflows.PLAN_TD).h } else { td.h }
+    let tall = first - csv_extra(t)
+    let gap = t.part(rakt.parts.workflows.CELL).row_gap
+    let two = t.part(rakt.parts.workflows.CELL_VALUE).h + gap + t.part(rakt.parts.workflows.CELL_SAID).line() + around
+    if !row.clean() && two > tall { tall = two }
+    let badge = t.part(rakt.parts.display.BADGE_NEUTRAL_PLAIN.plus(at.mark.tone.ix() * 3)).h
+    let why = badge + t.part(rakt.parts.workflows.STATUS).row_gap + t.part(rakt.parts.workflows.REASON).line() + around
+    if at.why.len() > 0 && why > tall { tall = why }
+    v.col_ix(n, ui.Box { h: .Fixed { pt: tall } }) { v =>
+        v.row("cells", ui.Box { h: .Fill }) { v =>
+            let num = t.part(if known { rakt.parts.workflows.PLAN_NUM } else { rakt.parts.workflows.NUM })
+            csv_cell_at(mut v, "row", w[0], td.pad, csv_off(num, first + csv_extra(t))) { v => csv_number_cell(mut v, t, at) }
+            csv_cell_at(mut v, "status", w[1], td.pad, 0.0) { v =>
+                v.col("own", ui.Box { gap: t.part(rakt.parts.workflows.STATUS).row_gap }) { v =>
+                    rakt.badge(mut v, t, "mark", at.status, at.mark)
+                    if at.why.len() > 0 { rakt.text(mut v, "why", t.part(rakt.parts.workflows.REASON), at.why) }
+                }
+            }
+            for i in 0..row.raw.len() { csv_value(mut v, t, row.raw[i], row.problems[i], fields[s.used[i]].required, i, w[i + 2]) }
+        }
+        csv_rule(mut v, td)
+    }
+}
+
+fn csv_number_cell<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, at: CsvPlace) {
+    let known = at.known_as.len() > 0
+    let num = t.part(if known { rakt.parts.workflows.PLAN_NUM } else { rakt.parts.workflows.NUM })
+    rakt.text(mut v, "nth", num, "#${at.ix + 1}")
+    if !known { return }
+    let tag = t.part(rakt.parts.workflows.EXT_REF)
+    let badge = t.part(rakt.parts.workflows.EXT_BADGE)
+    let off = (tag.y + badge.y + badge.h / 2.0 - num.y - num.h / 2.0) * 2.0
+    v.row("known", ui.Box { w: .Hug, pad: ui.Insets { left: csv_known_gap(t), right: 0.0, top: ui.nonneg_f32(off), bottom: ui.nonneg_f32(-off) } }) { v =>
+        rakt.box(mut v, t, "as", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v =>
+            let led = t.part(rakt.parts.workflows.EXT_LED)
+            if led.present { dot(mut v, "led", led) }
+            rakt.text(mut v, "words", t.part(rakt.parts.workflows.EXT_WORDS), at.known_as)
+        }
+    }
+}
+
+/// A cell as the file has it, and under it what is wrong with it.
+fn csv_value<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, raw: str, problem: str, grave: bool, i: u64, w: f32) {
+    let p = t.part(if problem.len() == 0 { rakt.parts.workflows.PREVIEW_TD } else if grave { rakt.parts.workflows.PREVIEW_WRONG } else { rakt.parts.workflows.PREVIEW_ODD })
+    // The line under a row is the row's own.
+    let skin = rakt.Part { edge: ui.Insets.zero(), ..p.to_owned() }
+    rakt.box(mut v, t, "c$i", skin, .Col, ui.Box { w: .Fixed { pt: w }, h: .Fill, justify: .Center, gap: t.part(rakt.parts.workflows.CELL).row_gap }) { v =>
+        let value = t.part(if raw.len() > 0 { rakt.parts.workflows.CELL_VALUE } else { rakt.parts.workflows.CELL_EMPTY })
+        rakt.text_in(mut v, "value", value, if raw.len() > 0 { raw } else { "empty" }, .Fill, if raw.len() > 0 { p.fg } else { value.fg })
+        if problem.len() > 0 { rakt.text_in(mut v, "problem", t.part(rakt.parts.workflows.CELL_SAID), problem, .Fill, p.fg) }
+    }
+}

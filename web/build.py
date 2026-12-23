@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Builds the browser version: web/build.py [app ...] [--out DIR] [--no-wasm]
+
+Each app is the package `web.<app>`, a WebAssembly module; `centre` where none is named. What else it needs beside it is
+put there by its own `web/<app>/files.py DIR`, if it has one. Beside them go the page, its
+scripts, the looks as one table file for each mode, and the fonts, which a page fetches only as it draws with them.
+
+Many of `assets/fonts` differ in nothing but how high their lines are. Here each distinct one is there once, and
+`fonts/index.json` says for every name which it is and how high it stands. With fontTools and brotli installed they are WOFF2
+and in two files each: the letters most text is made of, and the rest.
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import logging
+import os
+import pathlib
+import shutil
+import struct
+import subprocess
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+WEB = ROOT / "web"
+
+# The letters of a font's first file.
+CORE = {*range(0x20, 0x7F), *map(ord, "\u00a0–—‘’“”…•·×−→←↑↓⌘⇧⌥⌃↵€£©°«»‹›✓✕")}
+# Changed when the files are to be made anew.
+CUT = "2" + "".join(map(chr, sorted(CORE)))
+
+
+def areas():
+    text = (ROOT / "rakt/parts/areas.blood").read_text()
+    return [w.strip().strip('"') for w in text.split("= [", 1)[1].split("]", 1)[0].split(",") if w.strip()]
+
+
+def pack(look, out):
+    """One look's tables: each area's after a line `=<area>`, and the palettes of a look of one's own."""
+    parts = []
+    for area in ["palettes", *areas()]:
+        file = look / f"{area}.txt"
+        if file.exists():
+            parts.append(f"={area}\n{file.read_text().rstrip()}\n")
+    out.write_text("".join(parts))
+
+
+def tables_of(data):
+    at = {}
+    for i in range(struct.unpack(">H", data[4:6])[0]):
+        tag, _, start, length = struct.unpack(">4sIII", data[12 + i * 16:28 + i * 16])
+        at[tag.decode()] = data[start:start + length]
+    return at
+
+
+def heights(t, name):
+    """Of a font's lines, in ems, what FreeType makes of its tables: above and below the baseline, line to line, the box
+    a letter is set in, a capital; and whether an installed font stands in for it, whose box rounds otherwise."""
+    short = lambda table, at, kind="h": struct.unpack(">" + kind, t[table][at:at + 2])[0]
+    em = short("head", 18, "H")
+    os2 = "OS/2" in t
+    up, down, gap = [short("OS/2", at) for at in (68, 70, 72)] if os2 and short("OS/2", 62, "H") & 128 else [short("hhea", at) for at in (4, 6, 8)]
+    win = short("OS/2", 74, "H") if os2 else 0
+    cap = short("OS/2", 88) if os2 and short("OS/2", 0, "H") >= 2 else 0
+    over, under = (win, short("OS/2", 76, "H")) if win else (up, -down)
+    installed = name.startswith("sys-") and not name.startswith("sys-helvetica_")
+    return [round(n / em, 6) for n in (up, -down, max(up - down + gap, up - down), over, under, cap)] + [int(installed)]
+
+
+def ranges(codes):
+    """Code points as CSS writes them in `unicode-range`."""
+    out = []
+    for c in sorted(codes):
+        if out and out[-1][1] == c - 1:
+            out[-1][1] = c
+        else:
+            out.append([c, c])
+    return ",".join(f"U+{a:X}" if a == b else f"U+{a:X}-{b:X}" for a, b in out)
+
+
+def split(data):
+    """A font's files by what is added to its name, and the letters of the second: what most text is made of, and the rest,
+    which a page fetches once a letter asks for it."""
+    try:
+        from fontTools import subset
+    except ImportError:
+        return {".ttf": data}, ""
+    logging.getLogger("fontTools").setLevel(logging.ERROR)
+    options = subset.Options(layout_features=["*"], flavor="woff2", hinting=False, notdef_outline=True, name_IDs=[])
+    has = {c for c in subset.load_font(io.BytesIO(data), options).getBestCmap() if c >= 0x20}
+
+    def cut(codes):
+        font = subset.load_font(io.BytesIO(data), options)
+        s = subset.Subsetter(options)
+        s.populate(unicodes=codes)
+        s.subset(font)
+        out = io.BytesIO()
+        subset.save_font(font, out, options)
+        return out.getvalue()
+
+    if not has >= set(range(0x21, 0x7F)):
+        return {".woff2": cut(has)}, ""
+    return {".woff2": cut(has & CORE), "-more.woff2": cut(has - CORE)}, ranges(has - CORE)
+
+
+def fonts(out, kept):
+    """Splits every distinct font once; `kept` is where the pieces stay for the next time."""
+    kept.mkdir(parents=True, exist_ok=True)
+    shutil.rmtree(out, ignore_errors=True)
+    out.mkdir()
+    index, made, more = {}, {}, []
+    for file in sorted((ROOT / "assets/fonts").glob("*.ttf")):
+        data = file.read_bytes()
+        t = tables_of(data)
+        key = hashlib.sha256(CUT.encode())
+        for tag in sorted(t):
+            if tag not in ("head", "hhea", "OS/2", "name", "post"):
+                key.update(tag.encode() + t[tag])
+        key = key.hexdigest()[:16]
+        if key not in made:
+            note = kept / f"{key}.json"
+            if not note.exists():
+                files, rest = split(data)
+                for end, part in files.items():
+                    (kept / (key + end)).write_bytes(part)
+                note.write_text(json.dumps([[key + end for end in files], rest]))
+            files, rest = json.loads(note.read_text())
+            for name in files:
+                shutil.copy(kept / name, out)
+            if rest and rest not in more:
+                more.append(rest)
+            made[key] = [files[0], more.index(rest) if rest else -1]
+        index[file.stem] = [*made[key], *heights(t, file.name)]
+    (out / "index.json").write_text(json.dumps({"core": ranges(CORE), "more": more, "fonts": index}, separators=(",", ":")))
+    shutil.copytree(ROOT / "assets/fonts/licenses", out / "licenses")
+
+
+def main():
+    args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    args.add_argument("apps", nargs="*", default=["centre"])
+    args.add_argument("--out", type=pathlib.Path, default=ROOT / ".artifacts/web")
+    args.add_argument("--no-wasm", action="store_true", help="only the files around the modules")
+    a = args.parse_args()
+    a.out.mkdir(parents=True, exist_ok=True)
+
+    for page in WEB.glob("*.html"):
+        shutil.copy(page, a.out)
+    shutil.copytree(WEB / "js", a.out / "js", dirs_exist_ok=True)
+    assets = a.out / "assets"
+    (assets / "looks").mkdir(parents=True, exist_ok=True)
+    for look in sorted((ROOT / "assets/themes").iterdir()):
+        pack(look, assets / "looks" / f"{look.name}.txt")
+    shutil.copy(ROOT / "assets/emoji.rgba", assets)
+    shutil.copytree(ROOT / "assets/samples", assets / "samples", dirs_exist_ok=True)
+    (assets / "cells.txt").write_text("".join(f"={f.stem}\n{f.read_text().rstrip()}\n" for f in sorted((ROOT / "assets/cells").glob("*.txt"))))
+    fonts(assets / "fonts", a.out.parent / "web-fonts")
+    if a.no_wasm:
+        return
+
+    env = dict(os.environ)
+    if shutil.which("clang-20"):
+        env.setdefault("BLOOD_CC", "clang-20")
+    for app in a.apps:
+        subprocess.run(["blood", "build", f"web.{app}", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
+                        "--opt", "s", "-o", str(a.out / f"{app}.wasm")], cwd=ROOT, env=env, check=True)
+        more = WEB / app / "files.py"
+        if more.exists():
+            subprocess.run([sys.executable, str(more), str(a.out)], cwd=ROOT, check=True)
+
+
+if __name__ == "__main__":
+    main()

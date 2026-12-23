@@ -1,0 +1,102 @@
+/// The database of a worker of `rakt.page`: the official SQLite build for WebAssembly, which web/js/sqlite.js loads and calls.
+namespace rakt.page.sql
+
+/// web/js/sqlite.js. The export that uses `Open` provides it.
+pub extern service Sqlite {
+    /// 0 once the database `name` is open.
+    fn open(name: [u8]) -> u32 = "work_sql_open"
+    /// Whether what is written outlives the page.
+    fn kept() -> u32 = "work_sql_kept"
+    /// Runs an `Ask`; the length of the `Said` that `take` then copies.
+    fn run(ask: [u8]) -> u64 = "work_sql_run"
+    fn take(mut out: [u8]) = "work_sql_take"
+}
+
+/// A value on its way. A whole number is a text, as JSON's own are not exact past 2^53.
+@derive(std.Json)
+enum Cell { Null, Int(str), Real(f64), Text(str), Blob(Vec<u8>) }
+
+@derive(std.Json)
+struct Ask { sql: str, params: Vec<Cell> }
+
+@derive(std.Json)
+enum Said { Rows { columns: Vec<str>, rows: Vec<Vec<Cell>>, changes: u64 }, Wrong { code: u64 } }
+
+fn cell(v: sql.Val) -> Cell fails { sql.Error } {
+    match v {
+        .Null => .Null
+        .Bool(b) => .Int(if b { "1" } else { "0" })
+        .Int(i) => .Int("$i")
+        .Real(x) => .Real(x)
+        .Text(s) => .Text(s.clone())
+        .Bytes(b) => .Blob(b.clone())
+        .Ext { .. } => fail .Usage
+    }
+}
+
+fn value(c: Cell) -> sql.Val fails { sql.Error } {
+    match c {
+        .Null => .Null
+        .Int(s) => .Int(std.num.parse_i64(s) catch { _ => fail .Decode })
+        .Real(x) => .Real(x)
+        .Text(s) => .Text(s.clone())
+        .Blob(b) => .Bytes(b.clone())
+    }
+}
+
+/// SQLite's own result codes, as `sql` names them.
+fn wrong(code: u64) -> sql.Error {
+    match code & 255 {
+        5 | 6 => .Busy
+        14 | 10 | 26 => .Connection
+        19 => match code { 2067 | 1555 => .UniqueViolation, 787 => .ForeignKeyViolation, _ => .Constraint }
+        1 => .Syntax { at: 0 }
+        21 | 25 => .Usage
+        _ => .Internal
+    }
+}
+
+fn ask(said: str, params: [sql.Val]) -> Said needs { Sqlite } fails { sql.Error } {
+    let q = Ask { sql: said.clone(), params: [] }
+    for p in params { q.params.push(cell(p)?) }
+    let n = Sqlite.run(std.bytes.of_str(std.json.encode<Ask>(q)).view_of())
+    let out: Vec<u8> = [0u8 for _ in 0..n]
+    Sqlite.take(mut out)
+    let got = std.json.decode_bytes<Said>(out.view_of()) catch { _ => fail .Decode }
+    if got is .Wrong { code } { fail wrong(code) }
+    got
+}
+
+fn opened(name: str) -> bool needs { Sqlite } fails { sql.Error } {
+    if Sqlite.open(std.bytes.of_str(name).view_of()) != 0 { fail .Connection }
+    true
+}
+
+/// The database `name` of this site, kept in the browser's private files. Where the browser has none for a page it is in memory:
+/// see `kept`.
+pub layer Open(name: str): sql.Db needs { Sqlite } fails { sql.Error } {
+    let _open: bool = opened(name)?
+
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let .Rows { columns, rows, changes } = ask(s, params)? else { fail .Internal }
+        if kind == .Exec { return .Exec { changes: changes.to_i64() } }
+        let items: Vec<sql.Record> = []
+        for row in rows {
+            let vals: Vec<sql.Val> = []
+            for c in row { vals.push(value(c)?) }
+            items.push(sql.Record { vals: move vals })
+        }
+        .Rows { rows: sql.Rows { columns: move columns, items: move items } }
+    }
+    fn exec_script(s: str) fails { sql.Error } { let _ = ask(s, [])? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        let _ = ask(match mode { .Immediate => "BEGIN IMMEDIATE", .Exclusive => "BEGIN EXCLUSIVE", _ => "BEGIN" }, [])?
+        1
+    }
+    fn commit(_tx_id: u64) fails { sql.Error } { let _ = ask("COMMIT", [])? }
+    fn rollback(_tx_id: u64) fails { sql.Error } { let _ = ask("ROLLBACK", [])? }
+}
+
+/// Whether what is written to the open database is still there after a reload.
+pub fn kept() -> bool needs { Sqlite } { Sqlite.kept() != 0 }

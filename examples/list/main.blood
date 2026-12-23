@@ -1,0 +1,123 @@
+/// A shopping list: undo, redo, and a file that keeps the list and whether the window is dark.
+namespace list
+
+@derive(Eq, std.Json)
+struct Item { name: str, bought: bool }
+
+/// What is kept between one start and the next.
+@derive(Eq, std.Json)
+struct Saved { items: Vec<Item>, dark: bool }
+
+@derive(std.Json)
+enum Want { Open, Keep { all: Saved } }
+
+@derive(std.Json)
+enum Got { Opened { all: Saved }, Kept }
+
+enum Msg {
+    Start
+    Typed { said: str }
+    Add
+    Tick { at: u64 }
+    Undo { ev: rakt.UndoEvent }
+    Dark
+    Came { got: Result<Got, str> }
+}
+
+struct List { items: rakt.History<Vec<Item>>, dark: bool, next: str, trouble: Option<str> }
+
+fn List.new() -> List { List { items: rakt.History.new([]), dark: false, next: "", trouble: .None } }
+
+impl rakt.LiveApp<Msg, Want, Got> for List {
+    fn draw(s: List, t: rakt.Theme, mut v: ui.View<Msg>) {
+        let ground = v.style(ui.Style { bg: .Some(t.ground()) })
+        v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill, gap: t.gap(.Field), pad: ui.Insets.all(24.0) }) { v =>
+            v.row("bar", ui.Box { w: .Fill, h: .Hug, gap: t.gap(.Sm), align: .Center }) { v =>
+                rakt.input(mut v, t, "next", "What to buy", s.next, rakt.InputSpec { placeholder: "Milk" }, { move said => .Typed { said: move said } })
+                rakt.button(mut v, t, "add", "Add", rakt.ButtonSpec { variant: .Primary }, .Add)
+                rakt.switch_(mut v, t, "dark", "Dark", s.dark, rakt.SwitchSpec {}, .Dark)
+            }
+            rakt.trouble(mut v, t, "trouble", s.trouble, .Start)
+            let items = s.items.now()
+            for i in 0..items.len() {
+                rakt.checkbox(mut v, t, "item $i", items[i].name, if items[i].bought { .On } else { .Off }, rakt.CheckboxSpec {}, .Tick { at: i })
+            }
+            let bar = rakt.UndoRedoSpec { can_undo: s.items.can_undo(), can_redo: s.items.can_redo(), step: s.items.step, total: s.items.total(), latest: s.items.latest() }
+            rakt.undo_redo_bar(mut v, t, "undo", bar, { ev => .Undo { ev } })
+        }
+    }
+
+    fn on(mut s: List, mut t: rakt.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>, mut wants: rakt.Wants<Want>) {
+        let was = s.saved()
+        match msg {
+            .Start => {
+                s.trouble = .None
+                wants.read("list", .Open)
+                return
+            }
+            .Typed { said } => { s.next = said.clone() }
+            .Add => if s.next.len() > 0 {
+                let items = s.items.now()
+                items.push(Item { name: s.next.clone(), bought: false })
+                s.items.record(items, "Added ${s.next}", 0)
+                s.next = ""
+            }
+            .Tick { at } => {
+                let items = s.items.now()
+                items[at].bought = !items[at].bought
+                s.items.record(items, "Ticked ${items[at].name}", 0)
+            }
+            .Undo { ev } => match ev {
+                .Undo => s.items.undo()
+                .Redo => s.items.redo()
+                .Clear => s.items.clear()
+            }
+            .Dark => { s.dark = !s.dark }
+            .Came { got } => match got {
+                .Ok(.Opened { all }) => {
+                    s.items = rakt.History.new(all.items)
+                    s.dark = all.dark
+                    t.ask("workshop", "cobalt", if s.dark { .Dark } else { .Light })
+                    return
+                }
+                .Ok(.Kept) => { s.trouble = .None }
+                .Err(why) => { s.trouble = .Some(why.clone()) }
+            }
+        }
+        let now = s.saved()
+        if now.dark != was.dark { t.ask("workshop", "cobalt", if now.dark { .Dark } else { .Light }) }
+        if now != was { wants.write("list", .Keep { all: move now }) }
+    }
+
+    fn came(_want: Want, got: Result<Got, str>) -> Msg { .Came { got: got.clone() } }
+}
+
+fn List.saved(s: List) -> Saved { Saved { items: s.items.now(), dark: s.dark } }
+
+const FILE: str = "list.json"
+
+/// Opens the list, or writes it down.
+fn work(want: Want) -> Result<Got, str> needs { std.sys.Fs } {
+    try {
+        match want {
+            .Open => {
+                if !std.sys.Fs.exists(FILE)? { return .Ok(.Opened { all: Saved { items: [], dark: false } }) }
+                .Ok(.Opened { all: std.json.decode<Saved>(std.sys.Fs.read_text(FILE)?)? })
+            }
+            .Keep { all } => {
+                std.sys.write_text(FILE, std.json.encode<Saved>(all))?
+                .Ok(.Kept)
+            }
+        }
+    } catch {
+        std.sys.IoError { .. } => .Err("The file $FILE cannot be used.")
+        _ => .Err("The file $FILE holds something else.")
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    provide { std.tasks.PoolTasks, ui.WindowHost } {
+        let t = rakt.Theme.load("assets", "workshop", "cobalt", .Light)?
+        rakt.live.run("Shopping", 640.0, 480.0, move t, List.new(), Msg.Start) { want => work(want) }
+    }
+}

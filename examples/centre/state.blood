@@ -1,0 +1,321 @@
+/// What the window remembers, and how it answers.
+namespace centre
+
+/// What stands over the page.
+@derive(Copy, Eq, Show)
+enum Over { Nothing, Find, Alerts, Looks, Book, Donor { at: u64 }, Invite, Drive { at: u64 }, NewDrive, Person { at: u64 }, Shift { post: u64, day: i64, start: i64, end: i64 } }
+
+struct Centre {
+    book: Book
+    page: str = "today"
+    over: Over = .Nothing
+    form: Form = Form {}
+    shell: rakt.ShellState = rakt.ShellState {}
+    find: rakt.CommandState = rakt.CommandState {}
+    /// Which of today's visits are shown: those to see to, those to come, those that have been.
+    visits: u64 = 0
+    donors: rakt.TableState
+    filter: rakt.FilterState = rakt.FilterState {}
+    board: bool = true
+    lanes: rakt.BoardState = rakt.BoardState {}
+    drives: rakt.TableState
+    /// The group whose days are drawn on the stock page.
+    group: u64 = 1
+    asks: rakt.SplitState = rakt.SplitState {}
+    reply: rakt.Draft = rakt.Draft {}
+    charts: Vec<rakt.ChartState>
+    /// Months in the reports.
+    span: u64 = 12
+    week: bool = false
+    day: i64 = 0
+    posts: rakt.ScheduleState = rakt.ScheduleState {}
+    bars: rakt.SpansState = rakt.SpansState {}
+    /// The open list in the drawer that has one: a drive's stage, the look.
+    list: rakt.ListState = rakt.ListState {}
+    toasts: rakt.Toasts
+    /// The book as it was before what a toast tells of, by its number.
+    before: Option<(u64, Book)> = .None
+    ticking: bool = false
+}
+
+enum Msg {
+    Shell(rakt.ShellEvent)
+    Go(str)
+    Open(Over)
+    Find(rakt.CommandEvent)
+    Form(Typed)
+    /// The open form is filled in.
+    Done
+    Visits(u64)
+    Step { visit: u64 }
+    Donors(rakt.TableEvent)
+    Filter(rakt.FilterEvent)
+    ShowBoard(bool)
+    Board(rakt.BoardEvent)
+    Drives(rakt.TableEvent)
+    Stage(rakt.Picked)
+    Invite { drive: u64, n: u64 }
+    /// Opens the stock page at a group, or draws another there.
+    Group(u64)
+    Pick(u64)
+    /// The donors of the groups that are short.
+    Short
+    Ask(u64)
+    Asks(rakt.SplitEvent)
+    Reply(rakt.Draft)
+    Answer { ask: u64 }
+    Send { ask: u64, group: u64 }
+    Refuse { ask: u64 }
+    Chart { nth: u64, ev: rakt.ChartEvent }
+    Span(u64)
+    ShowWeek(bool)
+    Posts(rakt.SchedulePick)
+    Bars(rakt.GanttPick)
+    Look(rakt.Picked)
+    Palette(u64)
+    Dark(bool)
+    Density(u64)
+    Toast { id: u64, act: rakt.ToastAct }
+    Tick
+    Nothing
+}
+
+fn Centre.new(t: rakt.Theme) -> Centre {
+    let s = Centre {
+        book: Book.new()
+        donors: rakt.TableState { sort: .Some(rakt.TableSort { col: GIFTS, down: true }) }
+        drives: rakt.TableState { sort: .Some(rakt.TableSort { col: WHEN }) }
+        charts: [rakt.ChartState {} for _ in 0..4]
+        toasts: rakt.Toasts.new()
+    }
+    s.arrange(t)
+    s
+}
+
+impl rakt.App<Msg> for Centre {
+    fn draw(s: Centre, t: rakt.Theme, mut v: ui.View<Msg>) {
+        v.key(.Char { ch: 'k' }, ui.Mods { cmd: true }, .Open(.Find))
+        rakt.app_shell(mut v, t, "shell", s.frame(), s.shell, { move e => .Shell(move e) }) { v, part =>
+            match part {
+                .Actions => alerts(mut v, t, s)
+                .Main => page(mut v, t, s)
+                .Head | .SideFoot => ()
+            }
+        }
+        over(mut v, t, s)
+        rakt.toast_region(mut v, t, "toasts", s.toasts) { id, act => .Toast { id, act } }
+    }
+
+    fn on(mut s: Centre, mut t: rakt.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Shell(e) => match s.shell.take(s.frame(), e.clone()) {
+                .Some(.Side(.Page(id))) => s.go(mut t, id)
+                .Some(.Side(.Search)) => s.open(.Find)
+                .Some(.Side(.Settings)) => s.open(.Looks)
+                .Some(.Crumb(0)) => s.go(mut t, "today")
+                _ => ()
+            }
+            .Go(id) => s.go(mut t, id)
+            .Open(what) => s.open(what)
+            .Find(e) => { if s.find.take(s.commands(), e.clone()) is .Some(id) { s.run(mut t, id) } }
+            .Form(e) => s.form.take(e.clone())
+            .Done => s.done()
+            .Visits(tab) => { s.visits = tab }
+            .Step { visit } => {
+                let next = s.book.clone()
+                let said = next.step_on(visit)
+                s.change(said, move next)
+            }
+            .Donors(e) => {
+                match s.donors.take(donor_columns(), donor_table(), e.clone()) {
+                    .Open { row } => s.open(.Donor { at: row })
+                    .Bulk { .. } => s.open(.Invite)
+                    _ => ()
+                }
+                t.aim(s.donors.aimed())
+            }
+            .Filter(e) => { if s.filter.take(e.clone()) { s.sift() } }
+            .ShowBoard(board) => { s.board = board }
+            .Board(e) => {
+                match s.lanes.take(e.clone()) {
+                    .Open { card } => s.open(.Drive { at: card })
+                    .Moved { card, to, .. } => s.move_drive(card, STAGES[to])
+                    _ => ()
+                }
+                t.aim(s.lanes.aimed())
+            }
+            .Drives(e) => {
+                if s.drives.take(drive_columns(), drive_table(), e.clone()) is .Open { row } { s.open(.Drive { at: row }) }
+                t.aim(s.drives.aimed())
+            }
+            .Stage(p) => {
+                s.list = p.state.clone()
+                if s.over is .Drive { at } && p.pick.one(.None) is .Some(ix) { s.move_drive(at, STAGES[ix]) }
+            }
+            .Invite { drive, n } => {
+                let next = s.book.clone()
+                next.drives[drive].invite(n)
+                s.change("$n invites sent for ${next.drives[drive].name}", move next)
+            }
+            .Group(g) => {
+                s.group = g
+                s.go(mut t, "stock")
+            }
+            .Pick(g) => { s.group = g }
+            .Short => {
+                s.filter = rakt.FilterState { picked: [s.book.at(.Short)] }
+                s.sift()
+                s.go(mut t, "donors")
+            }
+            .Ask(ix) => {
+                s.asks.chosen = .Some(ix)
+                s.go(mut t, "requests")
+            }
+            .Asks(e) => {
+                s.asks.take(letters(), e.clone())
+                s.reply = rakt.Draft {}
+            }
+            .Reply(d) => { s.reply = d.clone() }
+            .Answer { ask } => s.answer(ask)
+            .Send { ask, group } => {
+                let next = s.book.clone()
+                next.send(ask, group)
+                s.change("${next.asks[ask].units} ${GROUPS[group]} on the way to ${next.asks[ask].place}", move next)
+            }
+            .Refuse { ask } => {
+                let next = s.book.clone()
+                next.refuse(ask)
+                s.change("${next.asks[ask].place} knows it cannot be done", move next)
+            }
+            .Chart { nth, ev } => s.charts[nth].take(ev)
+            .Span(n) => { s.span = n }
+            .ShowWeek(week) => { s.week = week }
+            .Posts(p) => {
+                s.posts = p.state.clone()
+                s.post(p.act)
+            }
+            .Bars(p) => {
+                s.bars = p.state.clone()
+                s.bar(p.act)
+            }
+            .Look(p) => {
+                s.list = p.state.clone()
+                if p.pick.one(.None) is .Some(ix) { t.ask(rakt.LOOKS[ix], t.palette, t.mode) }
+            }
+            .Palette(ix) => t.ask(t.look, rakt.PALETTES[ix], t.mode)
+            .Dark(dark) => t.ask(t.look, t.palette, if dark { .Dark } else { .Light })
+            .Density(ix) => { t.density = DENSITIES[ix] }
+            .Toast { id, act } => s.toasted(id, act)
+            .Tick => {
+                s.ticking = false
+                let _ = s.toasts.pass(TICK)
+            }
+            .Nothing => ()
+        }
+        s.arrange(t)
+        if s.toasts.len() > 0 && !s.ticking {
+            s.ticking = true
+            cmds.after(std.time.millis(TICK.to_i64()), .Tick)
+        }
+    }
+}
+
+const TICK: u64 = 250
+const DENSITIES: [rakt.Density; 3] = [.Compact, .Comfortable, .Spacious]
+
+fn Centre.go(mut s: Centre, mut t: rakt.Theme, page: str) {
+    s.page = page.clone()
+    s.over = .Nothing
+    t.show("page")
+}
+
+fn Centre.open(mut s: Centre, what: Over) {
+    // The donor whose drawer is open is the one meant.
+    let who: Option<u64> = if s.over is .Donor { at } && what == .Book { .Some(at) } else { .None }
+    let guests: Vec<u64> = if s.over is .Donor { at } { [at] } else { s.donors.chosen() }
+    s.over = what
+    s.form = Form { who, guests: move guests }
+    s.list = rakt.ListState {}
+    if what == .Find { s.find = rakt.CommandState {} }
+}
+
+/// Changes the book, and says so in a toast that can take it back.
+fn Centre.change(mut s: Centre, said: str, move next: Book) {
+    let was = std.mem.replace(mut s.book, move next)
+    let id = s.toasts.show(rakt.Toast { kind: .Good, title: said.clone(), action: "Undo" })
+    s.before = .Some((id, move was))
+    s.donors.stale = true
+    s.drives.stale = true
+}
+
+fn Centre.toasted(mut s: Centre, id: u64, act: rakt.ToastAct) {
+    s.toasts.drop(id)
+    if act != .Act { return }
+    if std.mem.replace(mut s.before, .None) is .Some(was) && was.0 == id {
+        s.book = was.1.clone()
+        s.donors.stale = true
+        s.drives.stale = true
+        s.over = .Nothing
+    }
+}
+
+fn Centre.move_drive(mut s: Centre, at: u64, stage: Stage) {
+    if s.book.drives[at].stage == stage { return }
+    let next = s.book.clone()
+    next.drives[at].move_to(stage)
+    s.change("${next.drives[at].name} is ${std.text.lower(stage.said())}", move next)
+}
+
+fn Centre.answer(mut s: Centre, ask: u64) {
+    let said = s.reply.text.trim()
+    if said.len() == 0 { return }
+    let next = s.book.clone()
+    next.asks[ask].past.push(rakt.ActivityItem { who: ME, when: "Just now", body: said.clone() })
+    s.reply = rakt.Draft {}
+    s.change("Answer sent to ${next.asks[ask].place}", move next)
+}
+
+fn Centre.move_shift(mut s: Centre, id: str, to: |Shift| -> Shift) {
+    let next = s.book.clone()
+    let said = ""
+    for i in 0..next.shifts.len() {
+        if next.shifts[i].id == id {
+            next.shifts[i] = to(next.shifts[i])
+            let x = next.shifts[i]
+            said = "${CREW[x.who].name}: ${POSTS[x.post]}, ${clock(x.start)} to ${clock(x.end)}"
+        }
+    }
+    s.change(said, move next)
+}
+
+fn Centre.post(mut s: Centre, act: rakt.ScheduleAct) {
+    match act {
+        .Day { date } => { s.day = from_iso(date) ?? s.day }
+        .Open { id } => for x in s.book.shifts { if x.id == id { s.open(.Person { at: x.who }) } }
+        .Free { on, start, end } => s.open(.Shift { post: place(POSTS[..], on) ?? 0, day: s.day, start, end })
+        .Put { id, on, start, end } => s.move_shift(id) { x => Shift { post: place(POSTS[..], on) ?? x.post, start, end, ..x.clone() } }
+        .Nothing => ()
+    }
+}
+
+fn Centre.bar(mut s: Centre, act: rakt.GanttAct) {
+    match act {
+        .Open { id } => for x in s.book.shifts { if x.id == id { s.open(.Person { at: x.who }) } }
+        .Put { id, start, end } => s.move_shift(id) { x => Shift { from: start.to_i64() - 3, to: end.to_i64() - 3, ..x.clone() } }
+        .Nothing => ()
+    }
+}
+
+/// The tables' order and the board's lanes follow the book.
+fn Centre.arrange(mut s: Centre, t: rakt.Theme) {
+    let b = s.book
+    s.donors.arrange(t, b.donors.len(), donor_table(), { row, col => donor_sorts(b.donors[row], col) }, { _ => "" })
+    s.drives.arrange(t, b.drives.len(), drive_table(), { row, col => drive_sorts(b.drives[row], col) }, { _ => "" })
+    if s.lanes.carry is .Some(_) { return }
+    s.lanes.lanes = [[i for i in 0..b.drives.len() if b.drives[i].stage == stage] for stage in STAGES]
+}
+
+fn place(names: [str], name: str) -> Option<u64> {
+    for i in 0..names.len() { if names[i] == name { return .Some(i) } }
+    .None
+}

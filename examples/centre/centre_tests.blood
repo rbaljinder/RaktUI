@@ -1,0 +1,186 @@
+namespace centre.tests
+
+fn centre_() -> (centre.Centre, rakt.Theme) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let t = rakt.Theme.load("assets", "lumen", "blood", .Light)?
+    (centre.Centre.new(t), move t)
+}
+
+/// Hands the window a message, as a press would.
+fn say(mut s: centre.Centre, mut t: rakt.Theme, msg: centre.Msg) {
+    let cmds = ui.Cmds.new<centre.Msg>()
+    rakt.App.on(mut s, mut t, msg, mut cmds)
+}
+
+fn pick(ix: u64) -> rakt.Picked { rakt.Picked { state: rakt.ListState {}, pick: .Option { ix } } }
+
+test "today: a visit goes from the door to the shelf, and every page knows" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        let ix = s.book.now(.Booked)[0]
+        let who = s.book.visits[ix].donor
+        let group = s.book.donors[who].group
+        let (units, gifts, week) = (s.book.units(group), s.book.donors[who].gifts, s.book.week())
+        for _ in 0..3 { say(mut s, mut t, .Step { visit: ix }) }
+        assert s.book.visits[ix].step == .Given
+        assert s.book.units(group) == units + 1 && s.book.came[group][13] >= 1.0
+        assert s.book.donors[who].gifts == gifts + 1 && s.book.donors[who].last() == "Today"
+        assert s.book.week() == week + 1
+        assert s.toasts.len() == 3
+    }
+}
+
+test "today: nobody is seated while every chair is taken" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        for i in 0..s.book.visits.len() { if s.book.visits[i].step == .Booked { say(mut s, mut t, .Step { visit: i }) } }
+        for i in s.book.now(.Here) { say(mut s, mut t, .Step { visit: i }) }
+        assert s.book.now(.Seated).len() == centre.CHAIRS && s.book.free_chair() is .None
+        assert s.book.now(.Here).len() > 0
+    }
+}
+
+test "today: a booked visit stands in the order of the day, and can be taken back" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        say(mut s, mut t, .Open(.Book))
+        say(mut s, mut t, .Done)
+        assert s.over == .Book && s.form.tried
+        say(mut s, mut t, .Form(.Who(pick(40))))
+        say(mut s, mut t, .Form(.When(pick(4))))
+        say(mut s, mut t, .Done)
+        assert s.over == .Nothing && s.book.visits.len() == 33 && s.book.is_booked(40)
+        for i in 1..33 { assert s.book.visits[i - 1].at <= s.book.visits[i].at }
+        say(mut s, mut t, .Toast { id: 1, act: .Act })
+        assert s.book.visits.len() == 32 && s.toasts.len() == 0
+    }
+}
+
+test "donors: filters leave those they name, and an invitation counts at its drive" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        say(mut s, mut t, .Short)
+        assert s.page == "donors" && s.donors.rows.len() > 0
+        for i in s.donors.rows { assert s.book.level(s.book.donors[i].group) == .Short }
+        say(mut s, mut t, .Donors(.TickAll))
+        let n = s.donors.count()
+        say(mut s, mut t, .Donors(.Bulk { ix: 0 }))
+        assert s.over == .Invite && s.form.guests.len() == n
+        let drive = s.book.coming()[1]
+        let was = s.book.drives[drive].invited
+        say(mut s, mut t, .Form(.Who(pick(1))))
+        say(mut s, mut t, .Done)
+        assert s.book.drives[drive].invited == was + n && s.donors.count() == 0
+    }
+}
+
+test "drives: a card carried to another lane changes the drive, and undo puts it back" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        s.move_drive(1, .Running)
+        s.arrange(t)
+        assert s.book.drives[1].stage == .Running && s.lanes.lanes[3].len() == 2
+        say(mut s, mut t, .Toast { id: 1, act: .Act })
+        assert s.book.drives[1].stage == .Open && s.lanes.lanes[3].len() == 1
+    }
+}
+
+test "drives: a new one with something left out is not added, and says what is missing" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        say(mut s, mut t, .Open(.NewDrive))
+        say(mut s, mut t, .Form(.Name("River market")))
+        say(mut s, mut t, .Done)
+        assert s.over == .NewDrive && s.form.tried && s.book.drives.len() == 11
+        say(mut s, mut t, .Form(.Town("Eastquay")))
+        say(mut s, mut t, .Form(.Who(pick(0))))
+        say(mut s, mut t, .Form(.Day(rakt.DatePick { state: rakt.DateState {}, value: .Some(["2026-06-20"]) })))
+        say(mut s, mut t, .Done)
+        assert s.over == .Nothing && s.book.drives.len() == 12
+        let made = s.book.drives[11]
+        assert made.code == "D-138" && made.stage == .Planned && centre.day_words(made.day) == "Sat 20 Jun"
+    }
+}
+
+test "stock and requests: what is sent leaves the shelf, the oldest first" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        let ask = s.book.asks[0]
+        let (group, units, was) = (ask.group, ask.units, s.book.units(ask.group))
+        say(mut s, mut t, .Send { ask: 0, group })
+        assert s.book.units(group) == was - units && s.book.asks[0].state == .Sent
+        for l in s.book.lots { if l.group == group { assert l.until > 2 } }
+        assert s.book.waiting().len() == 6
+    }
+}
+
+test "requests: an answer is kept with the request" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        say(mut s, mut t, .Reply(rakt.Draft.of("On its way at noon.")))
+        say(mut s, mut t, .Answer { ask: 1 })
+        assert s.book.asks[1].past.len() == 1 && s.book.asks[1].past[0].body == "On its way at noon."
+        assert s.reply.text == ""
+    }
+}
+
+test "rota: a turn is carried to another post, and a free time takes someone on" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        say(mut s, mut t, .Posts(rakt.SchedulePick { state: rakt.ScheduleState {}, act: .Put { id: "s2", on: "Van", start: 480, end: 720 } }))
+        assert s.book.shifts[1].post == 3 && s.book.shifts[1].start == 480
+        let n = s.book.shifts.len()
+        say(mut s, mut t, .Posts(rakt.SchedulePick { state: rakt.ScheduleState {}, act: .Free { on: "Reception", start: 810, end: 1200 } }))
+        say(mut s, mut t, .Form(.Who(pick(10))))
+        say(mut s, mut t, .Done)
+        assert s.book.shifts.len() == n + 1 && s.book.shifts[n].end == 1170
+    }
+}
+
+test "a toast goes by itself" {
+    provide { std.sys.Host } {
+        let (s, t) = centre_()?
+        say(mut s, mut t, .Refuse { ask: 6 })
+        for _ in 0..19 { say(mut s, mut t, .Tick) }
+        assert s.toasts.len() == 1
+        say(mut s, mut t, .Tick)
+        assert s.toasts.len() == 0
+    }
+}
+
+fn key(mut w: ui.Scene<centre.Msg>, mut sh: ui.Window, mut app: rakt.Dressed<centre.Centre>, move key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) needs { ui.WindowHost } {
+    w.input(mut app, .Key { key: move key, mods })
+    for _ in 0..4 { let _ = rakt.settle(mut w, mut sh, mut app) }
+}
+
+test "search: command and K put the caret in it, and what is typed finds a donor" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let (s, t) = centre_()?
+        let app = rakt.Dressed { app: move s, theme: move t }
+        let w = ui.Scene.open<centre.Msg>(4096u64, 1440.0, 900.0)
+        let sh = ui.Window.headless(.Light)
+        w.prefer(.Instant)
+        let _ = rakt.settle(mut w, mut sh, mut app)
+        key(mut w, mut sh, mut app, .Char { ch: 'k' }, ui.Mods { cmd: true })
+        assert app.app.over == .Find
+        let word: Vec<u32> = ['o', 'm', 'a', 'r']
+        for ch in word { key(mut w, mut sh, mut app, .Char { ch }) }
+        assert app.app.find.query == "omar"
+        key(mut w, mut sh, mut app, .Enter)
+        assert app.app.over is .Donor { at } && app.app.book.donors[at].name == "Omar Farouk"
+    }
+}
+
+test "search: a letter typed before its panel has faded in is not lost" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let (s, t) = centre_()?
+        let app = rakt.Dressed { app: move s, theme: move t }
+        let w = ui.Scene.open<centre.Msg>(4096u64, 1440.0, 900.0)
+        let sh = ui.Window.headless(.Light)
+        w.prefer(.Full)
+        let _ = rakt.settle(mut w, mut sh, mut app)
+        w.input(mut app, .Key { key: .Char { ch: 'k' }, mods: ui.Mods { cmd: true } })
+        let _ = rakt.settle(mut w, mut sh, mut app)
+        w.input(mut app, .Key { key: .Char { ch: 'o' }, mods: ui.Mods {} })
+        assert app.app.find.query == "o"
+    }
+}

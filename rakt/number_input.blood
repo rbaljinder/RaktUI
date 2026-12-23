@@ -1,0 +1,153 @@
+/// A number with its minus and plus: typed, stepped by the buttons, by the up and down keys, and by ten with shift.
+namespace rakt
+
+pub struct NumberSpec {
+    pub size: rakt.ControlSize = .Md
+    pub placeholder: str = ""
+    /// Plain decimals; "" for no bound.
+    pub min: str = ""
+    pub max: str = ""
+    pub step: str = "1"
+    pub prefix: str = ""
+    pub suffix: str = ""
+    /// A caption over the box with the sideways arrows beside it.
+    pub scrub: str = ""
+    pub hide_steppers: bool = false
+    /// Stands in `rakt.field`, at medium size.
+    pub framed: bool = false
+    pub wrong: bool = false
+    pub disabled: bool = false
+    pub read_only: bool = false
+    pub less: str = "Decrease value"
+    pub more: str = "Increase value"
+}
+
+/// A decimal as a whole number of its smallest unit, so stepping never passes through a float. None while the text is not
+/// a number yet, or has more than 18 figures.
+fn number_scaled(text: str) -> Option<(i64, u64)> {
+    let units: i64 = 0
+    let scale: u64 = 0
+    let figures: u64 = 0
+    let minus = false
+    let past = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '-' && i == 0 {
+            minus = true
+        } else if b == '.' && !past {
+            past = true
+        } else if b >= '0' && b <= '9' {
+            figures += 1
+            if figures > 17 { return .None }
+            units = units * 10 + (b - '0').to_i64()
+            if past { scale += 1 }
+        } else {
+            return .None
+        }
+    }
+    if figures == 0 { .None } else { .Some((if minus { -units } else { units }, scale)) }
+}
+
+fn number_lift(v: (i64, u64), scale: u64) -> i64 {
+    let n = v.0
+    for _ in v.1..scale { n = n * 10 }
+    n
+}
+
+fn number_plain(units: i64, scale: u64) -> str {
+    let minus = units < 0
+    let figures = "${if minus { -units } else { units }}"
+    while figures.len() <= scale { figures = "0$figures" }
+    let out = if minus { "-" } else { "" }
+    out.push(figures[0..figures.len() - scale])
+    if scale > 0 {
+        out.push(".")
+        out.push(figures[figures.len() - scale..figures.len()])
+    }
+    out
+}
+
+/// `value` moved by `times` steps and held within the bounds, exactly; an empty value steps from 0. None when `value` or
+/// a bound cannot be read as a number.
+pub fn step_number(value: str, times: i64, spec: NumberSpec) -> Option<str> {
+    let from = number_scaled(if value.trim().len() == 0 { "0" } else { value.trim().clone() })?
+    let by = number_scaled(spec.step)?
+    let low = number_scaled(spec.min)
+    let high = number_scaled(spec.max)
+    let scale = if by.1 > from.1 { by.1 } else { from.1 }
+    if low is .Some(b) && b.1 > scale { scale = b.1 }
+    if high is .Some(b) && b.1 > scale { scale = b.1 }
+    // Past 17 figures the sum may not fit.
+    if value.len() + scale - from.1 > 18 || spec.step.len() + scale - by.1 > 16 { return .None }
+    let next = number_lift(from, scale) + number_lift(by, scale) * times
+    if low is .Some(b) && next < number_lift(b, scale) { next = number_lift(b, scale) }
+    if high is .Some(b) && next > number_lift(b, scale) { next = number_lift(b, scale) }
+    .Some(number_plain(next, scale))
+}
+
+fn number_typed(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if (b >= '0' && b <= '9') || b == '.' || b == '-' { out.push(s[i..i + 1]) }
+    }
+    out
+}
+
+/// Draws the control. `value` is a plain decimal, "1250.5", or ""; it is shown with its thousands apart until someone
+/// types in it. Every edit and step sends the new plain decimal.
+pub fn number_input<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, value: str, spec: NumberSpec, send: |move str| -> Msg) {
+    let n = spec.size.ix()
+    let stack = t.part(rakt.parts.fields.NUMBER_STACK)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: stack.row_gap }) { v =>
+        if spec.scrub.len() > 0 {
+            let s = t.part(rakt.parts.fields.NUMBER_SCRUB)
+            v.row("scrub", ui.Box { w: .Hug, h: .Fixed { pt: s.h }, gap: s.gap, align: .Center }) { v =>
+                rakt.icon(mut v, "arrows", rakt.icons.ARROWS_LEFT_RIGHT, t.part(rakt.parts.fields.SCRUB_GLYPH).w, s.fg)
+                rakt.text(mut v, "words", s, spec.scrub)
+            }
+        }
+        let skin = if spec.framed && !spec.disabled && !spec.wrong { rakt.parts.fields.FRAMED_NUMBER }
+            else { (if spec.disabled { rakt.parts.fields.NUMBER_OFF_XS } else if spec.wrong { rakt.parts.fields.NUMBER_WRONG_XS }
+                else { rakt.parts.fields.NUMBER_XS }).plus(n) }
+        let box_id = v.scope_id().child("box")
+        let editing = t.live.focus == box_id.child("in").child("entry").child("input")
+        let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+        rakt.field_box(mut v, t, "box", skin, "entry", .Row, b, rakt.Wear { clip: true }) { v, _ =>
+            if spec.prefix.len() > 0 { rakt.affix(mut v, t, "prefix", spec.prefix, false, spec.size, spec.disabled) }
+            let words = t.part((if spec.disabled { rakt.parts.fields.NUMBER_INPUT_OFF_XS } else { rakt.parts.fields.NUMBER_INPUT_XS }).plus(n)).to_owned()
+            if spec.framed { words = rakt.as_framed(words, t.part(rakt.parts.fields.FRAMED_NUMBER_INPUT)) }
+            let e = rakt.Entry { placeholder: spec.placeholder.clone(), disabled: spec.disabled, read_only: spec.read_only, keys: .Decimal, caret: .Some(mask_caret) }
+            rakt.entry(mut v, "entry", label, if editing { value.clone() } else { rakt.grouped(value) }, words, t.part(rakt.parts.fields.GROUP_GHOST_XS.plus(n)), e) { move typed =>
+                send(number_typed(typed))
+            }
+            let live = !spec.disabled && !spec.read_only
+            if live {
+                for by in [1i64, 10] {
+                    let mods = ui.Mods { shift: by == 10 }
+                    if step_number(value, by, spec) is .Some(next) { v.on_key(.Up, mods, send(next)) }
+                    if step_number(value, -by, spec) is .Some(next) { v.on_key(.Down, mods, send(next)) }
+                }
+            }
+            if spec.suffix.len() > 0 { rakt.affix(mut v, t, "suffix", spec.suffix, true, spec.size, spec.disabled) }
+            if !spec.hide_steppers {
+                let steppers = t.part(rakt.parts.fields.STEPPERS).to_owned()
+                // A disabled box fades its rules with the rest; the one between the two is measured so.
+                if spec.disabled { steppers.ink[3] = t.part(rakt.parts.fields.STEP_NEXT_OFF).ink[3] }
+                rakt.box(mut v, t, "steppers", steppers, .Row, ui.Box { w: .Hug, h: .Fill }) { v =>
+                    step_button(mut v, t, "less", spec.less, rakt.icons.MINUS, rakt.parts.fields.STEP, rakt.parts.fields.STEP_OFF, if live { step_number(value, -1, spec) } else { .None }, send)
+                    step_button(mut v, t, "more", spec.more, rakt.icons.PLUS, rakt.parts.fields.STEP_NEXT, rakt.parts.fields.STEP_NEXT_OFF, if live { step_number(value, 1, spec) } else { .None }, send)
+                }
+            }
+        }
+    }
+}
+
+fn step_button<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, glyph: str, on: rakt.PartId, off: rakt.PartId, move next: Option<str>, send: |move str| -> Msg) {
+    let px = t.part(rakt.parts.fields.STEP_GLYPH).w
+    let b = ui.Box { w: .Fixed { pt: t.part(on).w }, h: .Fill, align: .Center, justify: .Center }
+    match next {
+        .Some(value) => rakt.press(mut v, t, key, on, b, label, 0u8, rakt.Wear { skip: true }, send(value)) { v, p, _ => rakt.icon(mut v, "glyph", glyph, px, p.fg, .Bold) }
+        .None => rakt.hold(mut v, t, key, off, b, label, rakt.Wear {}) { v, p => rakt.icon(mut v, "glyph", glyph, px, p.fg, .Bold) }
+    }
+}

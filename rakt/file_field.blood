@@ -1,0 +1,206 @@
+/// Choosing files: a form's one-line picker, and the area to drop them on. The toolkit opens no file dialog and reports no
+/// dropped file, so the app does both and hands the names back.
+namespace rakt
+
+pub struct FileFieldSpec {
+    pub multiple: bool = false
+    pub disabled: bool = false
+    /// Words for the button and for an empty choice; "" for mistri's own.
+    pub choose: str = ""
+    pub none: str = ""
+}
+
+/// A framed file picker. `names` are the files chosen; a press sends `msg`, for the app to open its file dialog.
+pub fn file_field<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, frame: rakt.FieldFrame, names: Vec<str>, spec: FileFieldSpec, move msg: Msg) {
+    let choose = if spec.choose.len() > 0 { spec.choose.clone() } else if spec.multiple { "Choose files" } else { "Choose file" }
+    let said = ""
+    for i in 0..names.len() {
+        if i > 0 { said.push(", ") }
+        said.push(names[i])
+    }
+    let some = said.len() > 0
+    let shown = if some { said } else if spec.none.len() > 0 { spec.none.clone() } else { "No file chosen" }
+    let words = t.part(if some { rakt.parts.fields.FILE_NAME } else if spec.disabled { rakt.parts.fields.FILE_NONE_OFF } else { rakt.parts.fields.FILE_NONE })
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(rakt.parts.fields.FILE).h }, align: .Center }
+    let name = "${frame.label}: $choose"
+    let g = rakt.field_open(mut v, t, key, frame)
+    if spec.disabled {
+        rakt.hold(mut v, t, "file", rakt.parts.fields.FILE_OFF, b, name, rakt.Wear {}) { v, _ =>
+            file_words(mut v, t, t.part(rakt.parts.fields.FILE_BUTTON_OFF), choose, words, shown)
+        }
+    } else {
+        rakt.press(mut v, t, "file", rakt.parts.fields.FILE, b, name, 0u8, rakt.Wear {}, move msg) { v, _, state =>
+            // The box is the control and shows where the keyboard is; the button in it only answers the pointer.
+            let on = if state == .Focus && t.live.pose is .None { rakt.State.Rest } else { state }
+            file_words(mut v, t, t.part_in(rakt.parts.fields.FILE_BUTTON, on), choose, words, shown)
+        }
+    }
+    rakt.field_close(mut v, t, move g, frame)
+}
+
+fn file_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, face: rakt.Part, choose: str, words: rakt.Part, shown: str) {
+    rakt.box(mut v, t, "choose", face, .Row, ui.Box { w: .Hug, h: .Fixed { pt: t.part(rakt.parts.fields.FILE_BUTTON).h }, align: .Center, justify: .Center }) { v =>
+        rakt.text(mut v, "words", face, choose)
+    }
+    rakt.text_in(mut v, "names", words, shown, .Fill, words.fg)
+}
+
+/// A file as the list under a dropzone shows it.
+pub struct FileRow { pub name: str, pub bytes: u64 }
+
+/// "18 kB": thousands, one decimal under ten.
+pub fn file_size(bytes: u64) -> str {
+    let units = ["kB", "MB", "GB", "TB"]
+    if bytes == 1 { return "1 byte" }
+    if bytes < 1000 { return "$bytes byte" }
+    let n = bytes.to_f64()
+    let unit: u64 = 0
+    n = n / 1000.0
+    while (n + 0.5).floor() >= 1000.0 && unit + 1 < units.len() {
+        n = n / 1000.0
+        unit += 1
+    }
+    let tenths = if n < 10.0 { (n * 10.0 + 0.5).floor().to_u64() } else { (n + 0.5).floor().to_u64() * 10 }
+    if tenths % 10 == 0 { "${tenths / 10} ${units[unit]}" } else { "${tenths / 10}.${tenths % 10} ${units[unit]}" }
+}
+
+@derive(Show)
+pub enum FileEdit {
+    /// Open the file dialog.
+    Browse
+    /// Take away the file at this place in the list.
+    Remove(u64)
+}
+
+pub struct DropSpec {
+    pub title: str = "Drop files here, or click to browse"
+    pub button: str = "Choose file"
+    /// The sentence under the title. "" for what the limits below say, or mistri's own.
+    pub hint: str = ""
+    /// Formats shown as pills, in place of the sentence: ".csv".
+    pub badges: Vec<str> = []
+    pub accept: str = ""
+    /// Bytes; 0 for no limit.
+    pub max_size: u64 = 0
+    pub max_files: u64 = 0
+    /// One file already named inside the area.
+    pub file_name: str = ""
+    /// A short row in place of the tall area.
+    pub compact: bool = false
+    pub wrong: bool = false
+    pub disabled: bool = false
+    /// Files are held over it.
+    pub over: bool = false
+}
+
+fn DropSpec.said(s: DropSpec) -> str {
+    if s.hint.len() > 0 || s.badges.len() > 0 { return s.hint.clone() }
+    let out = s.accept.clone()
+    if s.max_size > 0 { out = "$out${if out.len() > 0 { " • " } else { "" }}up to ${rakt.file_size(s.max_size)}" }
+    if s.max_files > 0 { out = "$out${if out.len() > 0 { " • " } else { "" }}max ${s.max_files} files" }
+    if out.len() > 0 { out } else { "Supports drag & drop or clipboard paste" }
+}
+
+/// The area to drop files on, and the files already there under it.
+pub fn file_dropzone<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, files: Vec<FileRow>, spec: DropSpec, send: |move FileEdit| -> Msg) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: t.part(rakt.parts.fields.DROP_STACK).row_gap }) { v =>
+        let skin = if spec.disabled { rakt.parts.fields.DROP_OFF } else if spec.wrong { rakt.parts.fields.DROP_WRONG } else { rakt.parts.fields.DROP }
+        let id = v.scope_id().child("zone")
+        let state = if spec.disabled { rakt.State.Rest } else { t.state(mut v, id) }
+        let p = t.part_in(if spec.over && !spec.disabled { rakt.parts.fields.DROP_OVER } else { skin }, state).to_owned()
+        if spec.compact {
+            let small = t.part(rakt.parts.fields.DROP_SMALL)
+            p.pad = small.pad
+            p.gap = small.gap
+        }
+        let b = ui.Box { w: .Fill, h: .Hug, align: .Center, gap: p.gap }
+        let wear = rakt.Wear {}
+        let outer = v.open_stack("zone", outer_box(mut v, p, b, wear))
+        if !spec.disabled { v.on_click(send(.Browse)) }
+        v.describe(if spec.disabled { ui.DISABLED } else { 0u8 }, label)
+        // The button in it is the stop for Tab.
+        v.tab_skip()
+        let d = open_in(mut v, t, move outer, id, p, if spec.compact { .Row } else { .Col }, b, wear)
+        let icon = t.part(if spec.disabled { rakt.parts.fields.DROP_ICON_OFF } else { rakt.parts.fields.DROP_ICON })
+        rakt.box(mut v, t, "icon", icon, .Row, ui.Box { w: .Fixed { pt: icon.w }, h: .Fixed { pt: icon.h }, align: .Center, justify: .Center }) { v =>
+            rakt.icon(mut v, "glyph", rakt.icons.UPLOAD_SIMPLE, t.part(if spec.compact { rakt.parts.fields.DROP_SMALL_GLYPH } else { rakt.parts.fields.DROP_GLYPH }).w, icon.fg)
+        }
+        let copy = t.part(rakt.parts.fields.DROP_COPY)
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: copy.row_gap, align: if spec.compact { .Start } else { .Center } }) { v =>
+            let title = t.part(if spec.disabled { rakt.parts.fields.DROP_TITLE_OFF } else { rakt.parts.fields.DROP_TITLE }).to_owned()
+            title.center = !spec.compact
+            rakt.prose(mut v, "title", title, spec.title)
+            if spec.badges.len() > 0 {
+                let row = t.part(rakt.parts.fields.DROP_BADGES)
+                let badge = t.part(rakt.parts.fields.DROP_BADGE)
+                v.row("badges", ui.Box { w: .Hug, h: .Hug, gap: row.gap }) { v =>
+                    for i in 0..spec.badges.len() {
+                        v.stack_ix(i, ui.Box { w: .Hug, h: .Hug }) { v =>
+                            rakt.box(mut v, t, "badge", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v => rakt.text(mut v, "words", badge, spec.badges[i]) }
+                        }
+                    }
+                }
+            }
+            let said = spec.said()
+            if said.len() > 0 {
+                let hint = t.part(if spec.disabled { rakt.parts.fields.DROP_HINT_OFF } else { rakt.parts.fields.DROP_HINT }).to_owned()
+                hint.center = !spec.compact
+                rakt.prose(mut v, "hint", hint, said)
+            }
+            if spec.file_name.len() > 0 {
+                let name = t.part(rakt.parts.fields.DROP_NAME)
+                rakt.box(mut v, t, "name", name, .Row, ui.Box { w: .Hug, h: .Fixed { pt: name.h }, align: .Center }) { v =>
+                    rakt.icon(mut v, "glyph", rakt.icons.FILE_TEXT, t.part(rakt.parts.fields.DROP_NAME_GLYPH).w, name.fg)
+                    rakt.text(mut v, "words", t.part(rakt.parts.fields.DROP_NAME_WORDS), spec.file_name)
+                }
+            }
+        }
+        let face = t.part(rakt.parts.fields.DROP_BUTTON)
+        let button = ui.Box { w: .Hug, h: .Fixed { pt: face.h }, align: .Center, justify: .Center }
+        v.col("room", ui.Box { w: .Hug, h: .Hug, pad: face.margin }) { v =>
+            if spec.disabled {
+                rakt.hold(mut v, t, "browse", rakt.parts.fields.DROP_BUTTON_OFF, button, "$label: ${spec.button}", wear) { v, q => rakt.text(mut v, "words", q, spec.button) }
+            } else {
+                rakt.press(mut v, t, "browse", rakt.parts.fields.DROP_BUTTON, button, "$label: ${spec.button}", 0u8, wear, send(.Browse)) { v, q, _ => rakt.text(mut v, "words", q, spec.button) }
+            }
+        }
+        rakt.close(mut v, move d, p, wear)
+        if files.len() > 0 { file_list(mut v, t, files, spec.disabled, send) }
+    }
+}
+
+fn file_list<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, files: Vec<FileRow>, disabled: bool, send: |move FileEdit| -> Msg) {
+    let list = t.part(rakt.parts.fields.FILES)
+    let d = rakt.open(mut v, t, "files", list, .Col, ui.Box { w: .Fill, h: .Hug }, rakt.Wear {})
+    for i in 0..files.len() {
+        let g = v.open_stack_ix(i, ui.Box { w: .Fill, h: .Hug })
+        file_row(mut v, t, files[i], disabled, send(.Remove(i)))
+        v.end(move g)
+    }
+    rakt.close(mut v, move d, list, rakt.Wear {})
+}
+
+fn file_row<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, file: FileRow, disabled: bool, move remove: Msg) {
+    let row = t.part(rakt.parts.fields.FILES_ROW).to_owned()
+    let before = ui.Insets { left: row.gap, top: 0.0, right: 0.0, bottom: 0.0 }
+    row.gap = 0.0
+    let icon = t.part(rakt.parts.fields.FILES_ICON)
+    let d = rakt.open(mut v, t, "row", row, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center }, rakt.Wear {})
+    // mistri's icon grows with the row: it and the space after the name share what the words leave.
+    rakt.box(mut v, t, "icon", icon, .Row, ui.Box { w: .Fill, h: .Fixed { pt: icon.h }, align: .Center, justify: .Center }) { v =>
+        rakt.icon(mut v, "glyph", rakt.icons.FILE_TEXT, t.part(rakt.parts.fields.FILES_GLYPH).w, icon.fg)
+    }
+    v.col("words", ui.Box { w: .Hug, h: .Hug, pad: before }) { v =>
+        rakt.text(mut v, "name", t.part(rakt.parts.fields.FILES_NAME), file.name)
+        rakt.text(mut v, "size", t.part(rakt.parts.fields.FILES_SIZE), rakt.file_size(file.bytes))
+    }
+    v.col("rest", ui.Box { w: .Fill, h: .Fixed { pt: icon.h } }) { _ => () }
+    if disabled {
+        let _ = move remove
+    } else {
+        let room = v.open_col("room", ui.Box { w: .Hug, h: .Hug, pad: before })
+        rakt.tap(mut v, t, "remove", "Remove ${file.name}", rakt.icons.X, .Bold, rakt.parts.fields.FILES_X, rakt.parts.fields.FILES_X_GLYPH, move remove)
+        v.end(move room)
+    }
+    rakt.close(mut v, move d, row, rakt.Wear {})
+}

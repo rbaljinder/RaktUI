@@ -1,0 +1,67 @@
+# In a browser
+
+The same library and the same app, built as WebAssembly and drawn on a canvas with WebGL 2. The page is not HTML: `web/js` is one
+more host for the toolkit's `ui.WindowHost`, beside the ones for macOS, Windows and Linux, and hands it a window, a pointer, keys
+and somewhere to draw. The browser draws the letters, a line at a time, from the fonts of the look worn.
+
+    python3 web/build.py centre showcase        into .artifacts/web
+    python3 -m http.server -d .artifacts/web      then /index.html, /showcase.html or /embed.html
+    node web/check.mjs                            after web/build.py trial fingers
+
+On a Mac the compiler has to be Homebrew's, as Apple's clang does not build WebAssembly. Nobody has tried this yet:
+
+    brew install llvm lld
+    BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang python3 web/build.py centre showcase
+
+The files are static, but have to be served: opened from a folder a browser runs none of it. The server has to say `application/wasm` for the modules and ought to compress them.
+
+## An app of your own
+
+An app is a package `web.<name>`: the exports in `web/centre/page.blood`, with your app's type in place of the centre's.
+`page_open`, `page_turn` and `page_dress` it cannot do without. Without `page_finger`, `page_flick` and `page_reveal` a finger only
+taps, and a phone's keyboard may cover the field.
+
+    import { open } from './js/page.js'
+    const app = await open(canvas, { wasm: 'centre.wasm', assets: 'assets', look: 'lumen', palette: 'teal', dark: true })
+    app.dress({ palette: '#2d4fd6' })
+
+`js/embed.js` does it within a page of other things: it starts when the page is idle and the app near, leaves a picture standing
+until the first frame, and for good where the app cannot run. `js/page.js` says how an app of many places keeps the address: the
+showcase's is `showcase.html#button?look=lumen&palette=teal&mode=dark`. What reads files, a database or a server runs in a worker:
+see `docs/state.md`.
+
+Where a browser cannot run it, `open` fails with a sentence that says what is missing, and `index.html` and `showcase.html` show it.
+
+## Fingers
+
+A tap presses at once and leaves nothing lit behind it. A drag scrolls, glides on when let go, and never presses what it began on;
+at the end of a box that scrolls, the one around it goes on. Sliders, dividers and resize lines follow at once along their own
+way, and scroll the other way (`v.grab`). Whatever else can be dragged, a card or a row, is held for half a second first. Held on
+something with a right-click menu, the menu opens (`v.menus`). Controls smaller than 44 points are pressed from as far around as
+44 points reach. Two fingers zoom the page, as they should.
+
+A tapped field brings up the keyboard its `keys` names: email, phone, number and so on. What is typed is told apart from what the
+keyboard corrects or takes back. The app gives way to the keyboard and scrolls the field into view.
+
+In the middle of another page, one finger scrolls that page until the app has been tapped.
+
+## What it leaves out
+
+- Glass, vibrancy and glow, which no component of RaktUI uses, and pointers of one's own.
+- The shortcuts a browser keeps to itself: Ctrl or Command with R, T, N, W, L, 0, plus and minus, and the F keys.
+- The browser's own find in page, translation, password managers and autofill: there are no elements for them to find.
+- On a phone: handles to select text by, and the bubble with copy and paste. Text is pasted from the keyboard, if it offers that.
+- Assistive technology is told of the app through hidden elements beside the canvas, as natively through the system's own tree. In
+  the showcase it hears of Bloodpanel, not of the controls inside a story.
+
+WebGL 2 and not WebGPU, because it is in every browser of the last years and draws all this; `js/draw.js` is the only file that
+knows. `js/trap.js` is Blood's, under the licence in `pkg/LICENSE`.
+
+## What has been tried
+
+SIZES
+
+`web/check.mjs` tries typing, the clipboard, input methods, shortcuts, timers and looks, and then fingers, as Chromium plays an
+iPhone 14, upright and on its side, and a Pixel 7. That is Chromium with touches, a phone's size and its scale. It is not the
+phone: the keyboard, the notch and the browser's moving bars are made up or missing, and iPhones have Safari, which nothing here
+has been run in. **Not tried: any real phone, Safari, Firefox, a real graphics card, a real screen reader.**

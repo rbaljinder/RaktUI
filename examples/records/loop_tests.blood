@@ -1,0 +1,89 @@
+/// The loop of `rakt.live` with real threads and a surface no one sees. Here and not beside it, as only an app may open windows.
+namespace records.loop_tests
+
+enum Want { Slow, Quick, Hang, Note { n: u64 } }
+
+@derive(Copy)
+enum Got { Came, Quick, Given, Noted }
+
+enum Msg { Start, Came { got: Result<Got, str> } }
+
+/// Counts the quick answers it gets, one after another, while something slow is fetched, says how many, and closes.
+struct Patient { quick: u64 = 0 }
+
+fn hidden() -> ui.SurfaceMode { .Headless {} }
+
+impl rakt.LiveApp<Msg, Want, Got> for Patient {
+    fn draw(_s: Patient, _t: rakt.Theme, mut _v: ui.View<Msg>) {}
+    fn on(mut s: Patient, mut _t: rakt.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>, mut wants: rakt.Wants<Want>) {
+        match msg {
+            .Start => {
+                wants.read("slow", .Slow)
+                wants.read("quick", .Quick)
+            }
+            .Came { got: .Ok(.Quick) } => {
+                s.quick += 1
+                wants.read("quick", .Quick)
+            }
+            .Came { got: .Ok(.Came) } => wants.write("note", .Note { n: s.quick })
+            .Came { .. } => cmds.quit()
+        }
+    }
+    fn came(_want: Want, got: Result<Got, str>) -> Msg { .Came { got: got.clone() } }
+}
+
+fn slowly(want: Want, notes: std.sync.Atomic<u64>) -> Result<Got, str> needs { std.tasks.Tasks } {
+    match want {
+        .Slow => {
+            std.tasks.sleep(std.time.millis(400)) ?? ()
+            .Ok(.Came)
+        }
+        .Quick => .Ok(.Quick)
+        .Hang => {
+            std.tasks.sleep(std.time.seconds(60)) ?? ()
+            .Ok(.Given)
+        }
+        .Note { n } => {
+            let _ = notes.fetch_add(n, .AcqRel)
+            .Ok(.Noted)
+        }
+    }
+}
+
+test "the window goes on turning while work is under way" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let seen = std.sync.Atomic.new<u64>(0)
+        let t = rakt.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let code = rakt.live.run("t", 200.0, 100.0, move t, Patient {}, Msg.Start, hidden()) { want => slowly(want, seen) }
+        assert code == 0
+        assert seen.load(.Acquire) > 5
+    }
+}
+
+/// Asks for something that never comes and for two things to be written, and closes at once.
+struct Hasty {}
+
+impl rakt.LiveApp<Msg, Want, Got> for Hasty {
+    fn draw(_s: Hasty, _t: rakt.Theme, mut _v: ui.View<Msg>) {}
+    fn on(mut _s: Hasty, mut _t: rakt.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>, mut wants: rakt.Wants<Want>) {
+        if msg is .Start {
+            wants.read("hang", .Hang)
+            wants.write("note", .Note { n: 1 })
+            wants.write("note", .Note { n: 20 })
+            cmds.quit()
+        }
+    }
+    fn came(_want: Want, got: Result<Got, str>) -> Msg { .Came { got: got.clone() } }
+}
+
+test "closing the window gives up what is read and finishes what is written" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let written = std.sync.Atomic.new<u64>(0)
+        let t = rakt.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let from = std.sys.Clock.now()
+        let code = rakt.live.run("t", 200.0, 100.0, move t, Hasty {}, Msg.Start, hidden()) { want => slowly(want, written) }
+        assert code == 0
+        assert written.load(.Acquire) == 21
+        assert std.sys.Clock.now() - from < 10_000_000_000
+    }
+}

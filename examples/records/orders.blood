@@ -1,0 +1,121 @@
+/// The records, and the places they can come from.
+namespace records
+
+@derive(Eq, Show, std.Json, sql.Table)
+@sql.Table(name: "orders")
+pub struct Order { pub id: i64, pub customer: str, pub city: str, pub status: str, pub total: f64 }
+
+impl rakt.Keyed for Order { fn key(o: Order) -> str { "${o.id}" } }
+
+/// Why a source did not do what it was asked, in words for the reader.
+pub struct Refused { pub why: str }
+
+pub fn Order.check(o: Order) fails { Refused } { if o.customer.trim().len() == 0 { fail Refused { why: "An order needs a customer." } } }
+
+/// What the screen needs of a source.
+pub service Orders {
+    fn page(ask: rakt.PageAsk) -> rakt.Page<Order> fails { Refused }
+    /// Returns the order as it is kept.
+    fn save(order: Order) -> Order fails { Refused }
+    /// What the reader should know of the source, if anything.
+    fn note() -> str
+}
+
+// A database.
+
+pub layer Orders.Sql(note: str): Orders needs { sql.Db } {
+    fn page(ask: rakt.PageAsk) -> rakt.Page<Order> fails { Refused } {
+        fill() catch { e => fail refused(e) }
+        rakt.sql.page<Order>(ask, ["customer", "city"]) catch { e => fail refused(e) }
+    }
+    fn save(order: Order) -> Order fails { Refused } {
+        order.check()?
+        let changed = Order.update(order) catch { e => fail refused(e) }
+        if changed == 0 { fail Refused { why: "The order is gone." } }
+        order.clone()
+    }
+    fn note() -> str { note.clone() }
+}
+
+/// Makes the orders the first time.
+pub fn fill() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(Order.create_table_sql(.Sqlite))?
+    if sql"SELECT count(*) FROM orders".scalar<i64>()? > 0 { return }
+    sql.tx_write { tx =>
+        for o in made_up() { let _ = tx.exec(sql"INSERT INTO orders (id, customer, city, status, total) VALUES (${o.id}, ${o.customer}, ${o.city}, ${o.status}, ${o.total})")? }
+    }?
+}
+
+pub fn refused(e: sql.Error) -> Refused { Refused { why: match e { .Busy => "The database is busy.", .NotFound => "The order is gone.", _ => "The database answered $e." } } }
+
+// The same over HTTP: the API as a server serves it and the client calls it.
+
+impl http.Status for Refused { fn status(_r: Refused) -> u16 { 422u16 } }
+
+@derive(http.Api)
+pub service OrdersApi {
+    @http.get(path: "/orders")
+    fn page(page: u64, size: u64, sort: str, down: bool, search: str) -> rakt.Page<Order> fails { Refused }
+    @http.put(path: "/orders/{id}")
+    fn save(id: i64, order: Order) -> Order fails { Refused }
+}
+
+/// Serves whatever source there is.
+pub layer OrdersApi.Served: OrdersApi needs { Orders } {
+    fn page(page: u64, size: u64, sort: str, down: bool, search: str) -> rakt.Page<Order> fails { Refused } {
+        Orders.page(rakt.PageAsk { page, size, sort: sort.clone(), down, search: search.clone() })?
+    }
+    fn save(id: i64, order: Order) -> Order fails { Refused } { Orders.save(Order { id, ..order.clone() })? }
+}
+
+/// Asks the API at `base`.
+pub layer Orders.Http(base: str): Orders needs { http.Call } {
+    fn page(ask: rakt.PageAsk) -> rakt.Page<Order> fails { Refused } {
+        let api = OrdersApi.Client { base: base.clone() }
+        api.page(ask.page, ask.size, ask.sort, ask.down, ask.search) catch { e => fail unanswered(e) }
+    }
+    fn save(order: Order) -> Order fails { Refused } {
+        let api = OrdersApi.Client { base: base.clone() }
+        api.save(order.id, order) catch { e => fail unanswered(e) }
+    }
+    fn note() -> str { "" }
+}
+
+fn unanswered(e: http.ClientError) -> Refused {
+    Refused { why: if e is .Response { status: 422u16, .. } { "The server does not accept this." } else { "The server cannot be reached." } }
+}
+
+// Memory, for tests and to try things with.
+
+pub layer Orders.Memory(kept: std.sync.Shared<std.sync.Mutex<Vec<Order>>>): Orders {
+    fn page(ask: rakt.PageAsk) -> rakt.Page<Order> fails { Refused } { std.sync.Shared.with_mutex(kept) { mut all => ask.of(all, Order.value, Order.has) } }
+    fn save(order: Order) -> Order fails { Refused } {
+        order.check()?
+        std.sync.Shared.with_mutex(kept) { mut all => for i in 0..all.len() { if all[i].id == order.id { all[i] = order.clone() } } }
+        order.clone()
+    }
+    fn note() -> str { "Kept until the window closes." }
+}
+
+pub fn Order.value(o: Order, field: str) -> rakt.TableValue {
+    match field { "id" => .Number(o.id.to_f64()), "total" => .Number(o.total), "customer" => .Text(o.customer.clone()), "city" => .Text(o.city.clone()), _ => .Text(o.status.clone()) }
+}
+
+pub fn Order.has(o: Order, said: str) -> bool {
+    let low = std.text.lower(said)
+    std.text.lower(o.customer).contains(low) || std.text.lower(o.city).contains(low)
+}
+
+const PEOPLE: Vec<str> = ["Ada Berg", "Bo Lind", "Cato Moen", "Dina Holm", "Eli Strand", "Finn Dahl", "Grete Vik", "Hans Lie", "Ida Nes", "Jon Aas", "Kari Fossum", "Lars Moe", "Mia Solberg"]
+const CITIES: Vec<str> = ["Oslo", "Bergen", "Tromsø", "Stavanger", "Bodø", "Trondheim", "Molde"]
+const STATES: Vec<str> = ["Paid", "Open", "Paid", "Late", "Paid"]
+
+/// Four thousand orders nobody placed.
+pub fn made_up() -> Vec<Order> {
+    [
+        Order {
+            id: (1001 + i).to_i64(), customer: PEOPLE[i * 7 % PEOPLE.len()].clone(), city: CITIES[i * 5 % CITIES.len()].clone()
+            status: STATES[i * 3 % STATES.len()].clone(), total: (i * 7919 % 250000).to_f64() / 100.0
+        } for i in 0..4000
+    ]
+}

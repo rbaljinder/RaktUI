@@ -1,0 +1,234 @@
+/// A list of things in rows: what each is, a line about it, and what can be done with it.
+namespace rakt
+
+/// What stands before the rows' words. The list keeps one column for it, so words line up under each other.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum ItemLead {
+    None
+    Mark
+    /// `rakt.status_dot`'s dot, smaller than the mark.
+    Dot
+    Icon
+}
+
+@derive(Copy)
+pub struct ItemsSpec {
+    pub lead: ItemLead = .None
+    /// Its rows reach the edges of the card it is in, and it has no border.
+    pub flush: bool = false
+    /// Off, the list has no border or corners of its own, for one that fills a box that has them.
+    pub bordered: bool = true
+    pub divided: bool = true
+    pub compact: bool = false
+    /// How wide the widest mark of the list is, where they differ; 0 for each its own.
+    pub lead_w: f32 = 0.0
+    /// The first of the skins a `.Dot` wears: for each tone the status and then its dot.
+    pub dots: rakt.PartId = rakt.parts.display.STATUS_NEUTRAL
+}
+
+/// Where a row stands in its list, which decides its padding and rules.
+@derive(Copy)
+pub struct ItemAt { ix: u64, nth: u64, skin: rakt.PartId, lead: ItemLead, divided: bool, lead_w: f32, dots: rakt.PartId }
+
+pub struct Item {
+    pub title: str
+    pub note: str = ""
+    pub meta: str = ""
+    /// Drawn where the list's `lead` is `.Icon`.
+    pub icon: str = ""
+    /// Drawn where the list's `lead` is `.Mark` or `.Dot`.
+    pub tone: rakt.Tone = .Neutral
+    pub selected: bool = false
+    pub disabled: bool = false
+}
+
+fn ItemsSpec.frame(s: ItemsSpec) -> rakt.PartId {
+    if s.flush { rakt.parts.display.ITEMS_FLUSH } else if s.compact { rakt.parts.display.ITEMS_COMPACT } else { rakt.parts.display.ITEMS }
+}
+
+/// The place of row `ix` of `count`, for `item_row` and `item_press`.
+pub fn ItemsSpec.at(s: ItemsSpec, ix: u64, count: u64) -> ItemAt {
+    ItemAt { ix, nth: nth(ix, count), skin: rakt.parts.display.ITEM.plus(if s.flush { 3 } else if s.compact { 6 } else { 0 }), lead: s.lead, divided: s.divided, lead_w: s.lead_w, dots: s.dots }
+}
+
+fn nth(ix: u64, count: u64) -> u64 { if ix == 0 { 0 } else if ix + 1 == count { 2 } else { 1 } }
+
+/// The place of row `ix` of the `count` in a group: draw `item_group_head`, then the group's rows in a column of their own.
+pub fn ItemsSpec.at_in_group(s: ItemsSpec, ix: u64, count: u64) -> ItemAt { ItemAt { ix, nth: if ix + 1 == count { 2 } else { 0 }, skin: rakt.parts.display.RUN_ROW, lead: s.lead, divided: s.divided, lead_w: s.lead_w, dots: s.dots } }
+
+/// The list's frame; `rows` draws the rows, each with its place from `spec.at`.
+@inline
+pub fn item_list<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: ItemsSpec, rows: |mut ui.View<Msg>| -> ()) {
+    let p = t.part(spec.frame()).to_owned()
+    if !spec.bordered {
+        p.edge = ui.Insets.zero()
+        p.radii = ui.CornerRadii {}
+        p.shadows = []
+    }
+    let wear = rakt.Wear { clip: p.radii.tl > 0.0 }
+    let d = rakt.open(mut v, t, key, p, .Col, ui.Box {}, wear)
+    rows(mut v)
+    rakt.close(mut v, move d, p, wear)
+}
+
+/// How wide a `.Dot` of a tone stands.
+fn ItemsSpec.dot_w(s: ItemsSpec, t: rakt.Theme, tone: rakt.Tone) -> f32 {
+    let led = t.part(s.dots.plus(tone.ix() * 2 + 1))
+    let pad = t.part(s.dots.plus(tone.ix() * 2)).insets()
+    pad.left + pad.right + (if led.present { led.w } else { 0.0 })
+}
+
+/// The heading of a group of rows. `count` is empty for none; `first` is the list's first group.
+pub fn item_group_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, title: str, count: str, first: bool) {
+    let run = t.part(if first { rakt.parts.display.RUN } else { rakt.parts.display.RUN_NEXT })
+    let p = t.part(rakt.parts.display.RUN_HEAD)
+    v.col(key, ui.Box {}) { v =>
+        if run.edge.top > 0.0 && run.ink[0] is .Some(c) { v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(c) }), w: .Fill, h: .Fixed { pt: run.edge.top } }) }
+        rakt.box(mut v, t, "head", p, .Row, ui.Box { align: .Baseline }) { v =>
+            rakt.text(mut v, "t", t.part(rakt.parts.display.RUN_TITLE), title)
+            if count.len() > 0 { rakt.text(mut v, "n", t.part(rakt.parts.display.RUN_COUNT), count) }
+        }
+    }
+}
+
+/// A row nobody can press, unless what `actions` draws at its end can be.
+@inline
+pub fn item_row<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, at: ItemAt, item: Item, actions: |mut ui.View<Msg>| -> ()) {
+    let row = item_open(mut v, t, "item-${at.ix}", at, item, .Rest)
+    actions(mut v)
+    item_close(mut v, move row)
+}
+
+/// A row the whole of which is a control; a disabled one is told so and refuses the press.
+@inline
+pub fn item_press<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, at: ItemAt, item: Item, move msg: Msg, actions: |mut ui.View<Msg>| -> ()) {
+    let key = "item-${at.ix}"
+    let id = v.scope_id().child(key)
+    let state = if item.disabled { rakt.State.Rest } else { t.state(mut v, id) }
+    let outer = v.open_stack(key, ui.Box {})
+    if item.disabled {
+        let _ = move msg
+        v.describe(ui.DISABLED, item.title)
+    } else {
+        v.on_click(move msg)
+        v.describe(if item.selected { ui.SELECTED } else { 0u8 }, item.title)
+    }
+    let row = item_open(mut v, t, "skin", at, item, state)
+    actions(mut v)
+    item_close(mut v, move row)
+    v.end(move outer)
+}
+
+struct OpenItem { box: rakt.Drawn, main: ui.Group, end: ui.Group, part: rakt.Part }
+
+fn item_open<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, at: ItemAt, item: Item, state: rakt.State) -> OpenItem {
+    let p = item_skin(t, at, item, state)
+    let d = rakt.open(mut v, t, key, p, .Row, item_box(t, at, p), rakt.Wear {})
+    item_lead(mut v, t, at, item)
+    let main = v.open_row("main", ui.Box { align: .Center, gap: t.part(rakt.parts.display.ITEM_MAIN).gap })
+    item_copy(mut v, t, item, state)
+    let end = v.open_row("end", ui.Box { w: .Hug, align: .Center, gap: t.part(rakt.parts.display.ITEM_ACTIONS).gap })
+    item_meta(mut v, t, item)
+    OpenItem { box: move d, main: move main, end: move end, part: move p }
+}
+
+fn item_close<Msg>(mut v: ui.View<Msg>, move row: OpenItem) {
+    let OpenItem { box, main, end, part } = move row
+    v.end(move end)
+    v.end(move main)
+    rakt.close(mut v, move box, part, rakt.Wear {})
+}
+
+fn item_skin(t: rakt.Theme, at: ItemAt, item: Item, state: rakt.State) -> rakt.Part {
+    let own = t.part_in(at.skin.plus(at.nth), state)
+    let picked = t.part(rakt.parts.display.ITEM_SELECTED)
+    let edge = if at.divided { own.edge } else { ui.Insets { top: 0.0, ..own.edge } }
+    let p = own.to_owned()
+    if item.selected {
+        // Its rules are translucent, so they take on the fill too.
+        p.bg = picked.bg
+        p.ink = picked.ink
+    } else if !(state is .Rest) {
+        // A row in a group was measured at rest alone; it answers as any other.
+        if t.part_in(rakt.parts.display.ITEM.plus(at.nth), state).bg is .Some(c) { p.bg = .Some(c) }
+    }
+    p.edge = edge
+    p
+}
+
+fn item_box(t: rakt.Theme, at: ItemAt, p: rakt.Part) -> ui.Box {
+    // The list is a grid of two columns, and each row keeps half its gap on either side of the seam.
+    let pad = p.insets()
+    ui.Box { align: .Center, pad: ui.Insets { left: pad.left + (if at.lead is .None { p.gap / 2.0 } else { 0.0 }), ..pad } }
+}
+
+fn item_lead<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, at: ItemAt, item: Item) {
+    if at.lead is .None { return }
+    let icon = t.part(rakt.parts.display.ITEM_LEAD_ICON)
+    let mark = t.part(if at.lead is .Dot { at.dots.plus(item.tone.ix() * 2 + 1) } else { rakt.parts.display.ITEM_LEAD_NEUTRAL.plus(item.tone.ix() * 2 + 1) })
+    // Some looks put a status in a tinted pill, which with no words in it is a short bar.
+    let pill = t.part(at.dots.plus(item.tone.ix() * 2))
+    let around = if at.lead is .Dot { pill.insets() } else { ui.Insets.zero() }
+    let w = if at.lead is .Icon { icon.w } else { around.left + around.right + (if mark.present { mark.w } else { 0.0 }) }
+    let gap = t.part(rakt.parts.display.ITEM_LEAD).margin.right
+    v.row("lead", ui.Box { w: .Fixed { pt: (if w > at.lead_w { w } else { at.lead_w }) + gap }, align: .Center }) { v =>
+        if at.lead is .Dot && pill.bg is .Some(_) {
+            let h = (if mark.present { mark.h } else { 0.0 }) + around.top + around.bottom
+            rakt.box(mut v, t, "pill", pill, .Row, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { v => if mark.present { dot(mut v, "mark", mark) } }
+        } else if at.lead is .Mark || at.lead is .Dot { if mark.present { dot(mut v, "mark", mark) } }
+        else if item.icon.len() > 0 { rakt.icon(mut v, "icon", item.icon, icon.w, if item.disabled { t.part(rakt.parts.display.ITEM_HELD_TITLE).fg } else { icon.fg }) }
+    }
+}
+
+/// The title. Its underline and its focus ring are drawn around its first line, as the toolkit's text carries neither.
+fn item_title<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, item: Item, state: rakt.State) {
+    let rest = t.part(if item.disabled { rakt.parts.display.ITEM_HELD_TITLE } else { rakt.parts.display.ITEM_TITLE })
+    if state is .Rest {
+        rakt.prose(mut v, "title", rest, item.title)
+        return
+    }
+    let p = t.part_in(rakt.parts.display.ITEM_TARGET, state)
+    let words = rest.to_owned()
+    words.fg = p.fg
+    v.stack("title-in", ui.Box {}) { v =>
+        rakt.prose(mut v, "title", words, item.title)
+        v.row("over", ui.Box {}) { v =>
+            v.decorative()
+            v.stack("wide", ui.Box { w: .Hug }) { v =>
+                rakt.text_in(mut v, "t", words, item.title, .Hug, ui.Color.clear())
+                if p.underline {
+                    let st = v.style(ui.Style { bg: .Some(p.fg) })
+                    v.col("under", ui.Box { pad: ui.Insets { left: 0.0, top: words.line() / 2.0 + words.size * 0.48, right: 0.0, bottom: 0.0 } }) { v => v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: 1.0 } }) }
+                }
+                if p.ring_w > 0.0 {
+                    let above = (words.line() - p.h) / 2.0
+                    v.col("ring", ui.Box { pad: ui.Insets { left: 0.0, top: above, right: 0.0, bottom: 0.0 } }) { v =>
+                        rakt.box(mut v, t, "ring", p, .Row, ui.Box { h: .Fixed { pt: p.h } }) { _ => () }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn item_copy<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, item: Item, state: rakt.State) {
+    v.col("copy", ui.Box { gap: t.part(rakt.parts.display.ITEM_COPY).row_gap }) { v =>
+        item_title(mut v, t, item, state)
+        if item.note.len() > 0 { rakt.prose(mut v, "note", t.part(if item.disabled { rakt.parts.display.ITEM_HELD_NOTE } else { rakt.parts.display.ITEM_NOTE }), item.note) }
+    }
+}
+
+fn item_meta<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, item: Item) {
+    if item.meta.len() > 0 { rakt.text(mut v, "meta", t.part(rakt.parts.display.ITEM_META), item.meta) }
+}
+
+/// What a list shows while it has nothing: a title, a line, and what `action` draws.
+@inline
+pub fn items_empty<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, title: str, body: str, action: |mut ui.View<Msg>| -> ()) {
+    let p = t.part(rakt.parts.display.ITEMS_EMPTY)
+    let d = rakt.open(mut v, t, key, p, .Col, ui.Box { gap: t.part(rakt.parts.display.ITEMS_EMPTY_IN).row_gap }, rakt.Wear {})
+    rakt.prose(mut v, "title", t.part(rakt.parts.display.ITEMS_EMPTY_TITLE), title)
+    if body.len() > 0 { rakt.prose(mut v, "body", t.part(rakt.parts.display.ITEMS_EMPTY_BODY), body) }
+    action(mut v)
+    rakt.close(mut v, move d, p, rakt.Wear {})
+}
