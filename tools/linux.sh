@@ -5,7 +5,8 @@ set -eu
 SUDO=$([ "$(id -u)" = 0 ] || echo sudo)
 $SUDO apt-get update -qq
 $SUDO apt-get install -y -qq --no-install-recommends clang-20 lld-20 curl unzip mesa-vulkan-drivers libvulkan1 libwayland-dev \
-    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev python3-pil
+    libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libxcb-randr0-dev libharfbuzz-dev libfontconfig-dev libfreetype-dev libdbus-1-dev \
+    python3-pil
 work=$(mktemp -d)
 cd "$work"
 if [ ! -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then
