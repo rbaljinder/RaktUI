@@ -3,7 +3,7 @@
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
 const { chromium } = createRequire((process.env.NODE_PATH ?? process.cwd() + '/node_modules') + '/')('playwright');
-const [site = 'https://raktui.pages.dev', folder = '.artifacts/live'] = process.argv.slice(2);
+const [site = 'https://raktui.dev', folder = '.artifacts/live'] = process.argv.slice(2);
 mkdirSync(folder, { recursive: true });
 const browser = await chromium.launch(), faults = [];
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -47,6 +47,20 @@ const visit = async (button, name, click) => {
 for (const file of ['app/centre.wasm', 'app/showcase.wasm']) {
   const r = await fetch(`${site}/${file}`, { headers: { 'accept-encoding': 'br, gzip' } });
   console.log(`${file}: ${r.status} ${r.headers.get('content-type')} ${r.headers.get('content-encoding') ?? 'not compressed'}`);
+}
+// What a link to the site shows where it is posted, and the looks to choose from.
+const front = await context.newPage();
+await front.goto(site);
+const card = await front.getAttribute('meta[property="og:image"]', 'content'), picture = await fetch(card);
+console.log(`card: ${card} ${picture.status} ${picture.headers.get('content-type')}`);
+if (!picture.ok) faults.push('the picture of the card is not there');
+const looks = front.locator('#looks button');
+await looks.first().waitFor();
+console.log(`looks: ${(await looks.allTextContents()).join(', ')}`);
+for (const name of ['Vein', 'Ichor']) {
+  await looks.filter({ hasText: name }).click();
+  await front.waitForTimeout(6000);
+  await front.screenshot({ path: `${folder}/${name.toLowerCase()}.png` });
 }
 await visit('Open the sample app', 'sample-app', [75, 208]);
 await visit('Open Bloodpanel', 'bloodpanel', [762, 684]);
