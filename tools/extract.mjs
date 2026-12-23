@@ -56,15 +56,23 @@ function read(parts) {
     const tint = parse(flat[1]);
     return own[3] === 0 ? tint : over(own, tint);
   };
+  /* Asked again for every colour of every part, of ancestors most of them share. */
+  const kept = (f) => { const all = new Map(); return (el) => { let v = all.get(el); if (v === undefined) all.set(el, (v = f(el))); return v; }; };
   /* What is seen through an element: its ancestors' fills, one over the other. */
-  const behind = (el) => {
+  const behind = kept((el) => {
     if (!el || el === document) return [255, 255, 255, 1];
     const s = getComputedStyle(el);
     const under = behind(el.parentElement);
     const own = over(under, fill(s));
     const o = +s.opacity;
     return o < 1 ? mix(under, own, o) : own;
-  };
+  });
+  const raw = kept((n) => (n ? over(raw(n.parentElement), fill(getComputedStyle(n))) : [255, 255, 255, 1]));
+  const faded = kept((n) => {
+    if (!n) return [];
+    const o = +getComputedStyle(n).opacity;
+    return o < 1 ? [[n.parentElement, o], ...faded(n.parentElement)] : faded(n.parentElement);
+  });
   /* A colour painted by el (over its own fill, for ink), as it ends up on screen. */
   const seen = (el, pseudo, color, onFill) => {
     const c = parse(color);
@@ -72,23 +80,13 @@ function read(parts) {
     const s = getComputedStyle(el, pseudo || undefined);
     const parent = pseudo ? el : el.parentElement;
     /* Inside faded groups: compose as painted, then fade each group onto what is behind it. */
-    const fades = [];
-    if (+s.opacity < 1) fades.push([parent, +s.opacity]);
-    for (let n = parent; n; n = n.parentElement) {
-      const o = +getComputedStyle(n).opacity;
-      if (o < 1) fades.push([n.parentElement, o]);
-    }
-    const raw = (n) => {
-      if (!n) return [255, 255, 255, 1];
-      return over(raw(n.parentElement), fill(getComputedStyle(n)));
-    };
+    const fades = [...(+s.opacity < 1 ? [[parent, +s.opacity]] : []), ...faded(parent)];
     let under = raw(parent);
     if (onFill) under = over(under, parse(s.backgroundColor));
     let out = over(under, c);
     for (const [p, o] of fades) out = mix(behind(p), out, o);
     return out;
   };
-  const raw = (n) => (n ? over(raw(n.parentElement), fill(getComputedStyle(n))) : [255, 255, 255, 1]);
   const px = (v) => (v === 'auto' || v === 'none' || v === 'normal' || v === '' ? 0 : parseFloat(v) || 0);
   const hex = (c) => (c ? (window.__exact ? c.slice(0, 3).join(',') : c.slice(0, 3).map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')) : '-');
   /* A solid shadow is flattened like any colour: onto what is behind the element, or onto its own fill for an inset one.
@@ -312,7 +310,7 @@ for (const areaName of rest.length ? rest : themeFile || flags.roots ? AREAS : [
           if (flags.roots) {
             for (const mode of MODES) {
               await pg.evaluate(([l, m]) => window.rakt.dress(l, null, m), [look, mode]);
-              const found = await measure(pg, read, state === 'rest' ? mine : liveOnes, KNOBS, await pg.evaluate(tokens, KNOBS));
+              const found = await measure(pg, read, state === 'rest' ? mine : liveOnes, KNOBS, await pg.evaluate(tokens, KNOBS), state === 'rest' && mode === 'light' ? undefined : roots[look].light.rest);
               Object.assign((((roots[look] ??= {})[mode] ??= {})[state] ??= {}), found);
             }
             continue;

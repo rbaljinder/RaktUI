@@ -5,7 +5,7 @@ The goal is an exact replica of mistri's interface, measured, not eyeballed. mis
 `storybook/stories`). RaktUI draws the same thing with Blood's native toolkit.
 
 Nothing visual is retyped. A browser renders the real component, the extractor writes every computed colour, size, radius,
-font and shadow into theme tables, and the Blood widget draws from those. So a widget works in all 11 looks, 15 palettes and
+font and shadow into theme tables, and the Blood widget draws from those. So a widget works in every look, 15 palettes and
 both modes at once, or it is wrong.
 
 ## The loop

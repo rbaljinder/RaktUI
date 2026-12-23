@@ -1,0 +1,169 @@
+/// What differs between two texts, line by line, and inside the lines that were changed.
+namespace rakt
+
+@derive(Copy, Eq, Show)
+pub enum DiffKind { Same, Gone, New }
+
+@derive(Eq, Show)
+pub struct DiffLine {
+    pub kind: DiffKind
+    /// Its number before and after, counted from 1.
+    pub old: Option<u64> = .None
+    pub new: Option<u64> = .None
+    pub said: str
+    /// What of it was changed, where the line across from it is nearly the same.
+    pub marks: Vec<rakt.Marked> = []
+}
+
+pub struct Diff { pub lines: Vec<DiffLine>, pub added: u64, pub gone: u64 }
+
+/// Lines past which two texts are no longer compared one by one: what is between their equal ends is then all replaced.
+const DIFF_MOST: u64 = 2_000_000
+
+pub fn Diff.of(was: str, now: str) -> Diff {
+    let a = was.lines()
+    let b = now.lines()
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail + head < a.len() && tail + head < b.len() && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    let out: Vec<DiffLine> = []
+    for i in 0..head { out.push(DiffLine { kind: .Same, old: .Some(i + 1), new: .Some(i + 1), said: a[i].clone() }) }
+    diff_middle(mut out, a, b, head, a.len() - tail, b.len() - tail)
+    for i in 0..tail {
+        let x = a.len() - tail + i
+        out.push(DiffLine { kind: .Same, old: .Some(x + 1), new: .Some(b.len() - tail + i + 1), said: a[x].clone() })
+    }
+    let d = Diff { lines: move out, added: 0, gone: 0 }
+    for l in d.lines { if l.kind == .New { d.added += 1 } else if l.kind == .Gone { d.gone += 1 } }
+    d.mark()
+    d
+}
+
+/// The longest run of lines both have in order, worked back from the end; what is not in it is gone or new.
+fn diff_middle(mut out: Vec<DiffLine>, a: Vec<str>, b: Vec<str>, from: u64, a_end: u64, b_end: u64) {
+    let n = a_end - from
+    let m = b_end - from
+    let wide = m + 1
+    let best: Vec<u32> = []
+    let small = n * m <= DIFF_MOST
+    if small {
+        best = [0 for _ in 0..(n + 1) * wide]
+        for i in 0..n {
+            for j in 0..m {
+                let y = n - 1 - i
+                let x = m - 1 - j
+                let here = y * wide + x
+                best[here] = if a[from + y] == b[from + x] { best[here + wide + 1] + 1 } else if best[here + wide] >= best[here + 1] { best[here + wide] } else { best[here + 1] }
+            }
+        }
+    }
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < n || j < m {
+        let here = i * wide + j
+        if small && i < n && j < m && a[from + i] == b[from + j] {
+            out.push(DiffLine { kind: .Same, old: .Some(from + i + 1), new: .Some(from + j + 1), said: a[from + i].clone() })
+            i += 1
+            j += 1
+        } else if i < n && (!small || j == m || best[here + wide] >= best[here + 1]) {
+            out.push(DiffLine { kind: .Gone, old: .Some(from + i + 1), said: a[from + i].clone() })
+            i += 1
+        } else {
+            out.push(DiffLine { kind: .New, new: .Some(from + j + 1), said: b[from + j].clone() })
+            j += 1
+        }
+    }
+}
+
+/// Marks what changed inside lines: the first of a run of gone ones against the first of the new ones after it, and so on.
+fn Diff.mark(mut d: Diff) {
+    let at: u64 = 0
+    while at < d.lines.len() {
+        if d.lines[at].kind != .Gone {
+            at += 1
+            continue
+        }
+        let new = at
+        while new < d.lines.len() && d.lines[new].kind == .Gone { new += 1 }
+        let end = new
+        while end < d.lines.len() && d.lines[end].kind == .New { end += 1 }
+        for i in 0..new - at {
+            if new + i >= end { break }
+            let (a, b) = diff_marks(d.lines[at + i].said, d.lines[new + i].said)
+            d.lines[at + i].marks = move a
+            d.lines[new + i].marks = move b
+        }
+        at = end
+    }
+}
+
+/// What two lines do not share: all between the words they start with and those they end with. Nothing where that is most of
+/// both, as there is then no line that was changed but two lines.
+fn diff_marks(a: str, b: str) -> (Vec<rakt.Marked>, Vec<rakt.Marked>) {
+    let head: u64 = 0
+    while head < a.len() && head < b.len() && a.byte(head) == b.byte(head) { head += 1 }
+    while head > 0 && head < a.len() && diff_inside(a, head) { head -= 1 }
+    while head > 0 && head < b.len() && diff_inside(b, head) { head -= 1 }
+    let tail: u64 = 0
+    while tail + head < a.len() && tail + head < b.len() && a.byte(a.len() - 1 - tail) == b.byte(b.len() - 1 - tail) { tail += 1 }
+    while tail > 0 && (diff_inside(a, a.len() - tail) || diff_inside(b, b.len() - tail)) { tail -= 1 }
+    let own = letters(a.trim())
+    let lead = a.len() - a.trim_start().len()
+    let shared = tail + (if head > lead { head - lead } else { 0 })
+    if own == 0 || shared * 4 < a.len() - lead { return ([], []) }
+    let left: Vec<rakt.Marked> = if head + tail < a.len() { [rakt.Marked { from: head, to: a.len() - tail }] } else { [] }
+    let right: Vec<rakt.Marked> = if head + tail < b.len() { [rakt.Marked { from: head, to: b.len() - tail }] } else { [] }
+    (left, right)
+}
+
+/// Whether `at` falls inside a word.
+fn diff_inside(s: str, at: u64) -> bool {
+    if at == 0 || at >= s.len() { return false }
+    diff_word(s.byte(at - 1)) && diff_word(s.byte(at))
+}
+
+fn diff_word(b: u8) -> bool { code_letter(b) || code_digit(b) }
+
+/// Some lines of a diff, one after another, or lines nobody touched, folded away.
+@derive(Copy, Eq, Show)
+pub enum DiffPiece { Line { at: u64 }, Pair { old: Option<u64>, new: Option<u64> }, Fold { from: u64, count: u64 } }
+
+/// The diff with what is far from any change folded: `context` lines are left on either side of one. `open` are the folds
+/// that were opened, by their first line. `split` sets a gone line across from the new one in its place.
+pub fn Diff.pieces(d: Diff, context: u64, open: Vec<u64>, split: bool) -> Vec<DiffPiece> {
+    let out: Vec<DiffPiece> = []
+    let n = d.lines.len()
+    let at: u64 = 0
+    while at < n {
+        if d.lines[at].kind == .Same {
+            let end = at
+            while end < n && d.lines[end].kind == .Same { end += 1 }
+            let before = if at == 0 { 0 } else { context }
+            let after = if end == n { 0 } else { context }
+            let from = at + before
+            let folds = end - at > before + after + 1 && !open.contains(from)
+            for i in at..end {
+                if folds && i == from { out.push(.Fold { from, count: end - after - from }) }
+                if folds && i >= from && i < end - after { continue }
+                out.push(if split { .Pair { old: .Some(i), new: .Some(i) } } else { .Line { at: i } })
+            }
+            at = end
+            continue
+        }
+        let new = at
+        while new < n && d.lines[new].kind == .Gone { new += 1 }
+        let end = new
+        while end < n && d.lines[end].kind == .New { end += 1 }
+        if split {
+            let rows = if new - at > end - new { new - at } else { end - new }
+            for i in 0..rows {
+                out.push(.Pair { old: if at + i < new { .Some(at + i) } else { .None }, new: if new + i < end { .Some(new + i) } else { .None } })
+            }
+        } else {
+            for i in at..end { out.push(.Line { at: i }) }
+        }
+        at = end
+    }
+    out
+}

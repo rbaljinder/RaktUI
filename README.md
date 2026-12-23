@@ -1,6 +1,6 @@
 # RaktUI
 
-A UI library for [Blood](https://github.com/anomalyco/blood). Over two hundred components, 11 looks and 15 palettes, light and
+A UI library for [Blood](https://github.com/anomalyco/blood). Over two hundred components, 12 looks and 15 palettes, light and
 dark, drawn by the GPU: in a native window, or on a canvas in the browser from the same source. Try it at
 [raktui.dev](https://raktui.dev).
 
@@ -114,11 +114,12 @@ anew, and `t.density` makes everything in it larger or smaller.
 | --- | --- |
 | `rakt/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
 | `rakt/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
-| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own |
+| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `nightwatch`, one screen in the terminal look |
 | `web/` | the build for the browser |
 | `gallery/` | every component on show, and the headless renderer the comparison uses |
 | `bloodpanel/` | a showcase window for any library built on Blood's `ui`; knows nothing of RaktUI |
 | `showcase/` | RaktUI in Bloodpanel: a story to play with for every component, and the specimens behind them |
+| `looks/` | looks written in Blood, `vein` among them: [theming](docs/theming.md), [Vein](docs/vein.md) |
 | `assets/` | theme tables, fonts and icons, all generated |
 | `reference/` | the same specimens made with mistri's own components, for the browser |
 | `tools/` | `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `pack` (an app's assets), `vendor` |

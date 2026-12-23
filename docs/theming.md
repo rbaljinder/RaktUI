@@ -92,9 +92,34 @@ With it goes `p.rule`: a border as wide as a character cell with a `.Single`, `.
 part or for one of its states. A component that can be drawn in more ways than one asks `t.manner`; to add a recipe, give
 `rakt.Manner` a field that says by default what is done now, and ask for it where the thing is drawn.
 
+### A terminal
+
+`looks/ichor.blood` goes as far as this reaches: a terminal in which everything stands on cells of 8 by 16. By night it is a tube in
+one of four phosphors, `ichor` (blood red), `phosphor` (green), `ember` (amber) and `ice`; by day a teletype's paper with a second ribbon.
+`s.every` puts sizes, padding and gaps on the grid and lights the base's greys in the tube's colour; the rest is `p.rule`, two more
+fields of a part and the recipes below. `examples/nightwatch` is a screen made for it.
+
+| | |
+|---|---|
+| `p.halo` | how far letters built of blocks shine: a soft light of their own colour. Other letters are left sharp |
+| `p.cast` | the colour of a shade in ░ down the right side and along the foot of what opens over the page |
+| `button_open`, `button_close` | `[Save]`, for buttons with no ground of their own |
+| `meter_fine` | a bar of █ that ends at an eighth of a character, and is one piece |
+| `busy` | the characters a sign of work goes through: `"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"` |
+| `scroll_way` | the shade under a scroll bar's thumb |
+| `plot` | `"braille"`: charts and sparklines in dots, two across and four down to a cell |
+| `banners` | figures and the largest headings in letters built of blocks |
+| `block_caret` | the caret is a block that blinks |
+| `comes` | how titles and figures come in: `"typed"` or `"decoded"`, in a fifth of a second |
+| `scan` | how strong the lines of the tube are over the window; half as strong in a light mode |
+
+Lines, blocks, shades and braille are drawn as shapes on the cell and not taken from a font, so they meet without a gap at any size;
+`rakt.cells` draws a row of such characters in a component of your own, `rakt.Dots` is a field to plot on, `rakt.banner` writes large.
+With `Theme.motion = .Still` nothing blinks, turns or comes in, and assistive technology is told the whole words from the start.
+
 To wear it, put it into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces:
 
-    blood run looks.main harbor
+    blood run looks.main -- harbor
     python3 tools/fonts.py --only-add
 
 It takes seconds and neither a browser nor node. The look is then a folder like any other, for `Theme.load`, `tools/pack.py`, the
@@ -105,8 +130,9 @@ let t = rakt.dress(looks.Harbor {}, "assets", "tide", .Light)?
 ```
 
 A look can start from any that has roots, in `assets/roots`: `lumen` and `mono`. They say what each number of each part hangs on,
-and were measured in a browser once; `node tools/extract.mjs --roots --look parlor` measures another. `looks/vein.blood` is a whole
-look made this way.
+and were measured in a browser once; `node tools/extract.mjs --roots --look parlor` measures another. When an
+area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood` and
+`looks/ichor.blood` are whole looks made this way.
 
 ## A theme file of mistri's
 

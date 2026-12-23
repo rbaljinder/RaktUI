@@ -76,20 +76,20 @@ export default area({
     )),
     cell('section', 860, 330, (
       <FormSection title="Company profile" description={TOLD} aside={<Button size="sm">Preview</Button>} footer={save}>
-        <Box label="Company name" value="Harbour Freight" />
-        <Box label="Website" value="harbourfreight.com" />
+        <Box label="Company name" value="Lantern Freight" />
+        <Box label="Website" value="lanternfreight.com" />
       </FormSection>
     )),
     cell('section-stacked', 560, 330, (
       <FormSection layout="stacked" title="Company profile" description={TOLD} footer={save}>
-        <Box label="Company name" value="Harbour Freight" />
-        <Box label="Website" value="harbourfreight.com" />
+        <Box label="Company name" value="Lantern Freight" />
+        <Box label="Website" value="lanternfreight.com" />
       </FormSection>
     )),
-    cell('section-bare', 560, 160, <FormSection><Box label="Company name" value="Harbour Freight" /><Box label="Website" /></FormSection>),
+    cell('section-bare', 560, 160, <FormSection><Box label="Company name" value="Lantern Freight" /><Box label="Website" /></FormSection>),
     cell('sections', 860, 360, (
       <div>
-        <FormSection title="Company profile" description="The name your clients know."><Box label="Company name" value="Harbour Freight" /></FormSection>
+        <FormSection title="Company profile" description="The name your clients know."><Box label="Company name" value="Lantern Freight" /></FormSection>
         <FormSection title="Billing address"><Box label="Street" value="12 Marlow Street" /></FormSection>
         <FormSection bordered={false} title="Tax"><Box label="VAT number" /></FormSection>
       </div>

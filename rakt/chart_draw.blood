@@ -167,6 +167,7 @@ fn ChartMark.cost(m: ChartMark) -> u64 { match m { .Curve { .. } => 16, _ => 1 }
 fn paint_chart<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, w: f32, h: f32, marks: Vec<ChartMark>) {
     v.stack(key, ui.Box.fixed(w, h)) { v =>
         v.decorative()
+        if t.manner.plot == "braille" { return plot_in_dots(mut v, t, w, h, marks) }
         let n = marks.len()
         let i: u64 = 0
         while i < n {
@@ -196,6 +197,107 @@ fn paint_chart<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, w: f32, h: f32
             }
             i = to
         }
+    }
+}
+
+/// The marks as a terminal plots them: lines, curves and areas in the dots of braille characters, on one field for the whole
+/// drawing, so that they meet. Boxes, words and straight rules stay as they are.
+fn plot_in_dots<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: f32, h: f32, marks: Vec<ChartMark>) {
+    let step = t.manner.cell_w / 2.0
+    for i in 0..marks.len() {
+        v.stack_ix(i, ui.Box.fixed(w, h)) { v =>
+            let ink = match marks[i] {
+                .Block { .. } => return paint_flat(mut v, t, marks[i])
+                .Words { .. } => return paint_flat(mut v, t, marks[i])
+                .Line { a, b, width, round, ink, .. } => {
+                    if !round && width <= 1.5 && (a.x == b.x || a.y == b.y) {
+                        v.canvas_static("c", ui.Size { w, h }) { c => paint_stroke(mut c, marks[i]) }
+                        return
+                    }
+                    ink
+                }
+                .Curve { ink, .. } => ink
+                .Arc { ink, .. } => ink
+                .Tri { ink, .. } => ink
+                .Area { veil, .. } => veil.ink
+            }
+            let on = Dots { w: (w / step).ceil().to_u64(), h: (h / step).ceil().to_u64(), on: [] }
+            on.on = [false for _k in 0..on.w * on.h]
+            marks[i].on_dots(mut on, step)
+            let area = marks[i].kind() == 4
+            for y in 0..on.h { for x in 0..on.w {
+                if !on.at(x, y) { continue }
+                let up = (y.to_f32() + 0.5) * step
+                let shown = if area { ui.Color { a: ink.a * 0.55, ..ink } } else { ink }
+                braille_dot(mut v, (x.to_f32() + 0.5) * step, up, step * 2.0, shown)
+            } }
+        }
+    }
+}
+
+/// Sets the dots a mark goes over, `step` points from one to the next.
+fn ChartMark.on_dots(m: ChartMark, mut on: Dots, step: f32) {
+    let way: Vec<(f32, f32)> = []
+    let half: f32 = 0.0
+    match m {
+        .Line { a, b, width, .. } => {
+            half = width / 2.0
+            let n = (((b.x - a.x).abs() + (b.y - a.y).abs()).to_f32() / step * 2.0).ceil().to_u64() + 1
+            for i in 0..n + 1 {
+                let u = i.to_f64() / n.to_f64()
+                way.push(((a.x + (b.x - a.x) * u).to_f32(), (a.y + (b.y - a.y) * u).to_f32()))
+            }
+        }
+        .Curve { a, c, d, b, width, .. } => {
+            half = width / 2.0
+            let n = (((b.x - a.x).abs() + (b.y - a.y).abs()).to_f32() / step * 3.0).ceil().to_u64() + 1
+            for i in 0..n + 1 {
+                let u = i.to_f64() / n.to_f64()
+                let o = 1.0 - u
+                let (p, q, r, s) = (o * o * o, 3.0 * o * o * u, 3.0 * o * u * u, u * u * u)
+                way.push(((a.x * p + c.x * q + d.x * r + b.x * s).to_f32(), (a.y * p + c.y * q + d.y * r + b.y * s).to_f32()))
+            }
+        }
+        .Arc { o, r, from, to, width, .. } => {
+            half = width / 2.0
+            let n = ((to - from).abs() * (r + half) / step * 2.0).ceil().to_u64() + 1
+            for i in 0..n + 1 {
+                let u = from + (to - from) * i.to_f32() / n.to_f32()
+                way.push((o.x.to_f32() + r * u.cos(), o.y.to_f32() + r * u.sin()))
+            }
+        }
+        // An area is a thin scatter: every second dot of every second row, between its two edges.
+        .Area { top, foot, .. } => {
+            let last = top.len()
+            for x in 0..on.w {
+                let at = (x.to_f64() + 0.5) * step.to_f64()
+                let k: u64 = 1
+                while k < last && top[k].x < at { k += 1 }
+                if k >= last || top[0].x > at { continue }
+                let wide = top[k].x - top[k - 1].x
+                let u = if wide > 0.0 { (at - top[k - 1].x) / wide } else { 0.0 }
+                let a = top[k - 1].y + (top[k].y - top[k - 1].y) * u
+                let b = foot[k - 1].y + (foot[k].y - foot[k - 1].y) * u
+                for y in 0..on.h {
+                    let down = (y.to_f64() + 0.5) * step.to_f64()
+                    if down > std.f64.min(a, b) + step.to_f64() && down < std.f64.max(a, b) && (x + y) % 2 == 0 && y % 2 == 0 { on.set(x.to_i64(), y.to_i64()) }
+                }
+            }
+            return
+        }
+        .Tri { a, b, c, .. } => for p in [a, b, c] { way.push((p.x.to_f32(), p.y.to_f32())) }
+        _ => ()
+    }
+    let reach = ((half - step * 0.5) / step).ceil().to_i64()
+    for p in way {
+        let x = (p.0 / step).floor().to_i64()
+        let y = (p.1 / step).floor().to_i64()
+        if reach < 1 { on.set(x, y); continue }
+        for j in -reach..reach + 1 { for i in -reach..reach + 1 {
+            let dx = ((x + i).to_f32() + 0.5) * step - p.0
+            let dy = ((y + j).to_f32() + 0.5) * step - p.1
+            if dx * dx + dy * dy <= half * half { on.set(x + i, y + j) }
+        } }
     }
 }
 

@@ -65,7 +65,7 @@ const Views = ({ at }: { at: string }) => (
 /* ---------- plans ---------- */
 const plan: ProposalStep[] = [
   { id: 'move', title: 'Move the install to Thursday', reason: 'The glazier confirmed Thursday and the site is empty then.', changes: [{ field: 'Install', before: '12 March', after: '14 March' }] },
-  { id: 'crew', title: 'Give it to the second crew', reason: 'Crew one is on the Harbour Road job until Friday, which ran over by a day when the counters arrived without their brackets.', changes: [{ field: 'Crew', before: 'Crew one', after: 'Crew two' }, { field: 'Hours', before: '6', after: '8' }] },
+  { id: 'crew', title: 'Give it to the second crew', reason: 'Crew one is on the Lantern Road job until Friday, which ran over by a day when the counters arrived without their brackets.', changes: [{ field: 'Crew', before: 'Crew one', after: 'Crew two' }, { field: 'Hours', before: '6', after: '8' }] },
   { id: 'tell', title: 'Tell the customer', reason: 'They asked for a day of notice.', changes: [{ field: 'Notice', before: 'Not sent', after: 'Sent' }] },
 ];
 const applied = (step: string, message: string): Receipt => ({ step, status: 'applied', message });
@@ -116,7 +116,7 @@ const Stale = () => {
 /* ---------- the grid ---------- */
 interface Order { id: string; site: string; crew: string; hours: number; rate: number }
 const orders: Order[] = [
-  ['WO-101', 'Marlow Street', 'Crew one', 6, 48], ['WO-102', 'Harbour Road', 'Crew two', 12, 52.5], ['WO-103', 'Kitchen refit at the old mill by the river', 'Crew one', 0, 48],
+  ['WO-101', 'Marlow Street', 'Crew one', 6, 48], ['WO-102', 'Lantern Road', 'Crew two', 12, 52.5], ['WO-103', 'Kitchen refit at the old mill by the river', 'Crew one', 0, 48],
   ['WO-104', 'Station Yard', 'Crew two', 8, 52.5], ['WO-105', 'Elm Court', 'Crew one', 4, 48], ['WO-106', 'North Pier', 'Crew two', 10, 60],
 ].map(([id, site, crew, hours, rate]) => ({ id, site, crew, hours, rate }) as Order);
 const whole = (s: string) => { if (!/^\d+$/.test(s)) throw Error('Hours are whole numbers.'); return Number(s); };

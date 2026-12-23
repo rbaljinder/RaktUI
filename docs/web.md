@@ -59,9 +59,23 @@ knows. `js/trap.js` is Blood's, under the licence in `pkg/LICENSE`.
 
 ## What has been tried
 
-SIZES
+Built with `--opt s`, on 23 December 2026:
+
+| | on disk | with gzip |
+|---|---|---|
+| `centre.wasm`, Drop Inn | 2.9 MB | 1.1 MB |
+| `showcase.wasm`, Bloodpanel with every story | 14.0 MB | 5.3 MB |
+
+A host has to compress `.wasm` itself; many do not by default. A page fetches the fonts of the look it wears and no others.
+
+All 195 stories of Bloodpanel were opened one after another in Chromium with no page error, though not the specimens folded away
+under them: half were drawn within 0.34 s, 95% within 0.73 s. Bloodpanel showed itself 1.7 to 3.6 s after its address was opened,
+from the same machine's disk. Drop Inn's pages but Team and Rota, its search window and its booking form were opened by clicking,
+in light, and it was dressed in other looks and in dark. All of this was drawn by the processor, with no graphics card, on a
+machine busy with other work, so the times say little about yours.
 
 `web/check.mjs` tries typing, the clipboard, input methods, shortcuts, timers and looks, and then fingers, as Chromium plays an
 iPhone 14, upright and on its side, and a Pixel 7. That is Chromium with touches, a phone's size and its scale. It is not the
 phone: the keyboard, the notch and the browser's moving bars are made up or missing, and iPhones have Safari, which nothing here
 has been run in. **Not tried: any real phone, Safari, Firefox, a real graphics card, a real screen reader.**
+`embed.html` has not been tried since the pages learnt to say why they cannot run.

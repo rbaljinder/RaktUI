@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
 root = pathlib.Path(__file__).resolve().parent.parent
-LOOKS = ['workshop', 'lumen', 'mono', 'ledger', 'atelier', 'graphite', 'gallery', 'parlor', 'signal', 'porcelain', 'storefront']
+LOOKS = ['workshop', 'lumen', 'mono', 'ledger', 'atelier', 'graphite', 'gallery', 'parlor', 'signal', 'porcelain', 'storefront', 'vein', 'ichor']
 PALETTES = ['blood', 'crimson', 'safety', 'amber', 'moss', 'fern', 'emerald', 'teal', 'sky', 'cobalt', 'violet', 'plum', 'rose', 'slate', 'ink']
 out = root / 'site/out/pictures/window'
 out.mkdir(parents=True, exist_ok=True)

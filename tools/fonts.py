@@ -79,7 +79,8 @@ def source(family, weight, italic=False):
         return f"{SRC}/{STATIC[family][nearest(list(STATIC[family]), weight)]}.woff2", None
     if family == "sys.sans":
         return f"{SRC}/inter-latin.woff2", weight
-    bold = weight >= 550
+    # Where the reference's browser goes over to the bold file: the first name of the stack decides, not the file it comes to.
+    bold = weight >= (600 if family == "sys.helvetica" else 550)
     lean = ("Italic", "Oblique") if italic else ("", "")
     path = SYSTEM[family][0].format(style=("Bold" if bold else "") + lean[0] or "Regular", dstyle=("-Bold" if bold else "-" if italic else "") + lean[1])
     return path, None

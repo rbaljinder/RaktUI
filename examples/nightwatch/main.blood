@@ -1,0 +1,248 @@
+/// A listening post on the night shift: eight hydrophones, what they hear, and who wrote what down.
+///
+///     nightwatch                                 opens it in a window
+///     nightwatch --shot FILE "down 60 130" ...   draws it to a picture, after `down`, `move`, `up X Y` and `key space`
+///
+/// Run it from the repository's root. `--look`, `--palette` and `--light` dress it.
+namespace nightwatch
+
+pub struct Watch {
+    page: u64 = 0
+    phones: Vec<Phone>
+    log: Vec<Entry>
+    table: rakt.TableState = rakt.TableState {}
+    note: str = ""
+    listen: bool = true
+    record: bool = false
+    only_calls: bool = true
+    faint: bool = false
+    band: u64 = 1
+    asking: bool = false
+}
+
+struct Phone { name: str, deep: str, level: f64, tone: rakt.Tone, said: str, trend: Vec<f64> }
+
+struct Entry { at: str, tone: rakt.Tone, said: str }
+
+pub enum Msg {
+    Page { to: u64 }
+    Note { said: str }
+    Write
+    Listen
+    Record
+    OnlyCalls
+    Faint
+    Band { to: u64 }
+    Ask
+    Shut
+    Silence
+    Table { ev: rakt.TableEvent }
+}
+
+const ROW: f32 = 16.0
+/// The window.
+const WIDE: f32 = 1360.0
+const TALL: f32 = 850.0
+/// The post and the log at the right.
+const SIDE: f32 = 400.0
+
+fn columns() -> Vec<rakt.TableColumn> {
+    [
+        rakt.TableColumn { label: "Phone", width: 160.0, hideable: false }, rakt.TableColumn { label: "Depth", align: .Right, width: 96.0, hideable: false },
+        rakt.TableColumn { label: "Last hour", width: 248.0, hideable: false }, rakt.TableColumn { label: "Level", width: 248.0, hideable: false },
+        rakt.TableColumn { label: "State", width: 144.0, hideable: false },
+    ]
+}
+
+impl rakt.App<Msg> for Watch {
+    fn draw(s: Watch, t: rakt.Theme, mut v: ui.View<Msg>) {
+        let ground = v.style(ui.Style { bg: .Some(t.ground()) })
+        v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill, pad: ui.Insets.all(16.0), gap: ROW }) { v =>
+            head(mut v, t, s)
+            v.row("figures", ui.Box { h: .Hug, gap: 16.0 }) { v =>
+                rakt.stat_card(mut v, t, "calls", "Calls tonight", "27", rakt.StatSpec { delta: "+9", against: "on last night" })
+                rakt.stat_card(mut v, t, "near", "Nearest", "0.8 km", rakt.StatSpec { hint: "off Cape Dread" })
+                rakt.stat_card(mut v, t, "loud", "Loudest", "91 dB", rakt.StatSpec { hint: "at 02:06" })
+                rakt.stat_card(mut v, t, "tape", "Tape left", "3:40", rakt.StatSpec { hint: "of eight hours" })
+            }
+            // Frames beside each other start and end on the same rows.
+            v.row("top", ui.Box { h: .Fixed { pt: ROW * 16.0 }, gap: 16.0 }) { v =>
+                rakt.card(mut v, t, "heard", rakt.CardSpec { title: "Last twelve minutes", tall: true }) { v => heard(mut v, t) }
+                v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill }) { v => rakt.card(mut v, t, "post", rakt.CardSpec { title: "Post", tall: true }) { v => post(mut v, t, s) } }
+            }
+            v.row("low", ui.Box { h: .Fill, gap: 16.0 }) { v =>
+                rakt.card(mut v, t, "phones", rakt.CardSpec { title: "Hydrophones", tall: true }) { v =>
+                    rakt.data_table(mut v, t, "table", columns(), s.table, rakt.TableSpec { label: "Hydrophones", density: .Compact, scrolls: true }, { row, col => cell(s.phones[row], col) }, { move ev => Msg.Table { ev: move ev } }) { v, move piece =>
+                        if piece is .Cell { row, col } { own_cell(mut v, t, s.phones[row], col) }
+                    }
+                }
+                v.col("side", ui.Box { w: .Fixed { pt: SIDE }, h: .Fill }) { v => rakt.card(mut v, t, "log", rakt.CardSpec { title: "Log", tall: true }) { v => log(mut v, t, s) } }
+            }
+        }
+        if s.asking {
+            rakt.confirm(mut v, t, "silence", "Silence the channel?", "Cape Dread stops sending until someone rows out to it. What it has heard is kept.",
+                rakt.ConfirmSpec { ok: "Silence", cancel: "Keep listening" }, .Shut, .Silence)
+        }
+    }
+
+    fn on(mut s: Watch, mut t: rakt.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Page { to } => { s.page = to }
+            .Note { said } => { s.note = said.clone() }
+            .Write => {
+                if s.note.len() > 0 { s.log.push(Entry { at: "02:15", tone: .Neutral, said: std.mem.take(mut s.note) }) }
+                if s.log.len() > 15 { let _ = s.log.remove(0) ?? Entry { at: "", tone: .Neutral, said: "" } }
+            }
+            .Listen => { s.listen = !s.listen }
+            .Record => { s.record = !s.record }
+            .OnlyCalls => { s.only_calls = !s.only_calls }
+            .Faint => { s.faint = !s.faint }
+            .Band { to } => { s.band = to }
+            .Ask => { s.asking = true }
+            .Shut => { s.asking = false }
+            .Silence => {
+                s.asking = false
+                s.listen = false
+            }
+            .Table { ev } => { let _ = s.table.take(columns(), rakt.TableSpec { density: .Compact }, ev.clone()) }
+        }
+        s.arrange(t)
+    }
+}
+
+fn Watch.arrange(mut s: Watch, t: rakt.Theme) { s.table.arrange(t, s.phones.len(), rakt.TableSpec { density: .Compact }, { _, _ => .None }, { _ => "" }) }
+
+fn head(mut v: ui.View<Msg>, t: rakt.Theme, s: Watch) {
+    v.row("head", ui.Box { h: .Fixed { pt: ROW * 2.0 }, align: .Center, justify: .SpaceBetween }) { v =>
+        v.row("name", ui.Box { w: .Hug, align: .Center, gap: 24.0 }) { v =>
+            v.stack("title", ui.Box { w: .Hug, h: .Hug }) { v => rakt.heading(mut v, t, "t", .Xxl, "Long night") }
+            rakt.segmented_control(mut v, t, "pages", "Pages", [rakt.Segment { label: "Watch" }, rakt.Segment { label: "Calls" }, rakt.Segment { label: "Charts" }], .Some(s.page), rakt.SegmentedSpec {}) { i => .Page { to: i } }
+        }
+        v.row("acts", ui.Box { w: .Hug, align: .Center, gap: 8.0 }) { v =>
+            rakt.button(mut v, t, "silence", "Silence", rakt.ButtonSpec {}, .Ask)
+            rakt.button(mut v, t, "record", if s.record { "Recording" } else { "Record" }, rakt.ButtonSpec { variant: .Primary, loading: s.record }, .Record)
+        }
+    }
+}
+
+fn heard(mut v: ui.View<Msg>, t: rakt.Theme) {
+    let id = v.scope_id().child("sound")
+    let room = match t.size_of(id) { .Some(z) => (z.0 / 8.0 + 0.01).to_u64(), .None => 0 }
+    // A stack, as only those are measured.
+    v.stack("sound", ui.Box { h: .Hug }) { v => v.col("all", ui.Box { h: .Hug }) { v =>
+        waterfall(mut v, t, "picture", room, 12)
+        let p = t.part(rakt.parts.layout.CARD_SAID_DEFAULT)
+        v.row("times", ui.Box { h: .Fixed { pt: ROW }, justify: .SpaceBetween }) { v =>
+            for x in ["02:02", "02:05", "02:08", "02:11", "02:14"] { rakt.text(mut v, x, p, x) }
+        }
+    } }
+}
+
+fn post(mut v: ui.View<Msg>, t: rakt.Theme, s: Watch) {
+    v.col("all", ui.Box { h: .Hug, gap: ROW }) { v =>
+        rakt.switch_row(mut v, t, "listen", "Listening", s.listen, rakt.SwitchSpec { control_last: true }, .Listen)
+        rakt.radio_group(mut v, t, "band", [rakt.Choice { label: "Low, 10 to 200 Hz" }, rakt.Choice { label: "Middle, to 2 kHz" }, rakt.Choice { label: "High, to 20 kHz" }], .Some(s.band), rakt.ChoiceGroupSpec { label: "Band" }) { i => .Band { to: i } }
+        rakt.checkbox_group(mut v, t, "ticks", [rakt.Choice { label: "Mark calls only" }, rakt.Choice { label: "Keep what is faint" }], { i => if i == 0 { s.only_calls } else { s.faint } }, rakt.ChoiceGroupSpec {}) { i => if i == 0 { Msg.OnlyCalls } else { Msg.Faint } }
+    }
+}
+
+fn cell(p: Phone, col: u64) -> rakt.TableCell {
+    match col {
+        0 => .Text(p.name.clone())
+        1 => .Text(p.deep.clone())
+        4 => .Status { said: p.said.clone(), tone: p.tone }
+        _ => .Own { w: 232.0 }
+    }
+}
+
+fn own_cell(mut v: ui.View<Msg>, t: rakt.Theme, p: Phone, col: u64) {
+    if col == 2 { rakt.sparkline(mut v, t, "trend", p.name, p.trend, rakt.SparkSpec { width: 216.0, height: 24.0, fill: false }) }
+    else { v.stack("level", ui.Box { w: .Fixed { pt: 216.0 }, h: .Hug }) { v => rakt.meter(mut v, t, "m", p.level, rakt.MeterSpec { tone: if p.level > 80.0 { .Critical } else { .Accent } }) } }
+}
+
+fn log(mut v: ui.View<Msg>, t: rakt.Theme, s: Watch) {
+    v.col("all", ui.Box { h: .Fill, gap: ROW, justify: .SpaceBetween }) { v =>
+        v.col("lines", ui.Box { h: .Hug }) { v =>
+            for i in 0..s.log.len() {
+                let one = s.log[i]
+                v.row_ix(i, ui.Box { h: .Hug, gap: 8.0 }) { v =>
+                    rakt.text(mut v, "at", t.part(rakt.parts.layout.CARD_SAID_DEFAULT), one.at)
+                    v.col("said", ui.Box { h: .Hug }) { v => rakt.prose(mut v, "t", t.part(rakt.parts.display.INK_TONE_NEUTRAL.plus(one.tone.ix())), one.said) }
+                }
+            }
+        }
+        v.row("new", ui.Box { h: .Hug, gap: 8.0, align: .Center }) { v =>
+            if s.note.len() > 0 { v.key(.Enter, ui.Mods {}, .Write) }
+            v.stack("note", ui.Box { h: .Hug }) { v => rakt.input(mut v, t, "in", "A line for the log", s.note, rakt.InputSpec { placeholder: "Heard anything?" }) { move x => .Note { said: move x } } }
+            rakt.button(mut v, t, "write", "Write", rakt.ButtonSpec {}, .Write)
+        }
+    }
+}
+
+fn wave(n: u64, a: f64, b: f64) -> Vec<f64> { [(i.to_f64() * a).sin() * 3.0 + (i.to_f64() * b).sin() * 2.0 + 6.0 for i in 0..n] }
+
+fn Watch.new() -> Watch {
+    Watch {
+        phones: [
+            Phone { name: "Cape Dread", deep: "184 m", level: 91.0, tone: .Critical, said: "Calling", trend: wave(54, 0.31, 0.83) },
+            Phone { name: "Old Anchor", deep: "62 m", level: 44.0, tone: .Good, said: "Listening", trend: wave(54, 0.22, 0.57) },
+            Phone { name: "Saltmother", deep: "310 m", level: 67.5, tone: .Good, said: "Listening", trend: wave(54, 0.45, 1.1) },
+            Phone { name: "The Sill", deep: "97 m", level: 18.0, tone: .Warning, said: "Faint", trend: wave(54, 0.12, 0.95) },
+            Phone { name: "Ninefathom", deep: "16 m", level: 33.0, tone: .Good, said: "Listening", trend: wave(54, 0.5, 0.21) },
+            Phone { name: "Widow's Reach", deep: "231 m", level: 56.0, tone: .Good, said: "Listening", trend: wave(54, 0.27, 0.71) },
+            Phone { name: "Bell Shoal", deep: "41 m", level: 27.5, tone: .Good, said: "Listening", trend: wave(54, 0.61, 0.33) },
+            Phone { name: "Glass Bay", deep: "128 m", level: 0.0, tone: .Neutral, said: "Asleep", trend: wave(54, 0.0, 0.0) },
+        ]
+        log: [
+            Entry { at: "00:58", tone: .Neutral, said: "Relieved Marrow. Kettle on." },
+            Entry { at: "01:02", tone: .Neutral, said: "Glass 1021, falling" },
+            Entry { at: "01:06", tone: .Neutral, said: "Fog down to the water. Lamp trimmed." },
+            Entry { at: "01:20", tone: .Good, said: "All eight phones answer" },
+            Entry { at: "01:31", tone: .Neutral, said: "Ferry passed, half an hour late" },
+            Entry { at: "01:47", tone: .Neutral, said: "Tide turned. Quiet." },
+            Entry { at: "01:55", tone: .Warning, said: "The Sill is fading again" },
+            Entry { at: "02:01", tone: .Neutral, said: "New reel. Six hours of tape." },
+            Entry { at: "02:03", tone: .Neutral, said: "One call, far off" },
+            Entry { at: "02:06", tone: .Critical, said: "Three rising calls, very near" },
+            Entry { at: "02:08", tone: .Neutral, said: "Nothing on the chart for miles" },
+            Entry { at: "02:10", tone: .Neutral, said: "Called the Sill. No reply." },
+            Entry { at: "02:12", tone: .Accent, said: "Answered from the south" },
+            Entry { at: "02:13", tone: .Neutral, said: "Counted the calls twice. Nine." },
+            Entry { at: "02:14", tone: .Neutral, said: "It knows the lamp is lit" },
+        ]
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    let (look, palette, shot) = ("ichor", "ichor", "")
+    let mode: rakt.Mode = .Dark
+    let steps: Vec<str> = []
+    let args = std.os.args()
+    let i: u64 = 0
+    while i < args.len() {
+        let next = if i + 1 < args.len() { args[i + 1].clone() } else { "" }
+        if args[i] == "--light" { mode = .Light }
+        else if args[i] == "--look" { look = move next; i += 1 }
+        else if args[i] == "--palette" { palette = move next; i += 1 }
+        else if args[i] == "--shot" { shot = move next; i += 1 }
+        else { steps.push(args[i].clone()) }
+        i += 1
+    }
+    provide { ui.WindowHost } {
+        try {
+            let t = rakt.Theme.load("assets", look, palette, mode)?
+            let s = Watch.new()
+            s.arrange(t)
+            if shot.len() > 0 { shoot(move t, move s, shot, steps) } else { rakt.run("Nightwatch", WIDE, TALL, move t, move s) }
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("nightwatch: no such look under assets")
+                1u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("nightwatch: a table under assets is not text")
+                1u8
+            }
+        }
+    }
+}

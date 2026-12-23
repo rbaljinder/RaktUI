@@ -194,6 +194,7 @@ Object.assign(parts, {
   NUMBER_STACK: { sel: at('number-more', 1, '.nx-number-input') },
   NUMBER_SCRUB: { sel: at('number-more', 1, '.nx-number-scrub') },
   STEPPERS: { sel: at('number-md', 1, '.nx-number-steppers') },
+  STEPPERS_OFF: { sel: at('number-md', 4, '.nx-number-steppers') },
   STEP: each('number-md', 1, '.nx-number-step:nth-child(1)'),
   STEP_NEXT: each('number-md', 1, '.nx-number-step:nth-child(2)'),
   STEP_OFF: { sel: at('number-md', 4, '.nx-number-step:nth-child(1)') },
@@ -254,7 +255,7 @@ Object.assign(parts, {
 });
 
 const file = (name: string, size: number) => new File([new Uint8Array(size)], name);
-const said = { value: 'Harbour Freight' };
+const said = { value: 'Lantern Freight' };
 const none = () => {};
 
 export default area({
@@ -336,14 +337,14 @@ export default area({
       <Row>
         <Input size={s} leadingIcon={glass} placeholder="Search customers" shortcut="⌘K" ariaLabel="Search" />
         <Input size={s} leadingIcon={glass} clearable {...said} onValueChange={none} ariaLabel="Search" />
-        <Input size={s} prefix="https://" suffix=".com" value="harbour" onValueChange={none} ariaLabel="Site" />
-        <Input size={s} trailingIcon={mail} value="ops@harbour.com" onValueChange={none} ariaLabel="Email" />
+        <Input size={s} prefix="https://" suffix=".com" value="lantern" onValueChange={none} ariaLabel="Site" />
+        <Input size={s} trailingIcon={mail} value="ops@lantern.com" onValueChange={none} ariaLabel="Email" />
       </Row>
     ))),
     ...SIZES.map((s) => cell(`group-off-${s}`, 1100, 44, (
       <Row>
         <Input size={s} invalid leadingIcon={glass} {...said} onValueChange={none} ariaLabel="Name" />
-        <Input size={s} disabled prefix="https://" value="harbour" ariaLabel="Site" />
+        <Input size={s} disabled prefix="https://" value="lantern" ariaLabel="Site" />
         <Input size={s} readOnly leadingIcon={glass} {...said} ariaLabel="Name" />
         <Input size={s} disabled leadingIcon={glass} {...said} ariaLabel="Name" />
       </Row>

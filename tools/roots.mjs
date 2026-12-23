@@ -65,9 +65,14 @@ export function put(list) {
 }
 const worn = (kind, v) => (kind === 'color' ? v : kind === 'size' ? `${v}px` : kind === 'em' ? `${v / 1000}em` : String(v));
 const rgb = (css) => css.match(/[\d.]+/g).slice(0, 3).map(Number);
-/* A token moved: a colour to whichever of black and white is further, a length by a little. */
+/* A colour with one of its channels at whichever end is further. */
+function pushed(v, channel) {
+  const c = rgb(v), was = c[channel];
+  c[channel] = was > 127 ? 0 : 255;
+  return { css: `rgb(${c.join(', ')})`, by: c[channel] - was };
+}
+/* A length moved by a little. */
 function moved({ kind, name }, v) {
-  if (kind === 'color') { const c = rgb(v), to = c[0] + c[1] + c[2] > 382 ? 0 : 255; return { css: `rgb(${to}, ${to}, ${to})`, by: c.map((x) => to - x) }; }
   const by = name === 'radius_pill' ? 10 - v : kind === 'plain' ? 100 : kind === 'em' ? 20 : 1;
   return { css: worn(kind, v + by), by };
 }
@@ -79,58 +84,68 @@ function flat(p) {
   const colors = [p.bg, p.fg, ...p.ec, p.outline?.c, p.grad?.from, p.grad?.to, p.behind, ...p.shadow.map((s) => s.c)];
   return { nums, colors };
 }
+/* The place of a ring's width; how far it stands off is the next. */
+const RING = 27;
 const TEXT = /^(text|lead|track|weight)/;
 const snap = (c) => { const near = Math.round(c * 16) / 16; return Math.abs(c - near) < 0.012 ? near : c; };
 
-/** Every token's hold on every part. `read` reads the page's parts, as extract.mjs does. */
-export async function measure(pg, read, parts, knobs, values) {
+/** Every token's hold on every part. `read` reads the page's parts, as extract.mjs does. Lengths and faces hold in every
+    state and mode, so they are taken from `like`, the parts at rest, once those are measured; colours are moved three
+    at a time, each in a channel of its own. */
+export async function measure(pg, read, parts, knobs, values, like) {
   const pins = knobs.flatMap((k, i) => k.on.map((css) => [css, worn(k.kind, values[i])]));
   await pg.evaluate(put, pins);
   const rest = await pg.evaluate(read, parts);
-  const found = Object.fromEntries(Object.entries(rest).map(([n, p]) => [n, p && { base: flat(p), roots: [], lifts: [], face: -1, blur: p.shadow.map((s) => s.n[2] > 0) }]));
-  for (const [i, k] of knobs.entries()) {
-    const to = moved(k, values[i]);
-    await pg.evaluate(put, k.on.map((css) => [css, to.css]));
+  const found = Object.fromEntries(Object.entries(rest).map(([n, p]) => [n, p && { base: flat(p), face: like?.[n]?.face ?? -1, lifts: [], roots: like?.[n]?.roots.filter(([at]) => at < 64) ?? [] }]));
+  const each = async (list, seen) => {
+    await pg.evaluate(put, list);
     const now = await pg.evaluate(read, parts);
-    await pg.evaluate(put, k.on.map((css) => [css, worn(k.kind, values[i])]));
-    for (const [n, f] of Object.entries(found)) {
-      if (!f || !now[n]) continue;
-      const got = flat(now[n]);
-      if (k.kind !== 'color') {
-        got.nums.forEach((v, at) => {
-          const c = snap((v - f.base.nums[at]) / to.by);
-          if (Math.abs(c) < 0.02 || !Number.isFinite(c) || (TEXT.test(k.name) && [0, 2].includes(at))) return;
-          f.roots.push([at, i, c]);
-        });
-        continue;
+    for (const [n, f] of Object.entries(found)) if (f && now[n]) seen(f, now[n], n);
+    const back = new Map(pins);
+    await pg.evaluate(put, list.map(([css]) => [css, back.get(css) ?? null]));
+  };
+  const colors = knobs.map((k, i) => [k, i]).filter(([k]) => k.kind === 'color');
+  for (let first = 0; first < colors.length; first += 3) {
+    const three = colors.slice(first, first + 3).map(([k, i], channel) => ({ on: k.on, i, channel, ...pushed(values[i], channel) }));
+    await each(three.flatMap((m) => m.on.map((css) => [css, m.css])), (f, now) => flat(now).colors.forEach((v, at) => {
+      const was = f.base.colors[at];
+      if (!v || !was || v === '-' || was === '-' || v === was) return;
+      const a = v.split(',').map(Number), b = was.split(',').map(Number);
+      for (const m of three) {
+        const c = snap((a[m.channel] - b[m.channel]) / m.by);
+        if (Math.abs(c) >= 0.012) f.roots.push([64 + at, m.i, c]);
       }
-      got.colors.forEach((v, at) => {
-        const was = f.base.colors[at];
-        if (!v || !was || v === '-' || was === '-' || v === was) return;
-        const a = v.split(',').map(Number), b = was.split(',').map(Number);
-        const over = to.by.reduce((s, d) => s + d * d, 0);
-        const c = snap(to.by.reduce((s, d, j) => s + d * (a[j] - b[j]), 0) / over);
-        if (Math.abs(c) >= 0.004) f.roots.push([64 + at, i, c]);
-      });
+    }));
+  }
+  if (!like) {
+    for (const [i, k] of knobs.entries()) {
+      if (k.kind === 'color') continue;
+      const to = moved(k, values[i]);
+      await each(k.on.map((css) => [css, to.css]), (f, now) => flat(now).nums.forEach((v, at) => {
+        const c = snap((v - f.base.nums[at]) / to.by);
+        if (Math.abs(c) < 0.02 || !Number.isFinite(c) || (TEXT.test(k.name) && [0, 2].includes(at))) return;
+        f.roots.push([at, i, c]);
+      }));
+    }
+    await each(vars(FACES).flatMap(([, on], i) => on.map((css) => [css, `RaktFace${i}`])), (f, now) => { f.face = +(/RaktFace(\d)/.exec(now.family)?.[1] ?? -1); });
+  }
+  /* A ring is there in the focus state alone, so its lengths are measured in that one. */
+  if (like && Object.values(found).some((f) => f?.base.nums[RING])) {
+    for (const [i, k] of knobs.entries()) {
+      if (k.name !== 'ring' && k.name !== 'ring_off') continue;
+      const to = moved(k, values[i]);
+      await each(k.on.map((css) => [css, to.css]), (f, now) => [RING, RING + 1].forEach((at) => {
+        const c = snap((flat(now).nums[at] - f.base.nums[at]) / to.by);
+        if (f.base.nums[RING] && Math.abs(c) >= 0.02 && !f.roots.some(([place, on]) => place === at && on === i)) f.roots.push([at, i, c]);
+      }));
     }
   }
-  /* Families and lifts are swapped for ones nothing else has, all at once. */
-  const faces = vars(FACES), lifts = vars(LIFTS);
-  await pg.evaluate(put, faces.flatMap(([, on], i) => on.map((css) => [css, `RaktFace${i}`])));
-  let now = await pg.evaluate(read, parts);
-  for (const [n, f] of Object.entries(found)) if (f && now[n]) f.face = +(/RaktFace(\d)/.exec(now[n].family)?.[1] ?? -1);
-  await pg.evaluate(put, faces.flatMap(([, on]) => on.map((css) => [css, null])));
-  for (const [i, [, on]] of lifts.entries()) {
-    const old = await pg.evaluate((names) => names.map((css) => [css, document.body.style.getPropertyValue(css) || null]), on);
-    await pg.evaluate(put, on.map((css) => [css, `0 0 ${3 + i}px 77px rgb(1, 2, ${3 + i})`]));
-    now = await pg.evaluate(read, parts);
-    await pg.evaluate(put, old);
-    for (const [n, f] of Object.entries(found)) {
-      if (!f || !now[n]) continue;
-      const at = now[n].shadow.findIndex((s) => s.n[3] === 77);
-      if (at >= 0) f.lifts.push([i, at, rest[n].shadow.length - now[n].shadow.length + 1]);
-    }
-  }
+  /* Lifts are swapped for shadows nothing else has, all at once. */
+  const lifts = vars(LIFTS);
+  await each(lifts.flatMap(([, on], i) => on.map((css) => [css, `0 0 ${3 + i}px 77px rgb(1, 2, ${3 + i})`])), (f, now, n) => {
+    const at = now.shadow.findIndex((s) => s.n[3] === 77);
+    if (at >= 0) f.lifts.push([now.shadow[at].n[2] - 3, at, rest[n].shadow.length - now.shadow.length + 1]);
+  });
   await pg.evaluate(put, pins.map(([css]) => [css, null]));
   return found;
 }
@@ -146,8 +161,11 @@ export function written(names, states) {
     const hex = f.base.colors[9].split(',').map((v) => Math.round(+v).toString(16).padStart(2, '0')).join('');
     lines.push(`p ${ix} ${state} ${at.get(text)} ${f.face} ${hex} ${f.lifts.length}${f.lifts.map((l) => ` ${l.join(' ')}`).join('')}`);
   }));
-  return [...sets.map((s) => `r ${s}`.trimEnd()), ...lines].join('\n') + '\n';
+  return [`n ${names.length} ${sum(names)}`, ...sets.map((s) => `r ${s}`.trimEnd()), ...lines].join('\n') + '\n';
 }
+/** A sum of the parts' names in their order: looks/vein_tests.blood compares it, since a part counted anew takes its neighbour's roots. */
+const sum = (names) => [...names.join(' ')].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) >>> 0, 0);
+
 /** The tokens' own values, one to a line, in each palette. */
 export function valued(knobs, byPalette) {
   const hex = (v) => rgb(v).map((x) => Math.round(x).toString(16).padStart(2, '0')).join('');

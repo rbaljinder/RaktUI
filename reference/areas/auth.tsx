@@ -34,7 +34,7 @@ const Invite = (more: { status?: 'accepted' | 'declined' }) => (
 );
 const Consent = (more: { status?: 'authorized' | 'denied' }) => (
   <OAuthConsentCard
-    appName="Ledger Sync" appVendor="Harbour Labs" clientType="MCP client" verified userName="Nadia Alvarez" userEmail="nadia@example.com"
+    appName="Ledger Sync" appVendor="Lantern Labs" clientType="MCP client" verified userName="Nadia Alvarez" userEmail="nadia@example.com"
     workspaceName="Northstar Ops" scopes={scopes} redirectUri="https://ledger.example.com/oauth"
     securityNote="Northstar Ops never shares your password. Revoke access at any time in settings." {...more}
   />

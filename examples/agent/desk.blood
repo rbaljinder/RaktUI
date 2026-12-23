@@ -1,0 +1,386 @@
+/// What the window knows, and how it answers.
+namespace agent
+
+@derive(Copy, Eq)
+enum Side { Changes, Terminal }
+
+struct Desk {
+    projects: Vec<Project>
+    /// The session that is open: its project, and its number there.
+    at: (u64, u64)
+    prompt: rakt.PromptState
+    about: Vec<rakt.Attachment>
+    model: u64
+    effort: u64
+    models: rakt.ListState
+    efforts: rakt.ListState
+    seen: rakt.Scrolled
+    /// The timeline stays at its end while words arrive, until it is scrolled.
+    follows: bool
+    panes: rakt.Panes
+    /// The pane at the right stands open; in a narrow window it stands in the timeline's place.
+    beside: bool
+    /// In a window too narrow for both, what stands beside is shown in place of the talk.
+    instead: bool
+    rail: bool
+    drawer: bool
+    side: rakt.SidebarState
+    show: Side
+    file: u64
+    diff: rakt.DiffState
+    diff_at: rakt.Scrolled
+    split: bool
+    tree: rakt.TreeState
+    find: Option<rakt.CommandState>
+    run: Option<Run>
+    /// How many answers were given.
+    told: u64
+}
+
+/// An answer being given: the beats still to come, and how far the first of them is.
+struct Run { at: (u64, u64), beats: Vec<Beat>, beat: u64, went: u64 }
+
+enum Msg {
+    Prompt(rakt.PromptEvent)
+    Model(rakt.Picked)
+    Effort(rakt.Picked)
+    Scroll(rakt.ScrollAct)
+    Fold { turn: u64, piece: u64 }
+    Pane(rakt.PaneAct)
+    Side(rakt.SideEvent)
+    Fresh
+    Rail
+    Drawer(bool)
+    Beside
+    Instead
+    Tab { ix: u64 }
+    Show { ix: u64 }
+    File { ix: u64 }
+    /// A file from the timeline, in the pane at the right.
+    Review { ix: u64 }
+    Split { ix: u64 }
+    Diff(rakt.DiffEvent)
+    DiffScroll(rakt.ScrollAct)
+    Tree(rakt.TreeEvent)
+    Answer { yes: bool }
+    Palette(bool)
+    Find(rakt.CommandEvent)
+    Tick
+    Nothing
+}
+
+const TICK: i64 = 34
+/// Past any end: the scroll area stops where there is no more.
+const END: f32 = 1_000_000.0
+
+fn Desk.new() -> Desk {
+    Desk {
+        projects: projects(), at: (0, 0), prompt: rakt.PromptState {}, about: [], model: 0, effort: 1, models: rakt.ListState {}, efforts: rakt.ListState {}
+        seen: rakt.Scrolled { y: END }, follows: true, panes: rakt.Panes { leasts: [0.3, 0.3], names: ["the session", "the changes"], ..rakt.Panes.new([0.47, 0.53]) }
+        beside: true, instead: false, rail: false, drawer: false, side: rakt.SidebarState {}, show: .Changes, file: 0, diff: rakt.DiffState {}, diff_at: rakt.Scrolled {}, split: false
+        tree: rakt.TreeState {}, find: .None, run: .None, told: 0
+    }
+}
+
+fn Desk.session(s: Desk) -> Session { s.projects[s.at.0].sessions[s.at.1].clone() }
+
+/// The sessions as pages of the rail: "1.0" is the first of the second project.
+fn page(at: (u64, u64)) -> str { "${at.0}.${at.1}" }
+
+fn Desk.go(mut s: Desk, at: (u64, u64)) {
+    s.at = at
+    s.file = 0
+    s.diff = rakt.DiffState {}
+    s.diff_at = rakt.Scrolled {}
+    s.seen = rakt.Scrolled { y: END }
+    s.follows = true
+    s.drawer = false
+}
+
+fn Desk.goes_to(mut s: Desk, name: str) {
+    for p in 0..s.projects.len() { for i in 0..s.projects[p].sessions.len() { if page((p, i)) == name { s.go((p, i)) } } }
+}
+
+fn Desk.fresh(mut s: Desk) {
+    let all: Vec<Session> = [Session { name: "New session", at: "now" }]
+    for one in s.projects[s.at.0].sessions { all.push(one.clone()) }
+    s.projects[s.at.0].sessions = move all
+    if s.run is .Some(run) && run.at.0 == s.at.0 {
+        let next = run.clone()
+        next.at = (run.at.0, run.at.1 + 1)
+        s.run = .Some(move next)
+    }
+    s.go((s.at.0, 0))
+}
+
+fn Desk.sent(mut s: Desk, words: str) {
+    if s.run is .Some(_) { return }
+    let (p, i) = s.at
+    let about = std.mem.take(mut s.about)
+    let one = std.mem.replace(mut s.projects[p].sessions[i], Session { name: "", at: "" })
+    if one.turns.is_empty() { one.name = shortened(words) }
+    let known = one.files.len() > 0
+    one.turns.push(Turn { asked: words.clone(), about: move about })
+    one.turns.push(Turn {})
+    one.going = .Busy
+    s.projects[p].sessions[i] = move one
+    s.run = .Some(Run { at: s.at, beats: answer(s.told, known), beat: 0, went: 0 })
+    s.told += 1
+    s.follows = true
+    s.seen = rakt.Scrolled { y: END }
+}
+
+/// The first few words, as a name.
+fn shortened(words: str) -> str {
+    let out = ""
+    for w in words.split(" ") {
+        if out.len() + 1 + w.len() > 28 { break }
+        if out.len() > 0 { out.push(" ") }
+        out.push(w)
+    }
+    if out.len() == 0 { "New session" } else { out }
+}
+
+/// The run is over: it was given in full, was stopped, or was refused.
+fn Desk.rests(mut s: Desk, move said: str) {
+    let .Some(run) = std.mem.replace(mut s.run, .None) else { return }
+    let (p, i) = run.at
+    s.projects[p].sessions[i].going = .Rest
+    s.projects[p].sessions[i].ask = ""
+    let last = s.projects[p].sessions[i].turns.len() - 1
+    let pieces = std.mem.take(mut s.projects[p].sessions[i].turns[last].pieces)
+    let out: Vec<Piece> = []
+    for x in pieces {
+        match x {
+            .Thought { said, .. } => out.push(.Thought { said: said.clone(), live: false })
+            .Words { said, .. } => out.push(.Words { said: said.clone(), live: false })
+            .Did(call) => out.push(.Did(Call { state: if call.state == .Running { .Failed } else { call.state }, ..call.clone() }))
+        }
+    }
+    if said.len() > 0 { out.push(.Words { said: move said, live: false }) }
+    s.projects[p].sessions[i].turns[last].pieces = move out
+}
+
+/// The next moment of an answer.
+fn Desk.step(mut s: Desk) {
+    let .Some(run) = std.mem.replace(mut s.run, .None) else { return }
+    let (p, i) = run.at
+    if s.projects[p].sessions[i].going == .Asks {
+        s.run = .Some(move run)
+        return
+    }
+    if run.beat == run.beats.len() {
+        s.run = .Some(move run)
+        s.rests("")
+        return
+    }
+    let one = std.mem.replace(mut s.projects[p].sessions[i], Session { name: "", at: "" })
+    let done = one.beat(run.beats[run.beat], run.went)
+    s.projects[p].sessions[i] = move one
+    if done {
+        run.beat += 1
+        run.went = 0
+    } else { run.went += 1 }
+    s.run = .Some(move run)
+}
+
+/// Goes on with a beat that was `went` moments long, and says whether it is over.
+fn Session.beat(mut s: Session, b: Beat, went: u64) -> bool {
+    let last = s.turns.len() - 1
+    let n = s.turns[last].pieces.len()
+    match b {
+        .Think(said) => {
+            let (now, over) = some_words(said, went * 2 + 1)
+            if went > 0 { s.turns[last].pieces.truncate(n - 1) }
+            s.turns[last].pieces.push(.Thought { said: now, live: !over })
+            over
+        }
+        .Say(said) => {
+            let (now, over) = some_words(said, went + 1)
+            if went > 0 { s.turns[last].pieces.truncate(n - 1) }
+            s.turns[last].pieces.push(.Words { said: now, live: !over })
+            over
+        }
+        .Do { call, ticks } => {
+            if went == 0 { s.turns[last].pieces.push(.Did(Call { state: .Running, came: .Nothing, ..call.clone() })) }
+            if went < ticks { return false }
+            s.turns[last].pieces[n - 1] = .Did(call.clone())
+            if call.name == "Shell" && call.came is .Output(said) { s.terminal.push("\n$said") }
+            true
+        }
+        .Edit { file, ticks } => {
+            let call = Call { icon: rakt.icons.PENCIL_SIMPLE, name: "Edit", said: file.path.clone() }
+            if went == 0 { s.turns[last].pieces.push(.Did(Call { state: .Running, ..call.clone() })) }
+            if went < ticks { return false }
+            s.turns[last].pieces[n - 1] = .Did(Call { came: .Change { file: s.files.len() }, open: true, ..call })
+            s.files.push(file.clone())
+            true
+        }
+        .Ticked(count) => {
+            for k in 0..s.todo.len() { if k < count { s.todo[k].done = true } }
+            true
+        }
+        .Ask(what) => {
+            s.going = .Asks
+            s.ask = what.clone()
+            true
+        }
+    }
+}
+
+/// The first `count` words, and whether they are all.
+fn some_words(said: str, count: u64) -> (str, bool) {
+    let left = count
+    for at in 0..said.len() {
+        if said.byte(at) == ' ' || said.byte(at) == '\n' {
+            left -= 1
+            if left == 0 { return (said[0..at].clone(), false) }
+        }
+    }
+    (said.clone(), true)
+}
+
+fn Desk.offered(s: Desk) -> Vec<rakt.Attachment> {
+    [rakt.Attachment { id: path.clone(), label: path.clone(), kind: .File } for path in ["tides/window.blood", "board/departures.blood", "docs/tides.md"]]
+}
+
+fn Desk.spec(s: Desk) -> rakt.PromptSpec {
+    rakt.PromptSpec { placeholder: "Ask for a change, or about the code…", attached: s.about.clone(), offered: s.offered(), busy: s.session().going != .Rest, arrow: true }
+}
+
+fn Desk.commands(s: Desk) -> Vec<rakt.CommandGroup> {
+    let sessions: Vec<rakt.Command> = []
+    for p in 0..s.projects.len() {
+        for i in 0..s.projects[p].sessions.len() {
+            sessions.push(rakt.Command { id: page((p, i)), label: s.projects[p].sessions[i].name.clone(), icon: rakt.icons.CHAT_CIRCLE, badge: s.projects[p].name.clone() })
+        }
+    }
+    let looks: Vec<rakt.Command> = [rakt.Command { id: "look $x", label: "Look: $x", icon: rakt.icons.PALETTE } for x in rakt.LOOKS]
+    [
+        rakt.CommandGroup { heading: "Actions", items: [
+            rakt.Command { id: "new", label: "New session", icon: rakt.icons.PLUS },
+            rakt.Command { id: "review", label: "Review the changes", icon: rakt.icons.GIT_DIFF, shortcut: "⌘J" },
+            rakt.Command { id: "terminal", label: "Open the terminal", icon: rakt.icons.TERMINAL },
+            rakt.Command { id: "rail", label: "Show or hide the sessions", icon: rakt.icons.SIDEBAR_SIMPLE, shortcut: "⌘B" },
+            rakt.Command { id: "mode", label: "Light or dark", icon: rakt.icons.SUN },
+        ] },
+        rakt.CommandGroup { heading: "Sessions", items: sessions },
+        rakt.CommandGroup { heading: "Looks", items: looks },
+    ]
+}
+
+fn Desk.told_to(mut s: Desk, mut t: rakt.Theme, id: str) {
+    s.find = .None
+    match id {
+        "new" => { s.fresh() }
+        "review" => { s.opens(.Changes) }
+        "terminal" => { s.opens(.Terminal) }
+        "rail" => { s.rail = !s.rail }
+        "mode" => { t.ask(t.look, t.palette, if t.mode == .Dark { .Light } else { .Dark }) }
+        _ => { if id.starts_with("look ") { t.ask(id[5..].clone(), t.palette, t.mode) } else { s.goes_to(id) } }
+    }
+}
+
+/// What the window starts with, for a picture of it.
+fn Desk.begins(mut s: Desk, mut t: rakt.Theme, what: str) {
+    if what == "find" { s.find = .Some(rakt.CommandState {}) } else if what.starts_with("send ") {
+        s.sent("Yes, bring the notes up to date too, and run the checks once more.")
+        for _ in 0..what[5..].parse_u64() ?? 0 { s.step() }
+    } else { s.told_to(mut t, what) }
+}
+
+fn Desk.opens(mut s: Desk, side: Side) {
+    s.beside = true
+    s.instead = true
+    s.show = side
+}
+
+fn Desk.picks(mut s: Desk, ix: u64) {
+    s.file = ix
+    s.diff = rakt.DiffState {}
+    s.diff_at = rakt.Scrolled {}
+}
+
+fn Desk.side_event(mut s: Desk, move e: rakt.SideEvent) {
+    match s.side.take(rail(s), move e) {
+        .Some(.Page(id)) => { s.goes_to(id) }
+        .Some(.Search) => { s.find = .Some(rakt.CommandState {}) }
+        _ => ()
+    }
+}
+
+impl rakt.App<Msg> for Desk {
+    fn draw(s: Desk, t: rakt.Theme, mut v: ui.View<Msg>) { window_of(mut v, t, s) }
+
+    fn on(mut s: Desk, mut t: rakt.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let idle = s.run is .None
+        match msg {
+            .Prompt(e) => {
+                match s.prompt.take(s.spec(), e.clone()) {
+                    .Some(.Send(words)) => { s.sent(words) }
+                    .Some(.Stop) => { s.rests("Stopped.") }
+                    .Some(.Drop(id)) => { s.about = [a.clone() for a in s.about if a.id != id] }
+                    .Some(.Attach(id)) => { s.about.push(rakt.Attachment { id: id.clone(), label: id.clone(), kind: .File }) }
+                    _ => ()
+                }
+            }
+            .Model(p) => {
+                s.model = p.pick.one(.Some(s.model)) ?? 0
+                s.models = p.state.clone()
+            }
+            .Effort(p) => {
+                s.effort = p.pick.one(.Some(s.effort)) ?? 0
+                s.efforts = p.state.clone()
+            }
+            .Scroll(act) => {
+                s.seen.take(act)
+                s.follows = false
+            }
+            .Fold { turn, piece } => {
+                if s.projects[s.at.0].sessions[s.at.1].turns[turn].pieces[piece] is .Did(call) {
+                    let next = Call { open: !call.open, ..call.clone() }
+                    s.projects[s.at.0].sessions[s.at.1].turns[turn].pieces[piece] = .Did(move next)
+                }
+            }
+            .Pane(act) => { s.panes.take(act) }
+            .Side(e) => { s.side_event(e.clone()) }
+            .Fresh => { s.fresh() }
+            .Rail => { s.rail = !s.rail }
+            .Drawer(open) => { s.drawer = open }
+            .Beside => { s.beside = !s.beside }
+            .Instead => { s.instead = !s.instead }
+            .Tab { ix } => { s.go((s.at.0, ix)) }
+            .Show { ix } => { s.show = if ix == 0 { .Changes } else { .Terminal } }
+            .File { ix } => { s.picks(ix) }
+            .Review { ix } => {
+                s.opens(.Changes)
+                s.picks(ix)
+            }
+            .Split { ix } => { s.split = ix == 1 }
+            .Diff(e) => { s.diff.take(e) }
+            .DiffScroll(act) => { s.diff_at.take(act) }
+            .Tree(e) => {
+                let _ = s.tree.take(tree_of(s.session().files), tree_spec(), e.clone())
+                if s.tree.chosen is .Some(node) && tree_file(s.session().files, node) is .Some(ix) && ix != s.file { s.picks(ix) }
+                t.aim(s.tree.aimed())
+            }
+            .Answer { yes } => {
+                let (p, i) = s.at
+                s.projects[p].sessions[i].ask = ""
+                if yes { s.projects[p].sessions[i].going = .Busy } else { s.rests("Right, I left the checks alone. The files are changed; run `blood test tides` when it suits you.") }
+            }
+            .Palette(open) => { s.find = if open { .Some(rakt.CommandState {}) } else { .None } }
+            .Find(e) => {
+                let .Some(find) = s.find.clone() else { return }
+                let picked = find.take(s.commands(), e.clone())
+                s.find = .Some(move find)
+                if picked is .Some(id) { s.told_to(mut t, id) }
+            }
+            .Tick => { s.step() }
+            .Nothing => ()
+        }
+        if s.follows { s.seen = rakt.Scrolled { y: END } }
+        // One clock at a time: it starts with an answer and goes on until that has been given.
+        if s.run is .Some(_) && (idle || msg is .Tick) { cmds.after(std.time.millis(TICK), .Tick) }
+    }
+}

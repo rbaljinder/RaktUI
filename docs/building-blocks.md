@@ -13,8 +13,9 @@ Four things make one, with the same names in every behaviour. For `sortable`, a 
 | `sortable_group(v, live, key, name, members, state, spec)` | the list as it is to be drawn now, `g`: its `order`, and `g.stance(id)` for how a member stands |
 | `sortable(mut v, live, g, box, send) { v => ... }` | the box that hears for the list; inside, `sortable_item(mut v, g, id, box) { v, it => ... }` round each member you draw |
 
-`it` answers `over()`, `focused()`, `carried()`, `shut()`, `picked()` and `open()`. `it.state()` is the same as one of the theme's
-states, for `t.part_in`. `live` is `t.live`.
+`it` answers `over()`, `focused()`, `carried()`, `shut()`, `picked()` and `open()`; for a list of `transfer` also `takes()`, and for
+a day `outside()`, one of the month beside. `it.state()` is the same as one of the theme's states, for `t.part_in`. `live` is
+`t.live`.
 
 ## A playlist
 
@@ -77,6 +78,24 @@ both, which `take` only keeps.
 | `turns` | one of several at a time: a carousel, steps, a queue | `Reached`, `Finished`, `Pressed` | Left, Right, Home, End; Enter |
 | `rove` | anything the arrows go round in: a toolbar, tabs, a menu | `Reached`, `Pressed` | arrows, Home, End, letters; Enter or Space |
 | `popup` | a panel that something opens | `Opened`, `Closed` | Down, Enter or Space opens; Escape closes, as does a press outside |
+
+Each is drawn inside its own box, with these:
+
+| | Round each part | And |
+| --- | --- | --- |
+| `sortable` | `sortable_item` | `sortable_handle`, `g.order`, `g.lifted()` |
+| `transfer` | `transfer_list`, in it `transfer_item` | `transfer_handle`, `g.order(list)`, `g.lifted()` |
+| `spans` | `spans_track`, in it `spans_item`, or `spans_part` in a box of your own | `g.order(track)`, `g.span(id)`, `g.along(x)`, `g.size(id)` |
+| `widths` | `widths_item`, a column's head and its edge | `g.width(id)`, `g.widths` |
+| `scrub` | nothing: draw what you like | `g.at`, `g.share`, `g.focused` |
+| `days` | `days_item` | `g.month`, `g.weeks`, `g.month_said()`, `g.turn(by)` |
+| `pick` | `pick_item`, and `pick_pane` beside them | `g.order` |
+| `editable` | `editable_item`, in the open one `editable_field` | `g.order` |
+| `turns` | nothing: draw the one at `g.at` | `g.place`, `g.go(by)`, `g.finish()` |
+| `rove` | `rove_item` | `g.order` |
+| `popup` | `popup` round what opens it, then `popup_panel` | |
+
+`rakt.afloat` draws what the pointer has taken up, over the page, and `rakt.moved` puts a list in its new order.
 
 `pick` and `editable` move the keyboard between boxes: after `take`, call `t.live.aim(state.goal)`. An `editable` value that will
 not do is given back with `state.refuse()`, which leaves its field open.

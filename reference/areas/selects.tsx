@@ -109,8 +109,17 @@ const FLAT = { entities: RECORDS.map(({ group: _group, ...rest }) => rest), aria
 
 function Finder({ start = '', items = ['Lisbon', 'Porto', 'Madrid'], opened = false }: { start?: string; items?: string[]; opened?: boolean }) {
   const [text, setText] = useState(start);
+  /* mistri measures where the message of an empty list goes once, so it is made anew in each look. */
+  const [look, setLook] = useState(0);
+  useEffect(() => {
+    if (items.length) return;
+    const dressed = () => setLook((n) => n + 1);
+    window.addEventListener('dressed', dressed);
+    return () => window.removeEventListener('dressed', dressed);
+  }, [items.length]);
   return (
     <Typeahead
+      key={look}
       text={text}
       onText={setText}
       items={items}

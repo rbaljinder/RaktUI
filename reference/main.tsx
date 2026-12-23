@@ -60,6 +60,8 @@ async function dress(look: string, palette: string | null, mode: 'light' | 'dark
   await document.fonts.ready;
   document.body.offsetWidth;
   await document.fonts.ready;
+  window.dispatchEvent(new Event('dressed'));
+  await new Promise((r) => requestAnimationFrame(r));
 }
 
 async function start() {

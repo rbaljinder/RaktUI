@@ -37,9 +37,9 @@ def areas():
 
 
 def pack(look, out):
-    """One look's tables: each area's after a line `=<area>`, and the palettes of a look of one's own."""
+    """One look's tables: each area's after a line `=<area>`, and the palettes and the manner of a look of one's own."""
     parts = []
-    for area in ["palettes", *areas()]:
+    for area in ["palettes", "manner", *areas()]:
         file = look / f"{area}.txt"
         if file.exists():
             parts.append(f"={area}\n{file.read_text().rstrip()}\n")

@@ -57,6 +57,7 @@ Each of these but the first looks like a slip in mistri. Say so and it is drawn 
 - **Chosen by mistri's author:** the stats of a `KpiStrip` keep the padding and hairlines `@mistriwork/ui` gives them. Inside
   an App mistri loses them, because `.kit-stat.kit-stat-plain` in kit.css sets both to nought for any stat within something
   else; leaving out those in `.nx-kpi-strip` would bring them back there too. `reference/chosen.css` does it here.
+- When tabs wrap, the line of the chosen one is under it; mistri draws it under the last row, below a tab that is not chosen.
 - A meter's label beside it stays inside the box; mistri's is pushed out.
 - A toast's cancel button shows its word; mistri draws a stray cross over it as well.
 - The cropper's handles sit on the edge of the box; mistri's are offset.
@@ -100,6 +101,14 @@ Each of these but the first looks like a slip in mistri. Say so and it is drawn 
 - A heatmap in a narrow place gets narrower cells, down to 14 points; mistri's are 30 and scroll sideways.
 - The hours of a schedule board stand at their lines; mistri's stand higher, as the head over them is only as high as its padding.
 - A detailed card of the board without a priority has no dash at the end of its first line.
+
+## Known limits
+
+- Words in the accent of the palette `blood` (#d41b36 by day) stand at a little under the 4.5:1 that small letters should have, where
+  other palettes reach it. By day in Mono and Atelier that is most of them, 146 and 148 of about 310 parts at rest, at 4.1 to 4.5;
+  in Gallery, Graphite, Ledger, Lumen, Parlor, Porcelain, Signal and Storefront 11 to 17 parts, at 3.8 to 4.5: a person's
+  initials, the count on a chosen chip. By night only the count on a chosen chip, at 3.8 to 4.2, and in Mono a finished bar of a
+  Gantt chart, at 3.5. The red is meant to be this red. `looks/ichor` lifts such words by itself.
 
 ## Worth a look in mistri
 
@@ -180,6 +189,10 @@ the chosen one only, and cannot be scrolled by hand.
 
 Still off: a caller's button in the top bar at phone width is 2 points narrower (`work-small` 1.9%, `shell-small` 2.1%); the "+" of
 "99+" sits lower (`counted` 1.7%).
+
+**looks/ichor** (the terminal), for 0.0.2: lines between a table's columns; tile pickers with written marks; icons built of blocks, which
+are still thin strokes; bars and heatmaps in charts from blocks, where only lines, curves and areas are in dots; arrows at the ends of
+scroll bars; components whose roots of `mono` are not measured yet have their sizes in points, not in cells.
 
 **ai**: the app clears "Copied" after a moment, and gives the next item's name
 (`review_name`) the keyboard after a decision; the line to pull the panel wider by goes back to its own width with Alt+Backspace
