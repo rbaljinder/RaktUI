@@ -1,0 +1,55 @@
+// Opens the site as a visitor does and presses its two buttons: `node tools/live.mjs [address] [folder for pictures]`.
+// It fails where a page has an error, an app does not draw, or an app does not answer a click. Needs Playwright with Chromium.
+import { createRequire } from 'node:module';
+import { mkdirSync } from 'node:fs';
+const { chromium } = createRequire((process.env.NODE_PATH ?? process.cwd() + '/node_modules') + '/')('playwright');
+const [site = 'https://raktui.pages.dev', folder = '.artifacts/live'] = process.argv.slice(2);
+mkdirSync(folder, { recursive: true });
+const browser = await chromium.launch(), faults = [];
+const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+const scale = await context.newPage();
+// How many colours a picture has, and which share of its dots differ from another's.
+const look = (one, two = one) => scale.evaluate(async pictures => {
+  const [a, b] = await Promise.all(pictures.map(async p => {
+    const image = await createImageBitmap(await (await fetch('data:image/png;base64,' + p)).blob());
+    const c = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    c.drawImage(image, 0, 0);
+    return new Uint32Array(c.getImageData(0, 0, image.width, image.height).data.buffer);
+  }));
+  let moved = 0;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) moved++;
+  return { colours: new Set(a).size, moved: moved / a.length };
+}, [one, two].map(p => p.toString('base64')));
+const until = async (seconds, done) => {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await new Promise(r => setTimeout(r, 500))) if (await done()) return true;
+  return false;
+};
+const visit = async (button, name, click) => {
+  const page = await context.newPage(), began = Date.now();
+  page.on('pageerror', e => faults.push(`${name}: ${e.message}`));
+  page.on('response', r => { if (r.status() >= 400) faults.push(`${name}: ${r.status()} ${r.url()}`); });
+  await page.goto(site);
+  await page.getByRole('link', { name: button }).first().click();
+  await page.waitForURL(/\.html/);
+  const shot = () => page.screenshot();
+  let first;
+  const drawn = await until(60, async () => (await look(first = await shot())).colours > 500);
+  const took = ((Date.now() - began) / 1000).toFixed(1);
+  if (!drawn) faults.push(`${name}: nothing is drawn after a minute`);
+  await page.waitForTimeout(1500);
+  first = await page.screenshot({ path: `${folder}/${name}-1.png` });
+  await page.mouse.click(...click);
+  const answered = await until(10, async () => (await look(first, await shot())).moved > 0.02);
+  if (!answered) faults.push(`${name}: a click changes nothing`);
+  await page.screenshot({ path: `${folder}/${name}-2.png` });
+  console.log(`${name}: ${drawn ? 'drawn' : 'blank'} after ${took} s, ${answered ? 'answers' : 'does not answer'} a click, ${page.url()}`);
+};
+for (const file of ['app/centre.wasm', 'app/showcase.wasm']) {
+  const r = await fetch(`${site}/${file}`, { headers: { 'accept-encoding': 'br, gzip' } });
+  console.log(`${file}: ${r.status} ${r.headers.get('content-type')} ${r.headers.get('content-encoding') ?? 'not compressed'}`);
+}
+await visit('Open the sample app', 'sample-app', [75, 208]);
+await visit('Open Bloodpanel', 'bloodpanel', [762, 684]);
+await browser.close();
+for (const fault of faults) console.log('FAULT', fault);
+process.exit(faults.length ? 1 : 0);
