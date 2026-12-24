@@ -100,7 +100,24 @@ Each is drawn inside its own box, with these:
 `pick` and `editable` move the keyboard between boxes: after `take`, call `t.live.aim(state.goal)`. An `editable` value that will
 not do is given back with `state.refuse()`, which leaves its field open.
 
+## A card with a foot
+
+`raktui.card_frame` is a card for you to fill. With `flush` it has no room of its own, for parts that reach its edges:
+
+```blood
+let day = raktui.CardSpec { title: "Market day", said: "Town hall" }
+raktui.card_frame(mut v, t, "day", raktui.CardSpec { flush: true }) { v =>
+    raktui.card_top(mut v, t, day) { _ => }
+    raktui.card_body(mut v, t, false) { v => raktui.prose(mut v, "words", t.part(raktui.parts.layout.CARD_MADE_BODY), "Ours from eight until six.") }
+    raktui.card_foot(mut v, t) { v => raktui.button(mut v, t, "open", "Open", raktui.ButtonSpec {}, .Open) }
+}
+```
+
 ## To know
+
+- A component takes its lists as `Vec`, which it only reads, so `[raktui.Fact { .. } for x in rows]` can be written where it is needed; a list
+  given a name first wants its type, `let tabs: Vec<raktui.Tab> = [..]`. Two take a slice, `draft_wizard` and `reading`.
+- What a component tells you is lent where it is a small value, `{ ev => .. }`, and handed over where it holds text or a list, `{ move ev => .. }`.
 
 - Lift nothing out of `body`: `it` and `g` are for drawing now.
 - The parts find one another by where they were last drawn. A stretch of `spans` stands by its track's size, so it comes with the

@@ -29,6 +29,29 @@ raktui.input(mut v, t, "next", "What to buy", s.next, raktui.InputSpec { placeho
 .Typed { said } => { s.next = said.clone() }
 ```
 
+## Many small controls
+
+A select, a combobox, a date box and their like open and are typed in, and the app holds that too: a `ListState`, a `DateState`. For more
+than a few of them, one field keeps them all, by what each control is:
+
+```blood
+struct Page { stages: Vec<Option<u64>>, due: str, kept: raktui.Kept = raktui.Kept {} }
+
+fn stage(i: u64) -> ui.Id { ui.key("page").child("row$i").child("stage") }
+```
+
+```blood
+raktui.select(mut v, t, "stage", "Stage", all, s.stages[i], s.kept.list(stage(i)), raktui.SelectSpec {}) { move p => .Stage(i, move p) }
+```
+
+```blood
+.Stage(i, p) => { s.stages[i] = s.kept.take(stage(i), p.clone()).pick.one(s.stages[i]) }
+.Due(p) => { s.due = s.kept.take(ui.key("page").child("due"), p.clone()).day(s.due) }
+```
+
+`take` puts the new state back and hands on what was chosen. There are `list`, `date`, `moment`, `time`, `color` and `tree`; what was never
+touched starts empty. `s.kept.left(from)` in `App.left` forgets those that are shut once the keyboard has gone.
+
 ## Large components
 
 A table, a board or a tree has more state than one value: which column sorts, what is ticked, what is open. The library has a struct
@@ -239,6 +262,9 @@ A request under way in the worker cannot be broken off, and one thing is done at
 
 ## Testing
 
+`raktui.Trial` is for what an app does, `raktui.picture` for how it looks.
+
+
 `raktui.Trial` runs an app with no window and no source. The test reads what was asked for and answers it when, and in what order, it
 likes:
 
@@ -253,3 +279,22 @@ assert shown(x)[0] == "Customer 1"
 ```
 
 Run a folder's tests with `blood test examples/records`.
+
+`raktui.picture` draws an app to a file without a window, after what someone does in it. Everything goes as in `raktui.run`: messages,
+a look changed by a press, the keyboard's place.
+
+```blood
+let got = raktui.picture("orders.png", 1360.0, 880.0, move t, move app, [
+    .Press { on: "New order" }
+    .Type { text: "heron" }
+    .Key { key: .Enter }
+])
+if got.why() is .Some(why) { std.sys.Stdio.eprintln(why) }
+```
+
+`Press` finds a button, a switch or a field by the name a screen reader says, so a step goes on working in another look; where nothing
+has that name, the answer lists the names there are. A list that is one stop of the Tab key has one name, and its rows none: for those,
+and for a drag, `Click`, `Down`, `Move` and `Up` take a point of the picture. `raktui.Did.read` makes a step of words such as
+`press Save`, for a command, as in `examples/nightwatch`:
+
+    nightwatch --shot night.png "press A line for the log" "type Heard one" "press Write"

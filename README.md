@@ -115,13 +115,14 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `looks/` | looks written in Blood, `vein` to `delta`: [theming](docs/theming.md), [Vein](docs/vein.md) |
 | `assets/` | theme tables, fonts and icons, all generated |
 | `reference/` | the same specimens made with mistri's own components, for the browser |
-| `tools/` | `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `pack` (an app's assets), `vendor` |
+| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `pack` (an app's assets), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
 | `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |
 | `docs/languages.md` | messages in other languages, with their dates and numbers |
+| `docs/components.json` | every component as data: what it takes and tells, with types, defaults and icons, for editors, generators and coding agents |
 | `docs/porting.md` | how a component is made and measured |
 | `docs/parity.md` | every component of mistri, and what it is called here |
 | `docs/roadmap.md` | what comes next, in order |

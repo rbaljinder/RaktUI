@@ -59,7 +59,9 @@ export function touches(canvas, { press, drop, under, flick, past, turn, tapped 
       return
     }
     if (on.plain) g.show = setTimeout(down, SHOW)
-    g.hold = setTimeout(held, HOLD)
+    // Moves that wait behind a slow frame come before this: a finger that is off already does not hold.
+    const mine = g
+    g.hold = setTimeout(() => requestAnimationFrame(() => { if (g === mine && g.does === 'wait') held() }), HOLD)
   }
 
   function move(e) {
