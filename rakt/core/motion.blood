@@ -170,9 +170,74 @@ fn Tips.follow<Msg>(mut tips: Tips, w: ui.Scene<Msg>) -> bool {
     due
 }
 
-/// Whether the window has to be told the time although nothing in it moves: a tooltip waits for the pointer to stay, or a sign
-/// of work goes by the clock.
-pub fn Theme.waits(t: rakt.Theme) -> bool { t.live.tips.waits || t.live.pulse.waits }
+/// Whether the window has to be told the time although nothing in it moves: something waits for its time, or a sign of work
+/// goes by the clock.
+pub fn Theme.waits(t: rakt.Theme) -> bool { t.live.tips.waits || t.live.rests.waits || t.live.pulse.waits }
+
+/// How long the pointer stays on an entry before the menu under it opens, as in mistri; how long it may stop on its way to that
+/// menu before what it stopped on is lit; and how long a pause ends a word typed at a menu.
+pub const SUBMENU_WAIT_MS: u64 = 100
+const ASIDE_MS: u64 = 300
+const WORD_MS: u64 = SEEK_NS / 1_000_000
+
+const RESTS: [u64; 3] = [SUBMENU_WAIT_MS, ASIDE_MS, WORD_MS]
+
+/// What has to be so for a while: each mark of `rests`, since when, and whether its time is over.
+pub struct Rests {
+    marks: Vec<(u64, u64, bool)> = []
+    waits: bool = false
+    /// The pointer has stopped on its way to a submenu: it is to be asked anew what it is on.
+    stopped: bool = false
+    /// Where the pointer last was on anything else.
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+/// Whether `key` has been asked for in every frame of the last `ms`, one of `RESTS`. The window draws again when it has.
+fn rests<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, ms: u64) -> bool {
+    let id = v.scope_id().child(key).bits
+    tip_mark(mut v, key, "rakt-rests-$ms")
+    for m in t.live.rests.marks { if m.0 == id { return m.2 } }
+    false
+}
+
+fn Rests.follow<Msg>(mut r: Rests, w: ui.Scene<Msg>) -> bool {
+    let d = w.slab.v.decl
+    let marks: Vec<(u64, u64, bool)> = []
+    let due = false
+    let aside = false
+    r.waits = false
+    for s in d.shares {
+        for ms in RESTS {
+            if s.tag != ui.key("rakt-rests-$ms") { continue }
+            let id = d.id[s.node.to_u64()].bits
+            let was = (id, w.now_ns, false)
+            for m in r.marks { if m.0 == id { was = m } }
+            let over = was.2 || w.now_ns >= was.1 + ms * 1_000_000
+            if ms == ASIDE_MS {
+                aside = true
+                if over && !was.2 { r.stopped = true }
+            }
+            if over != was.2 { due = true }
+            if !over { r.waits = true }
+            marks.push((id, was.1, over))
+        }
+    }
+    if !aside {
+        r.x = w.eph.pointer_x
+        r.y = w.eph.pointer_y
+    }
+    r.marks = move marks
+    due
+}
+
+/// Whether the pointer at `x`, `y` is on its way to the menu `to` from where it left the entry that opened it.
+fn Rests.heading(r: Rests, x: f32, y: f32, to: ui.Rect) -> bool {
+    let near = if to.x >= r.x { to.x } else { to.x + to.w }
+    if near == r.x { return false }
+    let share = (x - r.x) / (near - r.x)
+    share > 0.0 && share <= 1.0 && y >= r.y + (to.y - r.y) * share && y <= r.y + (to.y + to.h - r.y) * share
+}
 
 /// What `body` draws, one under another, while `open`: it makes its room as it opens and gives it back as it closes.
 @inline
@@ -227,4 +292,38 @@ fn stirred<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, id: ui.Id, count: u64) -> ui
     let was = v.spring("rows", count.to_f32(), EASE_PRESS)
     if settled < 1.0 { return ui.Style {} }
     ui.Style { transition: .Curve(EASE_PRESS.enter), fade_enter: was != count.to_f32() }
+}
+
+/// The caret of what opens under it: to the right while that is shut, down while it is open, and round from one to the other.
+fn turn_caret<Msg>(mut v: ui.View<Msg>, key: str, open: bool, px: f32, ink: ui.Color, weight: rakt.IconWeight = .Regular) {
+    let at = v.spring("turn-$key", if open { 1.0 } else { 0.0 }, EASE_PRESS)
+    if at <= 0.0 || at >= 1.0 { rakt.icon(mut v, key, if at >= 1.0 { rakt.icons.CARET_DOWN } else { rakt.icons.CARET_RIGHT }, px, ink, weight) }
+    else { caret_at(mut v, key, at * QUARTER, px, ink, weight) }
+}
+
+/// The same for one that points down while shut and up while open.
+fn flip_caret<Msg>(mut v: ui.View<Msg>, key: str, open: bool, px: f32, ink: ui.Color, weight: rakt.IconWeight = .Regular) {
+    let at = v.spring("turn-$key", if open { 1.0 } else { 0.0 }, EASE_PRESS)
+    if at <= 0.0 || at >= 1.0 { rakt.icon(mut v, key, if at >= 1.0 { rakt.icons.CARET_UP } else { rakt.icons.CARET_DOWN }, px, ink, weight) }
+    else { caret_at(mut v, key, (1.0 + at * 2.0) * QUARTER, px, ink, weight) }
+}
+
+const QUARTER: f32 = 1.570796
+
+/// The caret as the icons draw it, `angle` further round than one to the right. The toolkit cannot turn a letter.
+fn caret_at<Msg>(mut v: ui.View<Msg>, key: str, angle: f32, px: f32, ink: ui.Color, weight: rakt.IconWeight) {
+    v.canvas(key, ui.Size { w: px, h: px }) { c, _ =>
+        let u = px / 256.0
+        let pen = ui.canvas.StrokeStyle { width: (if weight == .Regular { 16.0 } else { 24.0 }) * u, ink, caps: ui.CAP_ROUND }
+        let tip = turned(48.0, 0.0, angle, u)
+        c.line(turned(-32.0, -80.0, angle, u), tip, pen)
+        c.line(tip, turned(-32.0, 80.0, angle, u), pen)
+    }
+    v.decorative()
+}
+
+/// Where `x`, `y` from the middle of an icon is once the icon is `angle` further round; `u` is a 256th of its size.
+fn turned(x: f32, y: f32, angle: f32, u: f32) -> ui.canvas.Pt {
+    let (sin, cos) = (std.f32.sin(angle), std.f32.cos(angle))
+    ui.canvas.Pt.new((128.0 + x * cos - y * sin) * u, (128.0 + x * sin + y * cos) * u)
 }

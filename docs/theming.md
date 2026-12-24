@@ -10,7 +10,7 @@ let t = rakt.Theme.load("assets", "lumen", "cobalt", .Light)?
 `rakt.LOOKS` and `rakt.PALETTES` name what comes with the library. From an app's `on`, `t.ask(look, palette, mode)` changes
 clothes before the next frame, `t.density` how large everything is, and `t.motion = .Still` has nothing move.
 
-There are three ways to make it yours: one colour, a look written in Blood, and one part.
+There are four ways to make it yours: one colour, a look from a few choices, a look written in Blood, and one part.
 
 ## One colour
 
@@ -28,22 +28,41 @@ What was picked by hand and not mixed, such as the later series of a chart, come
 library knows the difference from its tables: they hold every shade in 14 palettes, so how far a shade follows the accent can be
 read off them (`rakt/core/brand.blood`).
 
+## A look from a few choices
+
+Bloodpanel has a page for it, *Make a look*: a colour, a paper, corners, room, letters, lines, shadows, and whether it burns. Every
+component follows while you choose. What you made is in the page's address, to send to someone, and under *The file* as Blood, to
+save as `looks/mine.blood` and go on from.
+
+In an app the same choices are a value, so its users can be given them too:
+
+```blood
+let look = rakt.Sketch { accent: 0x2f6f4e, paper: 0xe8c98a, tint: 0.6, round: 12.0, titles: "newsreader" }
+let worn = rakt.dress(look, "assets", "mine", .Light)?
+t.put_on(move worn)
+```
+
+`rakt.dress` takes about 12 ms, so it can follow a slider. Words stay readable whatever the colour: `rakt.words_on` picks what is
+written on it, and `rakt.ink_on` darkens or lights it until it reads beside the paper. Letters are set in the nearest font files
+there are (`t.settle_for`) until `tools/fonts.py` has cut those of the look itself. `look.source("assets")` writes the file, and
+`look.words()` the few words for a link, which `rakt.Sketch.read` takes back.
+
 ## A look written in Blood
 
 A look is a small type that says where it starts from and what differs:
 
 ```blood
-/// A shipping office: pale blue paper, square corners, a serif for what is a title.
-pub struct Harbor {}
+/// A quiet reading room: pale blue paper, square corners, a serif for what is a title.
+pub struct Library {}
 
-impl rakt.Look for Harbor {
-    fn card(x: Harbor) -> rakt.LookCard {
-        rakt.LookCard { id: "harbor", label: "Harbor", base: "lumen", hues: [rakt.Hue { name: "tide", like: "teal" }] }
+impl rakt.Look for Library {
+    fn card(x: Library) -> rakt.LookCard {
+        rakt.LookCard { id: "library", label: "Library", base: "lumen", hues: [rakt.Hue { name: "spine", like: "teal" }] }
     }
 
-    fn tokens(x: Harbor, mut d: rakt.LookTokens) {
+    fn tokens(x: Library, mut d: rakt.LookTokens) {
         if d.mode == .Light { d.ground = 0xf2f6f7 } else { d.surface = 0x1a2529 }
-        if d.palette == "tide" { d.accent = if d.mode == .Light { 0x006976 } else { 0x85d6dc } }
+        if d.palette == "spine" { d.accent = if d.mode == .Light { 0x006976 } else { 0x85d6dc } }
         d.radius = 3.0
         d.radius_field = 3.0
         d.control = 32.0
@@ -52,7 +71,7 @@ impl rakt.Look for Harbor {
         d.lift_card = .Some([rakt.shade(0x000000, 0.08, 1.0, 2.0)])
     }
 
-    fn parts(x: Harbor, mut s: rakt.Dress) {
+    fn parts(x: Library, mut s: rakt.Dress) {
         s.state(rakt.parts.button.FACE_GHOST_MD, .Hover) { p => p.underline = true }
     }
 }
@@ -83,7 +102,7 @@ nearest to, for the few colours no token says. The fifteen others work too, and 
 made of characters, a card's title can stand in its frame:
 
 ```blood
-    fn manner(x: Harbor) -> rakt.Manner {
+    fn manner(x: Library) -> rakt.Manner {
         rakt.Manner { cell_w: 8.0, cell_h: 18.0, check: ["[ ]", "[x]", "[-]"], meter_full: "█", meter_left: "░", title_in_line: true }
     }
 ```
@@ -135,14 +154,14 @@ A fire is worked out from its place and the time, twelve times a second and only
 
 To wear it, put it into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces:
 
-    blood run looks.main -- harbor
+    blood run looks.main -- library
     python3 tools/fonts.py --only-add
 
 It takes seconds and neither a browser nor node. The look is then a folder like any other, for `Theme.load`, `tools/pack.py`, the
 gallery and the browser build. While you work on it you can skip the files and ask for the theme itself:
 
 ```blood
-let t = rakt.dress(looks.Harbor {}, "assets", "tide", .Light)?
+let t = rakt.dress(looks.Library {}, "assets", "tide", .Light)?
 ```
 
 A look can start from any that has roots, in `assets/roots`: `lumen` and `mono`. They say what each number of each part hangs on,
@@ -159,7 +178,7 @@ import { defineTheme } from '@mistriwork/mistri/app';
 
 export const harbor = defineTheme({
   id: 'harbor',
-  label: 'Harbor',
+  label: 'Library',
   extends: 'lumen',
   colors: {
     light: { accent: '#006976', ink: '#202c30' },

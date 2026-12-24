@@ -230,6 +230,17 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     return found.set;
 }
 
+// RaktUI: the line height, in ems, that a cut of RaktUI's is named for (family_weight_features_tracking_line_italic.ttf, in
+// thousandths), 0 where that is left to the font, and -1 for any other file. The font's own numbers are whole units, rounded up: a
+// line comes out a fraction of a pixel too tall, and forty lines one pixel.
+static float told_line(const char *path) {
+    const char *name = path ? strrchr(path, '/') : NULL;
+    int track = 0, line = 0;
+    char italic = 0;
+    if (!name || sscanf(name + 1, "%*[^_]_%*[^_]_%*[^_]_%d_%d_%c.ttf", &track, &line, &italic) != 3) return -1.0f;
+    return (float)line / 1000.0f;
+}
+
 // Slot 'slot' at 'size_milli', made on first use and kept in a small LRU; a slot nobody filled
 // is the regular sans.
 static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
@@ -296,6 +307,17 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
     if (installed && f->own_desc < below && f->own_asc >= 1.0f) {
         f->own_desc += 1.0f;
         f->own_asc -= 1.0f;
+    }
+    // RaktUI: a line is cut off to a sixty-fourth of a pixel, as Chromium's is, and one left to the font has its ascent, descent and
+    // gap in whole pixels. Of our cuts only Liberation Sans had a gap.
+    float told = win ? told_line(ff->path) : -1.0f;
+    if (told > 0.0f) {
+        f->line_px = floorf((float)px_q4 / 32.0f * told * 64.0f + 0.01f) / 64.0f;
+        f->descent_px = f->line_px - f->ascent_px;
+    } else if (told == 0.0f) {
+        f->ascent_px = f->own_asc;
+        f->descent_px = f->own_desc;
+        f->line_px = f->own_asc + f->own_desc + (strstr(ff->path, "/sys-helvetica_") ? roundf((float)px_q4 / 32.0f * 0.0327f) : 0.0f);
     }
     if (os2 && os2->version >= 2u && os2->version != 0xFFFFu && os2->sCapHeight > 0 && face->units_per_EM > 0u) {
         cap_px = (float)FT_MulFix(os2->sCapHeight, face->size->metrics.y_scale) / 64.0f;
@@ -457,7 +479,8 @@ static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, uint32_
 }
 
 // RaktUI: how much of a line `line` pixels tall lies above its letters: whole pixels, rounded down, as browsers do.
-static float lead_above(const SizedFont *f, float line) { return floorf((line - f->own_asc - f->own_desc) * 0.5f); }
+// The hundredth is for a line a hair short of the pixel it stands for.
+static float lead_above(const SizedFont *f, float line) { return floorf((line - f->own_asc - f->own_desc) * 0.5f + 0.002f); }
 
 static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
     float sc = t->scale;
@@ -466,8 +489,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
     uint32_t n = shape(t, f, fb, s, len, &tw);
     uint32_t keep = n;
     uint32_t ell = 0;
-    // RaktUI: a quarter of a point of slack for what adding up boxes loses, not a whole one, as browsers have next to none.
-    if (tw > (tr->rect[2] + 0.25f) * sc && tr->rect[2] > 20.0f) {
+    if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
         // Too wide: as many glyphs as fit beside an ellipsis, then the ellipsis.
         float ell_adv = 0.0f;
         ell = FT_Get_Char_Index(f->ft, 0x2026u);
@@ -630,7 +652,7 @@ uint32_t ui_text_shape_band(
                 .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
             };
         }
-        uint32_t pol = (tr->align & UI_RUN_ON_LIGHT) ? 1u : ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u);
+        uint32_t pol = ((tr->align & UI_RUN_ON_LIGHT) ? 1u : 0u) | ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u); // RaktUI: both, a ground between
         em.clip_ix = clip_ix | (pol << 30);
         float a = (float)tr->rgba[3] / 255.0f;
         em.color = (blood_f16x4){

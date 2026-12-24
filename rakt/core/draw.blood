@@ -23,9 +23,54 @@ pub struct Wear {
     pub still: bool = false
     /// Out of the Tab order: a button in a field whose keys do the same.
     pub skip: bool = false
+    /// A chip in a sentence: its words stand on the sentence's baseline, not in its own middle.
+    pub in_line: bool = false
+    /// Whether it gives under a press, as a button does. Without it, where mistri's does.
+    pub gives: Option<bool> = .None
+    /// Fades in where it is new.
+    pub fades: bool = false
+    /// How far its face stands in from each side and from above and below. `press` works it out.
+    give: Option<(f32, f32)> = .None
 }
 
-fn Wear.ease(x: Wear) -> Option<ui.motion.Token> { if x.still { .None } else { .Some(rakt.EASE_HOVER) } }
+fn Wear.ease(x: Wear) -> Option<ui.motion.Token> { if x.still { .None } else { .Some(if x.fades { rakt.EASE_POPOVER } else { rakt.EASE_HOVER }) } }
+
+/// The least and the most a pressed face stands in at each end: a dot of the screen, or nothing would show, and not so far that
+/// the words of a wide button, which do not go along, come near its ends.
+const GIVE_MOST: f32 = 3.0
+/// How much smaller mistri draws a pressed button.
+const GIVE_BUTTON: f32 = 0.03
+
+/// How much smaller a pressed `skin` is, as a share of its size: what mistri scales it by, or a button's where `asks`.
+fn Theme.give_of(t: rakt.Theme, skin: rakt.PartId, asks: bool = false) -> f32 {
+    // A forged button takes the blow its own way, and characters do not get smaller.
+    if t.motion == .Still || t.manner.forged || t.manner.cell_w > 0.0 { return 0.0 }
+    let p = t.part(skin)
+    let q = t.part_in(skin, .Press)
+    if p.w > 0.0 && p.h > 0.0 {
+        let (w, h) = (1.0 - q.w / p.w, 1.0 - q.h / p.h)
+        if w > 0.004 && h > 0.004 && (w - h).abs() < 0.01 { return w }
+    }
+    if asks { GIVE_BUTTON } else { 0.0 }
+}
+
+/// How far each end of something `long` stands in once it is `at` of the way to `share` smaller. By whole dots of the screen, or
+/// one end could move before the other and what is in the middle would seem to go aside.
+fn Theme.give_in(t: rakt.Theme, long: f32, share: f32, at: f32) -> f32 {
+    let dots = t.live.dots
+    let by = long * share / 2.0
+    let far = if by > GIVE_MOST { GIVE_MOST } else if by * dots < 1.0 { 1.0 / dots } else { by }
+    (far * at * dots + 0.5).floor() / dots
+}
+
+/// Draws the face of a control closer in while it is pressed. The toolkit cannot scale a node: its ground, edge, light and shadow
+/// are drawn smaller, and its words stay as they are.
+fn Wear.giving<Msg>(x: Wear, mut v: ui.View<Msg>, t: rakt.Theme, key: str, share: f32, size: Option<(f32, f32)>, pressed: bool) -> Wear {
+    if share <= 0.0 { return x }
+    let at = v.spring("give-$key", if pressed { 1.0 } else { 0.0 }, rakt.EASE_PRESS)
+    let (w, h) = size ?? (0.0, 0.0)
+    Wear { give: .Some((t.give_in(w, share, at), t.give_in(h, share, at))), ..x }
+}
 
 fn Wear.radii(x: Wear, p: rakt.Part) -> ui.CornerRadii {
     x.radii ?? p.radii
@@ -89,19 +134,19 @@ fn glow<Msg>(mut v: ui.View<Msg>, s: rakt.Shadow, radii: ui.CornerRadii, w: f32,
     }
 }
 
-/// Everything of `p` that lies outside its box, behind it. `size` is the box, once the layout has told it.
-fn paint_outside<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>) {
+/// Everything of `p` that lies outside its box, behind it. `size` is the box, once the layout has told it, and `x`, `y` its place.
+fn paint_outside<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>, x: f32, y: f32) {
     let .Some((w, h)) = size else { return }
     if p.cast is .Some(ink) { cast_shade(mut v, p, w, h, ink) }
     let i = p.shadows.len()
     while i > 0 {
         i -= 1
-        let s = p.shadows[i]
+        let s = rakt.Shadow { x: p.shadows[i].x + x, y: p.shadows[i].y + y, ..p.shadows[i] }
         if !s.inset && s.blur == 0.0 {
             let at = ui.Rect.new(s.x - s.spread, s.y - s.spread, w + s.spread * 2.0, h + s.spread * 2.0)
             let radius = grow(radii, s.spread)
             // One that is even all round is a ring that reaches just under the box, not to darken it while it fades in.
-            let _ = if s.x == 0.0 && s.y == 0.0 && s.spread > 0.0 { v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius, border_w: s.spread + 1.0, border_color: s.color }) }
+            let _ = if s.x == x && s.y == y && s.spread > 0.0 { v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius, border_w: s.spread + 1.0, border_color: s.color }) }
                 else { v.paint_rect(ui.PaintRect { at, fill: s.color, radius }) }
         } else if soft(s) && pale(s.color) && p.bg is .Some(fill) && fill.a >= 1.0 {
             glow(mut v, s, radii, w, h)
@@ -109,7 +154,7 @@ fn paint_outside<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, 
     }
     let out = p.ring_off + p.ring_w
     if p.ring is .Some(color) && p.ring_w > 0.0 && out > 0.0 {
-        let at = ui.Rect.new(0.0 - out, 0.0 - out, w + out * 2.0, h + out * 2.0)
+        let at = ui.Rect.new(x - out, y - out, w + out * 2.0, h + out * 2.0)
         let _ = v.paint_rect(ui.PaintRect {
             at
             fill: ui.Color.clear()
@@ -131,9 +176,9 @@ fn cast_shade<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32, ink: ui.Co
     }
 }
 
-/// The soft shadows beyond the first, which the box's own style carries.
+/// The soft shadows beyond the first, which the box's own style carries, or all of them where its face moves in it.
 fn soft_shadows<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, wear: Wear) {
-    let taken = false
+    let taken = wear.give is .Some(_)
     let i: u64 = 0
     for s in p.shadows {
         i += 1
@@ -530,7 +575,36 @@ fn known(t: rakt.Theme, id: ui.Id, b: ui.Box) -> Option<(f32, f32)> {
 pub enum Flow { Row, Col, Stack, Scroll }
 
 /// An open drawn box; close it with `close`.
-pub struct Drawn { outer: ui.Group, rim: Option<ui.Group>, inner: ui.Group, size: Option<(f32, f32)> }
+pub struct Drawn { outer: ui.Group, rim: Option<ui.Group>, inner: ui.Group, size: Option<(f32, f32)>, first: u64 }
+
+/// How high a box can be and still hold one line of words, in its middle.
+const LOW: f32 = 44.0
+
+/// Puts the words of a low box in its true middle: their capitals are as far from its top as from its foot. CSS centres the line, and
+/// a face whose letters do not stand in the middle of their line (Barlow, by a twentieth of its size) looks low in every button.
+/// Lines set one above the other keep their places, words on one baseline theirs, and a chip in a sentence the sentence's.
+fn even_words<Msg>(mut v: ui.View<Msg>, d: Drawn, wear: Wear) {
+    if wear.in_line || d.size is .Some((_, h)) && h > LOW { return }
+    even_from(mut v, d.first)
+}
+
+/// Puts the words declared since the tree was `first` long in the true middle of their lines.
+pub fn even_from<Msg>(mut v: ui.View<Msg>, first: u64) {
+    for i in first..v.decl.len() {
+        if !(v.decl.kind[i] is ui.engine.Kind.Text) || !(v.decl.h[i] is .Fixed { pt: _ }) { continue }
+        let up = v.decl.parent[i].to_u64()
+        match v.decl.kind[up] {
+            .Col { align: _ } => if up + 1 != i || v.decl.end[up].to_u64() > i + 1 { continue }
+            .Row { align } => if align == .Baseline { continue }
+            // With a line drawn under it or through it.
+            .Stack => if v.decl.end[up].to_u64() > i + 1 { continue }
+            _ => ()
+        }
+        let was = v.decl.styles[v.decl.style[i].to_u64()].clone()
+        if was.text_trim is .Cap { continue }
+        v.decl.style[i] = v.decl.intern_style(ui.engine.NO_SLOT, ui.Style { text_trim: .Cap, ..was })
+    }
+}
 
 /// Opens a box drawn as part `p`: its shadows, rings, fill and borders. `b` gives its size and how it lines its children
 /// up; `gap` and `pad` default to the part's. Children declared before `close` go inside it.
@@ -542,7 +616,8 @@ pub fn open<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, p: rakt.Part, flo
 
 /// Closes a box `open` opened, drawing the borders and rings that lie over its fill.
 pub fn close<Msg>(mut v: ui.View<Msg>, move d: Drawn, p: rakt.Part, wear: Wear) {
-    let Drawn { outer, rim, inner, size } = move d
+    even_words(mut v, d, wear)
+    let Drawn { outer, rim, inner, size, first: _ } = move d
     v.end(move inner)
     if move rim is .Some(g) { v.end(move g) }
     edges(mut v, p, wear.radii(p), size, wear)
@@ -554,7 +629,7 @@ pub fn titled(t: rakt.Theme, p: rakt.Part) -> bool { t.manner.title_in_line && p
 
 /// `close`, with a title set into the frame's top line, a cell from its corner and a space on either side of it.
 pub fn close_titled<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, move d: Drawn, p: rakt.Part, title: rakt.Part, words: str, wear: Wear) {
-    let Drawn { outer, rim, inner, size } = move d
+    let Drawn { outer, rim, inner, size, first: _ } = move d
     v.end(move inner)
     if move rim is .Some(g) { v.end(move g) }
     edges(mut v, p, wear.radii(p), size, wear)
@@ -567,19 +642,22 @@ pub fn close_titled<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, move d: Drawn, p: r
 }
 
 fn outer_box<Msg>(mut v: ui.View<Msg>, p: rakt.Part, b: ui.Box, wear: Wear) -> ui.Box {
-    let style = v.style(ui.Style { lift: p.shift_y, ease: wear.ease(), ..p.outer_style(wear.radii(p)) })
-    ui.Box { style, w: b.w, h: b.h, min_w: b.min_w, max_w: b.max_w, min_h: b.min_h, max_h: b.max_h }
+    let look = if wear.give is .Some(_) { ui.Style { bg: .Some(ui.Color.clear()) } } else { p.outer_style(wear.radii(p)) }
+    let style = v.style(ui.Style { lift: p.shift_y, ease: wear.ease(), fade_enter: wear.fades, ..look })
+    let (x, y) = wear.give ?? (0.0, 0.0)
+    ui.Box { style, pad: ui.Insets { left: x, top: y, right: x, bottom: y }, w: b.w, h: b.h, min_w: b.min_w, max_w: b.max_w, min_h: b.min_h, max_h: b.max_h }
 }
 
 /// The rest of `open`, inside a stack the caller declared with `outer_box` and may have made a control.
 fn open_in<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, move outer: ui.Group, id: ui.Id, p: rakt.Part, flow: Flow, b: ui.Box, wear: Wear) -> Drawn {
-    let size = known(t, id, b)
+    let (dx, dy) = wear.give ?? (0.0, 0.0)
+    let size: Option<(f32, f32)> = match known(t, id, b) { .Some((w, h)) => .Some((w - dx * 2.0, h - dy * 2.0)), .None => .None }
     // The toolkit draws corners wider than their box as CSS does, but cuts by them as they are given.
     let radii = if wear.clip && size is .Some((w, h)) { fitted(wear.radii(p), w, h) } else { wear.radii(p) }
-    paint_outside(mut v, p, radii, size)
+    paint_outside(mut v, p, radii, size, dx, dy)
     soft_shadows(mut v, p, radii, wear)
     let lit = p.lit()
-    let pad = if b.pad.specified { b.pad } else { p.insets() }
+    let pad = less(if b.pad.specified { b.pad } else { p.insets() }, ui.Insets { left: dx, top: dy, right: dx, bottom: dy })
     let fill = wear.bg ?? p.bg ?? ui.Color.clear()
     let gradient: Option<ui.Gradient> = if wear.bg is .Some(_) { .None } else { p.gradient }
     let cut: Option<(f32, f32)> = if flow is .Scroll || size is .None { .None } else { p.undercut(radii, wear) }
@@ -608,11 +686,12 @@ fn open_in<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, move outer: ui.Group, id: ui
         .Stack => v.open_stack("in", inside)
         .Scroll => v.open_scroll("in", inside)
     }
+    let first = if t.as_css { ui.NO_NODE.to_u64() } else { v.decl.len() }
     if cut is .Some((x, y)) && size is .Some((w, h)) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, w - x, h - y), fill, radius: radii.tl }) }
     if lit && !framed { lights(mut v, p, radii, size, fill) }
     if !framed && p.rule != .None && size is .Some((w, h)) { ruled(mut v, p, w, h) }
     if !framed && p.rimmed(radii, wear) is .Some(ink) && size is .Some((w, h)) { rim_fill(mut v, p, radii, w, h, ink, fill) }
-    Drawn { outer: move outer, rim: move rim, inner: move inner, size }
+    Drawn { outer: move outer, rim: move rim, inner: move inner, size, first }
 }
 
 /// A box drawn as part `p`, its children in `flow`.
@@ -644,6 +723,8 @@ pub fn press<Msg>(
     let id = v.scope_id().child(key)
     let state = t.state(mut v, id)
     let p = t.part_in(skin, state)
+    let share = if wear.gives == .Some(false) { 0.0 } else { t.give_of(skin, wear.gives == .Some(true)) }
+    let wear = wear.giving(mut v, t, key, share, known(t, id, b), state == .Press)
     let outer = v.open_stack(key, outer_box(mut v, p, b, wear))
     v.on_click(move msg)
     v.describe(flags, label)
@@ -674,18 +755,18 @@ pub fn text<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, words: str) {
 }
 
 /// Letters cut out of a thick plate: what they stand on shows in `under` below them.
-fn struck<Msg>(mut v: ui.View<Msg>, key: str, font: ui.Font, line: f32, words: str, ink: ui.Color, under: ui.Color) {
+fn struck<Msg>(mut v: ui.View<Msg>, key: str, font: ui.Font, line: f32, up: f32, words: str, ink: ui.Color, under: ui.Color) {
     let w = v.measure_text(words, font)
     let left = ui.Font { align: .Left, ..font }
     v.stack(key, ui.Box.fixed(w, line)) { v =>
         v.describe(0u8, words)
-        for down in [2.0f32, 1.0, 0.0] { let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(0.0, down - 1.0, w + font.size_pt, line), color: if down > 0.0 { under } else { ink }, font: left }) }
+        for down in [2.0f32, 1.0, 0.0] { let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(0.0, up + down - 1.0, w + font.size_pt, line), color: if down > 0.0 { under } else { ink }, font: left }) }
     }
 }
 
 /// One line of text of a given width: `.Fill` to align it by the part's `text-align`.
 pub fn text_in<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, words: str, w: ui.Sizing, color: ui.Color) {
-    if p.cast is .Some(under) && w == .Hug { return struck(mut v, key, p.font(), p.line(), words, color, under) }
+    if p.cast is .Some(under) && w == .Hug { return struck(mut v, key, p.font(), p.line(), 0.0 - p.low(), words, color, under) }
     let st = v.style(ui.Style { font: p.font(), color: .Some(color), ease: .Some(rakt.EASE_HOVER) })
     let line = p.line()
     // The toolkit cuts letters off at their box: a line lower than its letters keeps its place and gets a taller box.

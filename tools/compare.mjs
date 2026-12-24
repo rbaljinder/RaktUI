@@ -59,14 +59,34 @@ for (const area of areas) {
     const boxes = id === '-'
       ? await page.evaluate(() => [...document.querySelectorAll('[data-cell]')].map((e) => { const r = e.getBoundingClientRect(); return [e.dataset.cell, r.x + scrollX, r.y + scrollY, r.width, r.height]; }))
       : [[id, 0, 0, drawn[0].w, drawn[0].h]];
+    /* Every line of words and where it stands, for tools/type.py. */
+    const words = await page.evaluate(() => {
+      const out = [];
+      const note = (el, text, r) => {
+        if (r.width < 2 || r.height < 2) return;
+        const s = getComputedStyle(el);
+        if (s.visibility === 'hidden' || s.opacity === '0') return;
+        out.push([el.closest('[data-cell]')?.dataset.cell ?? '', text.replace(/\s+/g, ' ').trim().slice(0, 32), r.x + scrollX, r.y + scrollY, r.width, r.height, `${parseFloat(s.fontSize)}/${s.fontWeight} ${s.lineHeight === 'normal' ? 'n' : parseFloat(s.lineHeight)} ${s.fontFamily.split(',')[0].replace(/"/g, '')}`]);
+      };
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n; (n = walk.nextNode()); ) {
+        if (!n.data.trim() || !n.parentElement || ['STYLE', 'SCRIPT', 'OPTION', 'TEXTAREA'].includes(n.parentElement.tagName)) continue;
+        const range = document.createRange();
+        range.selectNodeContents(n);
+        const lines = [...range.getClientRects()];
+        lines.forEach((r, i) => note(n.parentElement, lines.length > 1 ? `${n.data.trim().slice(0, 24)} :${i + 1}` : n.data, r));
+      }
+      for (const e of document.querySelectorAll('input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color]), textarea')) if (e.value || e.placeholder) note(e, e.value || e.placeholder, e.getBoundingClientRect());
+      return out;
+    });
     jobs.push(`${area} ${id} ${look} ${palette} ${mode} ${dir}/${name}.ours.png ${flags.state ?? ''}`.trim());
-    checks.push({ name, look, mode, area, solo: id !== '-', boxes: boxes.filter(([c]) => !only || only.includes(c)) });
+    checks.push({ name, look, mode, area, solo: id !== '-', boxes: boxes.filter(([c]) => !only || only.includes(c)), words: words.map(([c, ...r]) => [c || id, ...r]).filter(([c]) => !only || only.includes(c)) });
   }
 }
 await b.close();
 await server.close();
 writeFileSync(`${dir}/jobs`, jobs.join('\n') + '\n');
-execFileSync(`${RAKT}/.artifacts/gallery`, ['--assets', `${RAKT}/assets`, '--jobs', `${dir}/jobs`], { stdio: 'inherit' });
+execFileSync(`${RAKT}/.artifacts/gallery`, [...(process.env.OPTICAL ? [] : ['--like-css']), '--assets', `${RAKT}/assets`, '--jobs', `${dir}/jobs`], { stdio: 'inherit' });
 writeFileSync(`${dir}/checks.json`, JSON.stringify({ dir, checks, show: !!flags.show }));
 execFileSync('python3', [`${RAKT}/tools/measure.py`, `${dir}/checks.json`], { stdio: 'inherit' });
 process.exit(0);

@@ -46,6 +46,9 @@ pub struct Live {
     pub homes: Vec<ui.Id> = []
     /// The control to give the focus back to, once.
     pub home: ui.Id = ui.Id.none()
+    /// Whether the pointer gave the focus to what had it last, or nothing has had it: then it goes on without showing, until a
+    /// key is struck.
+    pub quiet: bool = true
     /// The control to give it to when it is next drawn, whatever has it.
     pub goal: ui.Id = ui.Id.none()
     /// The key of what to scroll to when it is next drawn; empty for nothing.
@@ -56,6 +59,7 @@ pub struct Live {
     pub strayed: bool = false
     pub lists: u64 = 0
     pub tips: rakt.Tips = rakt.Tips {}
+    pub rests: rakt.Rests = rakt.Rests {}
     /// Where the lowest row of buttons at the end of a drawer or dialog stands, for toasts to keep clear of; no height for none.
     pub foot: ui.Rect = ui.Rect.zero()
     pub pulse: rakt.Pulse = rakt.Pulse {}
@@ -104,6 +108,8 @@ pub struct Theme {
     pub motion: rakt.Motion = .House
     /// What the look draws in a way of its own.
     pub manner: rakt.Manner = rakt.Manner {}
+    /// Set by `Theme.like_css`.
+    as_css: bool = false
     assets: str
     /// The pictures of `rakt.EMOJI` in the window, and their texels until they are.
     emoji: Vec<ui.ImageId> = []
@@ -113,10 +119,19 @@ pub struct Theme {
     /// The palettes of a look that is not one of `LOOKS`: its own colours first.
     own: Vec<str> = []
     asked: Option<(str, str, Mode)> = .None
+    /// Addresses to open.
+    visits: Vec<str> = []
     areas: Vec<AreaTable> = []
     rows: Vec<rakt.Part> = []
     nothing: rakt.Part = rakt.Part {}
     pictures: Vec<HeldPicture> = []
+}
+
+/// Words stand in the middle of their line in a button, a chip or a field, as CSS has them, and not in the true middle of what they are
+/// written on. For measuring against the original.
+pub fn Theme.like_css(mut t: Theme) {
+    t.as_css = true
+    for i in 0..t.rows.len() { t.rows[i].grown[3] = t.rows[i].grown[0] - t.rows[i].grown[1] }
 }
 
 /// mistri's density: how large everything is drawn, letters and spacing alike.
@@ -142,11 +157,11 @@ pub fn Theme.empty(assets: str) -> Theme { Theme { assets: assets.clone(), look:
 /// The pictures of `assets/emoji.rgba`, for such a host.
 pub fn Theme.emoji_are(mut t: Theme, move rgba: Vec<u8>) { t.emoji_file = move rgba }
 
-/// Changes the look. The next frame draws in it.
+/// Changes the look. The next frame draws in it. A look whose tables are not in `assets` fails, and the one worn stays.
 pub fn Theme.wear(mut t: Theme, look: str, palette: str, mode: Mode) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let folder = "${t.assets}/themes/$look-${mode.name()}"
+    let _ = std.sys.Fs.read_text("$folder/tokens.txt")?
     t.begin(look, palette, mode)
-    let m = mode.name()
-    let folder = "${t.assets}/themes/$look-$m"
     let own = "$folder/palettes.txt"
     if std.sys.Fs.exists(own)? { t.palettes_are(std.sys.Fs.read_text(own)?) }
     let manner = "$folder/manner.txt"
@@ -159,6 +174,10 @@ pub fn Theme.wear(mut t: Theme, look: str, palette: str, mode: Mode) needs { std
 
 /// Asks for another look from inside an app's `on`, which reads no files itself; the window changes before its next frame.
 pub fn Theme.ask(mut t: Theme, look: str, palette: str, mode: Mode) { t.asked = .Some((look.clone(), palette.clone(), mode)) }
+
+/// Asks for a web or mail address to be opened, from inside an app's `on`: in the reader's browser, or a new tab of it.
+/// Another kind of address is not opened.
+pub fn Theme.visit(mut t: Theme, address: str) { t.visits.push(address.clone()) }
 
 /// The look last asked for, once: for a host that fetches its tables itself.
 pub fn Theme.asks(mut t: Theme) -> Option<(str, str, Mode)> { std.mem.replace(mut t.asked, .None) }
@@ -322,6 +341,7 @@ fn Words.rest(mut w: Words) -> str {
 fn read_area(mut t: Theme, move text: str, column: u64, brand: Option<Brand>) {
     let colors: Vec<Option<ui.Color>> = []
     let slots: Vec<u8> = []
+    let grown: Vec<[f32; 4]> = []
     let table = AreaTable { at: [] }
     let w = Words { text: move text, at: 0 }
     while w.at < w.text.len() {
@@ -330,13 +350,15 @@ fn read_area(mut t: Theme, move text: str, column: u64, brand: Option<Brand>) {
         if kind == 'c' {
             colors.push(w.swatch(column, brand))
         } else if kind == 'f' {
-            slots.push(t.slot(w.rest()))
+            let spec = w.rest()
+            grown.push(grown_of(spec))
+            slots.push(t.slot(spec))
         } else if kind == 'a' {
             for _ in 0..w.int().to_u64() { table.at.push([0, 0, 0, 0]) }
         } else if kind == 'p' {
             let ix = w.int().to_u64()
             let state = w.int().to_u64()
-            let part = if w.on() { read_part(mut w, colors, slots) } else { rakt.Part {} }
+            let part = if w.on() { read_part(mut w, colors, slots, grown) } else { rakt.Part {} }
             let row = t.rows.len().to_u32()
             t.rows.push(move part)
             if state == 0 { table.at[ix] = [row, row, row, row] } else { table.at[ix][state] = row }
@@ -360,7 +382,7 @@ fn Theme.slot(mut t: Theme, spec: str) -> u8 {
     FACE_FIRST + (t.faces.len() - 1).to_u8()
 }
 
-fn read_part(mut w: Words, colors: Vec<Option<ui.Color>>, slots: Vec<u8>) -> rakt.Part {
+fn read_part(mut w: Words, colors: Vec<Option<ui.Color>>, slots: Vec<u8>, grown: Vec<[f32; 4]>) -> rakt.Part {
     let p = rakt.Part { present: true }
     p.w = w.pt()
     p.h = w.pt()
@@ -384,7 +406,8 @@ fn read_part(mut w: Words, colors: Vec<Option<ui.Color>>, slots: Vec<u8>) -> rak
     let face = w.int()
     p.face = if face < 0 { 0u8 } else { slots[face.to_u64()] }
     p.size = w.pt()
-    p.lead = w.pt()
+    if face >= 0 { p.grown = grown[face.to_u64()] }
+    p.lead = browser_line(p.size, w.pt())
     p.track = w.pt()
     let flags = w.int().to_u64()
     p.present = (flags & 1) == 0

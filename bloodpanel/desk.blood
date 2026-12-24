@@ -9,6 +9,9 @@ enum Tab { Controls, Actions, Source, Notes, Compare }
 enum Act {
     Open { story: u64 }
     Step { by: i64 }
+    /// Goes back along the stories that were on show, or forward again.
+    Back
+    Forward
     /// Opens the first story the search finds, or stays at the one the arrows have gone to in it.
     Found
     Fold { section: u64 }
@@ -19,7 +22,6 @@ enum Act {
     Show { tab: Tab }
     Panel
     PanelHeight { h: f32 }
-    Shade
     /// Opens the list of axis `axis`, or closes it.
     Axis { axis: u64 }
     CloseAxis
@@ -41,7 +43,7 @@ enum Act {
 }
 
 /// What the desk knows of a story: all of it but how it is drawn.
-struct Sheet { title: str, about: str, notes: str, source: str, reference: str, size: ui.Size, fills: bool, still: bool, controls: Vec<Control>, states: Vec<State> }
+struct Sheet { title: str, about: str, notes: str, source: str, reference: str, size: ui.Size, fills: bool, bare: bool, still: bool, controls: Vec<Control>, states: Vec<State> }
 
 struct Desk {
     title: str
@@ -51,6 +53,9 @@ struct Desk {
     /// The option each axis is at.
     worn: Vec<u64>
     story: u64 = 0
+    /// The stories that were on show, and which of them is now; what comes after it was gone back from.
+    trail: Vec<u64> = [0]
+    trod: u64 = 0
     now: Values = Values {}
     log: Log = Log {}
     query: str = ""
@@ -65,11 +70,12 @@ struct Desk {
     /// Whether the panel is open, once somebody has said so. Until then it is for a story with controls.
     panel: Option<bool> = .None
     panel_h: f32 = 240.0
+    /// Whether the window is dark: as an axis with an option called `dark` is worn, so that it goes along with the story.
     dark: bool = false
     /// The axis whose list is open.
     open_axis: Option<u64> = .None
     state: State = .Rest
-    width: Width = .Own
+    width: Width = .Auto
     /// A width given on the command line, for the first story.
     points: f32 = 0.0
     zoom: Option<f32> = .None
@@ -77,6 +83,8 @@ struct Desk {
     pan_y: f32 = 0.0
     /// The canvas as it was last laid out.
     canvas: ui.Rect = ui.Rect.zero()
+    /// Whether the window is a narrow one, where the panel is away until it is asked for.
+    small: bool = false
     /// Whether a narrow window shows the tree.
     listing: bool = false
     /// Whether what is typed goes to the story.
@@ -123,6 +131,7 @@ priv fn Sheet.of(s: Story) -> Sheet {
         reference: s.reference.clone()
         size: ui.Size { w: s.w, h: s.h }
         fills: s.fills
+        bare: s.bare
         still: s.still
         controls: s.controls.clone()
         states: s.states.clone()
@@ -147,7 +156,13 @@ fn Desk.of(book: Book) -> Desk {
     if d.outline.entries.len() > LONG { for i in 0..book.sections.len() { let _ = d.folded.insert(i) } }
     d.unfold()
     d.reset()
+    d.follow()
     d
+}
+
+/// Turns the window dark or light with the story.
+fn Desk.follow(mut d: Desk) {
+    for i in 0..d.axes.len() { if d.axes[i].options.contains("dark") { d.dark = d.axes[i].options[d.worn[i]] == "dark" } }
 }
 
 /// Puts the story's controls back to what they start with, and has the library do so with what else the story keeps.
@@ -161,6 +176,7 @@ fn Desk.reset(mut d: Desk) {
 fn Desk.answer(mut d: Desk) {
     for ask in std.mem.take(mut d.now.asks) {
         match ask {
+            .Copy { text } => { d.clip = .Some(text.clone()) }
             .Go { story } => { if d.outline.find(story) is .Some(at) { d.show(at) } }
             .Wear { axis, option } => for i in 0..d.axes.len() {
                 if d.axes[i].name != axis { continue }
@@ -168,10 +184,33 @@ fn Desk.answer(mut d: Desk) {
             }
         }
     }
+    d.follow()
 }
 
+/// Puts `story` on show, and what was gone back from is forgotten.
 fn Desk.show(mut d: Desk, story: u64) {
     if story == d.story { return }
+    d.trail.truncate(d.trod + 1)
+    d.trail.push(story)
+    if d.trail.len() > TRAIL { d.trail = d.trail[1..].to_vec() }
+    d.trod = d.trail.len() - 1
+    d.present(story)
+}
+
+/// How many stories the trail keeps.
+const TRAIL: u64 = 100
+
+fn Desk.can_back(d: Desk) -> bool { d.trod > 0 }
+fn Desk.can_forward(d: Desk) -> bool { d.trod + 1 < d.trail.len() }
+
+/// Goes along the trail, back or forward; nowhere at its ends.
+fn Desk.walk(mut d: Desk, back: bool) {
+    if !(if back { d.can_back() } else { d.can_forward() }) { return }
+    d.trod = if back { d.trod - 1 } else { d.trod + 1 }
+    d.present(d.trail[d.trod])
+}
+
+priv fn Desk.present(mut d: Desk, story: u64) {
     d.story = story
     d.reset()
     d.log.clear()
@@ -196,9 +235,18 @@ priv fn Desk.unfold(mut d: Desk) {
 fn Desk.start(mut d: Desk, id: str) -> bool {
     let .Some(story) = d.outline.find(id) else { return false }
     if d.outline.entries.len() > LONG { let _ = d.folded.insert(d.outline.entries[d.story].section) }
-    d.show(story)
+    // A browser's own buttons come as links: a step to what is beside this on the trail is a step along it.
+    if d.can_back() && d.trail[d.trod - 1] == story { d.walk(true) }
+    else if d.can_forward() && d.trail[d.trod + 1] == story { d.walk(false) }
+    else { d.show(story) }
     d.unfold()
     true
+}
+
+/// The story on show is where a window begins: there is nothing to go back to.
+fn Desk.settle_in(mut d: Desk) {
+    d.trail = [d.story]
+    d.trod = 0
 }
 
 /// What is on show: the story's id, and each axis that is not at its first option.
@@ -220,23 +268,28 @@ fn Desk.go(mut d: Desk, link: str) -> bool {
         }
     }
     d.worn = move worn
+    d.follow()
     d.open_axis = .None
     d.start(parts[0])
 }
 
 /// The areas of a window of `window` points.
-fn Desk.plan(d: Desk, window: ui.Size) -> Plan { Plan.of(window, d.has_tools(window.w < NARROW), d.panel_open(), d.panel_h) }
+fn Desk.plan(d: Desk, window: ui.Size) -> Plan {
+    Plan.of(window, Needs { head: !d.sheets[d.story].bare, tools: d.has_tools(window.w < NARROW), panel: d.panel_open(), tabs: !d.sheets[d.story].bare, panel_h: d.panel_h })
+}
 
-/// Whether there is a row for how the story is shown. A page that fills a narrow window has nothing to choose there.
-fn Desk.has_tools(d: Desk, narrow: bool) -> bool { !narrow || !d.sheets[d.story].fills || d.sheets[d.story].states.len() > 0 }
+/// Whether there is anything to choose about how the story is shown. In a narrow window a story is as wide as that.
+fn Desk.has_tools(d: Desk, narrow: bool) -> bool { !narrow || d.outline.entries[d.story].aside || d.sheets[d.story].states.len() > 0 }
 
-fn Desk.panel_open(d: Desk) -> bool { d.panel ?? (d.now.controls.len() > 0) }
+fn Desk.panel_open(d: Desk) -> bool { d.panel ?? (d.now.controls.len() > 0 && !d.small) }
 
 /// Where the story is on `canvas`, and at what size.
 fn Desk.framed(d: Desk, canvas: ui.Rect) -> Framed {
     let own = if d.sheets[d.story].fills { ui.Size { w: canvas.w, h: canvas.h } } else { d.sheets[d.story].size }
-    let w = if d.points > 0.0 && d.width == .Own { d.points } else { d.width.points(own.w, canvas.w) }
-    let zoom: Option<f32> = if d.sheets[d.story].fills && d.width == .Own { .Some(d.zoom ?? 1.0) } else { d.zoom }
+    // What is set aside is there to be measured, so it keeps its size.
+    let bends = !d.outline.entries[d.story].aside
+    let w = if d.points > 0.0 && d.width == .Auto { d.points } else { d.width.points(own.w, canvas.w, bends && !d.sheets[d.story].fills) }
+    let zoom: Option<f32> = if d.sheets[d.story].fills && d.width == .Auto { .Some(d.zoom ?? 1.0) } else { d.zoom }
     Framed.of(ui.Size { w, h: own.h }, canvas, zoom, d.pan_x, d.pan_y)
 }
 
@@ -282,6 +335,11 @@ impl ui.App<Act> for Desk {
                 d.walked = true
                 if d.outline.step(d.query, d.story, by) is .Some(story) { d.show(story) }
             }
+            .Back | .Forward => {
+                d.walk(act is .Back)
+                d.listing = false
+                d.open_axis = .None
+            }
             .Found => {
                 let found = if d.query.trim_view().len() > 0 { d.outline.search(d.query) } else { [] }
                 if found.len() > 0 {
@@ -309,11 +367,11 @@ impl ui.App<Act> for Desk {
             }
             .Panel => { d.panel = .Some(!d.panel_open()) }
             .PanelHeight { h } => { d.panel_h = h }
-            .Shade => { d.dark = !d.dark }
             .Axis { axis } => { d.open_axis = if d.open_axis == .Some(axis) { .None } else { .Some(axis) } }
             .CloseAxis => { d.open_axis = .None }
             .Wear { axis, option } => {
                 d.worn[axis] = option
+                d.follow()
                 d.open_axis = .None
             }
             .Edit { control, value } => d.edit(control, value)

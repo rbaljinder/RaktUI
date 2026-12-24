@@ -1652,6 +1652,25 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     return 0uLL;
 }
 
+// RaktUI: `xdg-open` as a process of its own, begun by one that ends at once, so that none is left to wait for.
+uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
+    BORROW_SHELL(s, host);
+    char at[4096];
+    if (!s || s->dead || s->kind == UI_SURFACE_HEADLESS || !address || len == 0uLL || len >= sizeof at) return 0uLL;
+    memcpy(at, address, (size_t)len);
+    at[len] = 0;
+    char *const words[] = { "xdg-open", at, NULL };
+    pid_t first = fork();
+    if (first < 0) return 0uLL;
+    if (first == 0) {
+        setsid();
+        if (fork() == 0) execvp(words[0], words);
+        _exit(0);
+    }
+    while (waitpid(first, NULL, 0) < 0 && errno == EINTR) {}
+    return 1uLL;
+}
+
 
 #else
 #include <errno.h>
@@ -1941,6 +1960,11 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
 }
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
     (void)host; (void)text; (void)len;
+    errno = ENOSYS;
+    return 0uLL;
+}
+uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
+    (void)host; (void)address; (void)len;
     errno = ENOSYS;
     return 0uLL;
 }

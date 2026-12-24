@@ -3648,6 +3648,17 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     }
 }
 
+// RaktUI.
+uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->window || !address || len == 0uLL) return 0;
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:address length:len encoding:NSUTF8StringEncoding];
+        NSURL *url = str ? [NSURL URLWithString:str] : nil;
+        return url && [NSWorkspace.sharedWorkspace openURL:url] ? 1 : 0;
+    }
+}
+
 float blood_ui_measure_text(
     uint64_t host,
     const uint8_t *text, uint64_t text_len,

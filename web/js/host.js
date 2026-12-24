@@ -14,6 +14,7 @@ const KEYS = {
   Tab: 9, Enter: 13, Escape: 27, ' ': 32, Backspace: 127, ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
   Delete: 0xf728, Home: 0xf729, End: 0xf72b, PageUp: 0xf72c, PageDown: 0xf72d,
 }
+const F10 = 0xf70d
 // The keyboards of `ui.Keys`, in its order: the browser's word for each, whether sentences are begun with a capital in it,
 // and what its Enter says.
 const BOARDS = [['text', 1], ['text'], ['email'], ['url'], ['tel'], ['numeric'], ['decimal'], ['search', 0, 'search'], ['text']]
@@ -28,7 +29,7 @@ const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
 // Tab, moves on out of it.
 export function host(canvas, { wake, quit = () => {}, embedded = false, hands = null, disk = null }) {
   const paint = painter(canvas)
-  let memory = null, dpr = 1, cssW = 0, cssH = 0, queue = [], again = false, pictures = 1
+  let memory = null, dpr = 1, cssW = 0, cssH = 0, queue = [], again = false, pictures = 1, lately = 0
   let clipboard = '', preedit = '', commits = [], ime = null, pressed = [0, 0], field = null, tree = null, opened = 1
   const stats = { frames: 0, quads: 0, runs: 0, strips: 0, strokes: 0, tris: 0, images: 0 }, unmet = new Set()
   const text = letters((...strip) => paint.strip(...strip), () => wake('fonts'))
@@ -135,6 +136,9 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       if (!size || (n >>> 0) < size) return 0n
       const key = Number(id) || ++pictures
       pictures = Math.max(pictures, key)
+      // Bloodpanel's stage says only which part of its window is meant, which never has to leave the graphics card.
+      const [, x, y] = decoder.decode(bytes(at, Math.min(size, 40)).slice()).match(/^rakt:window (\d+) (\d+) /) ?? []
+      if (y) return paint.part(key, lately, +x, +y, Number(w), Number(h)) ? BigInt(key) : BigInt(id)
       paint.picture(key, bytes(at, size), Number(w), Number(h))
       return BigInt(key)
     },
@@ -147,6 +151,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       const own = nc ? new Float32Array(memory.buffer, clips >>> 0, nc * 8) : new Float32Array(0)
       const set = win.voice.set(memory.buffer, runs >>> 0, nr, letters >>> 0, own, dots)
       paint.frame(win.id, ...pixels(win), { quads: words(quads, nq * 20), tris: words(tris, nt * 16), images: words(images, nim * 16), strokes: words(strokes, nst * 16), clips: set.clips, own: nc, text: set }, dots)
+      if (win !== main) lately = win.id
       if (win === main) Object.assign(stats, { frames: stats.frames + 1, quads: nq, runs: nr, strips: set.words.length / 11, strokes: nst, tris: nt, images: nim })
       return 1n
     },
@@ -160,6 +165,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       navigator.clipboard?.writeText(clipboard).catch(() => {})
       return 1n
     },
+    open_address(_, at, n) { globalThis.open(said(at, n), '_blank', 'noopener'); return 1n },
     set_ime_cursor(handle, at, n) {
       const d = new DataView(memory.buffer, at >>> 0, 32), win = of(handle), f = o => d.getFloat32(o, true) * win.ui
       win.ime = n && d.getUint32(24, true) ? Object.assign([f(0), f(4), f(8), f(12)], { from: d.getUint32(16, true), board: d.getUint32(28, true) }) : null
@@ -249,7 +255,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     field.style.height = `${Math.max(h, 1)}px`
     const [mode, capital, enter] = ime ? BOARDS[ime.board] ?? BOARDS[0] : ['none']
     field.inputMode = mode
-    field.autocapitalize = capital ? 'sentences' : 'off'
+    field.setAttribute('autocapitalize', capital ? 'sentences' : 'off') // WebKit has the property on phones only
     field.enterKeyHint = enter ?? ''
   }
 
@@ -350,7 +356,9 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     }, { passive: false })
     const struck = e => {
       if (e.isComposing || composing) return
-      const m = mods(e) | (e.repeat ? MOD.repeat : 0), chord = m & (MOD.primary | MOD.control), code = KEYS[e.key]
+      // Both ask for a menu; F10 alone is the browser's.
+      const asks = e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)
+      const m = mods(e) | (e.repeat ? MOD.repeat : 0) | (asks ? MOD.shift : 0), chord = m & (MOD.primary | MOD.control), code = asks ? F10 : KEYS[e.key]
       if (code) {
         if (e.key === 'Tab' && (chord || leaving)) return
         if (e.key !== 'Shift') leaving = embedded && e.key === 'Escape'
@@ -432,7 +440,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     imports, listen, stats, push, text, mirror,
     get typing() { return !!ime },
     get touched() { return !!fingers?.busy },
-    corner: () => paint.corner(),
+    corner: done => paint.corner(done),
     set memory(m) { memory = m },
     get size() { return [cssW, cssH] },
     get unmet() { return [...unmet] },

@@ -30,6 +30,7 @@
 #include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include <wayland-client.h>
 #include <xcb/xcb.h>
 #include <xcb/xcbext.h>

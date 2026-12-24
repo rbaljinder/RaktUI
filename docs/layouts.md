@@ -100,26 +100,26 @@ where each can have 320 points.
 
 ```blood
 rakt.beside(mut v, t, "charts", rakt.BesideSpec { rail: 340.0, stack_below: 760.0, gap: .Some(.Field), even: true }) { v, part =>
-    match part { .Main => money(mut v, t, s), .Side => berths(mut v, t, s) }
+    match part { .Main => by_month(mut v, t, s), .Side => today(mut v, t, s) }
 }
 ```
 
 ```blood
-rakt.grid(mut v, t, "more", rakt.GridSpec { least: 320.0, gap: .Field }, 2) { v, i => if i == 0 { trades(mut v, t) } else { tides(mut v, t) } }
+rakt.grid(mut v, t, "more", rakt.GridSpec { least: 320.0, gap: .Field }, 2) { v, i => if i == 0 { places(mut v, t) } else { trips(mut v, t) } }
 ```
 
 ## A form
 
-![A new job, wide and narrow](pictures/layout-form.webp)
+![A new drive, wide and narrow](pictures/layout-form.webp)
 
 The bar is in sight from the start and comes to rest under the last field.
 
 ```blood
-rakt.with_foot(mut v, t, "form", { v => job_fields(mut v, t, s) }) { v =>
+rakt.with_foot(mut v, t, "form", { v => drive_fields(mut v, t, s) }) { v =>
     rakt.form_actions(mut v, t, "acts", rakt.FormActionsSpec { sticky: true }) { v =>
         rakt.button(mut v, t, "drop", "Cancel", rakt.ButtonSpec { variant: .Ghost }, .Go("inbox"))
         rakt.button(mut v, t, "keep", "Save draft", rakt.ButtonSpec {}, .Nothing)
-        rakt.button(mut v, t, "book", "Book the job", rakt.ButtonSpec { variant: .Primary }, .Go("dashboard"))
+        rakt.button(mut v, t, "book", "Book the drive", rakt.ButtonSpec { variant: .Primary }, .Go("dashboard"))
     }
 }
 ```
@@ -132,7 +132,7 @@ rakt.form_columns(mut v, t, "fields", rakt.FormColumnsSpec { columns }, which.le
 
 ## A workspace
 
-![The refit, wide and narrow](pictures/layout-refit.webp)
+![A drive, wide and narrow](pictures/layout-drive.webp)
 
 Three panes with lines to drag, or to move with the arrow keys, in a `fill_page`. Under 640 points a `segmented_control` chooses which
 one is shown. The app holds a `Panes` and gives it each `PaneAct` with `take`.

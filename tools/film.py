@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Film strips of what moves: tools/film.py [name...]. Build the gallery first. They land in .artifacts/shots.
 
-Each strip shows a scene of gallery/reel.blood 0, 40, 80, 120, 160 and 240 ms after its last step."""
-import os, subprocess, sys
+LOOK='graphite cobalt dark' draws them in another look. Each strip shows a scene of gallery/reel.blood 0, 40, 80, 120, 160 and 240 ms after its last step.
+It also says how many pictures the way took and when the last was drawn."""
+import os, re, subprocess, sys
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -10,6 +11,15 @@ OUT = f'{HERE}/.artifacts/shots'
 TIMES = [0, 40, 80, 120, 160, 240]
 STRIPS = {
     'hover': 'controls 420 260 move:80,40',
+    'press': 'buttons 660 160 down:70,40 each:8',
+    'release': 'buttons 660 160 down:70,40 wait:300 up:70,40 each:8',
+    'press-small': 'buttons 660 160 down:35,96 each:8',
+    'release-small': 'buttons 660 160 down:35,96 wait:300 up:35,96 each:8',
+    'press-small-1x': 'buttons 660 160 down:35,96 each:8 dots:1',
+    'press-check': 'buttons 660 160 down:108,96 each:8',
+    'press-switch': 'buttons 660 160 down:144,96 each:8',
+    'press-segment': 'buttons 660 160 down:199,96 each:8',
+    'press-joined': 'buttons 660 160 down:313,96 each:8',
     'choose': 'controls 420 260 set:at,2 set:on,1',
     'menu-in': 'menu 320 240 set:open,1',
     'menu-out': 'menu 320 240 set:open,1 wait:300 set:open,0',
@@ -25,6 +35,7 @@ STRIPS = {
     'palette-in': 'palette 560 360 set:open,1',
     'folds': 'folds 420 330 set:at,1',
     'slides': 'slides 520 240 set:at,1',
+    'head': 'head 560 420 set:at,1',
     'rail': 'shell 640 360 set:rail,1',
     'charts-in': 'charts 460 460 set:open,1',
     'charts-turn': 'charts 460 460 set:open,1 wait:400 set:at,1',
@@ -42,17 +53,18 @@ jobs = f'{OUT}/jobs'
 with open(jobs, 'w') as f:
     for n in names:
         cell, w, h, *steps = STRIPS[n].split()
-        f.write(f'reel {cell} workshop cobalt light {OUT}/{n} {w} {h} {" ".join(steps)}\n')
+        f.write(f'reel {cell} {os.environ.get("LOOK", "workshop cobalt light")} {OUT}/{n} {w} {h} {" ".join(steps)}\n')
 subprocess.run([f'{HERE}/.artifacts/gallery', '--assets', f'{HERE}/assets', '--film', jobs], check=True)
 for n in names:
-    shots = [Image.open(f'{OUT}/{n}.{ms}.png').convert('RGB') for ms in TIMES]
+    shots = [Image.open(f'{OUT}/{n}.{i}.png').convert('RGB') for i in range(len(TIMES))]
+    each = re.search(r'each:(\d+)', STRIPS[n])
     w, h = shots[0].size
     strip = Image.new('RGB', ((w + 8) * 3 - 8, (h + 32) * 2), '#777777')
     pen = ImageDraw.Draw(strip)
     for i, shot in enumerate(shots):
         x, y = i % 3 * (w + 8), i // 3 * (h + 32)
         strip.paste(shot, (x, y + 24))
-        pen.text((x + 8, y + 6), f'{TIMES[i]} ms', fill='white')
+        pen.text((x + 8, y + 6), f'{i * int(each[1]) if each else TIMES[i]} ms', fill='white')
     strip.save(f'{OUT}/{n}.png')
-    for ms in TIMES: os.remove(f'{OUT}/{n}.{ms}.png')
+    for i in range(len(TIMES)): os.remove(f'{OUT}/{n}.{i}.png')
 os.remove(jobs)

@@ -54,6 +54,8 @@ struct Stage<Msg> {
     part: Vec<u8> = []
     /// Whether the library has not seen this window yet.
     fresh: bool = true
+    /// Whether the host puts a part of the story's window into a picture by itself: see `Stage.point`.
+    direct: bool = false
 }
 
 fn stage_window(size: ui.Size, grain: Grain) -> ui.Window needs { ui.WindowHost } {
@@ -66,9 +68,26 @@ fn stage_window(size: ui.Size, grain: Grain) -> ui.Window needs { ui.WindowHost 
 /// A window is whole points large. A canvas may end between two, and then the story goes on to the next.
 fn whole_points(size: ui.Size) -> ui.Size { ui.Size { w: size.w.ceil(), h: size.h.ceil() } }
 
-fn Stage.open<Msg>(asked: ui.Size, grain: Grain) -> Stage<Msg> needs { ui.WindowHost } {
+fn Stage.open<Msg>(asked: ui.Size, grain: Grain, direct: bool = false) -> Stage<Msg> needs { ui.WindowHost } {
     let size = whole_points(asked)
-    Stage { win: stage_window(size, grain), scene: ui.Scene.new<Msg>(size.w, size.h), size, grain }
+    Stage { win: stage_window(size, grain), scene: ui.Scene.new<Msg>(size.w, size.h), size, grain, direct }
+}
+
+/// What a picture begins with that is only words: the part of the hidden window drawn last that belongs there, for a host whose
+/// pictures lie where they are drawn and take long to come back from there. web/js/host.js reads it.
+const POINTS: str = "rakt:window"
+
+/// Has the host put the part `c` of the story's window into the desk's picture. False where it cannot, as with a part that goes
+/// past the window's edge.
+fn Stage.point<Msg>(mut s: Stage<Msg>, mut d: Desk, c: Crop, px: ui.PixelSize, mut main: ui.Window) -> bool needs { ui.WindowHost } {
+    if !s.direct || d.comparing() || c.over != 1 || c.x + c.w > px.w.to_u64() || c.y + c.h > px.h.to_u64() { return false }
+    let words = "$POINTS ${c.x} ${c.y} "
+    let said = std.bytes.of_str(words)
+    if c.w * c.h * 4 < said.len() { return false }
+    s.part.resize_u8(c.w * c.h * 4, 255)
+    for i in 0..said.len() { s.part[i] = said[i] }
+    d.picture = main.replace_image(d.picture, s.part.view_of(), c.w, c.h)
+    true
 }
 
 fn Stage.room<Msg>(s: Stage<Msg>) -> Room { Room { size: s.size, fresh: s.fresh } }
@@ -126,13 +145,6 @@ fn Stage.picture<Msg>(mut s: Stage<Msg>, mut d: Desk, f: Framed, mut main: ui.Wi
     let px = s.win.pixel_size()
     let bytes = px.w.to_u64() * px.h.to_u64() * 4
     if bytes == 0 || f.at.w <= 0.0 || f.at.h <= 0.0 { return }
-    if s.whole.len() != bytes { s.whole = Vec.zeroed_u8(bytes) }
-    let whole = s.whole.view_of_mut()
-    if s.win.read_pixels(mut whole) == 0 { return }
-    if d.comparing() {
-        let seen = d.seen
-        if d.reference is .Some(reference) { d.off = reference.against(mut s.whole, px.w.to_u64(), px.h.to_u64(), seen) }
-    }
     // Canvas pixels to a picture pixel: 1, unless the canvas enlarges.
     let sharp = px.w.to_f32() / s.size.w / s.grain.over.to_f32()
     let shown = Crop {
@@ -141,6 +153,14 @@ fn Stage.picture<Msg>(mut s: Stage<Msg>, mut d: Desk, f: Framed, mut main: ui.Wi
         w: std.num.max((f.at.w / f.zoom * sharp).round().to_u64(), 1)
         h: std.num.max((f.at.h / f.zoom * sharp).round().to_u64(), 1)
         over: s.grain.over
+    }
+    if s.point(mut d, shown, px, mut main) { return }
+    if s.whole.len() != bytes { s.whole = Vec.zeroed_u8(bytes) }
+    let whole = s.whole.view_of_mut()
+    if s.win.read_pixels(mut whole) == 0 { return }
+    if d.comparing() {
+        let seen = d.seen
+        if d.reference is .Some(reference) { d.off = reference.against(mut s.whole, px.w.to_u64(), px.h.to_u64(), seen) }
     }
     s.part.resize_u8(shown.w * shown.h * 4, 255)
     shown.cut(s.whole, px.w.to_u64(), px.h.to_u64(), mut s.part)

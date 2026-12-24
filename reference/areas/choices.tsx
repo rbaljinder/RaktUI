@@ -415,7 +415,7 @@ export default area({
         <ToggleGroup size="sm" ariaLabel="Align" value={['left']} items={[{ value: 'left', label: 'Left' }, { value: 'mid', label: 'Middle' }, { value: 'right', label: 'Right' }]} />
       </Row>
     )),
-    cell('toggle-tall', 160, 130, <ToggleGroup orientation="vertical" ariaLabel="Align" value={['left']} items={[{ value: 'left', label: 'Left' }, { value: 'mid', label: 'Middle' }, { value: 'right', label: 'Right' }]} />),
+    cell('toggle-tall', 220, 130, <ToggleGroup orientation="vertical" ariaLabel="Align" value={['left']} items={[{ value: 'left', label: 'Left' }, { value: 'mid', label: 'Middle' }, { value: 'right', label: 'Right' }]} />),
     ...BARS.map((variant) => cell(`toolbar-${variant}`, 760, 52, (
       <Row>
         <Toolbar variant={variant} ariaLabel="Edit">

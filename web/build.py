@@ -37,9 +37,10 @@ def areas():
 
 
 def pack(look, out):
-    """One look's tables: each area's after a line `=<area>`, and the palettes and the manner of a look of one's own."""
+    """One look's tables: each area's after a line `=<area>`, and the palettes and the manner of a look of one's own,
+    or the tokens the roots are counted from."""
     parts = []
-    for area in ["palettes", "manner", *areas()]:
+    for area in ["palettes", "manner", "given", *areas()]:
         file = look / f"{area}.txt"
         if file.exists():
             parts.append(f"={area}\n{file.read_text().rstrip()}\n")
@@ -151,10 +152,14 @@ def main():
     (assets / "looks").mkdir(parents=True, exist_ok=True)
     for look in sorted((ROOT / "assets/themes").iterdir()):
         pack(look, assets / "looks" / f"{look.name}.txt")
+    # What a look made on the spot is worked out from.
+    for base in sorted((ROOT / "assets/roots").glob("lumen-*")):
+        pack(base, assets / "looks" / f"roots-{base.name}.txt")
     shutil.copy(ROOT / "assets/emoji.rgba", assets)
     shutil.copytree(ROOT / "assets/samples", assets / "samples", dirs_exist_ok=True)
     (assets / "cells.txt").write_text("".join(f"={f.stem}\n{f.read_text().rstrip()}\n" for f in sorted((ROOT / "assets/cells").glob("*.txt"))))
     fonts(assets / "fonts", a.out.parent / "web-fonts")
+    shutil.copy(ROOT / "assets/fonts/faces.txt", assets / "fonts")
     if a.no_wasm:
         return
 

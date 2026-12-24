@@ -21,6 +21,8 @@ both modes at once, or it is wrong.
 4. `gallery/areas/<area>.blood`: `draw` by cell id, the same content as the reference cell. Model: `gallery/areas/button.blood`.
 5. `tools/build.sh`, then `node tools/compare.mjs <area> --show`, and look at `.artifacts/compare/*.png` (each picture is
    ours, mistri, difference). Fix, repeat. Then `--look all --mode light,dark`, and `--state hover`, `press`, `focus`.
+   `python3 tools/type.py` lists, from the same pictures, each line of words that is not where mistri's is, and `python3 tools/words.py
+   [look] [area]` fails for words off the middle of what they are written on, or cut for the lack of a point.
 
 `node tools/inspect.mjs <area> <cell> [--look x] [--mode dark] [--state hover --on "sel"]` prints the browser's element
 tree with boxes and styles, pseudo-elements included. Use it before guessing.

@@ -79,9 +79,27 @@ pub fn key_value_editor<Msg>(
     if move outer is .Some(o) { v.end(move o) }
 }
 
-/// The widths of a name, of its value, and of what is after them, which takes `rest`.
+/// The widths of a name, of its value, and of what is after them, which takes `rest`. Where the least of them does not fit
+/// the two fields give way, so that the buttons after them can be reached.
 fn pair_widths(p: rakt.Part, room: f32, rest: f32) -> Vec<f32> {
-    line_tracks([PAIR_KEY, PAIR_VALUE, LineTrack { least: rest }], ui.nonneg_f32(room - p.pad.left - p.pad.right), p.gap)
+    let inside = ui.nonneg_f32(room - p.pad.left - p.pad.right)
+    let w = line_tracks([PAIR_KEY, PAIR_VALUE, LineTrack { least: rest }], inside, p.gap)
+    let least = PAIR_KEY.least + PAIR_VALUE.least
+    if !pair_tight(p, room, rest) { return w }
+    let left = ui.nonneg_f32(inside - rest - p.gap * 2.0)
+    w[0] = left * PAIR_KEY.least / least
+    w[1] = left - w[0]
+    w
+}
+
+fn pair_tight(p: rakt.Part, room: f32, rest: f32) -> bool {
+    PAIR_KEY.least + PAIR_VALUE.least + rest + p.gap * 2.0 > room - p.pad.left - p.pad.right + 0.25
+}
+
+/// How wide the buttons after a pair are.
+fn pair_buttons(t: rakt.Theme, spec: PairsSpec) -> f32 {
+    let button = t.part(rakt.parts.editors.PAIRS_REMOVE).w
+    if spec.read_only || spec.disabled { 0.0 } else if spec.rules.secrets { button * 2.0 + t.part(rakt.parts.editors.PAIRS_ACTIONS).gap } else { button }
 }
 
 fn pairs_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, items: Vec<PairItem>, spec: PairsSpec, room: f32) {
@@ -90,11 +108,14 @@ fn pairs_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, items: Vec<PairItem>, spe
     let c = spec.part(t, rakt.parts.editors.PAIRS_COUNT)
     let count = if spec.count.len() > 0 && items.len() > 0 { spec.count.clone() } else { pairs_count(items) }
     // The rows have their own tracks, whose last is as wide as their buttons and not as these words.
-    let w = pair_widths(p, room, if count.len() > 0 { v.measure_text(count, c.font()) } else { 0.0 })
+    let said = if count.len() > 0 { v.measure_text(count, c.font()) } else { 0.0 }
+    // Where they do not fit they stay away, and the headings stand over their fields.
+    let tight = pair_tight(p, room, said)
+    let w = pair_widths(p, room, if tight { pair_buttons(t, spec) } else { said })
     rakt.box(mut v, t, "head", p, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center }) { v =>
         rakt.text_in(mut v, "key", q, spec.key_head, .Fixed { pt: w[0] }, q.fg)
         rakt.text_in(mut v, "value", q, spec.value_head, .Fixed { pt: w[1] }, q.fg)
-        if count.len() > 0 { rakt.text(mut v, "count", c, count) }
+        if count.len() > 0 && !tight { rakt.text(mut v, "count", c, count) }
     }
 }
 
@@ -124,14 +145,13 @@ fn pair_row<Msg>(
     if last { p.edge.bottom = 0.0 }
     let locked = spec.read_only || spec.disabled
     let actions = t.part(rakt.parts.editors.PAIRS_ACTIONS)
-    let button = t.part(rakt.parts.editors.PAIRS_REMOVE).w
     let name = if item.key.len() > 0 { item.key.clone() } else { "row ${row + 1}" }
-    let w = pair_widths(p, room, if locked { 0.0 } else if spec.rules.secrets { button * 2.0 + actions.gap } else { button })
+    let w = pair_widths(p, room, pair_buttons(t, spec))
     rakt.box(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: p.insets() }) { v =>
         let skin = spec.id(if twice { rakt.parts.editors.PAIRS_KEY_TWICE } else { rakt.parts.editors.PAIRS_KEY })
         let said = rakt.Entry { placeholder: spec.key_ghost.clone(), disabled: spec.disabled, read_only: spec.read_only, tall: pair_inside(t, skin) }
         rakt.field_box(mut v, t, "key", skin, "entry", .Row, ui.Box { w: .Fixed { pt: w[0] }, h: .Fixed { pt: t.part(skin).h }, align: .Center }, rakt.Wear {}) { v, _ =>
-            rakt.entry(mut v, "entry", "Key ${row + 1}", item.key, spec.words(t, framed, 0), spec.words(t, framed, 2), said) { move now => send(pair_typed(row, item.key, move now, spec.rules)) }
+            rakt.entry(mut v, t, "entry", "Key ${row + 1}", item.key, spec.words(t, framed, 0), spec.words(t, framed, 2), said) { move now => send(pair_typed(row, item.key, move now, spec.rules)) }
             if twice {
                 let q = spec.part(t, rakt.parts.editors.PAIRS_TWICE)
                 rakt.box(mut v, t, "twice", q, .Row, ui.Box { w: .Hug, h: .Hug }) { v => rakt.text(mut v, "words", q, spec.twice) }
@@ -184,7 +204,7 @@ fn pair_value<Msg>(
     }
     rakt.box(mut v, t, "value", p, .Row, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.h }, align: .Center }) { v =>
         let words = if masked { rakt.dots(item.value) } else { item.value.clone() }
-        rakt.entry_at(mut v, "entry", "Value for $name", words, spec.words(t, framed, 1), spec.words(t, framed, 3), said) { move now, at =>
+        rakt.entry_at(mut v, t, "entry", "Value for $name", words, spec.words(t, framed, 1), spec.words(t, framed, 3), said) { move now, at =>
             send(.Value { row, said: if masked { rakt.undot(item.value, now, at) } else { move now } })
         }
         if eye {
@@ -204,22 +224,34 @@ fn pair_square(t: rakt.Theme, skin: rakt.PartId) -> ui.Box {
 }
 
 fn pair_button<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, glyph: str, weight: rakt.IconWeight, skin: rakt.PartId, flags: u8, move msg: Msg) {
-    rakt.press(mut v, t, key, skin, pair_square(t, skin), label, flags, rakt.Wear {}, move msg) { v, p, _ => rakt.icon(mut v, "glyph", glyph, PAIR_ICON, p.fg, weight) }
+    rakt.press(mut v, t, key, skin, pair_square(t, skin), label, flags, rakt.Wear { gives: .Some(true) }, move msg) { v, p, _ => rakt.icon(mut v, "glyph", glyph, PAIR_ICON, p.fg, weight) }
 }
 
 /// The button that adds a row, and what pasting does. Without room for both beside each other the words go under it.
 fn pairs_foot<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: PairsSpec, room: f32, move add: Msg) {
     let p = t.part(rakt.parts.editors.PAIRS_FOOT)
     let start = match t.size_of(v.scope_id().child("foot").child("in").child("start")) { .Some(s) => s.0, .None => 0.0 }
-    let tip = match t.size_of(v.scope_id().child("foot").child("in").child("tip")) { .Some(s) => s.0, .None => 0.0 }
+    let tip = pairs_tip_wide(mut v, t, spec)
     let under = start + p.gap + tip > room - p.pad.left - p.pad.right
     let b = ui.Box { w: .Fill, h: .Hug, gap: if under { p.row_gap } else { p.gap }, align: if under { .Start } else { .Center }, justify: if under { .Start } else { .SpaceBetween } }
     rakt.box(mut v, t, "foot", p, if under { .Col } else { .Row }, b) { v =>
-        v.row("start", ui.Box { w: .Hug, h: .Hug }) { v =>
+        v.stack("start", ui.Box { w: .Hug, h: .Hug }) { v =>
             rakt.button(mut v, t, "add", spec.add_label, rakt.ButtonSpec { size: .Sm, leading: rakt.icons.PLUS, icon_weight: .Bold }, move add)
         }
         if spec.rules.blocks && spec.tip.len() > 0 { pairs_tip(mut v, t, spec) }
     }
+}
+
+/// How wide the words about pasting are when nothing squeezes them.
+fn pairs_tip_wide<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: PairsSpec) -> f32 {
+    if !spec.rules.blocks || spec.tip.len() == 0 { return 0.0 }
+    let p = t.part(rakt.parts.editors.PAIRS_TIP)
+    let code = t.part(rakt.parts.editors.PAIRS_TIP_CODE)
+    let space = v.measure_text(" ", p.font())
+    let wide = v.measure_text(spec.tip, p.font())
+    if spec.tip_code.len() > 0 { wide += space + v.measure_text(spec.tip_code, code.font()) + code.insets().left + code.insets().right }
+    if spec.tip_rest.len() > 0 { wide += space + v.measure_text(spec.tip_rest, p.font()) }
+    wide
 }
 
 fn pairs_tip<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: PairsSpec) {

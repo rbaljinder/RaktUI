@@ -55,7 +55,9 @@ export function letters(strip, arrived) {
     index.then(all => {
       if (!all.fonts[name]) throw Error(`There is no font ${name}`)
       const [file, more, asc, desc, line, above, below, cap, installed] = all.fonts[name]
-      f.heights = { asc, desc, line, above, below, cap, installed }
+      // The line a cut is named for, in thousandths: the file's own is whole units, rounded up. Of our cuts whose line is left
+      // to the font only Liberation Sans had a gap.
+      f.heights = { asc, desc, line, told: +(name.split('_')[4] ?? 0) / 1000, gap: name.startsWith('sys-helvetica_') ? 0.0327 : 0, above, below, cap, installed }
       f.shape = shape(folder, all, file, more)
       return f.shape.first
     }).then(() => { f.family = `"${f.shape.family}", ${SANS}` }).catch(error => failed.push(String(error))).finally(() => { f.absent = false; came() })
@@ -84,6 +86,15 @@ export function letters(strip, arrived) {
     s.above = Math.round(h.above * px)
     s.below = Math.round(h.below * px)
     if (h.installed && s.below < h.below * px && s.above >= 1) { s.below++; s.above-- }
+    // As text_linux.c has it: cut off to a sixty-fourth of a pixel, or whole pixels where it is left to the font.
+    if (h.told) {
+      s.line = Math.floor(h.told * px * 64 + 0.01) / 64
+      s.desc = s.line - s.asc
+    } else if (h.told === 0) {
+      s.asc = s.above
+      s.desc = s.below
+      s.line = s.above + s.below + Math.round(h.gap * px)
+    }
     voice.sizes.set(key, s)
     return s
   }
@@ -223,7 +234,7 @@ export function letters(strip, arrived) {
         y0 = held[1]; y1 = held[1] + held[3]
       }
       clips.push(x0, y0, x1 - x0, y1 - y0, ...(held ? corners(held, radii, x0, y0, x1, y1) : [0, 0, 0, 0]))
-      clip = (clip | (align & ON_LIGHT ? 1 : align & ON_DARK ? 2 : 0) << 30) >>> 0
+      clip = (clip | ((align & ON_LIGHT ? 1 : 0) | (align & ON_DARK ? 2 : 0)) << 30) >>> 0
 
       const s = sized(voice, slot, size, scale), said = decoder.decode(new Uint8Array(memory, text + d.getUint32(o + 32, true), bytes))
       const a = alpha / 255, ink = [LINEAR[d.getUint8(o + 44)] * a, LINEAR[d.getUint8(o + 45)] * a, LINEAR[d.getUint8(o + 46)] * a, a]
@@ -235,7 +246,7 @@ export function letters(strip, arrived) {
         if (!c) return
         list.push(px - c.left + shiftX * scale + loose * (left - px - part / 16), row - c.up + shiftY * scale + loose * (base - row), c.w, c.h, c.x, c.y, ...ink, clip)
       }
-      const lead = tall => Math.floor((tall - s.above - s.below) * 0.5)
+      const lead = tall => Math.floor((tall - s.above - s.below) * 0.5 + 0.002)
       if (!(align & TRIM_CAP) && h > size / 64 * 2.2) {
         let base = y * scale + lead(s.line) + s.above
         for (const words of wrap(s, said, w * scale)) {

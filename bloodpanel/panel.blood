@@ -4,11 +4,14 @@ namespace bloodpanel
 fn draw_panel(mut v: ui.View<Act>, d: Desk, l: Look, height: f32) {
     let sheet = d.sheets[d.story]
     let bottom = v.vp().h
+    let open = d.panel_open()
     v.col("panel", ui.Box { h: .Fixed { pt: height } }) { v =>
         // The grip lies over the hairline, so that there is something to catch.
         v.stack("grip", ui.Box { h: .Fixed { pt: 5.0 } }) { v =>
-            v.on_drag { e => if e.kind is .Move { .Some(.PanelHeight { h: bottom - e.y }) } else { .None } }
-            v.grab(.Any)
+            if open {
+                v.on_drag { e => if e.kind is .Move { .Some(.PanelHeight { h: bottom - e.y }) } else { .None } }
+                v.grab(.Any)
+            }
             hairline(mut v, "line", l, false)
         }
         v.row("tabs", ui.Box { h: .Fixed { pt: 34.0 }, gap: 2.0, align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { v =>
@@ -18,6 +21,7 @@ fn draw_panel(mut v: ui.View<Act>, d: Desk, l: Look, height: f32) {
             panel_tab(mut v, d, l, .Notes, 0)
             if sheet.reference.len() > 0 { panel_tab(mut v, d, l, .Compare, 0) }
             v.space()
+            if !open { return }
             match d.tab {
                 .Controls => if sheet.controls.len() > 0 { tap(mut v, l, "reset", "Reset", Tap {}, .Reset) }
                 .Actions => if d.log.len() > 0 { tap(mut v, l, "clear", "Clear", Tap {}, .ClearLog) }
@@ -25,7 +29,8 @@ fn draw_panel(mut v: ui.View<Act>, d: Desk, l: Look, height: f32) {
                 .Notes | .Compare => ()
             }
         }
-        v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets { left: 18.0, top: 8.0, right: 18.0, bottom: 18.0 } }) { v =>
+        if !open { return }
+        v.scroll("body", ui.Box { h: .Fill, pad: ui.Insets { left: PANEL_SIDE, top: 8.0, right: PANEL_SIDE, bottom: PANEL_SIDE } }) { v =>
             match d.tab {
                 .Controls => panel_controls(mut v, d, l)
                 .Actions => panel_actions(mut v, d, l)
@@ -38,7 +43,7 @@ fn draw_panel(mut v: ui.View<Act>, d: Desk, l: Look, height: f32) {
 }
 
 priv fn panel_tab(mut v: ui.View<Act>, d: Desk, l: Look, tab: Tab, count: u64) {
-    let on = d.tab == tab
+    let on = d.tab == tab && d.panel_open()
     let st = if on { v.style(ui.Style { radius: 6.0 }) } else { tap_style(mut v, l, Tap {}) }
     v.row(ui.Choice.label<Tab>(ui.Choice.index(tab)), ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 0.0) }) { v =>
         v.on_click(.Show { tab })
@@ -50,27 +55,80 @@ priv fn panel_tab(mut v: ui.View<Act>, d: Desk, l: Look, tab: Tab, count: u64) {
 
 priv fn panel_empty(mut v: ui.View<Act>, l: Look, said: str) { prose(mut v, "empty", said, 13.0, ui.FACE_REGULAR, l.soft) }
 
-const NAME_W: f32 = 132.0
-const NAME_NARROW: f32 = 92.0
+const NAME_W: f32 = 116.0
+/// The least a control needs beside its name, and what is kept free between two columns.
+const CONTROL_W: f32 = 176.0
+const BETWEEN: f32 = 32.0
 
+/// The controls that need the room of a whole line, such as a choice of many, and under them the others in as many columns as fit.
 priv fn panel_controls(mut v: ui.View<Act>, d: Desk, l: Look) {
-    if d.now.controls.len() == 0 { panel_empty(mut v, l, "This story has no controls.") }
-    for i in 0..d.now.controls.len() {
-        let c = d.now.controls[i]
-        v.row_at("control", i, ui.Box { gap: 12.0, align: .Start, pad: ui.Insets.xy(0.0, 4.0) }) { v =>
-            v.row("name", ui.Box { w: .Fixed { pt: if v.vp().w < NARROW { NAME_NARROW } else { NAME_W } }, h: .Fixed { pt: 28.0 }, align: .Center }) { v => words(mut v, "said", c.name, 13.0, ui.FACE_MEDIUM, l.ink) }
-            match c.value {
-                .Toggle { on } => control_switch(mut v, l, c.name, on, .Edit { control: i, value: .Toggle(!on) })
-                .Choice { options, at } => control_choice(mut v, l, i, options, at)
-                .Text { text } => {
-                    let spec = entry_spec(mut v, l, text, .Fill, 28.0, 9.0)
-                    v.stack("text", ui.Box { w: .Fill, max_w: 320.0, h: .Fixed { pt: 28.0 } }) { v =>
-                        v.field("field", c.name, text, spec) { move text => .Edit { control: i, value: .Text(move text) } }
-                        entry_hint(mut v, l, text, 9.0, "empty")
-                    }
-                }
-                .Number { at, least, most, step } => control_number(mut v, l, i, at, least, most, step)
+    let n = d.now.controls.len()
+    if n == 0 { panel_empty(mut v, l, "This story has no controls.") }
+    let room = panel_room(v.vp().w)
+    let fit = ((room + BETWEEN) / (NAME_W + 12.0 + CONTROL_W + BETWEEN)).floor().to_u64()
+    let columns = std.num.clamp(fit, 1, 3)
+    let w = (room - (columns - 1).to_f32() * BETWEEN) / columns.to_f32()
+    let wide = [i for i in 0..n if columns > 1 && takes_line(mut v, d.now.controls[i].value, w - NAME_W - 12.0)]
+    // On a phone two switches share a line.
+    let pairs = [i for i in 0..n if columns == 1 && room > 300.0 && is_toggle(d.now.controls[i].value)]
+    let small = [i for i in 0..n if !wide.contains(i) && !pairs.contains(i)]
+    for i in wide { panel_control(mut v, d, l, i, room) }
+    if pairs.len() > 0 { switch_pairs(mut v, d, l, pairs, room) }
+    if small.len() == 0 { return }
+    let lines = (small.len() + columns - 1) / columns
+    v.row("small", ui.Box { gap: BETWEEN, align: .Start }) { v =>
+        for c in 0..columns {
+            v.col_ix(c, ui.Box { w: .Fixed { pt: w } }) { v =>
+                for k in c * lines..std.num.min((c + 1) * lines, small.len()) { panel_control(mut v, d, l, small[k], w) }
             }
+        }
+    }
+}
+
+priv fn is_toggle(value: Value) -> bool { if value is .Toggle { .. } { true } else { false } }
+
+priv fn switch_pairs(mut v: ui.View<Act>, d: Desk, l: Look, all: Vec<u64>, room: f32) {
+    let w = (room - 24.0) / 2.0
+    for line in 0..(all.len() + 1) / 2 {
+        v.row_at("pair", line, ui.Box { gap: 24.0 }) { v =>
+            for k in line * 2..std.num.min(line * 2 + 2, all.len()) {
+                let c = d.now.controls[all[k]]
+                let on = if c.value is .Toggle { on } { on } else { false }
+                v.row_at("control", all[k], ui.Box { w: .Fixed { pt: w }, gap: 8.0, align: .Center, pad: ui.Insets.xy(0.0, 6.0) }) { v =>
+                    v.row("name", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { v => words(mut v, "said", c.name, 12.0, ui.FACE_MONO, l.ink) }
+                    control_switch(mut v, l, c.name, on, .Edit { control: all[k], value: .Toggle(!on) })
+                }
+            }
+        }
+    }
+}
+
+/// Whether the options of `value` side by side are wider than `room`.
+priv fn takes_line(mut v: ui.View<Act>, value: Value, room: f32) -> bool {
+    let .Choice { options, .. } = value else { return false }
+    let used: f32 = 0.0
+    for o in options { used += chip_width(mut v, o) }
+    used - 6.0 > room
+}
+
+/// One control and its name, `room` wide together.
+priv fn panel_control(mut v: ui.View<Act>, d: Desk, l: Look, i: u64, room: f32) {
+    let c = d.now.controls[i]
+    let name = if room < 420.0 { std.f32.min(NAME_W, room * 0.32) } else { NAME_W }
+    let left = room - name - 12.0
+    v.row_at("control", i, ui.Box { gap: 12.0, align: .Start, pad: ui.Insets.xy(0.0, 4.0) }) { v =>
+        v.row("name", ui.Box { w: .Fixed { pt: name }, h: .Fixed { pt: 28.0 }, align: .Center }) { v => words(mut v, "said", c.name, 12.0, ui.FACE_MONO, l.ink) }
+        match c.value {
+            .Toggle { on } => control_switch(mut v, l, c.name, on, .Edit { control: i, value: .Toggle(!on) })
+            .Choice { options, at } => control_choice(mut v, l, i, options, at, left)
+            .Text { text } => {
+                let spec = entry_spec(mut v, l, text, .Fill, 28.0, 9.0)
+                v.stack("text", ui.Box { w: .Fill, max_w: 360.0, h: .Fixed { pt: 28.0 } }) { v =>
+                    v.field("field", c.name, text, spec) { move text => .Edit { control: i, value: .Text(move text) } }
+                    entry_hint(mut v, l, text, 9.0, "empty")
+                }
+            }
+            .Number { at, least, most, step } => control_number(mut v, l, i, at, least, most, step, left)
         }
     }
 }
@@ -92,8 +150,7 @@ priv fn control_switch(mut v: ui.View<Act>, l: Look, name: str, on: bool, move a
 }
 
 /// The options as chips, in as many lines as they take.
-priv fn control_choice(mut v: ui.View<Act>, l: Look, control: u64, options: Vec<str>, at: u64) {
-    let room = v.width() - panel_left(v.width()) - NAME_W - 60.0
+priv fn control_choice(mut v: ui.View<Act>, l: Look, control: u64, options: Vec<str>, at: u64, room: f32) {
     v.col("options", ui.Box { gap: 6.0 }) { v =>
         let line: u64 = 0
         let i: u64 = 0
@@ -102,8 +159,8 @@ priv fn control_choice(mut v: ui.View<Act>, l: Look, control: u64, options: Vec<
                 let used: f32 = 0.0
                 let first = i
                 while i < options.len() {
-                    let w = v.measure_text(spoken(options[i]), ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 26.0
-                    if i > first && used + w > room { break }
+                    let w = chip_width(mut v, options[i])
+                    if i > first && used + w - 6.0 > room { break }
                     used += w
                     tap(mut v, l, "chip-$i", spoken(options[i]), Tap { on: i == at, outlined: true }, .Edit { control, value: .Choice { options: options.clone(), at: i } })
                     i += 1
@@ -114,16 +171,22 @@ priv fn control_choice(mut v: ui.View<Act>, l: Look, control: u64, options: Vec<
     }
 }
 
-/// Where the panel starts in a window `window` wide.
-priv fn panel_left(window: f32) -> f32 { Plan.of(ui.Size { w: window, h: 600.0 }, true, true, 240.0).rail }
+/// The room an option's chip takes, with the gap after it.
+priv fn chip_width(mut v: ui.View<Act>, option: str) -> f32 { v.measure_text(spoken(option), ui.Font.sized(12.0, ui.FACE_MEDIUM)) + 28.0 }
 
-const TRACK_W: f32 = 200.0
+/// The room in the panel of a window `window` wide.
+priv fn panel_room(window: f32) -> f32 { window - rail_width(window) - 2.0 * PANEL_SIDE - 1.0 }
+
+const PANEL_SIDE: f32 = 18.0
+/// What stands beside the track: two buttons, the number, and the gaps.
+const BESIDE_TRACK: f32 = 28.0 + 28.0 + 40.0 + 18.0
 
 /// A track to drag along, and buttons that go a step.
-priv fn control_number(mut v: ui.View<Act>, l: Look, control: u64, at: f64, least: f64, most: f64, step: f64) {
+priv fn control_number(mut v: ui.View<Act>, l: Look, control: u64, at: f64, least: f64, most: f64, step: f64, room: f32) {
+    let track = std.f32.clamp(room - BESIDE_TRACK, 40.0, 200.0)
     v.row("number", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center }) { v =>
         icon_tap(mut v, l, "less", "Less", .Minus, Tap { outlined: true }, slide(control, at - step, least, most, step))
-        v.stack("track", ui.Box { w: .Fixed { pt: TRACK_W }, h: .Fill }) { v =>
+        v.stack("track", ui.Box { w: .Fixed { pt: track }, h: .Fill }) { v =>
             v.on_drag { e => if e.kind is .Start | .Move { .Some(slide(control, least + (most - least) * e.ratio_x().to_f64(), least, most, step)) } else { .None } }
             v.grab(.Across)
             let part = if most > least { ((at - least) / (most - least)).to_f32() } else { 0.0 }
@@ -136,9 +199,9 @@ priv fn control_number(mut v: ui.View<Act>, l: Look, control: u64, at: f64, leas
             }
             v.col("done", ui.Box { h: .Fill, justify: .Center }) { v =>
                 v.decorative()
-                v.rect("line", ui.Box { style: done, w: .Fixed { pt: TRACK_W * part }, h: .Fixed { pt: 4.0 } })
+                v.rect("line", ui.Box { style: done, w: .Fixed { pt: track * part }, h: .Fixed { pt: 4.0 } })
             }
-            v.col("knob", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: (TRACK_W - 14.0) * part, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+            v.col("knob", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: (track - 14.0) * part, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
                 v.decorative()
                 v.rect("dot", ui.Box { style: knob, w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } })
             }
@@ -179,7 +242,7 @@ priv fn panel_source(mut v: ui.View<Act>, d: Desk, l: Look) {
     v.col("code", ui.Box { style: st, pad: ui.Insets.xy(14.0, 10.0) }) { v =>
         let lines = d.now.fill(source).split("\n")
         for i in 0..lines.len() {
-            v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { v => words(mut v, "line", lines[i], 13.0, ui.FACE_MONO, l.ink) }
+            v.row_ix(i, ui.Box { h: .Fixed { pt: 20.0 }, align: .Center }) { v => code_line(mut v, l, lines[i]) }
         }
     }
 }

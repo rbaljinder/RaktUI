@@ -195,7 +195,7 @@ export default area({
     cell('mosaic-empty', 420, 90, <Mosaic n={0} />),
     cell('gallery', 760, 660, <MediaGallery items={SHOTS} disableLightbox />),
     cell('gallery-2', 640, 320, <MediaGallery items={SHOTS.slice(0, 2)} columns={2} showFilters={false} disableLightbox />),
-    cell('gallery-4', 800, 280, <MediaGallery items={SHOTS.slice(0, 4)} columns={4} showFilters={false} disableLightbox />),
+    cell('gallery-4', 800, 540, <MediaGallery items={SHOTS.slice(0, 4)} columns={4} showFilters={false} disableLightbox />),
     cell('gallery-empty', 420, 90, <MediaGallery disableLightbox />),
     solo('view', <Wide items={art(4)} activeIndex={5} />),
     solo('view-picture', <Wide activeIndex={2} />),

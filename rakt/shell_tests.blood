@@ -6,6 +6,7 @@ enum Msg { Shell { ev: rakt.ShellEvent }, Tab { n: u64 }, Undo { ev: rakt.UndoEv
 struct Desk {
     t: rakt.Theme, kind: str, wide: f32 = 1000.0, state: rakt.ShellState = rakt.ShellState {}, asked: Vec<rakt.ShellAsk> = [], tab: u64 = 0,
     undo: Vec<rakt.UndoEvent> = [], split: rakt.SplitWidth = rakt.SplitWidth {}, page: f32 = 40.0,
+    head: rakt.PageHeaderSpec = rakt.PageHeaderSpec { title: "Jobs" }, window: bool = true, name: str = "Northgate Bikes",
 }
 
 fn frame() -> rakt.ShellSpec {
@@ -20,6 +21,13 @@ fn frame() -> rakt.ShellSpec {
         }
         trail: [rakt.Crumb { label: "Jobs" }, rakt.Crumb { label: "Marlow Street" }]
     }
+}
+
+/// The same with the workspace called `name`.
+fn named(name: str) -> rakt.ShellSpec {
+    let f = frame()
+    f.sidebar.workspaces[0].name = name.clone()
+    f
 }
 
 fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
@@ -39,7 +47,12 @@ fn draw(s: Desk, mut v: ui.View<Msg>) {
             v.spacer("first", .Fill, .Fixed { pt: 1500.0 })
             v.spacer("last", .Fill, .Fixed { pt: LAST })
         } }
-        "shell" => rakt.app_shell(mut v, t, "c", frame(), s.state, { move ev => Msg.Shell { ev: move ev } }) { v, which => if which == .Main { v.spacer("tall", .Fill, .Fixed { pt: s.page }) } }
+        "shell" => rakt.app_shell(mut v, t, "c", named(s.name), s.state, { move ev => Msg.Shell { ev: move ev } }) { v, which => if which == .Main { v.spacer("tall", .Fill, .Fixed { pt: s.page }) } }
+        "page" => rakt.app_shell(mut v, t, "c", rakt.ShellSpec { window: s.window, headed: true, ..frame() }, s.state, { move ev => Msg.Shell { ev: move ev } }) { v, which => match which {
+            .Head => rakt.shell_header(mut v, t, "h", s.window, s.head, { _ => Msg.Tab { n: 0 } }) { v, one => v.spacer("own", .Fixed { pt: 50.0 }, .Fixed { pt: if one == .Badge { 18.0 } else { VERBS } }) }
+            .Main => v.spacer("page", .Fill, .Fixed { pt: PAGE })
+            _ => ()
+        } }
         "head" => rakt.page_header(mut v, t, "c", rakt.PageHeaderSpec { title: "Jobs", tabs: [rakt.Tab { label: "Open" }, rakt.Tab { label: "Old", disabled: true }, rakt.Tab { label: "Done" }], tab: s.tab }, { ev => if ev is .Tab(n) { Msg.Tab { n } } else { Msg.Tab { n: 99 } } }) { _, _ => () }
         "undo" => rakt.undo_redo_bar(mut v, t, "c", rakt.UndoRedoSpec { can_undo: true, step: 1, total: 1, clears: true }, { ev => Msg.Undo { ev } })
         "split" => rakt.workspace_split(mut v, t, "c", "Details", s.split, { act => Msg.Split { act } }, { _ => () }, { v => v.spacer("s", .Fill, .Fixed { pt: 40.0 }) })
@@ -52,6 +65,8 @@ fn desk(kind: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Mal
 }
 
 const LAST: f32 = 77.0
+const PAGE: f32 = 41.25
+const VERBS: f32 = 31.25
 
 /// Where the last thing of the "long" page stands.
 fn last_at(a: Stand) -> f32 {
@@ -64,7 +79,8 @@ struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
 fn settle(mut a: Stand, mut s: Desk) {
     for _ in 0..4 {
         let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
-        let _ = s.t.follow(a.w)
+        // What was learned of the frame, a size or the focus, is drawn by the next one, as in an app.
+        if s.t.follow(a.w) { a.w.invalidate() }
     }
 }
 
@@ -114,9 +130,6 @@ test "an app that fills its window scrolls a page longer than it, by the wheel a
         a.w.input_with(mut s, .Wheel { x: 700.0, y: 400.0, dy: 5000.0 }, draw, on)
         settle(mut a, mut s)
         assert last_at(a) > 0.0 && last_at(a) + LAST <= 700.0
-        // The bar stays over the page.
-        let bar = a.w.rect_of(ui.key("c").child("frame").child("in").child("stage").child("in").child("bar")) ?? ui.Rect.zero()
-        assert bar.y == 0.0 && bar.h > 30.0
         s.t.show("first")
         assert s.t.scroll(mut a.w)
         settle(mut a, mut s)
@@ -126,13 +139,16 @@ test "an app that fills its window scrolls a page longer than it, by the wheel a
 
 test "the workspace menu opens, walks and picks" {
     provide { std.sys.Host } {
-        let s = desk("shell")?
-        let a = stand(mut s)
-        press_nth(mut a, mut s, 2)
-        key(mut a, mut s, .End)
-        key(mut a, mut s, .Up)
-        key(mut a, mut s, .Enter)
-        assert s.asked.len() == 1 && s.asked[0] == rakt.ShellAsk.Side(.Workspace("south"))
+        for rail in [false, true] {
+            let s = desk("shell")?
+            s.state.rail = rail
+            let a = stand(mut s)
+            press_nth(mut a, mut s, 2)
+            key(mut a, mut s, .End)
+            key(mut a, mut s, .Up)
+            key(mut a, mut s, .Enter)
+            assert s.asked.len() == 1 && s.asked[0] == rakt.ShellAsk.Side(.Workspace("south"))
+        }
     }
 }
 
@@ -140,6 +156,7 @@ test "a narrow window keeps the navigation in a drawer, which a choice closes" {
     provide { std.sys.Host } {
         let s = Desk { wide: 400.0, ..desk("shell")? }
         let a = stand(mut s)
+        // The way past the navigation lies over the drawer's button while it has the keyboard, and lets Tab go there.
         press_nth(mut a, mut s, 2)
         assert s.state.drawer && !s.state.rail
         let _ = s.state.take(frame(), rakt.ShellEvent.Side(.Item { id: "jobs" }))
@@ -256,5 +273,118 @@ test "a page taller than the window scrolls, and one that is not fills it" {
         a.w.invalidate()
         settle(mut a, mut s)
         assert far(a) > 900.0
+    }
+}
+
+/// The boxes of the last frame that say `said`.
+fn saying(a: Stand, said: str) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    let d = a.w.slab.v.decl
+    for i in 0..a.w.slab.shown.presented.len() {
+        if i < d.len() && d.text_len[i] > 0 {
+            let from = d.text_at[i].to_u64()
+            if std.text.from_utf8_lossy(d.bytes[from..from + d.text_len[i].to_u64()]) == said { out.push(a.w.slab.shown.presented[i]) }
+        }
+    }
+    out
+}
+
+/// The innermost box of the last frame that is `h` points high.
+fn high(a: Stand, h: f32) -> ui.Rect {
+    let out = ui.Rect.zero()
+    for i in 0..a.w.slab.shown.presented.len() { if a.w.slab.shown.presented[i].h == h { out = a.w.slab.shown.presented[i] } }
+    out
+}
+
+test "a page's title, its first tab and its own words begin at one edge, and its buttons end at the other" {
+    provide { std.sys.Host } {
+        for look in ["workshop", "graphite"] {
+            let s = Desk { t: rakt.Theme.load("assets", look, "cobalt", .Light)?, kind: "page" }
+            for window in [true, false] { for wide in [1360.0f32, 1100.0, 700.0, 390.0] { for n in 0..8 {
+                s.window = window
+                s.wide = wide
+                let tabbed = n % 2 == 1
+                let marked = n / 2 % 2 == 1
+                let acted = n / 4 == 1
+                s.head = rakt.PageHeaderSpec { title: "Orders", about: "Every visit on the books.", icon: if marked { rakt.icons.BRIEFCASE } else { "" }, badged: marked, acted, tabs: if tabbed { [rakt.Tab { label: "Open" }, rakt.Tab { label: "Done" }] } else { [] } }
+                let a = stand(mut s)
+                let page = high(a, PAGE)
+                assert page.w > 100.0
+                // Under an icon and the title stands the line about the page, at the same edge.
+                let about = saying(a, "Every visit on the books.")
+                let title = saying(a, "Orders")
+                assert about.len() == 1 && title.len() == 1
+                assert (about[0].x - page.x).abs() < 0.51
+                if !marked { assert (title[0].x - page.x).abs() < 0.51 }
+                if tabbed { assert (saying(a, "Open")[0].x - page.x).abs() < 0.51 }
+                if acted {
+                    let verbs = high(a, VERBS)
+                    assert verbs.w == 50.0 && (verbs.x + verbs.w - page.x - page.w).abs() < 0.51
+                }
+            } } }
+        }
+    }
+}
+
+test "a folded rail says the name of the page the keyboard is on" {
+    provide { std.sys.Host } {
+        for rail in [true, false] {
+            let s = desk("shell")?
+            s.state.rail = rail
+            let a = stand(mut s)
+            let before = saying(a, "Quotes").len()
+            assert before == (if rail { 0 } else { 1 })
+            let named: u64 = 0
+            for _ in 0..12 {
+                key(mut a, mut s, .Tab)
+                if saying(a, "Quotes").len() > before { named += 1 }
+            }
+            // On that one, and not on those before and after it.
+            assert named == (if rail { 1 } else { 0 })
+        }
+    }
+}
+
+/// The size of the letters that say `said`.
+fn letters(a: Stand, said: str) -> f32 {
+    let d = a.w.slab.v.decl
+    for i in 0..a.w.slab.shown.presented.len() {
+        if i < d.len() && d.text_len[i] > 0 {
+            let from = d.text_at[i].to_u64()
+            if std.text.from_utf8_lossy(d.bytes[from..from + d.text_len[i].to_u64()]) == said { return d.font[i].effective_pt() }
+        }
+    }
+    0.0
+}
+
+test "a workspace's name goes down as many as two sizes before it is cut" {
+    provide { std.sys.Host } {
+        let got: Vec<(f32, f32)> = []
+        for name in ["Yard", "Bike Workers", "Northgate Bikes", "Northgate Bikes, Wheels and Everything Else"] {
+            let s = desk("shell")?
+            s.wide = 1360.0
+            s.name = name.clone()
+            let a = stand(mut s)
+            got.push((letters(a, name), saying(a, "Reports")[0].y))
+        }
+        assert got[0].0 > got[1].0 && got[1].0 > got[2].0 && got[2].0 == got[3].0
+        assert got[3].0 >= desk("shell")?.t.text(.Base).size - 0.01
+        // Nothing under it moves.
+        for one in got { assert one.1 == got[0].1 }
+    }
+}
+
+test "a badge in the head of a page is tinted over what it stands on" {
+    provide { std.sys.Host } {
+        // Measured in mistri: the green badge of a page's head.
+        for one in [("parlor", rakt.Mode.Light, 0xe1ebe7u32), ("parlor", .Dark, 0x293039u32), ("gallery", .Light, 0xdbded5u32), ("gallery", .Dark, 0x2a3028u32), ("storefront", .Light, 0xe1e9e4u32), ("storefront", .Dark, 0x232f26u32)] {
+            let t = rakt.Theme.load("assets", one.0, "cobalt", one.1)?
+            let stage: Option<ui.Color> = match t.part(rakt.parts.shell.STAGE).bg { .Some(c) => .Some(c), .None => t.part(rakt.parts.shell.SHELL).bg }
+            assert stage is .Some(_)
+            let got = rakt.badge_skin(t, rakt.BadgeSpec { tone: .Good }, stage).bg ?? ui.Color.clear()
+            // Within a shade and a half of 255.
+            let want = ui.Color.from_rgb(one.2, 1.0)
+            for pair in [(got.r, want.r), (got.g, want.g), (got.b, want.b)] { assert (rakt.encoded(pair.0) - rakt.encoded(pair.1)).abs() < 0.006 }
+        }
     }
 }

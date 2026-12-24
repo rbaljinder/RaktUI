@@ -61,7 +61,7 @@ function Then({ children, press = [] }: { children: ReactNode; press?: string[] 
 const solo = (id: string, w: number, h: number, node: ReactNode, press?: string[]): Cell => cell(id, w, h, <Then press={press}>{node}</Then>, true);
 const pad = (node: ReactNode) => <div style={{ padding: 20 }}>{node}</div>;
 
-/* The words of a joinery workshop: nothing here names a product of anyone's. */
+/* The words of a workshop: nothing here names a product of anyone's. */
 const PROPOSAL: AiProposalCardProps = {
   title: 'Move the delivery to Thursday',
   targetLabel: 'WO-1042',
@@ -162,12 +162,12 @@ const ITEMS: ReviewQueueItem[] = [
   {
     id: 'q1',
     code: 'AP-201',
-    title: 'Raise the credit limit for Harbour Fit-out',
+    title: 'Raise the credit limit for Southgate Bikes',
     category: 'Credit',
     priority: 'high',
     submittedAt: 'Today, 09:20',
     requester: { name: 'Mira Kaur', role: 'Accounts' },
-    summary: 'Harbour Fit-out has paid its last eight invoices early and asks for room to order a second kitchen this month.',
+    summary: 'Southgate Bikes has paid its last eight invoices early and asks for room to order a second kitchen this month.',
     provenance: { basedOn: 'Ledger of 14 October', approves: 'Credit limit only', state: 'Ready to approve', tone: 'good' },
     diffs: [
       { field: 'Credit limit', before: '£8,000', after: '£14,000' },

@@ -9,6 +9,10 @@ fn draw_window(mut v: ui.View<Act>, d: Desk) {
     v.key(.Char { ch: 'j' }, ui.Mods { cmd: true }, .Panel)
     v.key(.Down, ui.Mods { opt: true }, .Step { by: 1 })
     v.key(.Up, ui.Mods { opt: true }, .Step { by: -1 })
+    v.key(.Left, ui.Mods { opt: true }, .Back)
+    v.key(.Right, ui.Mods { opt: true }, .Forward)
+    v.key(.Char { ch: '[' }, ui.Mods { cmd: true }, .Back)
+    v.key(.Char { ch: ']' }, ui.Mods { cmd: true }, .Forward)
     v.key(.Char { ch: '=' }, ui.Mods { cmd: true }, .Closer)
     v.key(.Char { ch: '-' }, ui.Mods { cmd: true }, .Farther)
     v.key(.Char { ch: '0' }, ui.Mods { cmd: true }, .WholeAgain)
@@ -26,10 +30,10 @@ fn draw_window(mut v: ui.View<Act>, d: Desk) {
         }
         v.col("main", ui.Box { h: .Fill }) { v =>
             draw_toolbar(mut v, d, l, narrow)
-            draw_head(mut v, d, l)
-            if d.has_tools(narrow) { draw_tools(mut v, d, l, narrow) }
+            if plan.head { draw_head(mut v, d, l, plan, narrow) }
+            if plan.tools { draw_tools(mut v, d, l, narrow) }
             draw_canvas(mut v, d, l, plan.canvas)
-            if d.panel_open() { draw_panel(mut v, d, l, plan.panel) }
+            if plan.panel > 0.0 { draw_panel(mut v, d, l, plan.panel) }
         }
     }
 }
@@ -37,13 +41,20 @@ fn draw_window(mut v: ui.View<Act>, d: Desk) {
 /// The library's axes, each with the option worn, and the switches of the window itself.
 priv fn draw_toolbar(mut v: ui.View<Act>, d: Desk, l: Look, narrow: bool) {
     v.row("toolbar", ui.Box { h: .Fixed { pt: TOOLBAR_H - 1.0 }, gap: if narrow { 5.0 } else { 8.0 }, align: .Center, pad: ui.Insets.xy(if narrow { 8.0 } else { 16.0 }, 0.0) }) { v =>
-        if narrow { icon_tap(mut v, l, "stories", "Stories", .List, Tap {}, .Stories) }
+        if narrow { icon_tap(mut v, l, "stories", "Stories", .List, Tap {}, .Stories) } else { draw_trail(mut v, d, l) }
         for axis in 0..d.axes.len() { axis_picker(mut v, d, l, axis, narrow) }
         v.space()
-        if !narrow { icon_tap(mut v, l, "shade", "Bloodpanel in dark", if d.dark { .Moon } else { .Sun }, Tap {}, .Shade) }
-        icon_tap(mut v, l, "panel", "Panel", .Panel, Tap { on: d.panel_open() }, .Panel)
+        if d.panel_open() || !d.sheets[d.story].bare { icon_tap(mut v, l, "panel", "Panel", .Panel, Tap { on: d.panel_open() }, .Panel) }
     }
     hairline(mut v, "under-toolbar", l, false)
+}
+
+/// The ways back and forward along the stories that were on show, grey where there is nothing to go to.
+priv fn draw_trail(mut v: ui.View<Act>, d: Desk, l: Look) {
+    v.row("trail", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { v =>
+        icon_tap(mut v, l, "back", "Back", .Back, Tap { off: !d.can_back() }, .Back)
+        icon_tap(mut v, l, "forward", "Forward", .Forward, Tap { off: !d.can_forward() }, .Forward)
+    }
 }
 
 priv fn axis_picker(mut v: ui.View<Act>, d: Desk, l: Look, axis: u64, narrow: bool) {
@@ -51,11 +62,12 @@ priv fn axis_picker(mut v: ui.View<Act>, d: Desk, l: Look, axis: u64, narrow: bo
     // The narrowest windows have room for the option worn, and a press goes on to the next.
     if a.options.len() < 4 && v.vp().w < 400.0 {
         let now = d.worn[axis]
-        tap(mut v, l, "axis-${a.name}", a.options[now], Tap { outlined: true }, .Wear { axis, option: (now + 1) % a.options.len() })
+        tap(mut v, l, "axis-${a.name}", titled(a.options[now]), Tap { outlined: true }, .Wear { axis, option: (now + 1) % a.options.len() })
         return
     }
     if a.options.len() < 4 {
-        segments(mut v, l, "axis-${a.name}", a.options, d.worn[axis]) { option => .Wear { axis, option } }
+        let said = [titled(o) for o in a.options]
+        segments(mut v, l, "axis-${a.name}", said, d.worn[axis]) { option => .Wear { axis, option } }
         return
     }
     let open = d.open_axis == .Some(axis)
@@ -64,8 +76,8 @@ priv fn axis_picker(mut v: ui.View<Act>, d: Desk, l: Look, axis: u64, narrow: bo
         v.row("open", ui.Box { style: st, w: .Hug, h: .Fixed { pt: 28.0 }, gap: 6.0, align: .Center, pad: ui.Insets { left: 10.0, top: 0.0, right: 6.0, bottom: 0.0 } }) { v =>
             v.on_click(.Axis { axis })
             v.describe(if open { ui.EXPANDED } else { 0u8 }, if narrow { "${a.name}: ${a.options[d.worn[axis]]}" } else { "" })
-            if !narrow { words(mut v, "name", a.name, 12.0, ui.FACE_REGULAR, l.soft) }
-            words(mut v, "worn", a.options[d.worn[axis]], 12.0, ui.FACE_MEDIUM, l.ink)
+            if !narrow { words(mut v, "name", titled(a.name), 12.0, ui.FACE_REGULAR, l.soft) }
+            words(mut v, "worn", titled(a.options[d.worn[axis]]), 12.0, ui.FACE_MEDIUM, l.ink)
             draw_icon(mut v, "down", .Down, l.soft)
         }
         // The list takes no room of its own, so that the pickers after this one stay where they are.
@@ -92,40 +104,61 @@ priv fn axis_list(mut v: ui.View<Act>, d: Desk, l: Look, axis: u64) {
             v.row_ix(option, ui.Box { style: one, h: .Fixed { pt: 28.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { v =>
                 v.on_click(.Wear { axis, option })
                 v.describe(if on { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }, "")
-                words(mut v, "said", d.axes[axis].options[option], 13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { l.accent } else { l.ink })
+                words(mut v, "said", titled(d.axes[axis].options[option]), 13.0, if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, if on { l.accent } else { l.ink })
             }
         }
     }
 }
 
-priv fn draw_head(mut v: ui.View<Act>, d: Desk, l: Look) {
+/// The story's name and what it shows, and beside them how it is shown and the ways to the stories next to it.
+priv fn draw_head(mut v: ui.View<Act>, d: Desk, l: Look, plan: Plan, narrow: bool) {
+    v.row("head-line", ui.Box { h: .Fixed { pt: HEAD_H - 1.0 }, gap: 10.0, align: .Center, pad: ui.Insets { left: 16.0, top: 0.0, right: if narrow { 8.0 } else { 16.0 }, bottom: 0.0 } }) { v =>
+        // A small window's toolbar has no room for these; a phone's browser has its own.
+        if narrow && d.can_back() { icon_tap(mut v, l, "trail", "Back", .Back, Tap {}, .Back) }
+        draw_name(mut v, d, l, narrow)
+        if !plan.tools && d.has_tools(narrow) { tools_in(mut v, d, l, narrow) }
+        v.row("next", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { v =>
+            icon_tap(mut v, l, "back", "Previous story", .Left, Tap {}, .Step { by: -1 })
+            icon_tap(mut v, l, "on", "Next story", .Right, Tap {}, .Step { by: 1 })
+        }
+    }
+    if plan.tools { v.rect("under-head", ui.Box { h: .Fixed { pt: 1.0 } }) } else { hairline(mut v, "under-head", l, false) }
+}
+
+priv fn draw_name(mut v: ui.View<Act>, d: Desk, l: Look, narrow: bool) {
     let sheet = d.sheets[d.story]
-    v.col("head", ui.Box { h: .Fixed { pt: HEAD_H }, gap: 3.0, justify: .Center, pad: ui.Insets.xy(16.0, 0.0) }) { v =>
+    v.col("head", ui.Box { w: .Fill, h: .Fill, gap: 3.0, justify: .Center }) { v =>
         v.row("line", ui.Box { gap: 8.0, align: .Baseline }) { v =>
             words(mut v, "title", sheet.title, 17.0, ui.FACE_SEMIBOLD, l.ink)
-            words(mut v, "id", d.outline.entries[d.story].id, 12.0, ui.FACE_MONO, l.soft)
+            if !narrow { words(mut v, "id", d.outline.entries[d.story].id, 12.0, ui.FACE_MONO, l.soft) }
         }
-        if sheet.about.len() > 0 { words(mut v, "about", sheet.about, 13.0, ui.FACE_REGULAR, l.soft) }
+        let about = if narrow { cut_words(mut v, sheet.about, 13.0, v.vp().w - if d.can_back() { 148.0 } else { 110.0 }) } else { sheet.about.clone() }
+        if about.len() > 0 { words(mut v, "about", about, 13.0, ui.FACE_REGULAR, l.soft) }
     }
 }
 
 /// How the story is shown: its width, the state it is held in, and the zoom.
 priv fn draw_tools(mut v: ui.View<Act>, d: Desk, l: Look, narrow: bool) {
+    v.row("tools", ui.Box { h: .Fixed { pt: TOOLS_H - 1.0 }, gap: 10.0, align: .Start, pad: ui.Insets.xy(16.0, 0.0) }) { v => tools_in(mut v, d, l, narrow) }
+    hairline(mut v, "under-tools", l, false)
+}
+
+priv fn tools_in(mut v: ui.View<Act>, d: Desk, l: Look, narrow: bool) {
     let sheet = d.sheets[d.story]
-    v.row("tools", ui.Box { h: .Fixed { pt: TOOLS_H - 1.0 }, gap: 10.0, align: .Start, pad: ui.Insets.xy(16.0, 0.0) }) { v =>
+    v.row("in", ui.Box { w: if d.plan(v.vp()).tools { .Fill } else { .Hug }, h: .Fixed { pt: 28.0 }, gap: 10.0, align: .Center }) { v =>
         if !narrow {
             let widths = Vec.from_fn(ui.Choice.count<Width>()) { i => ui.Choice.label<Width>(i) }
-            segments(mut v, l, "width", widths, ui.Choice.index(d.width)) { i => .Frame { width: ui.Choice.from_index<Width>(i) ?? .Own } }
+            segments(mut v, l, "width", widths, ui.Choice.index(d.width)) { i => .Frame { width: ui.Choice.from_index<Width>(i) ?? .Auto } }
         }
         if sheet.states.len() > 0 {
             let labels = [ui.Choice.label<State>(ui.Choice.index(s)) for s in sheet.states]
             let at = sheet.states.find_index({ s => s == d.state }) ?? sheet.states.len()
             segments(mut v, l, "state", labels, at) { i => .Pose { state: if i == at { .Rest } else { sheet.states[i] } } }
         }
-        v.space()
+        if d.plan(v.vp()).tools { v.space() }
         let framed = d.framed(d.canvas)
         v.row("zoom", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center }) { v =>
-            if d.canvas.w > 700.0 {
+            if d.canvas.w > 1000.0 || (d.canvas.w > 700.0 && sheet.states.len() == 0) {
                 words(mut v, "size", "${framed.size.w.round().to_i64()} × ${framed.size.h.round().to_i64()}", 12.0, ui.FACE_REGULAR, l.soft)
                 v.spacer("gap", .Fixed { pt: 10.0 }, .Fill)
             }
@@ -134,7 +167,6 @@ priv fn draw_tools(mut v: ui.View<Act>, d: Desk, l: Look, narrow: bool) {
             icon_tap(mut v, l, "in", "Zoom in", .Plus, Tap {}, .Closer)
         }
     }
-    hairline(mut v, "under-tools", l, false)
 }
 
 /// The story's picture on the canvas. The presses on it are the window loop's to pass on.

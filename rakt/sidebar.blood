@@ -229,6 +229,23 @@ fn side_exact<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, said: str) {
     rakt.text_in(mut v, key, p, said, .Fixed { pt: v.measure_text(if p.upper { said.upper() } else { said.clone() }, p.font()) }, p.fg)
 }
 
+/// A name too long for its room at its own size is set in the next one down, or in the one below that, and is cut only
+/// if that is too large as well. It does not get smaller than the words round it.
+fn side_name_size<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, said: str, room: f32) -> f32 {
+    let wide = v.measure_text(said, p.font())
+    let least = t.text(.Base).size
+    let down = p.size
+    let steps: u64 = 0
+    for size in [rakt.TextSize.Xl, rakt.TextSize.Lg, rakt.TextSize.Md, rakt.TextSize.Base] {
+        let one = t.text(size).size
+        if steps < 2 && wide * down / p.size > room && one < down - 0.25 && one >= least {
+            down = one
+            steps += 1
+        }
+    }
+    down
+}
+
 fn side_trigger<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: Workspace, open: bool, place: SidebarPlace, rail: bool, send: |move SideEvent| -> Msg) {
     let skin = side_part(place, rail, rakt.parts.shell.SIDE_TRIGGER)
     let p = t.part(skin)
@@ -240,11 +257,14 @@ fn side_trigger<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: Workspace, open: boo
             let name = t.part(side_word(place, rakt.parts.shell.SIDE_NAME))
             let tall = name.line() + (if w.plan.len() > 0 { t.part(side_word(place, rakt.parts.shell.SIDE_PLAN)).line() } else { 0.0 })
             // Higher than the button in some looks, and then it runs over both its edges alike.
-            v.col("info", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { v =>
-                rakt.text_in(mut v, "name", name, w.name, .Fill, name.fg)
+            let room = head_size(t, v.scope_id().child("info"), v.width())
+            let words = v.open_stack("info", ui.Box { w: .Fill, h: .Fixed { pt: tall } })
+            v.col("lines", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { v =>
+                rakt.text_in(mut v, "name", rakt.Part { size: side_name_size(mut v, t, name, w.name, room), lead: name.line(), ..name.to_owned() }, w.name, .Fill, name.fg)
                 let plan = t.part(side_word(place, rakt.parts.shell.SIDE_PLAN))
                 if w.plan.len() > 0 { rakt.text_in(mut v, "plan", plan, w.plan, .Fill, plan.fg) }
             }
+            v.end(move words)
             let caret = t.part(side_word(place, rakt.parts.shell.SIDE_CARET))
             rakt.icon(mut v, "caret", rakt.icons.CARET_UP_DOWN, caret.w, caret.fg)
         }
@@ -281,7 +301,7 @@ fn side_fold<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, x: SideSection, open: bool
     let skin = side_word(place, rakt.parts.shell.SIDE_FOLD)
     let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(skin).h }, align: .Center }
     rakt.press(mut v, t, "head", skin, b, x.label, if open { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, send(.Fold { id: x.id.clone() })) { v, p, _ =>
-        rakt.icon(mut v, "caret", if open { rakt.icons.CARET_DOWN } else { rakt.icons.CARET_RIGHT }, t.part(side_word(place, rakt.parts.shell.SIDE_FOLD_CARET)).w, p.fg, .Bold)
+        turn_caret(mut v, "caret", open, t.part(side_word(place, rakt.parts.shell.SIDE_FOLD_CARET)).w, p.fg, .Bold)
         rakt.text(mut v, "label", p, x.label)
     }
 }
@@ -367,7 +387,7 @@ fn side_gear<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, place: SidebarPlace, move 
     let skin = side_word(place, rakt.parts.shell.SIDE_GEAR)
     let p = t.part(skin)
     let b = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }
-    rakt.press(mut v, t, "settings", skin, b, "Workspace settings", 0u8, rakt.Wear {}, move msg) { v, x, _ => rakt.icon(mut v, "icon", rakt.icons.GEAR, 15.0, x.fg) }
+    rakt.press(mut v, t, "settings", skin, b, "Workspace settings", 0u8, rakt.Wear { gives: .Some(true) }, move msg) { v, x, _ => rakt.icon(mut v, "icon", rakt.icons.GEAR, 15.0, x.fg) }
 }
 
 /// The menu of workspaces under their button, while it is open.
@@ -376,7 +396,7 @@ fn side_switcher<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, anchor: ui.I
     let entries = side_menu(spec)
     let layer = rakt.open_layer(mut v, t, key, true)
     outside_press(mut v, send(.Close))
-    menu_keys(mut v, entries, send)
+    menu_keys(mut v, t, state.menu, send)
     let p = t.part(rakt.parts.shell.MENU)
     let held = rakt.open_spot(mut v, t, anchor, rakt.AnchorSpec { gap: 6.0, min_w: p.w, max_w: MENU_WIDEST })
     v.describe(0u8, "Workspaces")
@@ -425,7 +445,10 @@ fn side_switcher<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, anchor: ui.I
     }
     rakt.close(mut v, move box, p, rakt.Wear {})
     let quit = send(.Leave { level: 0 })
-    if lit != MENU_UNLIT { v.on_input { move e => if e.kind is .Leave { .Send(quit) } else { .Pass } } }
+    if lit != MENU_UNLIT {
+        v.on_input { move e => if e.kind is .Leave { .Send(quit) } else { .Pass } }
+        v.tab_skip()
+    }
     rakt.close_spot(mut v, move held)
     rakt.close_layer(mut v, move layer)
 }

@@ -1338,7 +1338,7 @@ static uint32_t text_shape_impl(
                 .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
             };
         }
-        uint32_t pol = (tr->align & UI_RUN_ON_LIGHT) ? 1u : ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u);
+        uint32_t pol = ((tr->align & UI_RUN_ON_LIGHT) ? 1u : 0u) | ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u); // RaktUI: both, a ground between
         em.clip_ix = clip_ix | (pol << 30);
         float a = (float)tr->rgba[3] / 255.0f;
         em.color = ui_f16x4(

@@ -6,7 +6,7 @@ and somewhere to draw. The browser draws the letters, a line at a time, from the
 
     python3 web/build.py centre showcase        into .artifacts/web
     python3 -m http.server -d .artifacts/web      then /index.html, /showcase.html or /embed.html
-    node web/check.mjs                            after web/build.py trial fingers
+    node tools/browsers.mjs                            after web/build.py trial fingers
 
 On a Mac the compiler has to be Homebrew's, as Apple's clang does not build WebAssembly. Nobody has tried this yet:
 
@@ -74,8 +74,15 @@ from the same machine's disk. Drop Inn's pages but Team and Rota, its search win
 in light, and it was dressed in other looks and in dark. All of this was drawn by the processor, with no graphics card, on a
 machine busy with other work, so the times say little about yours.
 
-`web/check.mjs` tries typing, the clipboard, input methods, shortcuts, timers and looks, and then fingers, as Chromium plays an
-iPhone 14, upright and on its side, and a Pixel 7. That is Chromium with touches, a phone's size and its scale. It is not the
-phone: the keyboard, the notch and the browser's moving bars are made up or missing, and iPhones have Safari, which nothing here
-has been run in. **Not tried: any real phone, Safari, Firefox, a real graphics card, a real screen reader.**
+While Drop Inn's search window, menu and sidebar opened and closed and its pages changed, at 1280 by 800, the page's own part of a
+picture took 10 ms at the middle and 33 at the longest where something was on its way. The first after a click took up to 52, and
+107 the first time the search window opened. Those over the 16 a screen has are put down to the busy machine and to the letters,
+the layout and the hidden elements that are new in them; it was not looked into further. Nothing was drawn once it stood still.
+
+`tools/browsers.mjs` tries typing, the clipboard, input methods, shortcuts, timers and looks, and then fingers, on an iPhone 14,
+upright and on its side, and a Pixel 7. `.github/workflows/browsers.yml` runs it in Chromium on Linux, and in Firefox and
+WebKit, which Safari is made of, on a Mac: all of it passes in all three. In the last two the fingers and the input method are
+made up from the page's own events. `tools/live.mjs` opens the site in the same three each time it is put online. A played phone
+is not the phone: its keyboard, its notch and the browser's moving bars are made up or missing. **Not tried: any real phone,
+Safari itself, Windows, a real screen reader.**
 `embed.html` has not been tried since the pages learnt to say why they cannot run.

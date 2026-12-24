@@ -5,13 +5,17 @@ knows nothing of any library in particular. Yours hands it a list of stories and
 
 - **Tree and search.** Stories in sections, found by any words in their titles, ids and lines.
 - **Canvas.** The story runs in a window of its own at its own size, so it can be pressed, typed in and scrolled, and what it
-  does with its window stays there. Widths for a phone, a tablet and a desktop, zoom from 25% to 400%, and buttons that hold a
+  does with its window stays there. It narrows to the room there is, as on a phone. Widths for a phone, a tablet and a desktop, zoom from 25% to 400%, and buttons that hold a
   story hovered, pressed or focused.
 - **Controls** for the values a story is drawn from, **Actions** for the messages it sends, **Source** with those values
   filled in, and **Notes**.
 - **Compare.** A story that names a picture of how it should look can be held against it: the story, the reference, or the
   difference, and how much of it is visibly off.
-- **Axes.** Whatever your library can be dressed in (look, palette, density, light and dark) gets a picker.
+- **Axes.** Whatever your library can be dressed in (look, palette, density, light and dark) gets a picker. Where an axis has an
+  option called `dark`, Bloodpanel itself turns dark with it.
+- **Back and forward** through the stories you have been at, by the arrows, Alt and an arrow key, or in a browser its own buttons.
+  A library with something of its own to keep, such as a look a reader has made, says it in a few words with `tells`. They go into
+  the link, and `heed` gets them back. `Values.hand_over` puts text on the clipboard.
 - **Links and pictures.** A story opens from the command line as you left it, or is rendered to a PNG file without a window.
 
 ## Example
@@ -125,7 +129,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
 |---|---|
 | `Book` | a title, sections of stories, and the axes |
 | `Section` | a title and its stories; those set `aside` stand folded under one line at its end, and a search finds them too |
-| `Story` | an id, a title and a size; if you like a line about it, controls, states, source, notes and a reference picture. One that `fills` is as large as the canvas, and one that is `still` has nothing in it to press |
+| `Story` | an id, a title and a size; if you like a line about it, controls, states, source, notes and a reference picture. One that `fills` is as large as the canvas, one that is `bare` has a title of its own and gets none over it, and one that is `still` has nothing in it to press |
 | `Control` | made by `toggle`, `choice`, `choice_of` (an enum with `@derive(ui.Choice)`), `text` or `number` |
 | `Values` | the controls as they stand, read in `draw` by name: `on`, `at`, `pick`, `text`, `number` |
 | `Library` | the trait your state implements: `open` a story, `draw` it, answer `on` a message, `dress` in an axis's option, `settle` for a library that draws from its last layout, and `waits` while a story waits for time to pass |
@@ -174,7 +178,7 @@ on what is its: `showcase/plays` does it that way.
 --set NAME=VALUE    start with a control at this value; may be given again
 --state STATE       start in rest, hover, press or focus
 --width POINTS      draw the story this wide
---dark              Bloodpanel itself in dark
+--dark              Bloodpanel itself in dark, whatever the story is in
 --help              print these arguments, and each axis with its options
 --list              print the stories' ids
 --shot FILE         render the story to a PNG file, without a window
@@ -192,6 +196,7 @@ A picture has two pixels to a point, and no animation in it. A wrong argument is
 |---|---|
 | Ctrl K | search; Up and Down then go through what it finds |
 | Alt Up, Alt Down | the story before, the one after |
+| Alt Left, Alt Right, or Ctrl [, Ctrl ] | back to the story that was on show, and forward again |
 | F6 | hand the keyboard to the story, or take it back; a press on either does the same |
 | Escape | close what the story has open, whichever of the two has the keyboard |
 | Ctrl J | open or close the panel |

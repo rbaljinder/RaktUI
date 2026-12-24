@@ -197,7 +197,7 @@ before and after each message, so no place that changes it can forget to save:
 
 ```blood
 let now = s.saved()
-if now.dark != was.dark { t.ask("workshop", "cobalt", if now.dark { .Dark } else { .Light }) }
+if now.dark != was.dark { t.ask(t.look.clone(), t.palette.clone(), if now.dark { .Dark } else { .Light }) }
 if now != was { wants.write("list", .Keep { all: move now }) }
 ```
 
@@ -209,6 +209,9 @@ WebAssembly, loaded only when it is first used. It keeps the database in the sit
 it open; a browser without such files keeps it in memory, and the app is told.
 
 A request under way in the worker cannot be broken off, and one thing is done at a time.
+
+`python3 web/build.py records` builds it into `.artifacts/web`, and `node web/records/check.mjs` tries it in Chromium. Its API is
+`site/functions/api/orders`: made-up orders that are never stored, so an edit is accepted and then forgotten.
 
 ## Testing
 

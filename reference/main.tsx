@@ -54,6 +54,7 @@ async function ownThemes(file: string) {
    which is the scale of 1; the other densities zoom the whole page. */
 async function dress(look: string, palette: string | null, mode: 'light' | 'dark') {
   document.documentElement.dataset.theme = mode;
+  document.documentElement.dataset.look = look;  // for chosen.css
   setTheme(mode);
   applyAppTheme(true, { id: 'rakt', name: 'Rakt', ui: { theme: { preset: look, ...(palette ? { palette } : {}) }, ...(own.length ? { customThemes: own } : {}) } } as never);
   await lookSheetReady();
@@ -74,23 +75,24 @@ async function start() {
   const area = ((await load()) as { default: Area }).default;
   const only = query.get('cell');
   const cells = area.cells.filter((c) => (only ? c.id === only : !c.solo));
-  /* Down the page and on to another column: a picture of one long column is taller than a graphics card draws. The
-     gallery (gallery/main.blood) lays its page out the same way. */
+  /* Down the page and on to another column, the widest first, so that one wide cell does not make a column of narrow ones
+     wide: a picture may be no larger than a graphics card draws, either way. The gallery (gallery/main.blood) lays its page
+     out the same way. */
   let x = GAP, y = GAP, wide = 0, deep = 0;
-  const placed = cells.map((c) => {
+  const at = new Map<string, { left: number; top: number }>();
+  for (const c of [...cells].sort((a, b) => b.w - a.w)) {
     if (y > GAP && y + c.h + GAP > COLUMN) { x += wide + GAP; y = GAP; wide = 0; }
-    const at = only ? { left: 0, top: 0 } : { left: x, top: y };
+    at.set(c.id, only ? { left: 0, top: 0 } : { left: x, top: y });
     y += c.h + GAP;
     wide = Math.max(wide, c.w);
     deep = Math.max(deep, y);
-    return { c, at };
-  });
+  }
   await dress(query.get('look') ?? 'workshop', query.get('palette'), (query.get('mode') as 'light') ?? 'light');
   const page = only ? { minWidth: cells[0]?.w, height: cells[0]?.h } : { height: deep, minWidth: x + wide + GAP };
   createRoot(document.getElementById('root')!).render(
     <div className="rakt-page" style={{ position: 'relative', background: 'var(--ground)', color: 'var(--ink)', ...page }}>
-      {placed.map(({ c, at }) => (
-        <div key={c.id} data-cell={c.id} style={{ position: 'absolute', ...at, width: c.w, height: c.h }}>
+      {cells.map((c) => (
+        <div key={c.id} data-cell={c.id} style={{ position: 'absolute', ...at.get(c.id), width: c.w, height: c.h }}>
           {c.node}
         </div>
       ))}

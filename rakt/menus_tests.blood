@@ -10,9 +10,13 @@ struct Page {
     context: rakt.MenuState = rakt.MenuState {}
     command: rakt.CommandState = rakt.CommandState {}
     palette: bool = false
+    long: bool = false
     picked: Vec<str> = []
     under: u64 = 0
 }
+
+/// More than the window has room for.
+fn many() -> Vec<rakt.MenuItem> { [rakt.MenuItem { label: "Month ${i + 1}" } for i in 0..60] }
 
 fn items() -> Vec<rakt.MenuItem> {
     [
@@ -40,10 +44,10 @@ fn draw(s: Page, mut v: ui.View<Msg>) {
     let t = s.t
     v.stack("page", ui.Box { w: .Fill, h: .Fill }) { v =>
         v.col("all", ui.Box { w: .Fill, h: .Fill, gap: 20.0, pad: ui.Insets.all(20.0) }) { v =>
-            rakt.dropdown_menu(mut v, t, "row", "Options", rakt.ButtonSpec {}, items(), s.menu, rakt.MenuSpec { name: "Row" }) { ev => .Menu { ev } }
+            rakt.dropdown_menu(mut v, t, "row", "Options", rakt.ButtonSpec {}, if s.long { many() } else { items() }, s.menu, rakt.MenuSpec { name: "Row" }) { ev => .Menu { ev } }
             rakt.menubar(mut v, t, "bar", "Main", bar(), s.bar) { ev => .Bar { ev } }
             v.stack("ground", ui.Box { w: .Hug, h: .Hug }) { v =>
-                v.stack("in", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 60.0 } }) { _v => }
+                v.stack("in", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 60.0 } }) { v => rakt.button(mut v, t, "row", "A row", rakt.ButtonSpec {}, .Under) }
                 rakt.context_menu(mut v, t, "menu", "Row", items(), s.context) { ev => .Context { ev } }
             }
             rakt.button(mut v, t, "show", "Find", rakt.ButtonSpec {}, .Show)
@@ -54,7 +58,7 @@ fn draw(s: Page, mut v: ui.View<Msg>) {
 
 fn on(mut s: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .Menu { ev } => { if s.menu.take(items(), ev) is .Some(id) { s.picked.push(id) } }
+        .Menu { ev } => { if s.menu.take(if s.long { many() } else { items() }, ev) is .Some(id) { s.picked.push(id) } }
         .Bar { ev } => { if s.bar.take_bar(bar(), ev) is .Some(id) { s.picked.push(id) } }
         .Context { ev } => { if s.context.take(items(), ev) is .Some(id) { s.picked.push(id) } }
         .Command { ev } => {
@@ -70,7 +74,7 @@ fn on(mut s: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     cmds
 }
 
-struct Bench { w: ui.Scene<Msg>, sh: ui.Window, page: Page }
+struct Bench { w: ui.Scene<Msg>, sh: ui.Window, page: Page, ms: u64 = 0 }
 
 fn bench() -> Bench needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
     let page = Page { t: rakt.Theme.load("assets", "workshop", "cobalt", .Light)? }
@@ -85,7 +89,10 @@ fn Bench.settle(mut b: Bench) {
     if b.page.t.follow(b.w) { b.w.invalidate() }
     for _ in 0..5 {
         let _ = b.w.step_with(b.page, mut b.sh, ui.OutlineText {}, draw)
-        let moved = b.page.t.follow(b.w)
+        let stopped = std.mem.replace(mut b.page.t.live.rests.stopped, false)
+        if stopped { b.w.input_with(mut b.page, .Move { x: b.w.eph.pointer_x, y: b.w.eph.pointer_y }, draw, on) }
+        let moved = b.page.t.follow(b.w) || stopped
+        if b.page.t.scroll(mut b.w) { moved = true }
         if b.page.t.refocus(b.w) is .Some(id) { b.w.input_with(mut b.page, .Focus { id }, draw, on) } else if !moved { break }
         b.w.invalidate()
     }
@@ -109,6 +116,17 @@ fn Bench.tap(mut b: Bench, x: f32, y: f32) {
 
 fn Bench.move_to(mut b: Bench, r: ui.Rect) {
     b.w.input_with(mut b.page, .Move { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    b.settle()
+}
+
+fn Bench.point(mut b: Bench, x: f32, y: f32) {
+    b.w.input_with(mut b.page, .Move { x, y }, draw, on)
+    b.settle()
+}
+
+fn Bench.wait(mut b: Bench, ms: u64) {
+    b.ms += ms
+    b.w.input_with(mut b.page, .Tick { now_ns: b.ms * 1_000_000 }, draw, on)
     b.settle()
 }
 
@@ -169,11 +187,87 @@ test "a submenu opens to the right, and Left and Escape leave one menu at a time
     }
 }
 
-test "a letter finds its entry" {
+test "a letter finds its entry, and more of them a longer word" {
     provide { std.sys.Host } {
         let b = opened()?
         b.key(.Char { ch: 112u32 })
         assert b.page.menu.lit() == .Some(4)
+        b.key(.Escape)
+        b.page.long = true
+        b.key(.Enter)
+        assert b.page.menu.lit() == .Some(0)
+        let word = "month 37"
+        for i in 0..word.len() {
+            let ch = std.text.byte(word, i).to_u32()
+            b.key(if ch == 32u32 { .Space } else { .Char { ch } })
+        }
+        assert b.page.menu.lit() == .Some(36)
+        assert b.page.t.waits()
+        // After a pause a word begins anew, and a space is a press.
+        b.wait(600)
+        assert !b.page.t.waits()
+        b.key(.Char { ch: 109u32 })
+        assert b.page.menu.lit() == .Some(37)
+        b.wait(600)
+        b.key(.Space)
+        assert b.page.picked == ["Month 38"]
+    }
+}
+
+test "an entry out of sight is scrolled to as the keys light it" {
+    provide { std.sys.Host } {
+        let b = bench()?
+        b.page.long = true
+        b.focus(trigger())
+        b.key(.Enter)
+        let layer = all().child("row").child("menu")
+        let box = layer.child("across").child("down").child("window").child("level0").child("at").child("panel").child("box")
+        b.key(.End)
+        b.wait(400)
+        let (r, all) = (b.at(row(layer, 0, 59)), b.at(box))
+        assert r.h > 0.0 && r.y >= all.y && r.y + r.h <= all.y + all.h
+        b.key(.Down)
+        b.wait(400)
+        assert b.page.menu.lit() == .Some(0) && b.at(row(layer, 0, 0)).y >= all.y
+    }
+}
+
+test "a submenu opens once the pointer has stayed, and lets it come across the entries between" {
+    provide { std.sys.Host } {
+        let b = opened()?
+        let layer = all().child("row").child("menu")
+        let sub = layer.child("across").child("down").child("window").child("level1").child("at").child("panel")
+        let share = b.at(row(layer, 0, 3))
+        let pinned = b.at(row(layer, 0, 4))
+        b.move_to(share)
+        assert b.w.rect_of(sub) is .None
+        b.wait(60)
+        assert b.w.rect_of(sub) is .None && b.page.t.waits()
+        b.wait(60)
+        assert b.w.rect_of(sub) is .Some(_) && !b.page.t.waits()
+        b.wait(400)
+        let to = b.at(sub)
+        // On its way to the submenu's second entry it passes over the one below.
+        b.point(to.x - 20.0, share.y + share.h - 2.0)
+        b.point(to.x - 12.0, pinned.y + 2.0)
+        assert b.page.menu.path.len() == 2 && b.page.menu.path[0] == 3
+        b.point(to.x + 8.0, b.at(row(layer, 1, 1)).y + 4.0)
+        assert b.page.menu.path == [3, 1]
+        // Straight down is not on its way.
+        b.move_to(share)
+        b.wait(200)
+        b.point(share.x + 40.0, share.y + 6.0)
+        b.point(share.x + 40.0, pinned.y + 6.0)
+        assert b.page.menu.path == [4]
+        // Nor is where it stops.
+        b.move_to(share)
+        b.wait(200)
+        b.point(to.x - 20.0, share.y + share.h - 2.0)
+        b.point(to.x - 12.0, pinned.y + 2.0)
+        b.wait(200)
+        assert b.page.menu.path[0] == 3
+        b.wait(200)
+        assert b.page.menu.path == [4] && !b.page.t.waits()
     }
 }
 
@@ -182,6 +276,7 @@ test "the pointer lights an entry, opens what is under it and picks" {
         let b = opened()?
         let layer = all().child("row").child("menu")
         b.move_to(b.at(row(layer, 0, 3)))
+        b.wait(100)
         let sub = b.at(row(layer, 1, 1))
         assert sub.w > 0.0
         b.move_to(sub)
@@ -224,6 +319,24 @@ test "a context menu stands where it was asked for" {
         b.key(.Down)
         b.key(.Enter)
         assert !b.page.context.open() && b.page.picked == ["open"]
+    }
+}
+
+test "Shift and F10 open the menu of what has the focus, and it has it again" {
+    provide { std.sys.Host } {
+        let b = bench()?
+        b.w.input_with(mut b.page, .Key { key: .F { n: 10u8 }, mods: ui.Mods { shift: true } }, draw, on)
+        b.settle()
+        assert !b.page.context.open()
+        let it = all().child("ground").child("in").child("row")
+        b.focus(it)
+        b.w.input_with(mut b.page, .Key { key: .F { n: 10u8 }, mods: ui.Mods { shift: true } }, draw, on)
+        b.settle()
+        assert b.page.context.lit() == .Some(0)
+        let r = b.at(all().child("ground").child("menu").child("across").child("down").child("window").child("level0").child("at").child("panel"))
+        assert r.x == b.at(it).x && r.y > b.at(it).y
+        b.key(.Escape)
+        assert !b.page.context.open() && b.w.focused() == it
     }
 }
 

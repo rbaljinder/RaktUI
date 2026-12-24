@@ -42,6 +42,9 @@ pub struct MenuState {
     y: f32 = 0.0
     /// The bar's open menu.
     bar: u64 = 0
+    /// The word being typed at it, and how many letters have been.
+    said: str = ""
+    typed: u64 = 0
 }
 
 @derive(Copy, Eq, Show)
@@ -49,7 +52,8 @@ pub enum MenuEvent {
     Open
     /// Opened from the keyboard, with its first or last entry lit.
     OpenLit { last: bool }
-    OpenAt { x: f32, y: f32 }
+    /// Its first entry lit when it was asked for by a key.
+    OpenAt { x: f32, y: f32, lit: bool = false }
     Close
     /// Escape: one level up, and out of the first.
     Back
@@ -65,7 +69,8 @@ pub enum MenuEvent {
     /// Enter.
     Go
     Pick { level: u64, ix: u64 }
-    Letter { ch: u32 }
+    /// `on` where it goes on with the word before it.
+    Letter { ch: u32, on: bool = false }
     /// The bar's menu `ix`, its first entry lit when it was opened by a key.
     Bar { ix: u64, lit: bool = false }
 }
@@ -94,24 +99,6 @@ fn next_in_menu(list: Vec<MenuItem>, from: u64, back: bool) -> u64 {
     MENU_UNLIT
 }
 
-/// The first letter of a label, in lower case; 0 for one that starts with something else.
-fn menu_initial(label: str) -> u32 {
-    if label.len() == 0 { return 0u32 }
-    let b = std.text.byte(label, 0)
-    if b >= 65u8 && b <= 90u8 { return b.to_u32() + 32u32 }
-    if (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) { b.to_u32() } else { 0u32 }
-}
-
-fn menu_lettered(list: Vec<MenuItem>, from: u64, ch: u32) -> u64 {
-    let n = list.len()
-    let at = if from < n { from } else { n - 1 }
-    for _ in 0..n {
-        at = if at + 1 == n { 0 } else { at + 1 }
-        if list[at].can() && menu_initial(list[at].label) == ch { return at }
-    }
-    from
-}
-
 /// The entries of the menu open at `level`.
 fn menu_entries_at(entries: Vec<MenuItem>, path: Vec<u64>, level: u64) -> Vec<MenuItem> {
     let list = entries.clone()
@@ -132,10 +119,10 @@ pub fn MenuState.take(mut s: MenuState, entries: Vec<MenuItem>, ev: MenuEvent) -
     let list = menu_entries_at(entries, s.path, level)
     let lit = if deep > 0 { s.path[level] } else { MENU_UNLIT }
     match ev {
-        .Open | .Bar { .. } => { s.path = [MENU_UNLIT] }
-        .OpenLit { last } => { s.path = [next_in_menu(entries, MENU_UNLIT, last)] }
-        .OpenAt { x, y } => {
-            s.path = [MENU_UNLIT]
+        .Open | .Bar { .. } => { s.start(MENU_UNLIT) }
+        .OpenLit { last } => { s.start(next_in_menu(entries, MENU_UNLIT, last)) }
+        .OpenAt { x, y, lit: first } => {
+            s.start(if first { next_in_menu(entries, MENU_UNLIT, false) } else { MENU_UNLIT })
             s.x = x
             s.y = y
         }
@@ -154,13 +141,29 @@ pub fn MenuState.take(mut s: MenuState, entries: Vec<MenuItem>, ev: MenuEvent) -
         .Up => { if deep > 0 { s.path[level] = next_in_menu(list, lit, true) } }
         .First => { if deep > 0 { s.path[level] = next_in_menu(list, MENU_UNLIT, false) } }
         .Last => { if deep > 0 { s.path[level] = next_in_menu(list, MENU_UNLIT, true) } }
-        .Letter { ch } => { if deep > 0 { s.path[level] = menu_lettered(list, lit, ch) } }
+        .Letter { ch, on } => {
+            if deep == 0 { return .None }
+            let said = if on { s.said.clone() } else { "" }
+            said = "$said${std.text.from_scalar(ch)}"
+            let at: Option<u64> = if lit < list.len() { .Some(lit) } else { .None }
+            let found = name_sought(list.len(), at, said) { i, want => list[i].can() && list[i].label.lower().starts_with(want) }
+            // A space no entry goes on with is a press.
+            if ch == 32u32 && found is .None { return s.pick(list, level, lit) }
+            s.said = move said
+            s.typed += 1
+            if found is .Some(ix) { s.path[level] = ix }
+        }
         .In => { if lit < list.len() && list[lit].items.len() > 0 { s.path.push(next_in_menu(list[lit].items, MENU_UNLIT, false)) } }
         .Out => { if deep > 1 { s.back_to(deep - 1) } }
         .Go => { return s.pick(list, level, lit) }
         .Pick { level: on, ix } => { if on < deep { return s.pick(menu_entries_at(entries, s.path, on), on, ix) } }
     }
     .None
+}
+
+fn MenuState.start(mut s: MenuState, lit: u64) {
+    s.path = [lit]
+    s.typed = 0
 }
 
 fn MenuState.back_to(mut s: MenuState, levels: u64) {
@@ -190,7 +193,7 @@ pub fn MenuState.take_bar(mut s: MenuState, menus: Vec<BarMenu>, ev: MenuEvent) 
     if ev is .Bar { ix, lit } {
         if ix >= menus.len() { return .None }
         s.bar = ix
-        s.path = [if lit { next_in_menu(menus[ix].items, MENU_UNLIT, false) } else { MENU_UNLIT }]
+        s.start(if lit { next_in_menu(menus[ix].items, MENU_UNLIT, false) } else { MENU_UNLIT })
         return .None
     }
     let now = if s.bar < menus.len() { s.bar } else { 0 }
@@ -205,7 +208,7 @@ pub fn MenuState.take_bar(mut s: MenuState, menus: Vec<BarMenu>, ev: MenuEvent) 
             if !menus[now].disabled { break }
         }
         s.bar = now
-        s.path = [next_in_menu(menus[now].items, MENU_UNLIT, false)]
+        s.start(next_in_menu(menus[now].items, MENU_UNLIT, false))
         return .None
     }
     s.take(menus[now].items, ev)
@@ -229,7 +232,7 @@ pub fn menu<Msg>(
     if !state.open() { return }
     let layer = rakt.open_layer(mut v, t, key, true)
     outside_press(mut v, send(.Close))
-    menu_keys(mut v, menu_entries_at(entries, state.path, state.path.len() - 1), send)
+    menu_keys(mut v, t, state, send)
     menu_level(mut v, t, t.place_of(anchor) ?? ui.Rect.zero(), entries, state, 0, spec, send)
     rakt.close_layer(mut v, move layer)
 }
@@ -243,8 +246,9 @@ pub fn opens_menu<Msg>(mut v: ui.View<Msg>, send: |MenuEvent| -> Msg) {
 /// What a press on the control `id` sends. Enter and Space press it too, with the focus showing: they light the first entry.
 fn menu_press(t: rakt.Theme, id: ui.Id) -> MenuEvent { if t.live.focus == id { .OpenLit { last: false } } else { .Open } }
 
-fn menu_keys<Msg>(mut v: ui.View<Msg>, list: Vec<MenuItem>, send: |MenuEvent| -> Msg) {
+fn menu_keys<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, state: MenuState, send: |MenuEvent| -> Msg) {
     let none = ui.Mods {}
+    let on = state.typed > 0 && !rests(mut v, t, "word${state.typed}", WORD_MS)
     v.key(.Escape, none, send(.Back))
     v.key(.Tab, none, send(.Close))
     v.key(.Down, none, send(.Down))
@@ -256,13 +260,9 @@ fn menu_keys<Msg>(mut v: ui.View<Msg>, list: Vec<MenuItem>, send: |MenuEvent| ->
     v.key(.Right, none, send(.In))
     v.key(.Left, none, send(.Out))
     v.key(.Enter, none, send(.Go))
-    v.key(.Space, none, send(.Go))
-    for i in 0..list.len() {
-        let ch = menu_initial(list[i].label)
-        let known = ch == 0u32 || !list[i].can()
-        for j in 0..i { if list[j].can() && menu_initial(list[j].label) == ch { known = true } }
-        if !known { v.key(.Char { ch }, none, send(.Letter { ch })) }
-    }
+    v.key(.Space, none, send(if on { .Letter { ch: 32u32, on } } else { .Go }))
+    for ch in 97u32..123u32 { v.key(.Char { ch }, none, send(.Letter { ch, on })) }
+    for ch in 48u32..58u32 { v.key(.Char { ch }, none, send(.Letter { ch, on })) }
 }
 
 /// One open menu, then the one open out of it.
@@ -273,6 +273,11 @@ fn menu_level<Msg>(
     let least = if spec.plain { LEAST } else { p.w }
     let anchor = if level == 0 { rakt.AnchorSpec { side: spec.side, along: spec.along, gap: spec.gap, min_w: least, max_w: MENU_WIDEST } }
         else { rakt.AnchorSpec { side: .Right, gap: 4.0, shift: 0.0 - p.insets().top, min_w: least, max_w: MENU_WIDEST } }
+    let lit = state.path[level]
+    // What the pointer lit opens after a moment, what a key did at once.
+    let out = level + 1 < state.path.len() && lit < list.len()
+        && (rests(mut v, t, "sub$level-$lit", SUBMENU_WAIT_MS) || state.path[state.path.len() - 1] != MENU_UNLIT || level + 2 < state.path.len())
+    let beside: Option<ui.Rect> = if out { t.place_of(v.scope_id().child("level${level + 1}").child("at").child("panel")) } else { .None }
     let ground = v.open_stack("level$level", ui.Box { w: .Fill, h: .Fill })
     let held = rakt.open_spot_at(mut v, t, a, anchor)
     if level == 0 && spec.name.len() > 0 { v.describe(0u8, spec.name) }
@@ -281,19 +286,21 @@ fn menu_level<Msg>(
     let pad = ui.Insets { left: p.edge.left, top: i.top, right: p.edge.right, bottom: i.bottom }
     let b = ui.Box { w: .Hug, h: .Hug, min_w: least, max_w: held.room.max_w, max_h: held.room.max_h, pad }
     let box = rakt.open(mut v, t, "box", p, .Scroll, b, rakt.Wear {})
-    let lit = state.path[level]
-    let out = ui.Id.none()
+    let from = ui.Id.none()
     for ix in 0..list.len() {
-        let id = menu_entry(mut v, t, list[ix], level, ix, lit == ix, state.path, spec.plain, send)
-        if lit == ix { out = id }
+        let id = menu_entry(mut v, t, list[ix], level, ix, lit == ix, state.path, beside, spec.plain, send)
+        if lit == ix { from = id }
     }
     rakt.close(mut v, move box, p, rakt.Wear {})
     let quit = send(.Leave { level })
-    if level + 1 == state.path.len() && lit != MENU_UNLIT { v.on_input { move e => if e.kind is .Leave { .Send(quit) } else { .Pass } } }
+    if level + 1 == state.path.len() && lit != MENU_UNLIT {
+        v.on_input { move e => if e.kind is .Leave { .Send(quit) } else { .Pass } }
+        v.tab_skip()
+    }
     rakt.close_spot(mut v, move held)
     v.end(move ground)
-    if level + 1 < state.path.len() && lit < list.len() {
-        menu_level(mut v, t, t.place_of(out) ?? ui.Rect.zero(), list[lit].items, state, level + 1, spec, send)
+    if out {
+        menu_level(mut v, t, t.place_of(from) ?? ui.Rect.zero(), list[lit].items, state, level + 1, spec, send)
     }
 }
 
@@ -310,9 +317,9 @@ fn menu_skin(e: MenuItem, lit: bool, inside: bool, plain: bool) -> rakt.PartId {
     if lit { rakt.parts.menus.ITEM_LIT } else { rakt.parts.menus.ITEM }
 }
 
-/// Draws one entry and gives its id, for what opens beside it.
+/// Draws one entry and gives its id, for what opens beside it. `beside` is the menu open out of another entry.
 fn menu_entry<Msg>(
-    mut v: ui.View<Msg>, t: rakt.Theme, e: MenuItem, level: u64, ix: u64, lit: bool, path: Vec<u64>, plain: bool, send: |MenuEvent| -> Msg,
+    mut v: ui.View<Msg>, t: rakt.Theme, e: MenuItem, level: u64, ix: u64, lit: bool, path: Vec<u64>, beside: Option<ui.Rect>, plain: bool, send: |MenuEvent| -> Msg,
 ) -> ui.Id {
     let home = t.part(if plain { rakt.parts.menus.DROP_PANEL } else { rakt.parts.menus.PANEL })
     if e.kind == .Line {
@@ -332,6 +339,8 @@ fn menu_entry<Msg>(
         v.end(move row)
         return id
     }
+    // The way to a submenu may lead over other entries. One that the pointer stops on is lit all the same.
+    let to: Option<ui.Rect> = if beside is .Some(_) && !lit && v.hovered() == id && rests(mut v, t, "aside", ASIDE_MS) { .None } else { beside }
     // The pointer went on into the menu that opened, or the arrow keys did.
     let inside = lit && level + 1 < path.len() && path[path.len() - 1] != MENU_UNLIT
     let p = t.part(menu_skin(e, lit, inside, plain))
@@ -357,37 +366,28 @@ fn menu_entry<Msg>(
     rakt.close(mut v, move d, p, rakt.Wear {})
     if !e.disabled && !lit {
         let light = send(.Lit { level, ix })
-        v.on_input { move ev => if ev.kind is .Move { .Send(light) } else { .Pass } }
+        let way = t.live.rests.clone()
+        v.on_input { move ev =>
+            if !(ev.kind is .Move) { return .Pass }
+            if to is .Some(r) && way.heading(ev.rect.x + ev.x, ev.rect.y + ev.y, r) { .Pass } else { .Send(light) }
+        }
     }
+    if lit && level + 1 == path.len() && v.hovered() != id { v.rect(rakt.IN_SIGHT, ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } }) }
     v.end(move row)
     id
 }
 
-/// The tick of a check, or a radio's tick and dot.
+/// The tick of a check, or a radio's dot.
 fn menu_mark<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, e: MenuItem, lit: bool) {
     let slot = t.part(rakt.parts.menus.MARK_SLOT)
     let tick = t.part(if e.disabled { rakt.parts.menus.MARK_HELD } else if lit { rakt.parts.menus.MARK_LIT } else { rakt.parts.menus.MARK })
-    v.stack("mark", ui.Box { w: .Fixed { pt: slot.w }, h: .Fixed { pt: tick.h } }) { v =>
+    v.row("mark", ui.Box { w: .Fixed { pt: slot.w }, h: .Fixed { pt: slot.h }, align: .Center, justify: .Center }) { v =>
         if e.checked && e.kind == .Check { rakt.icon(mut v, "tick", rakt.icons.CHECK, tick.w, tick.fg, .Bold) }
         if e.checked && e.kind == .Radio {
-            let ink = if e.disabled { tick.fg } else { t.part(rakt.parts.menus.DOT_CHECK).bg ?? tick.fg }
             let dot = t.part(rakt.parts.menus.DOT)
-            let px = tick.w
-            v.canvas("tick", ui.Size { w: px, h: px }) { c, _ =>
-                let u = px / 24.0
-                let pen = ui.canvas.StrokeStyle { width: 2.0 * u, ink }
-                // Square ends: each stroke goes on by half its width.
-                let o = 0.7071
-                c.line(ui.canvas.Pt.new((20.0 + o) * u, (6.0 - o) * u), ui.canvas.Pt.new((9.0 - o) * u, (17.0 + o) * u), pen)
-                c.line(ui.canvas.Pt.new((9.0 + o) * u, (17.0 + o) * u), ui.canvas.Pt.new((4.0 - o) * u, (12.0 - o) * u), pen)
-            }
+            let round = v.style(ui.Style { bg: .Some(if e.disabled { tick.fg } else { dot.bg ?? tick.fg }), radius: dot.w / 2.0 })
+            v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => v.rect("dot", ui.Box { style: round, w: .Fixed { pt: dot.w }, h: .Fixed { pt: dot.h } }) }
             v.decorative()
-            // The dot stands past the tick, at its top, as mistri's does.
-            let round = v.style(ui.Style { bg: .Some(ink), radius: dot.w / 2.0 })
-            v.row("past", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: px, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
-                v.rect("dot", ui.Box { style: round, w: .Fixed { pt: dot.w }, h: .Fixed { pt: dot.h } })
-                v.decorative()
-            }
         }
     }
 }
@@ -403,7 +403,7 @@ pub fn drop_menu<Msg>(
         if disabled {
             rakt.hold(mut v, t, "trigger", skin, b, label, rakt.Wear {}) { v, p => rakt.text(mut v, "label", p, label) }
         } else {
-            rakt.press(mut v, t, "trigger", skin, b, label, if state.open() { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, send(menu_press(t, id))) { v, p, _ => rakt.text(mut v, "label", p, label) }
+            rakt.press(mut v, t, "trigger", skin, b, label, if state.open() { ui.EXPANDED } else { 0u8 }, rakt.Wear { gives: .Some(true) }, send(menu_press(t, id))) { v, p, _ => rakt.text(mut v, "label", p, label) }
             opens_menu(mut v, send)
         }
         menu(mut v, t, "menu", id, entries, state, MenuSpec { name: label.clone(), along, gap: 4.0, plain: true }, send)
@@ -422,7 +422,8 @@ pub fn dropdown_menu<Msg>(
     }
 }
 
-/// A menu where the box declared just before this is right-clicked. The two stand in a stack.
+/// A menu where the box declared just before this is right-clicked, or by Shift and F10 at what has the focus in it. The two stand
+/// in a stack of their own.
 pub fn context_menu<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, entries: Vec<MenuItem>, state: MenuState, send: |MenuEvent| -> Msg) {
     v.on_input { move e =>
         match e.kind {
@@ -431,10 +432,15 @@ pub fn context_menu<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str
         }
     }
     v.menus()
-    if !state.open() { return }
+    if !state.open() {
+        if t.live.around.contains(v.scope_id()) && t.place_of(t.live.typing) is .Some(r) {
+            v.key(.F { n: 10u8 }, ui.Mods { shift: true }, send(.OpenAt { x: r.x, y: r.y + r.h, lit: true }))
+        }
+        return
+    }
     let layer = rakt.open_layer(mut v, t, key, true)
     outside_press(mut v, send(.Close))
-    menu_keys(mut v, menu_entries_at(entries, state.path, state.path.len() - 1), send)
+    menu_keys(mut v, t, state, send)
     menu_level(mut v, t, ui.Rect.new(state.x, state.y, 0.0, 0.0), entries, state, 0, MenuSpec { name: name.clone() }, send)
     rakt.close_layer(mut v, move layer)
 }
@@ -468,7 +474,7 @@ pub fn menubar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, men
 fn bar_layer<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, menus: Vec<BarMenu>, ids: Vec<ui.Id>, state: MenuState, send: |MenuEvent| -> Msg) {
     let layer = rakt.open_layer(mut v, t, "menu", true)
     outside_press(mut v, send(.Close))
-    menu_keys(mut v, menu_entries_at(menus[state.bar].items, state.path, state.path.len() - 1), send)
+    menu_keys(mut v, t, state, send)
     // The layer keeps the pointer from the bar under it, so the bar's items have a stand-in in the layer.
     for ix in 0..menus.len() {
         if menus[ix].disabled || ix == state.bar { continue }
@@ -477,6 +483,7 @@ fn bar_layer<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, menus: Vec<BarMenu>, ids: 
         v.col("over$ix", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) { v =>
             v.rect("zone", ui.Box { style: st, w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h } })
             v.on_click(send(.Bar { ix }))
+            v.tab_skip()
             v.decorative()
             v.on_input { move e => if e.kind is .Move { .Send(send(.Bar { ix })) } else { .Pass } }
         }

@@ -115,15 +115,12 @@ const before = await frames()
 await page.waitForTimeout(700)
 await expect('no frames while nothing moves', before, frames)
 
-// Not in this version's trial yet.
-if (await page.evaluate(() => [...document.querySelectorAll('[data-id]')].some(e => e.getAttribute('aria-label')?.startsWith('A page elsewhere')))) {
-  const opened = []
-  page.context().on('page', other => opened.push(other))
-  await page.context().route('https://example.com/**', route => route.fulfill({ body: 'there' }))
-  await click('A page elsewhere')
-  await expect('a link opens in a tab of its own', 'https://example.com/there', async () => opened.map(other => other.url()).join())
-  await page.bringToFront()
-} else console.log('skip a link opens in a tab of its own')
+const opened = []
+page.context().on('page', other => opened.push(other))
+await page.context().route('https://example.com/**', route => route.fulfill({ body: 'there' }))
+await click('A page elsewhere')
+await expect('a link opens in a tab of its own', 'https://example.com/there', async () => opened.map(other => other.url()).join())
+await page.bringToFront()
 
 await click('Another look')
 await expect('the app asks for a look', 'lumen #2d4fd6 true', () => page.evaluate(() => `${app.worn.look} ${app.worn.palette} ${app.worn.dark}`))
@@ -257,8 +254,7 @@ async function phone(device) {
   // The keyboard itself is made up: the part of the page still seen, as a phone's browser tells it.
   await show('Last')
   await tap(await where('Last'))
-  // WebKit without a phone has no such property; the next version sets the attribute.
-  if (kind !== 'webkit') await expect(note('sentences begin with a capital'), 'text sentences', board)
+  await expect(note('sentences begin with a capital'), 'text sentences', board)
   const over = lost => page.evaluate(lost => {
     if (lost) Object.defineProperty(visualViewport, 'height', { value: innerHeight - lost, configurable: true })
     else delete visualViewport.height

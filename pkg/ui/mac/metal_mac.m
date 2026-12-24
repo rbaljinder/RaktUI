@@ -3435,7 +3435,7 @@ static bool shape_runs_to_glyphs(
         // Empty or out-of-range effective clip discards every fragment in clip_coverage.
         if (!(want_clip.rect[2] > 0.0f && want_clip.rect[3] > 0.0f &&
               want_clip.rect[2] < 1e9f && want_clip.rect[3] < 1e9f)) continue;
-        uint32_t pol = (tr->align & UI_RUN_ON_LIGHT) ? 1u : ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u);
+        uint32_t pol = ((tr->align & UI_RUN_ON_LIGHT) ? 1u : 0u) | ((tr->align & UI_RUN_ON_DARK) ? 2u : 0u); // RaktUI: both, a ground between
         uint32_t clip_ix = 0u; // Stamped after emission via resolve_run_clip.
 
         float a = (float)tr->rgba[3] / 255.0f;

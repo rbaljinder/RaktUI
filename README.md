@@ -43,40 +43,32 @@ a browser does not run them from a file. On a Mac this build needs a clang that 
 
 Start them from this folder, where the looks and fonts are, or say where those are with `--assets DIR`.
 
-## Use it
+## Start your own app
 
-There is no version yet: name a commit where it says `rev`, or a `tag` once there is one. In the app's
-`package.blood`:
+From this folder, one command starts an app beside it:
 
-```blood
-Package {
-    name: "counter"
-    caps: [.Fs]
-    entry: "counter.main"
-    deps: [
-        Dep {
-            name: "rakt"
-            source: .Git { url: "https://github.com/rbaljinder/RaktUI", rev: "<commit>", path: "rakt" }
-            caps: [.Fs]
-            allow_ffi: true
-        }
-        Dep {
-            name: "ui"
-            source: .Git { url: "https://github.com/rbaljinder/RaktUI", rev: "<commit>", path: "pkg/ui" }
-            allow_ffi: true
-            allow_callbacks: ["blood_ui_live_relayout_cb"]
-        }
-    ]
-}
-```
+    python3 tools/start.py ../my-app
 
-Both come from here, because `pkg/ui` is Blood's toolkit with changes RaktUI needs. `allow_ffi` lets them run native code, which
-is how the toolkit opens a window. Then `blood pkg lock`, and from a checkout of this repository copy the looks the app wears,
-7 MB for one:
+It names the app after its folder, has it take RaktUI from GitHub at the commit you have here, and puts in the look it wears, 7 MB
+for one. Then:
 
-    python3 tools/pack.py ../counter/assets workshop
+    cd ../my-app
+    blood build my_app.main -o my_app
+    ./my_app
 
-The app itself, which is also `examples/counter`:
+| | |
+| --- | --- |
+| `--from counter` | a window, a button and a number; what you get without `--from` |
+| `--from list` | a list with undo, kept in a file, with tests that need no window |
+| `--from form` | a form worked by keyboard that says what is wrong with it |
+| `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
+
+To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. There is no version of RaktUI yet, so `package.blood` names a
+commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. `rakt` and `ui` both come from here,
+because `pkg/ui` is Blood's toolkit with changes RaktUI needs, and `allow_ffi` lets them run native code, which is how the toolkit
+opens a window.
+
+The smallest app is all of this, `examples/counter`:
 
 ```blood
 /// The smallest app: a window, a button, and a number that the button raises.
@@ -122,12 +114,13 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `looks/` | looks written in Blood, `vein`, `ichor` and `brimstone`: [theming](docs/theming.md), [Vein](docs/vein.md) |
 | `assets/` | theme tables, fonts and icons, all generated |
 | `reference/` | the same specimens made with mistri's own components, for the browser |
-| `tools/` | `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `pack` (an app's assets), `vendor` |
+| `tools/` | `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `pack` (an app's assets), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |
 | `docs/porting.md` | how a component is made and measured |
+| `docs/roadmap.md` | what comes next, in order |
 | `docs/status.md` | what is ported, how close it is, and what is not |
 
 ## Where it comes from

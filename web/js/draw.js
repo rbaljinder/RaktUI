@@ -404,7 +404,7 @@ void main() {
     if (cov <= 0.002) discard;
     float lum = clamp(dot(ink.rgb / max(ink.a, 1e-6), vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0), lum_s = encode(lum);
     uint ground = clip >> 30;
-    float a = ground == 1u ? against(cov, lum, lum_s, 0.94) : ground == 2u ? against(cov, lum, lum_s, 0.06)
+    float a = ground == 1u ? against(cov, lum, lum_s, 0.94) : ground == 2u ? against(cov, lum, lum_s, 0.06) : ground == 3u ? against(cov, lum, lum_s, 0.5)
         : mix(against(cov, lum, lum_s, 0.94), against(cov, lum, lum_s, 0.06), smoothstep(0.35, 0.65, lum_s));
     a *= held;
     if (a <= 0.002) discard;
@@ -577,23 +577,57 @@ export function painter(canvas) {
   return {
     gl,
     // A context that comes back has lost everything; the pictures are put in it again.
-    restore() { begin(); for (const p of pictures.values()) upload(p) },
+    restore() { begin(); for (const [id, p] of pictures) p.rgba ? upload(p) : pictures.delete(id) },
     picture(id, rgba, pw, ph) {
       const p = { rgba: rgba.slice(), w: pw, h: ph, tex: null }
       gl.deleteTexture(pictures.get(id)?.tex ?? null)
       pictures.set(id, p)
       upload(p)
     },
+    // The part of window `from` at `x`, `y` as a picture; false where nothing was drawn yet.
+    part(id, from, x, y, w, h) {
+      const t = targets.get(from)
+      let p = pictures.get(id)
+      if (!t || x + w > t.w || y + h > t.h) return false
+      if (!p || p.rgba || p.w !== w || p.h !== h) {
+        gl.deleteTexture(p?.tex ?? null)
+        pictures.set(id, p = { rgba: null, w, h, tex: texture(gl.CLAMP_TO_EDGE, gl.LINEAR) })
+        gl.texStorage2D(gl.TEXTURE_2D, 1, gl.SRGB8_ALPHA8, w, h)
+      }
+      gl.activeTexture(gl.TEXTURE3)
+      gl.bindTexture(gl.TEXTURE_2D, p.tex)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t.frame)
+      gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, x, y, w, h)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      return true
+    },
     drop(id) { gl.deleteTexture(pictures.get(id)?.tex ?? null); pictures.delete(id) },
     release,
-    // Window `id`'s picture, blue first and from the top down, as every host gives it; false where nothing was drawn yet.
-    // The colour at the canvas's corner, right after a frame.
-    corner() {
-      const px = new Uint8Array(4)
+    // Tells `done` the colour at the canvas's corner. Asked right after a frame, and answered once the frame is drawn: to wait
+    // for that here would hold up the page.
+    corner(done) {
+      const t = targets.get(1), into = gl.createBuffer(), px = new Uint8Array(4)
+      gl.bindFramebuffer(gl.FRAMEBUFFER, t?.frame ?? null)
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, into)
+      gl.bufferData(gl.PIXEL_PACK_BUFFER, 4, gl.STREAM_READ)
+      gl.readPixels(0, t ? 0 : canvas.height - 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, 0)
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
-      gl.readPixels(0, canvas.height - 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px)
-      return `rgb(${px[0]} ${px[1]} ${px[2]})`
+      gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+      const drawn = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0)
+      gl.flush()
+      const look = () => {
+        if (gl.isContextLost()) return
+        if (gl.getSyncParameter(drawn, gl.SYNC_STATUS) !== gl.SIGNALED) return void setTimeout(look, 30)
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, into)
+        gl.getBufferSubData(gl.PIXEL_PACK_BUFFER, 0, px)
+        gl.bindBuffer(gl.PIXEL_PACK_BUFFER, null)
+        gl.deleteSync(drawn)
+        gl.deleteBuffer(into)
+        done(`rgb(${px[0]} ${px[1]} ${px[2]})`)
+      }
+      setTimeout(look, 30)
     },
+    // Window `id`'s picture, blue first and from the top down, as every host gives it; false where nothing was drawn yet.
     read(id, out) {
       const t = targets.get(id)
       if (!t || out.length < t.w * t.h * 4) return false

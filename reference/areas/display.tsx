@@ -154,7 +154,8 @@ export default area({
     cell('kpi-4', 1200, 180, <KpiStrip columns={4}><StatCard label="Open orders" value="1,204" /><StatCard label="Revenue" value="$48.2k" /><StatCard label="Overdue" value="17" /><StatCard label="Late" value="3" /></KpiStrip>),
     cell('kpi-narrow', 440, 480, <KpiStrip columns={2}><StatCard label="Billed in August" value="£71.0K" delta="+24.6%" /><StatCard label="On time" value="92%" delta="+3.1%" /></KpiStrip>),
     cell('kpi-half', 700, 320, <KpiStrip columns={4}><StatCard label="Open orders" value="1,204" /><StatCard label="Revenue" value="$48.2k" /><StatCard label="Overdue" value="17" /><StatCard label="Late" value="3" /></KpiStrip>),
-    cell('stat-narrow', 130, 160, <StatCard label="Billed" value="£71.0K" delta="+24.6%" />),
+    cell('stat-narrow', 130, 190, <StatCard label="Billed" value="£71.0K" delta="+24.6%" />),
+    cell('values', 1000, 32, row([<FormattedValue key="t" value="Plain words" />, <FormattedValue key="n" format="number" value={1284567} locale="en-US" />, <FormattedValue key="c" format="currency" value={1284.5} locale="en-US" />, <FormattedValue key="p" format="percent" value={0.1234} locale="en-US" />, <FormattedValue key="b" format="bytes" value={5242880} />, <FormattedValue key="i" format="id" value="9007199254740993" copyable />, <FormattedValue key="d" format="date" value="2026-03-01" locale="en-US" />, <FormattedValue key="e" value={null} />])),
     cell('kpi-tones', 900, 340, <KpiStrip columns={3}>{TONES.map((t) => <StatCard key={t} label="Rate" value="42" delta="+3" deltaTone={t} />)}</KpiStrip>),
     cell('facts-2', 640, 210, <DescriptionList items={facts} />),
     cell('facts-1', 320, 210, <DescriptionList columns={1} items={facts.slice(0, 3)} />),
@@ -179,7 +180,6 @@ export default area({
     cell('copy', 360, 44, <CopyField value="https://example.com/invite/8f2k1" />),
     cell('copy-label', 360, 70, <CopyField label="Invite link" monospace={false} value="https://example.com/invite/8f2k1" />),
     cell('copy-long', 240, 44, <CopyField value="https://example.com/invite/8f2k1-8f2k1-8f2k1" />),
-    cell('values', 1000, 32, row([<FormattedValue key="t" value="Plain words" />, <FormattedValue key="n" format="number" value={1284567} locale="en-US" />, <FormattedValue key="c" format="currency" value={1284.5} locale="en-US" />, <FormattedValue key="p" format="percent" value={0.1234} locale="en-US" />, <FormattedValue key="b" format="bytes" value={5242880} />, <FormattedValue key="i" format="id" value="9007199254740993" copyable />, <FormattedValue key="d" format="date" value="2026-03-01" locale="en-US" />, <FormattedValue key="e" value={null} />])),
     cell('json', 480, 330, <JsonView data={json} />),
     /* The blurred shadow carries the veil's own ink and alpha: a solid one is flattened onto its ground. */
     cell('cropper-empty', 420, 330, <><ImageCropper src="" /><i part="veil" style={{ position: 'absolute', clipPath: 'inset(50%)', boxShadow: '0 0 1px var(--scrim)' }} /></>),

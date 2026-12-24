@@ -32,11 +32,14 @@ export function files(assets, came) {
   const cells = () => pack(`${assets}/cells.txt`, `${assets}/cells`)
 
   function wanted(path) {
-    const [, kind, name] = path.slice(assets.length).match(/^\/(themes|cells)\/([^/]+)/) ?? []
+    const [, kind, name] = path.slice(assets.length).match(/^\/(themes|roots|cells)\/([^/]+)/) ?? []
     if (kind === 'cells') return
     if (kind === 'themes') {
       const at = `${assets}/looks/${name}.txt`
       if (!packs.has(at)) look(name.replace(/-\w+$/, ''), name.endsWith('-dark')).then(came, console.warn)
+    } else if (kind === 'roots') {
+      const at = `${assets}/looks/roots-${name}.txt`
+      if (!packs.has(at)) pack(at, `${assets}/roots/${name}`).then(came, console.warn)
     } else if (!packs.has(path)) {
       packs.set(path, null)
       const get = () => bytes(path).then(b => { here.set(path, b); came() }, console.warn)

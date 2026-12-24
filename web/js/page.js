@@ -36,6 +36,8 @@ export async function open(canvas, { wasm, assets, look, palette, dark = false, 
   const disk = files(assets, () => wake('fonts'))
   if (link !== null) {
     look = link.match(/look=([\w-]+)/)?.[1] ?? look ?? 'workshop'
+    // One made on the spot has no file: it is worked out from this one.
+    if (look === 'mine') look = 'lumen'
     dark = /mode=dark/.test(link)
   }
   const answers = [], hands = work && (await import('./hands.js')).hands(work, data => { answers.push(data); wake() })
@@ -110,8 +112,7 @@ export async function open(canvas, { wasm, assets, look, palette, dark = false, 
       // What the browser shows beside the app, round a notch or under its own bars, goes on in the app's colour.
       if (onground && !more && view.stats.frames !== coloured) {
         coloured = view.stats.frames
-        const now = view.corner()
-        if (now !== ground) onground(ground = now)
+        view.corner(now => { if (!dead && now !== ground) onground(ground = now) })
       }
       if (more) wake()
       else if (due > 0) timer = setTimeout(wake, Math.min(due, 1e9))

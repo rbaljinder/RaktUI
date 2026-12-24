@@ -33,8 +33,8 @@ const solo = (id: string, w: number, h: number, node: ReactNode, press?: string,
 const icon = (name: string, size = 16) => <Icon name={name as never} size={size} />;
 const SIDE: SidebarProps = {
   workspaces: [
-    { id: 'north', name: 'Northgate Joinery', plan: 'Workshop plan' },
-    { id: 'harbour', name: 'Harbour Fit-out', monogram: 'HF', accentColor: '#0f766e' },
+    { id: 'north', name: 'Northgate Bikes', plan: 'Workshop plan' },
+    { id: 'south', name: 'Southgate Bikes', monogram: 'SB', accentColor: '#0f766e' },
   ],
   activeWorkspaceId: 'north',
   onCreateWorkspace: none,
@@ -92,7 +92,7 @@ const FULL: Partial<PageHeaderProps> = {
 };
 const Shell = (props: Partial<AppShellProps>) => (
   <AppShell sidebarProps={SIDE} breadcrumbs={TRAIL} topBarActions={<Button size="sm" variant="ghost" leadingIcon={icon('bell', 14)}>Alerts</Button>} header={<Page {...FULL} />} {...props}>
-    <p className="note" style={{ margin: 0 }}>Three jobs start this week.</p>
+    <p className="note" style={{ margin: 0, padding: 0 }}>Three jobs start this week.</p>
   </AppShell>
 );
 /* Opening the switcher throws in mistri: its label stands outside a group, which the menu refuses. This is the same menu
@@ -101,10 +101,10 @@ const WorkspaceMenu = () => (
   <aside className="nx-sidebar" style={{ width: 244 }}>
     <div className="nx-sidebar-top">
       <Menu defaultOpen>
-        <MenuTrigger className="nx-workspace-trigger" aria-label="Switch workspace (Northgate Joinery)">
+        <MenuTrigger className="nx-workspace-trigger" aria-label="Switch workspace (Northgate Bikes)">
           <span className="nx-workspace-logo">NJ</span>
           <span className="nx-workspace-info">
-            <span className="nx-workspace-name">Northgate Joinery</span>
+            <span className="nx-workspace-name">Northgate Bikes</span>
             <span className="nx-workspace-plan">Workshop plan</span>
           </span>
           <Icon name="caret-up-down" size={13} className="nx-workspace-caret" />
@@ -114,12 +114,12 @@ const WorkspaceMenu = () => (
             <MenuGroupLabel className="nx-menu-group-label">Workspaces</MenuGroupLabel>
             <MenuItem value="north" className="nx-workspace-menu-item">
               <span className="nx-workspace-logo nx-workspace-logo-sm">NJ</span>
-              <span className="nx-workspace-menu-name">Northgate Joinery</span>
+              <span className="nx-workspace-menu-name">Northgate Bikes</span>
               <Icon name="check" size={13} weight="bold" className="nx-workspace-check" />
             </MenuItem>
-            <MenuItem value="harbour" className="nx-workspace-menu-item">
-              <span className="nx-workspace-logo nx-workspace-logo-sm" style={{ background: '#0f766e' }}>HF</span>
-              <span className="nx-workspace-menu-name">Harbour Fit-out</span>
+            <MenuItem value="south" className="nx-workspace-menu-item">
+              <span className="nx-workspace-logo nx-workspace-logo-sm" style={{ background: '#0f766e' }}>SB</span>
+              <span className="nx-workspace-menu-name">Southgate Bikes</span>
             </MenuItem>
           </MenuGroup>
           <MenuSeparator className="nx-menu-sep" />
@@ -361,7 +361,7 @@ export default area({
     cell('head-back', 720, 160, <Page back={{ label: 'Jobs', onClick: none }} title="Marlow Street" badge={<Badge tone="warning">Waiting</Badge>} description="Kitchen refit, two weeks." />),
     cell('head-tabs', 720, 160, <Page {...FULL} />),
     cell('head-verbs', 720, 160, <Page {...FULL} actions={undefined} tabActions={<Button size="sm">Sort</Button>} />),
-    cell('head-long', 420, 280, <Page {...FULL} tabs={undefined} title="A title long enough to need a second line" description="Every visit on the books and who is on it, whatever the week looks like from here." />),
+    cell('head-long', 420, 300, <Page {...FULL} tabs={undefined} title="A title long enough to need a second line" description="Every visit on the books and who is on it, whatever the week looks like from here." />),
     cell('shell', 1000, 600, <Shell />),
     cell('shell-plain', 1000, 600, <Shell collapsed header={<Page description="Every visit on the books, and who is on it." />} />),
     cell('shell-badge', 1000, 600, <Shell collapsed header={<Page badge={<Badge tone="good">On track</Badge>} description="Every visit on the books, and who is on it." />} />),

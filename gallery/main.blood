@@ -2,7 +2,9 @@
 ///
 ///     gallery                      browse it in a window
 ///     gallery --jobs FILE          render to PNG without a window: one job a line,
-///                                  `area cell|- look palette mode out.png [hover|press|focus]`
+///                                  `area cell|- look palette mode out.png [hover|press|focus]`,
+///                                  or `... - rects [density [width]]` to print where every box is
+///     gallery --like-css --jobs …  the same with words where CSS has them, to measure against the original
 ///     gallery --film FILE          a strip of pictures of something moving: film.blood
 ///
 /// Run it from the repository's root, or say where the assets are with `--assets DIR`.
@@ -11,21 +13,25 @@ namespace gallery
 const GAP: f32 = 24.0
 /// How deep a page runs before it goes on in another column: a taller picture is more than a graphics card draws.
 const COLUMN: f32 = 4000.0
+/// The most a picture can be either way: 8192 dots, at two to a point.
+const SHEET: f32 = 4096.0
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
     let assets = "assets"
     let jobs = ""
     let strips = ""
+    let css = false
     let args = std.os.args()
     let i: u64 = 0
     while i + 1 < args.len() {
         if args[i] == "--assets" { assets = args[i + 1].clone() }
         if args[i] == "--jobs" { jobs = args[i + 1].clone() }
         if args[i] == "--film" { strips = args[i + 1].clone() }
+        if args[i] == "--like-css" { css = true }
         i += 1
     }
     provide { ui.WindowHost } {
-        try { if strips.len() > 0 { film(assets, strips)? } else if jobs.len() > 0 { render(assets, jobs)? } else { browse(assets)? } } catch {
+        try { if strips.len() > 0 { film(assets, strips)? } else if jobs.len() > 0 { render(assets, jobs, css)? } else { browse(assets)? } } catch {
             std.sys.IoError { .. } => {
                 std.sys.Stdio.eprintln("gallery: cannot read the assets in $assets, or the jobs file")
                 1u8
@@ -39,7 +45,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
 }
 
 /// Where the last cell taken stands, and how far the page reaches: cells 24 apart, down one column and then the next, as
-/// reference/main.tsx lays its own.
+/// reference/main.tsx lays its own, which has the widest first too.
 struct Place { x: f32 = GAP, y: f32 = 0.0, next: f32 = GAP, wide: f32 = 0.0, deep: f32 = GAP }
 
 fn Place.take(mut p: Place, c: gallery.Cell) {
@@ -83,12 +89,14 @@ impl rakt.App<gallery.Msg> for Shown {
     fn on(mut s: Shown, mut _t: rakt.Theme, msg: gallery.Msg, mut _cmds: ui.Cmds<gallery.Msg>) { s.stage.take(msg) }
 }
 
-fn render(assets: str, file: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+fn render(assets: str, file: str, css: bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     for line in std.sys.Fs.read_text(file)?.split("\n") {
         let job = line.split(" ")
         if job.len() < 6 { continue }
         let t = rakt.Theme.load(assets, job[2], job[3], if job[4] == "dark" { .Dark } else { .Light })?
+        if css { t.like_css() }
         let shown = Shown { stage: gallery.Stage.new(), area: job[0].clone(), only: job[1].clone(), cells: gallery.cells(assets, job[0])? }
+        shown.cells.sort_by { a, b => if a.w > b.w { .Less } else if a.w < b.w { .Greater } else { .Equal } }
         let w: f32 = 0.0
         let h: f32 = GAP
         let at = Place {}
@@ -103,11 +111,18 @@ fn render(assets: str, file: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
             }
         }
         if w == 0.0 { continue }
+        // A cell by itself is laid out in a window as wide as it is told.
+        let wide: f32 = if job.len() > 8 { std.num.parse_f64(job[8])?.to_f32() } else { 0.0 }
+        if wide > 0.0 && shown.only != "-" { w = wide }
+        if w > SHEET || h > SHEET {
+            std.sys.Stdio.eprintln("gallery: the sheet of ${job[0]} is $w by $h points, more than the $SHEET a picture can be: make a cell or two solo")
+            return 4u8
+        }
         let tone = if t.mode == .Dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }
         let sh = ui.Window.open(w, h, "gallery", tone, ui.SurfaceMode.Headless {})
         if !sh.is_open() { return 2u8 }
         // The pictures are drawn as large as the tables say, which is what mistri's compact is.
-        t.density = .Compact
+        t.density = if job.len() > 7 && job[7] == "spacious" { .Spacious } else if job.len() > 7 && job[7] == "comfortable" { .Comfortable } else { .Compact }
         if job.len() > 6 {
             t.live.pose = if job[6] == "hover" { .Some(.Hover) } else if job[6] == "press" { .Some(.Press) } else if job[6] == "focus" { .Some(.Focus) } else { .None }
         }
@@ -120,7 +135,7 @@ fn render(assets: str, file: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.s
         let kind = rakt.settle(mut scene, mut sh, mut app)
         let _ = sh.present_offscreen(mut scene, kind, false)
         if job.len() > 6 && job[6] == "rects" { std.sys.Stdio.write_out(gallery.rects(scene))? }
-        let ok = sh.screenshot(job[5])
+        let ok = job[5] == "-" || sh.screenshot(job[5])
         sh.close()
         if !ok { return 3u8 }
     }

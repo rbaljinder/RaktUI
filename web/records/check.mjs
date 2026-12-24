@@ -118,6 +118,30 @@ away = false
 await press(page, 'Try again')
 await expect(page, 'and answers when asked again', w => w.includes('Ada Berg'))
 
+await page.close()
+const without = async (file, answer) => { await context.route(`**/${file}`, answer); return open() }
+page = await without('js/work.js', route => route.abort())
+await expect(page, 'a worker that does not start is told', w => w.includes('could not be loaded') && w.includes('Try again'))
+await shot(page, 'no-worker')
+await context.unroute('**/js/work.js')
+await press(page, 'Try again')
+await expect(page, 'and starts when asked again', w => w.includes('Nora Quist'))
+await page.close()
+
+page = await without('sqlite/sqlite3.wasm', route => route.abort())
+await expect(page, 'SQLite that cannot be fetched is told', w => w.includes('SQLite could not be opened') && w.includes('Try again'))
+await context.unroute('**/sqlite/sqlite3.wasm')
+await press(page, 'Try again')
+await expect(page, 'and is fetched when asked again', w => w.includes('Nora Quist'))
+await page.close()
+
+page = await without('js/sqlite.js', async route => {
+  const got = await route.fetch()
+  await route.fulfill({ response: got, body: `${await got.text()}\ndelete FileSystemFileHandle.prototype.createSyncAccessHandle` })
+})
+await expect(page, 'a browser without files for a page has a database in memory, and is told', w => w.includes('Ada Berg') && w.includes('keeps no files'))
+await shot(page, 'no-files')
+
 await browser.close()
 server.close()
 console.log(failed ? `${failed} failed` : 'all well')

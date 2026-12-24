@@ -7,11 +7,13 @@ Needs Pillow. The pictures are not kept in the repository: they are made when th
 import pathlib, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
+import looks
 
 root = pathlib.Path(__file__).resolve().parent.parent
-LOOKS = ['workshop', 'lumen', 'mono', 'ledger', 'atelier', 'graphite', 'gallery', 'parlor', 'signal', 'porcelain', 'storefront', 'vein', 'ichor', 'brimstone']
+LOOKS = looks.IDS
 PALETTES = ['blood', 'crimson', 'safety', 'amber', 'moss', 'fern', 'emerald', 'teal', 'sky', 'cobalt', 'violet', 'plum', 'rose', 'slate', 'ink']
 OWN = {'brimstone': ['brimstone', 'bile'], 'vein': ['bone']}
+OWN.update({l[0]: [l[2]] for l in looks.LOOKS if l[0] == l[2] and l[0] not in OWN})
 out = root / 'site/out/pictures/window'
 out.mkdir(parents=True, exist_ok=True)
 

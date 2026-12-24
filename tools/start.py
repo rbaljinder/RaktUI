@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Starts an app of your own, in a folder of its own beside this one.
+
+    python3 tools/start.py ../my-app                       a window, a button and a number
+    python3 tools/start.py ../my-app --from list           a list with undo, kept in a file
+    python3 tools/start.py ../my-app --from form           a form that says what is wrong with it
+    python3 tools/start.py ../my-app --look ichor --dark
+
+It copies one of `examples/`, names it after the folder, and gathers the look it wears. The app gets RaktUI from GitHub, at the
+commit this folder is at or the one `--at` names, so it can go anywhere.
+"""
+import argparse, pathlib, re, subprocess, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+REPO = "https://github.com/rbaljinder/RaktUI"
+# Where each package lies, and what a package from outside has to be allowed. `rakt.live` brings `rakt` along.
+RAKTUI = {
+    "rakt": ("rakt", "allow_ffi: true"),
+    "rakt.live": ("rakt/live", "allow_ffi: true"),
+    "ui": ("pkg/ui", 'allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]'),
+}
+FROM = ("counter", "list", "form")
+LIVE = '    grants: [Grant { via: ["rakt.live", "rakt"], caps: [.Fs], allow_ffi: true }]\n'
+LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
+
+
+def commit():
+    out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
+    return out.stdout.strip() if out.returncode == 0 else sys.exit("This folder is not a git checkout. Name a commit of RaktUI with --at.")
+
+
+def deps(text, rev):
+    """The dependencies of an example, each with where it comes from."""
+    out = []
+    live = '"rakt.live"' in text
+    for name, more in re.findall(r'Dep \{ name: "([\w.]+)"(.*?) \},', text):
+        if live and name == "rakt":
+            continue
+        path, allowed = RAKTUI[name]
+        caps = re.search(r"caps: \[.*?\]", more)
+        words = [f'name: "{name}"', f'source: .Git {{ url: "{REPO}", rev: "{rev}", path: "{path}" }}', *([caps[0]] if caps else []), *allowed.split(", ", 1)]
+        out.append("        Dep {\n" + "".join(f"            {w}\n" for w in words) + "        }\n")
+    return "\n    deps: [\n" + "".join(out) + "    ]\n" + (LIVE if live else "")
+
+
+def main():
+    ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ask.add_argument("folder", type=pathlib.Path)
+    ask.add_argument("--from", dest="example", choices=FROM, default="counter")
+    ask.add_argument("--look", choices=LOOKS, default="workshop", metavar="LOOK", help=", ".join(LOOKS))
+    ask.add_argument("--palette", help="one of the look's, or a colour such as '#2d4fd6'")
+    ask.add_argument("--dark", action="store_true")
+    ask.add_argument("--at", metavar="COMMIT", help="another commit of RaktUI than this folder's")
+    want = ask.parse_args()
+
+    to = want.folder.resolve()
+    name = re.sub(r"\W+", "_", to.name.lower()).strip("_")
+    if not re.match(r"[a-z]", name):
+        sys.exit(f"{to.name}: a name has to begin with a letter.")
+    if to.exists() and any(to.iterdir()):
+        sys.exit(f"{to} is not empty.")
+    if ROOT in to.parents:
+        sys.exit(f"{to} is inside RaktUI. An app of your own goes beside it.")
+    own = ROOT / f"assets/themes/{want.look}-light/palettes.txt"
+    said = own.read_text() if own.exists() else re.search(r"const PALETTES.*?= \[(.*?)\]", (ROOT / "rakt/core/theme.blood").read_text())[1].replace(",", "\n").replace('"', "")
+    palettes = [line.split()[0] for line in said.splitlines() if line.strip()]
+    palette = want.palette or ("cobalt" if not own.exists() else palettes[0])
+    if palette not in palettes and not re.fullmatch(r"#[0-9a-fA-F]{6}", palette):
+        sys.exit(f"{want.look} has no palette {palette}. It has {', '.join(palettes)}, and takes any colour such as '#2d4fd6'.")
+    rev = want.at or commit()
+
+    example = ROOT / "examples" / want.example
+    to.mkdir(parents=True, exist_ok=True)
+    for file in sorted(example.glob("*.blood")):
+        text = file.read_text()
+        if file.name == "package.blood":
+            text = re.sub(r"\n    deps: \[\n.*?\n    \]\n", lambda _: deps(text, rev), text, flags=re.S)
+            text = re.sub(r"^///.*\n", "", text).replace(f'"{want.example}', f'"{name}')
+        text = re.sub(rf"^namespace {want.example}\b", f"namespace {name}", text, flags=re.M)
+        text = text.replace('"assets", "workshop", "cobalt", .Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}')
+        (to / file.name).write_text(text)
+    (to / ".gitignore").write_text(f"/.blood/\n/{name}\n")
+    subprocess.run([sys.executable, str(ROOT / "tools/pack.py"), str(to / "assets"), want.look], check=True, stdout=subprocess.DEVNULL)
+
+    try:
+        locked = subprocess.run(["blood", "pkg", "lock"], cwd=to).returncode == 0
+    except FileNotFoundError:
+        locked = False
+    print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name}\n")
+
+
+main()

@@ -327,11 +327,12 @@ fn board_lane<Msg>(
     let p = rakt.Part { bg: if over { lit.bg } else { rest.bg }, ink: lit.ink, ring: lit.ring, ring_w: lit.ring_w, ring_off: lit.ring_off, ..rest.to_owned() }
     let g = v.open_stack_at("lane", ix, ui.Box { w: if w > 0.0 { .Fixed { pt: w } } else { .Fill }, h: if spec.tall > 0.0 { .Hug } else { .Fill } })
     let d = rakt.open(mut v, t, "box", p, .Col, ui.Box { h: if spec.tall > 0.0 { .Hug } else { .Fill }, gap: 0.0 }, rakt.Wear {})
-    board_head(mut v, t, v.scope_id().child("foot"), lane, ix, cards, list, shut, spec, state, send)
+    let rise = if spec.tall > 0.0 && !shut && !refuses { BOARD_RISE } else { 0.0 }
+    board_head(mut v, t, v.scope_id().child("foot"), lane, ix, cards, list, shut, rise, spec, state, send)
     if !shut {
         let room = ui.nonneg_f32(w - p.insets().left - p.insets().right)
         if refuses { board_refuses(mut v, t) }
-        board_list(mut v, t, cards, list, ix, state, spec, look, room, takes, ids, send, own)
+        board_list(mut v, t, cards, list, ix, state, spec, look, room, rise, takes, ids, send, own)
         if spec.creates && !spec.read_only { board_foot(mut v, t, lane, ix, list.len(), state, spec, send) }
     }
     rakt.close(mut v, move d, p, rakt.Wear {})
@@ -340,11 +341,12 @@ fn board_lane<Msg>(
 }
 
 /// The head of a lane: folded or not, its name in its colour, how many cards, what they come to, and a way to add one.
-fn board_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, foot: ui.Id, lane: BoardLane, ix: u64, cards: Vec<BoardCard>, list: Vec<u64>, shut: bool, spec: BoardSpec, state: BoardState, send: |move BoardEvent| -> Msg) {
+fn board_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, foot: ui.Id, lane: BoardLane, ix: u64, cards: Vec<BoardCard>, list: Vec<u64>, shut: bool, rise: f32, spec: BoardSpec, state: BoardState, send: |move BoardEvent| -> Msg) {
     let l = spec.layout
     let tone = board_tone(lane, list.len())
     let p = t.part(l.part(rakt.parts.boards.KB_HEAD_NEUTRAL).plus(tone.ix() * 3))
-    let d = rakt.open(mut v, t, "head", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center, justify: .SpaceBetween }, rakt.Wear {})
+    let pad = ui.Insets { bottom: p.insets().bottom - rise, ..p.insets() }
+    let d = rakt.open(mut v, t, "head", p, .Row, ui.Box { h: .Fixed { pt: p.h - rise }, align: .Center, justify: .SpaceBetween, pad }, rakt.Wear {})
     let g = v.open_row("group", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(l.part(rakt.parts.boards.KB_GROUP)).gap })
     board_fold(mut v, t, l, lane, shut, send(.Fold { lane: ix }))
     board_named(mut v, t, l, lane, tone, list.len())
@@ -380,7 +382,7 @@ fn board_fold<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, l: BoardLayout, lane: Boa
     let skin = l.part(rakt.parts.boards.KB_FOLD)
     let said = if shut { "Expand lane: ${lane.name}" } else { "Collapse lane: ${lane.name}" }
     rakt.press(mut v, t, "fold", skin, board_square(t.part(skin)), said, if shut { 0u8 } else { ui.EXPANDED }, rakt.Wear {}, move msg) { v, p, _ =>
-        rakt.icon(mut v, "caret", if shut { rakt.icons.CARET_RIGHT } else { rakt.icons.CARET_DOWN }, 12.0, p.fg, .Bold)
+        turn_caret(mut v, "caret", !shut, 12.0, p.fg, .Bold)
     }
 }
 
@@ -391,7 +393,7 @@ fn board_add<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, l: BoardLayout, lane: Boar
         let _ = move msg
         rakt.hold(mut v, t, "add", skin, board_square(t.part(skin)), said, rakt.Wear {}) { v, p => rakt.icon(mut v, "plus", rakt.icons.PLUS, 13.0, p.fg, .Bold) }
     } else {
-        rakt.press(mut v, t, "add", skin, board_square(t.part(skin)), said, 0u8, rakt.Wear {}, move msg) { v, p, _ => rakt.icon(mut v, "plus", rakt.icons.PLUS, 13.0, p.fg, .Bold) }
+        rakt.press(mut v, t, "add", skin, board_square(t.part(skin)), said, 0u8, rakt.Wear { gives: .Some(true) }, move msg) { v, p, _ => rakt.icon(mut v, "plus", rakt.icons.PLUS, 13.0, p.fg, .Bold) }
     }
 }
 
@@ -408,6 +410,9 @@ fn board_refuses<Msg>(mut v: ui.View<Msg>, t: rakt.Theme) {
 /// The least a lane's list stands high, for a card to be dropped in an empty one.
 const BOARD_LIST_LEAST: f32 = 56.0
 
+/// How far a lane's list reaches up behind its head, so that it does not cut the top of a card that rises under the pointer.
+const BOARD_RISE: f32 = 2.0
+
 /// How high the cards of the lane whose list is `id` stand, one under the other, as they were last laid out.
 fn board_reach(t: rakt.Theme, id: ui.Id, known: u64, list: Vec<u64>, p: rakt.Part) -> f32 {
     let high = p.insets().top + p.insets().bottom
@@ -421,17 +426,20 @@ fn board_reach(t: rakt.Theme, id: ui.Id, known: u64, list: Vec<u64>, p: rakt.Par
 }
 
 fn board_list<Msg>(
-    mut v: ui.View<Msg>, t: rakt.Theme, cards: Vec<BoardCard>, list: Vec<u64>, ix: u64, state: BoardState, spec: BoardSpec, look: BoardLook, room: f32,
+    mut v: ui.View<Msg>, t: rakt.Theme, cards: Vec<BoardCard>, list: Vec<u64>, ix: u64, state: BoardState, spec: BoardSpec, look: BoardLook, room: f32, rise: f32,
     takes: Vec<bool>, ids: Vec<ui.Id>, send: |move BoardEvent| -> Msg, own: |mut ui.View<Msg>, move BoardPiece| -> (),
 ) {
     let p = t.part(look.cards)
-    let b = ui.Box { h: .Hug, min_h: BOARD_LIST_LEAST, max_h: if spec.tall > 0.0 { spec.tall } else { ui.Box {}.max_h }, pad: p.insets() }
+    let moves = rakt.stirred(mut v, t, ids[ix], list.len())
+    // mistri's list cuts the ring of a picked card at its sides. Cards on their way to another lane are not cut.
+    let cut = v.style(ui.Style { clip_children: spec.tall > 0.0 && state.carry is .None && !moves.fade_enter })
+    let pad = ui.Insets { top: p.insets().top + rise, ..p.insets() }
+    let b = ui.Box { style: cut, h: .Hug, min_h: BOARD_LIST_LEAST + rise, max_h: if spec.tall > 0.0 { spec.tall + rise } else { ui.Box {}.max_h }, pad }
     // Only a list too long for its lane scrolls: a box that does cuts the edge of a card that rises, and its shadow.
     let long = spec.tall > 0.0 && board_reach(t, v.scope_id().child("list"), cards.len(), list, p) > spec.tall + 0.5
     let g = if long { v.open_scroll("list", b) } else { v.open_col("list", b) }
     let wide = ui.nonneg_f32(room - p.insets().left - p.insets().right)
     let first = true
-    let moves = rakt.stirred(mut v, t, ids[ix], list.len())
     for c in list {
         if c >= cards.len() { continue }
         if !first { v.spacer("gap-$c", .Fill, .Fixed { pt: p.row_gap }) }
@@ -586,7 +594,7 @@ fn board_edit<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, c: BoardCard, busy: bool,
         let _ = move msg
         rakt.hold(mut v, t, "edit", skin, b, said, rakt.Wear {}) { v, p => board_pencil(mut v, p.fg) }
     } else {
-        rakt.press(mut v, t, "edit", skin, b, said, 0u8, rakt.Wear {}, move msg) { v, p, _ => board_pencil(mut v, p.fg) }
+        rakt.press(mut v, t, "edit", skin, b, said, 0u8, rakt.Wear { gives: .Some(true) }, move msg) { v, p, _ => board_pencil(mut v, p.fg) }
     }
 }
 
@@ -621,7 +629,7 @@ fn board_grip<Msg>(
     if moves { v.on_click(send(.Draft { said: state.draft.clone() })) }
     if moves { v.on_drag { ev => if board_drag(ev, t, ix, state, takes, ids) is .Some(e) { .Some(send(move e)) } else { .None } } }
     v.describe(0u8, "Move ${c.code} ${c.title}")
-    rakt.box(mut v, t, "box", p, .Row, ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => board_dots(mut v, dots.w, dots.h, p.fg) }
+    rakt.box(mut v, t, "box", p, .Row, ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => handle_dots(mut v, dots.w, dots.h, p.fg) }
     v.end(move g)
     v.on_input { move ev =>
         if ev.kind is .Key { key, repeat } && key == .Space && !repeat && state.carry is .None {
@@ -632,7 +640,7 @@ fn board_grip<Msg>(
 
 /// Two columns of three dots, each a 32nd of the page's text size wide and softened over a pixel, as a browser fades the
 /// gradient they are made of.
-fn board_dots<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, ink: ui.Color) {
+fn handle_dots<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, ink: ui.Color) {
     v.canvas("dots", ui.Size { w, h }) { k, _ =>
         for i in 0..2 {
             for j in 0..3 {

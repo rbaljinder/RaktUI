@@ -563,6 +563,8 @@ float txb_text_coverage(float cov, float luminance, uint pol) {
     float ink_srgb = txb_srgb_encode(ink_lin);
     if (pol == 1u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.94); }
     if (pol == 2u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.06); }
+    // RaktUI: a ground between the two, such as a button's colour. White letters on it came out thin.
+    if (pol == 3u) { return txb_srgb_cov(a, ink_lin, ink_srgb, 0.5); }
     float t = smoothstep(0.35, 0.65, ink_srgb);
     return lerp(txb_srgb_cov(a, ink_lin, ink_srgb, 0.94), txb_srgb_cov(a, ink_lin, ink_srgb, 0.06), t);
 }

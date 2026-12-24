@@ -12,12 +12,14 @@ upstream.
 - **A space at the end of a full line hangs** instead of sending the word before it to the next line (Linux).
 - **A wrapped paragraph is measured the way it is drawn.** Its lines were added up from its words, measured one by one, and then
   shaped whole; letters are kerned across spaces, so a line could be a point wider than it was taken for and lose its end. Near the
-  edge the line is measured whole now. On Linux a line on its own gets its "…" a quarter of a point past its box, not a whole one.
+  edge the line is measured whole now.
 - **Letters may reach a quarter of their size past their box** (Linux), as they may in a browser: they were cut at it, and tails in
   lines set close together lost their ends.
 - **Boxes sit on device pixels** (`Window.snap_boxes`). Layout still works between pixels; edges are rounded as they are
   painted, the way a browser does, and lines and borders are whole pixels wide, so a one-point line is always crisp. Off unless a
   window asks.
+- **An address can be opened** (`Window.open_address`): `xdg-open` on Linux, `NSWorkspace` on a Mac, `ShellExecuteW` on Windows, a
+  new tab in a browser. Only `http`, `https` and `mailto`, so that no text from elsewhere starts a program.
 - **Linux draws up to 16384 triangles and lines in a frame**, four times what it did: a page of charts passes 4096 of each, and
   what is over the limit is silently not drawn. macOS has no such limit; Windows still stops at 4096.
 - **Linux builds as a package fetched from Git.** Blood compiles a fetched package's C with inline assembly off, which is how
@@ -25,6 +27,13 @@ upstream.
   outright (RaktUI: `libs`, no longer `optional=`), so a Linux build always needs them installed.
 - **Installed Inter, JetBrains Mono and DejaVu Sans Mono sit where Chromium on Linux puts them**, a pixel higher at the sizes where their descent
   rounds down. Found by measuring; it goes by the names of RaktUI's own font files and is not meant for upstream.
+- **A line of a cut of RaktUI's is as tall as the CSS says.** A font file keeps its line in whole units, rounded up, so forty lines
+  came out a pixel longer than forty lines of the page they are read from. The cut's name has the line in thousandths, and the host
+  takes it from there, cut off to a sixty-fourth of a pixel as Chromium's is; one that is left to the font has its ascent, descent
+  and gap in whole pixels. On Linux and in the browser.
+- **Letters on a ground that is neither light nor dark are weighed for that** (`run_ground`). A shader made them heavier or lighter
+  for a ground of 0.94 or 0.06, and white words on a blue button came out a tenth to a sixth too thin. There is a third now, 0.5,
+  told by both bits at once. In all four hosts; Windows' prebuilt shaders do not have it yet.
 - **A box with no fill does not show its own shadow through itself.** The shadow is cut out under the box, as in CSS. In all three
   shaders; the prebuilt Metal library no longer matches its source, so macOS compiles the source when it starts.
 - **A control that edits its own text gets the clipboard and input methods.** The toolkit gives both to its one-line field alone;
@@ -66,5 +75,5 @@ upstream.
 - **A window on macOS keeps its title bar.** The page ran under a hidden one, so that the window's buttons lay over it and there
   was no bar to move the window by or to double-click. One with a unified toolbar is as it was.
 
-The macOS and Windows parts are the size unit, that shader line and that title bar. They have not been compiled where RaktUI is
-tested, which is Linux.
+The macOS and Windows parts are the size unit, that shader line, that title bar and opening an address. They have not been
+compiled where RaktUI is tested, which is Linux.

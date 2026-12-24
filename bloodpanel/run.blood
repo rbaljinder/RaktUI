@@ -30,6 +30,7 @@ pub fn run<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, move book
     let inside = match job {
         .Help => return printed(usage(r.desk.axes))
         .List => return printed("${std.text.join([e.id.clone() for e in r.desk.outline.entries], "\n")}\n")
+        .Book => return printed("${r.desk.told()}\n")
         .Open => false
         _ => true
     }
@@ -62,10 +63,12 @@ pub fn run<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, move book
 pub struct Panel<S, Msg> { reader: Reader<S>, screen: Screen<Msg> }
 
 /// Opens `book` at the story `link` names, dressed as it says; `Panel.link` writes one.
-pub fn Panel.open<S: Library<Msg>, Msg: std.Clone + std.Show>(move book: Book, move lib: S, link: str = "") -> Panel<S, Msg> needs { ui.WindowHost } {
+pub fn Panel.open<S: Library<Msg>, Msg: std.Clone + std.Show>(move book: Book, move lib: S, link: str = "", direct: bool = false) -> Panel<S, Msg> needs { ui.WindowHost } {
     let r = Reader { desk: Desk.of(book), lib: move lib }
+    hand_told(mut r.lib, link)
     let _ = r.desk.go(link)
-    Panel { screen: Screen.open<Msg>(r.desk, false), reader: move r }
+    r.desk.settle_in()
+    Panel { screen: Screen.open<Msg>(r.desk, false, direct), reader: move r }
 }
 
 pub fn Panel.is_open<S, Msg>(p: Panel<S, Msg>) -> bool { p.screen.main.is_open() }
@@ -102,10 +105,28 @@ pub fn Panel.due<S: Library<Msg>, Msg: std.Clone + std.Show>(p: Panel<S, Msg>) -
 }
 
 /// What is on show, for an address: `button/primary?look=bold`, with each axis that is not at its first option.
-pub fn Panel.link<S, Msg>(p: Panel<S, Msg>) -> str { p.reader.desk.link() }
+pub fn Panel.link<S: Library<Msg>, Msg>(p: Panel<S, Msg>) -> str {
+    let (link, told) = (p.reader.desk.link(), Library.tells(p.reader.lib))
+    if told.len() == 0 { link } else { "$link${if link.split("?").len() > 1 { "&" } else { "?" }}$TOLD$told" }
+}
+
+/// What stands before the library's own words in a link.
+const TOLD: str = "with="
+
+/// Hands the library what `link` says to it.
+fn hand_told<S: Library<Msg>, Msg>(mut lib: S, link: str) {
+    let parts = link.split("?")
+    if parts.len() < 2 { return }
+    for word in parts[1].split("&") {
+        if !word.starts_with(TOLD) { continue }
+        let told = word[TOLD.len()..].clone()
+        Library.heed(mut lib, told)
+    }
+}
 
 /// Shows what `link` names. False where there is no such story.
-pub fn Panel.go<S, Msg>(mut p: Panel<S, Msg>, link: str) -> bool {
+pub fn Panel.go<S: Library<Msg>, Msg>(mut p: Panel<S, Msg>, link: str) -> bool {
+    hand_told(mut p.reader.lib, link)
     let there = p.reader.desk.go(link)
     p.reader.desk.listing = false
     p.screen.scene.invalidate()
@@ -156,15 +177,17 @@ fn printed(said: str) -> u8 needs { std.sys.Stdio } {
 /// Applies what the arguments ask for to the desk, and tells what to do then.
 fn Reader.follow<S>(mut r: Reader<S>, args: Vec<str>) -> Job fails { BadFlag } {
     let f = Flags.read(args, r.desk.axes)?
-    r.desk.dark = f.dark
     if f.story.len() > 0 && !r.desk.start(f.story) {
         fail BadFlag { problem: "there is no story ${f.story}; --list names them" }
     }
+    r.desk.settle_in()
     for (axis, option) in f.dress {
         for i in 0..r.desk.axes.len() {
             if r.desk.axes[i].name == axis { r.desk.worn[i] = r.desk.axes[i].options.find_index({ o => o == option }) ?? 0 }
         }
     }
+    r.desk.follow()
+    if f.dark { r.desk.dark = true }
     for (name, value) in f.set {
         if !r.desk.now.read(name, value) { fail BadFlag { problem: "${r.desk.now.story} has no control $name that can be $value" } }
     }
@@ -179,7 +202,7 @@ struct Pictures { file: str = "", folder: str = "", window: bool = false, left: 
 fn Pictures.of(job: Job, d: Desk) -> Pictures {
     match job {
         .Shot { file, window } => Pictures { file: file.clone(), window, left: [d.story] }
-        .Shots { folder } => Pictures { folder: folder.clone(), left: [i for i in 0..d.sheets.len()] }
+        .Shots { folder, few } => Pictures { folder: folder.clone(), left: [i for i in 0..d.sheets.len() if !few || !d.outline.entries[i].aside] }
         _ => Pictures {}
     }
 }
@@ -223,14 +246,14 @@ const OPEN_SIZE: ui.Size = ui.Size { w: 1400.0, h: 900.0 }
 
 priv fn tone_of(dark: bool) -> ui.tokens.Theme { if dark { .Dark } else { .Light } }
 
-fn Screen.open<Msg>(d: Desk, inside: bool) -> Screen<Msg> needs { ui.WindowHost } {
+fn Screen.open<Msg>(d: Desk, inside: bool, direct: bool = false) -> Screen<Msg> needs { ui.WindowHost } {
     let mode: ui.SurfaceMode = if inside { .Headless { scale: .Retina2x } } else { .Standard { min_w_pt: 900.0, min_h_pt: 600.0 } }
     let framed = d.framed(d.plan(OPEN_SIZE).canvas)
     let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
     let screen = Screen {
         main: ui.Window.open(OPEN_SIZE.w, OPEN_SIZE.h, "${d.title} in Bloodpanel", tone_of(d.dark), mode)
         scene: ui.Scene.new<Act>(OPEN_SIZE.w, OPEN_SIZE.h)
-        stage: Stage.open<Msg>(framed.size, if inside { Grain.of(2.0) } else { Grain.of(framed.zoom) })
+        stage: Stage.open<Msg>(framed.size, if inside { Grain.of(2.0) } else { Grain.of(framed.zoom) }, direct)
         inside
         events: std.buf.filled<ui.engine.HostEvent>(32, none)
         framed
@@ -272,8 +295,8 @@ priv fn ours(ev: ui.engine.HostEvent) -> bool {
     let cmd = ev.mods & 1u32 != 0u32
     let opt = ev.mods & 4u32 != 0u32
     match ui.engine.mac_key(ev.a) {
-        .Char { ch } => cmd && (ch == 'k' || ch == 'j' || ch == '=' || ch == '-' || ch == '0')
-        .Up | .Down => opt
+        .Char { ch } => cmd && (ch == 'k' || ch == 'j' || ch == '=' || ch == '-' || ch == '0' || ch == '[' || ch == ']')
+        .Up | .Down | .Left | .Right => opt
         .F { n } => n == 6u8
         _ => false
     }
@@ -379,6 +402,7 @@ fn Screen.wheel<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, 
 
 /// Brings the story in step with the desk: which one, how large, in what dress and with which values.
 fn Screen.follow<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>) needs { ui.WindowHost, std.sys.Fs } {
+    r.desk.small = s.scene.vp().w < NARROW
     r.desk.canvas = r.desk.plan(s.scene.vp()).canvas
     // Only one of the two windows has the keyboard, and shows it.
     if r.desk.typing && !s.scene.focused().is_none() { s.scene.input(mut r.desk, .Focus { id: ui.Id.none() }) }
