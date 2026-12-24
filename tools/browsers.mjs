@@ -47,6 +47,23 @@ await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial&
 await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
 await expect('starts empty', 'Name ; notes ; ticks 0; found 0', label)
 
+// Whether the page keeps a key from the browser.
+const kept = how => page.evaluate(how => {
+  const e = new KeyboardEvent('keydown', { ...how, bubbles: true, cancelable: true })
+  document.querySelector('textarea').dispatchEvent(e)
+  return e.defaultPrevented
+}, how)
+await expect('finding, printing and going back are the browser’s, the rest the app’s', 'false false false true true', async () =>
+  (await Promise.all([{ key: 'f', metaKey: true }, { key: 'p', metaKey: true }, { key: 'ArrowLeft', altKey: true }, { key: 'j', metaKey: true }, { key: 'ArrowLeft' }].map(kept))).join(' '))
+await expect('the browser finds words where they are drawn', true, () => page.evaluate(() => {
+  getSelection().removeAllRanges()
+  if (!window.find('elsewhere')) return 'not found'
+  const word = getSelection().getRangeAt(0).getBoundingClientRect()
+  const at = [...document.querySelectorAll('[role=button]')].find(e => e.getAttribute('aria-label') === 'A page elsewhere').getBoundingClientRect()
+  getSelection().removeAllRanges()
+  return word.left > at.left + at.width * 0.25 && word.right < at.right && word.top >= at.top && word.bottom <= at.bottom
+}))
+
 await click('Name')
 await page.keyboard.type('Añe b')
 await expect('typing', 'Name Añe b; notes ; ticks 0; found 0', label)

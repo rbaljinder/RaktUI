@@ -1,16 +1,33 @@
 // What a screen reader finds in place of the pixels: an element for each thing the toolkit describes, kept in step with its
-// updates. Pressing one presses the control it stands for.
+// updates. Pressing one presses the control it stands for. The browser finds words in it too, and marks them over the pixels.
 
 const ROLES = ['group', 'grid', 'group', 'list', 'listitem', 'heading', null, 'button', 'textbox', 'switch', 'dialog', 'group']
 const LABEL = 6, SWITCH = 9, BUTTON = 7, DIALOG = 10, FIELD = 8
 const CHECKED = 1, EXPANDED = 2, SELECTED = 4, DISABLED = 8, SELECTABLE = 16, READ_ONLY = 32
 
-let trees = 0
+let trees = 0, pen = null
+
+// Lays the words of `e` where the pixels have them, near enough for what the browser marks as it finds them: as many lines as fill the
+// box, and none longer than it.
+function lay(e, words, w, h) {
+  const as = `${words}\n${w}\n${h}`
+  if (e.laid === as) return
+  e.laid = as
+  // A line is about one and a half times its letters high, and a letter half as wide as it is high.
+  const n = words.length || 1, lines = Math.max(1, Math.round(h / (Math.sqrt((w * h) / (n * 0.75)) * 1.5))), line = h / lines, size = line / 1.5
+  let gap = 0
+  if (lines === 1) {
+    pen ??= new OffscreenCanvas(1, 1).getContext('2d')
+    pen.font = `${size}px sans-serif`
+    gap = Math.min(0, (w - pen.measureText(words).width) / n)
+  }
+  Object.assign(e.style, { fontSize: `${size}px`, lineHeight: `${line}px`, whiteSpace: lines === 1 ? 'pre' : 'pre-line', letterSpacing: `${gap}px` })
+}
 
 // `into` is laid over the canvas, `field` has the keyboard, and `act(id, what)` sends 1 to press or 2 to focus.
 export function reader(into, field, act) {
   const root = document.createElement('div'), live = document.createElement('div'), nodes = new Map(), name = `rakt-${++trees}-`
-  root.style.cssText = 'position:absolute;inset:0;overflow:hidden;opacity:0;pointer-events:none'
+  root.style.cssText = 'position:absolute;inset:0;overflow:hidden;color:transparent;forced-color-adjust:none;font-family:sans-serif;pointer-events:none'
   live.setAttribute('aria-live', 'polite')
   live.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)'
   into.append(root, live)
@@ -47,6 +64,7 @@ export function reader(into, field, act) {
       set(e, 'aria-modal', role === DIALOG ? 'true' : null)
       set(e, 'aria-posinset', u(52) ? String(u(48)) : null)
       set(e, 'aria-setsize', u(52) ? String(u(52)) : null)
+      if (role === LABEL) { set(e, 'dir', 'auto'); lay(e, label, f(24), f(28)) }
       Object.assign(e.style, { left: `${f(16)}px`, top: `${f(20)}px`, width: `${f(24)}px`, height: `${f(28)}px` })
       told.push([e, d.getBigUint64(o + 8, true)])
     }

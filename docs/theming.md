@@ -24,6 +24,9 @@ By day the accent is the colour as you wrote it. By night it is lit until it rea
 press shades, tints, rings, links and a chart's first series follow. Nothing has to be built, so a customer's own colour can
 come out of a database and be worn a moment later.
 
+Where the accent is as red as an error, a field that is typed in is ringed in the colour of its text, so that red says only that
+something is wrong. Buttons and links keep the accent.
+
 What was picked by hand and not mixed, such as the later series of a chart, comes from the palette nearest to your colour. The
 library knows the difference from its tables: they hold every shade in 14 palettes, so how far a shade follows the accent can be
 read off them (`raktui/core/brand.blood`).

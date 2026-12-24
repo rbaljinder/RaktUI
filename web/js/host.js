@@ -28,7 +28,7 @@ const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
 
 // `embedded` is for an app that shares its page: the wheel is the page's until the app has the keyboard, and Escape, then
 // Tab, moves on out of it.
-export function host(canvas, { wake, quit = () => {}, embedded = false, hands = null, disk = null }) {
+export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '', hands = null, disk = null }) {
   const paint = painter(canvas)
   let memory = null, dpr = 1, cssW = 0, cssH = 0, queue = [], again = false, pictures = 1, lately = 0
   let clipboard = '', preedit = '', commits = [], ime = null, pressed = [0, 0], field = null, tree = null, opened = 1, brought = [], over = '', welcome = false
@@ -392,6 +392,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       const m = mods(e) | (e.repeat ? MOD.repeat : 0) | (asks ? MOD.shift : 0), chord = m & (MOD.primary | MOD.control), code = asks ? F10 : KEYS[e.key]
       if (code) {
         if (e.key === 'Tab' && (chord || leaving)) return
+        // Back and forward. On a Mac these keys walk words, and it has others.
+        if (!MAC && e.altKey && !chord && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return
         if (e.key !== 'Shift') leaving = embedded && e.key === 'Escape'
         e.preventDefault()
         // A typed space is text; the toolkit takes the key for it.
@@ -401,7 +403,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       } else if (chord) {
         const key = e.key.toLowerCase()
         // Paste comes as an event of its own, with the text. Reload, new tab and the like stay the browser's.
-        if ((key === 'v' && m & MOD.primary) || 'rtnwl0+-='.includes(key)) return
+        // So do finding in the page and printing it, unless the app has said that they are its own.
+        if ((key === 'v' && m & MOD.primary) || 'rtnwl0+-='.includes(key) || (m & MOD.primary && 'fp'.includes(key) && !keys.includes(key))) return
         if (!(key === 'i' && e.shiftKey)) e.preventDefault()
         push(EV.key, m, key.codePointAt(0))
       } else {

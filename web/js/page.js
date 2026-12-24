@@ -13,6 +13,9 @@
 //
 // `onground` is told the colour the app has at its corner, as `rgb(...)`, for the page around it.
 //
+// `keys` holds the letters whose Ctrl or Cmd is the app's and not the browser's, where the browser has a use for them: 'f' to find in the
+// page, 'p' to print it.
+//
 // `work` is the address of a worker that does what the app wants done outside its window: see hands.js.
 
 import { lacks, module as compiled } from './able.js'
@@ -23,7 +26,7 @@ import { formatTrap } from './trap.js'
 const DENSITIES = ['compact', 'comfortable', 'spacious']
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 
-export async function open(canvas, { wasm, assets, look, palette, dark = false, density = 'comfortable', embedded = false, link = null, work = null, onlook = () => {}, onground = null, onlink = () => {}, onfail = e => { throw e } }) {
+export async function open(canvas, { wasm, assets, look, palette, dark = false, density = 'comfortable', embedded = false, keys = '', link = null, work = null, onlook = () => {}, onground = null, onlink = () => {}, onfail = e => { throw e } }) {
   const lack = lacks()
   if (lack) throw Error(lack)
   let page = 0n, place = link, went = true, frame = 0, timer = 0, spoken = '', dead = false, e = null, fonts = false, ready
@@ -41,7 +44,7 @@ export async function open(canvas, { wasm, assets, look, palette, dark = false, 
     dark = /mode=dark/.test(link)
   }
   const answers = [], hands = work && (await import('./hands.js')).hands(work, data => { answers.push(data); wake() })
-  const view = host(canvas, { wake, embedded, hands, disk, quit: () => { dead = true } })
+  const view = host(canvas, { wake, embedded, keys, hands, disk, quit: () => { dead = true } })
 
   const [{ module, instance }, first] = await Promise.all([
     compiled(wasm).then(async module => ({ module, instance: await WebAssembly.instantiate(module, view.imports(module)) })),

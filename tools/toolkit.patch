@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,93 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -28,6 +28,8 @@
 +  window asks.
 +- **An address can be opened** (`Window.open_address`): `xdg-open` on Linux, `NSWorkspace` on a Mac, `ShellExecuteW` on Windows, a
 +  new tab in a browser. Only `http`, `https` and `mailto`, so that no text from elsewhere starts a program.
++- **A label puts the caret in its field.** `View.labels_next` marks a label (`labels.blood`); a press on it, where nothing else takes the
++  press, gives the keyboard to the first control after it, as a browser's `<label>` does.
 +- **Files come in, and go out.** A box marked with `View.takes_files` is handed what is dropped on it as `InputKind.Files`, and
 +  `Scene.files_over` says while files are held over it; `Window.choose_files` opens the system's dialog and `Window.save_file` asks
 +  where to put one. The host brings an `EV_FILES`. On a Mac these are AppKit's panels and dragging; on Linux drops come by XDND or
@@ -718,6 +720,66 @@
                  let single_line = (tr.align & ui.engine.RUN_TRIM_CAP) != 0u8 || r.h <= size_pt * 2.2
                  let align_base: u8 = tr.align & ALIGN_MASK
                  let hscroll_input = c.w > 0.0 && r.w > c.w + 4.0
+--- a/pkg/ui/labels.blood
++++ b/pkg/ui/labels.blood
+@@ -0,0 +1,57 @@
++/// A label that stands for the control after it (RaktUI): pressing it puts the caret there, as a browser's `<label>` does.
++namespace ui
++
++/// Says that the box just closed, or the text just drawn, is the label of the first control after it. What stands between it and the next
++/// label is looked through, no further out than the box round the box the label is in.
++pub fn View.labels_next<Msg>(mut v: ui.View<Msg>) { ui.mark_control(mut v, ui.engine.Mark { node: 0u32, labels: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }) }
++
++namespace ui.engine
++
++/// The control whose label lies at `x`, `y`, where nothing that can be pressed does.
++fn labelled<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> ui.Id {
++    let d = w.slab.v.decl
++    let shown = w.slab.shown.presented
++    for m in 0..d.marks.len() {
++        let node = d.marks[m].node.to_u64()
++        if !d.marks[m].labels || node >= shown.len() || !holds(shown[node], x, y) || hidden_at(w, node, x, y) { continue }
++        let until = d.len()
++        for k in m + 1..d.marks.len() { if d.marks[k].labels { until = d.marks[k].node.to_u64(); break } }
++        let (up, i) = (node, d.end[node].to_u64())
++        for _ in 0..3 {
++            if d.parent[up] == ui.NO_NODE { break }
++            up = d.parent[up].to_u64()
++            let end = std.num.min(d.end[up].to_u64(), until)
++            while i < end {
++                if d.msg[i] is .Some(_) { return d.id[i] }
++                for f in w.slab.v.fields { if f.id == d.id[i] { return f.id } }
++                i += 1
++            }
++        }
++        return ui.Id.none()
++    }
++    ui.Id.none()
++}
++
++priv fn holds(r: ui.Rect, x: f32, y: f32) -> bool { beside(x, r.x, r.w) == 0.0 && beside(y, r.y, r.h) == 0.0 }
++
++/// Whether what `node` has at `x`, `y` is scrolled out of sight, or under a layer it is not in.
++priv fn hidden_at<Msg>(w: ui.Scene<Msg>, node: u64, x: f32, y: f32) -> bool {
++    let d = w.slab.v.decl
++    let shown = w.slab.shown.presented
++    let up = d.parent[node]
++    while up != ui.NO_NODE {
++        let i = up.to_u64()
++        if d.kind[i] is Kind.Scroll && !holds(shown[i], x, y) { return true }
++        up = d.parent[i]
++    }
++    if !d.has_overlay { return false }
++    let all = w.vp()
++    for i in node + 1..std.num.min(d.len(), shown.len()) {
++        let st = d.styles[d.style[i].to_u64()]
++        if !st.overlay || !holds(shown[i], x, y) { continue }
++        if st.blocks_input { return true }
++        // A layer is as large as the window; what it holds is not.
++        for k in i..std.num.min(d.end[i].to_u64(), shown.len()) { if (shown[k].w < all.w || shown[k].h < all.h) && holds(shown[k], x, y) { return true } }
++    }
++    false
++}
 --- a/pkg/ui/linux/files_linux.c
 +++ b/pkg/ui/linux/files_linux.c
 @@ -0,0 +1,261 @@
@@ -4069,7 +4131,24 @@
          }
          ui.KeyIn.Enter | ui.KeyIn.Space => {
              if key is ui.KeyIn.Space && ui.engine.focused_single_field(w) is .Some {
-@@ -3919,12 +4028,9 @@
+@@ -3831,12 +3940,14 @@
+             let picked = w.pick(.Control, x, y)
+             let id = if picked is .Some(p) { ui.Id { bits: p.target.owner.key } } else { ui.Id.none() }
+             let keep = ui.engine.prior_field_sel(w, id)
++            // A label gives the keyboard to its control, without pressing it (RaktUI).
++            let named = if picked is .None { ui.engine.labelled(w, x, y) } else { id }
+             w.eph.grip = picked
+             w.eph.grip_serial = serial
+             let pressed = w.eph.press_to(id)
+             let was_ptr = w.eph.pointer_focus
+-            let focused = focus_button(mut w.eph, id)
+-            w.eph.pointer_focus = !id.is_none()
++            let focused = if named == id { focus_button(mut w.eph, id) } else if named == w.eph.focus { false } else { focus_brought(mut w, named) ?? false }
++            w.eph.pointer_focus = !named.is_none()
+             let modality = w.eph.pointer_focus != was_ptr
+             let placed = if id.is_none() { false } else { ui.engine.place_field_hit(mut w, id, x, keep) }
+             let down_need = paint_if(pressed || focused || modality || placed)
+@@ -3919,12 +4030,9 @@
              if id.is_none() {
                  clear_pending_focus(mut w)
                  (paint_if(focus_button(mut w.eph, ui.Id.none())), .Done)
@@ -4084,7 +4163,7 @@
              } else { (ui.engine.FrameKind.Idle, .Done) }
          }
          ui.Input.Voice { id } => (paint_if(w.eph.voice_to(id)), .Done)
-@@ -3946,6 +4052,8 @@
+@@ -3946,6 +4054,8 @@
                  (input_tick_need(w), .Done)
              }
          }
@@ -4612,7 +4691,7 @@
  /// The identity of the last declaration, for linking its paint-only affordances.
  @budget(max_heap_allocs: 0)
  pub fn View.last_id<Msg>(v: ui.View<Msg>) -> ui.Id {
-@@ -2715,6 +2786,19 @@
+@@ -2715,6 +2786,21 @@
      decorative: bool = false
      draggable: bool = false
      input_handler: bool = false
@@ -4629,10 +4708,12 @@
 +    keys: ui.Keys = .Text
 +    /// It takes files from outside: what `View.takes_files` marked (RaktUI).
 +    files: bool = false
++    /// It is the label of the control after it: what `View.labels_next` marked (RaktUI).
++    labels: bool = false
      flags: u8
      value_at: u32
      value_len: u32
-@@ -2732,6 +2816,44 @@
+@@ -2732,6 +2818,44 @@
      })
      v.edit_gen = v.edit_gen.wrapping_add(1u64)
  }
