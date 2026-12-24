@@ -16,18 +16,19 @@ anything new. What is known to be off stands in [status](status.md).
 - **A start.** One command makes an app; small examples show a form, a list with undo, records over an API, whole pages.
 - **Every component on a page of its own** on the site, with its code, its options and its keys.
 - **Answers that are screens.** What a model writes is drawn with the library's parts, and an app adds blocks of its own.
+- **Files and clipboard.** Choosing, dropping, saving and copying are done by the library instead of by each app.
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
 
 ## Now
 
-- **Files and clipboard** taken care of by the library: choosing, dropping, copying, instead of by each app.
 - **Drawn answers with a real model.** `examples/ask` can ask one. How well it keeps to the guide has to be seen, and the guide to be bettered.
+- **Languages.** The library's own words and an app's messages in any language, with their plurals, changed while the app runs. Dates,
+  numbers and sorting as the reader is used to, every script drawn, and writing from right to left.
 - **Screen readers.** The names and roles are there; nobody has listened yet, with VoiceOver, NVDA or Orca.
 
 ## Then: for real apps
 
-- **Windows and Linux as good as the Mac.** Windows has not been tried at all. Wayland, input methods and pointer shapes on Linux.
-- **Languages.** Dates, numbers and sorting by the reader's language, and writing from right to left.
+- **Windows and Linux as good as the Mac.** Windows has not been tried at all, and files are not taken there. Wayland, input methods and pointer shapes on Linux.
 - **Smaller apps on the desktop.** Only the looks, letters and parts an app uses.
 - **Data that lasts.** Pages of rows as they are scrolled to, changes made offline and sent later, and live updates.
 - **Names that stay.** Public names settle, and a change that breaks an app is written down with how to move.

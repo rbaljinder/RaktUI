@@ -67,6 +67,13 @@
 // macOS applicationShouldHandleReopen:hasVisibleWindows:; mods bit 0 and a are 1 when visible
 // windows exist, 0 otherwise. Matches ui.EV_REOPEN in pkg/ui/host/abi.blood.
 #define UI_EV_REOPEN      19u
+// RaktUI: files held over the window, dropped on it or chosen in a dialog. `mods` says which, a and b where, in 1/16 pt;
+// blood_ui_files_take hands over the files. Matches ui.engine.EV_FILES in pkg/ui/files.blood.
+#define UI_EV_FILES       20u
+#define UI_FILES_OVER     0u
+#define UI_FILES_OUT      1u
+#define UI_FILES_DROPPED  2u
+#define UI_FILES_CHOSEN   3u
 // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
 // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
 // commit came from OS key auto-repeat; the two flags are never combined.

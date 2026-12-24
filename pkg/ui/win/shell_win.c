@@ -3618,3 +3618,21 @@ uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t l
     OpenFn open = shell ? (OpenFn)(void *)GetProcAddress(shell, "ShellExecuteW") : NULL;
     return open && (INT_PTR)open(NULL, L"open", at, NULL, NULL, SW_SHOWNORMAL) > 32 ? 1 : 0;
 }
+
+// RaktUI: files are not taken here yet, neither dropped nor through a dialog.
+uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds, uint64_t len, uint64_t flags) {
+    (void)host; (void)kinds; (void)len; (void)flags;
+    return 0uLL;
+}
+uint64_t blood_ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) {
+    (void)host; (void)out; (void)cap;
+    return 0uLL;
+}
+uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes) {
+    (void)host; (void)yes;
+    return 0uLL;
+}
+uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name, uint64_t name_len, const uint8_t *bytes, uint64_t len) {
+    (void)host; (void)name; (void)name_len; (void)bytes; (void)len;
+    return 0uLL;
+}

@@ -3,9 +3,13 @@
 
 const decoder = new TextDecoder(), encoder = new TextEncoder()
 
+// How much of the reader's own files is kept at once.
+const MOST = 256 << 20
+
 export function files(assets, came) {
   const here = new Map(), packs = new Map()
-  let held = []
+  const theirs = []
+  let held = [], given = 0
 
   const bytes = async at => {
     const r = await fetch(at)
@@ -57,5 +61,22 @@ export function files(assets, came) {
       return b ? b.length : -1
     },
     read: path => here.get(path),
+    // Keeps the reader's own files where the app can read them, and says under which names. The oldest go once there is too much.
+    async give(list) {
+      const out = []
+      for (const file of list) {
+        const path = `/files/${++given}/${file.name}`
+        here.set(path, new Uint8Array(await file.arrayBuffer()))
+        out.push({ path, size: file.size })
+      }
+      theirs.push(...out)
+      let all = theirs.reduce((n, one) => n + one.size, 0)
+      while (all > MOST && theirs.length > out.length) {
+        const old = theirs.shift()
+        all -= old.size
+        here.delete(old.path)
+      }
+      return out
+    },
   }
 }

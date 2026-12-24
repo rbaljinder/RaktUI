@@ -1,5 +1,5 @@
-/// Choosing files: a form's one-line picker, and the area to drop them on. The toolkit opens no file dialog and reports no
-/// dropped file, so the app does both and hands the names back.
+/// Choosing files: a form's one-line picker, and the area to drop them on. Both take files dropped on them, and an app that hands what
+/// they send to `FileRules.take` has the system's dialog opened as well.
 namespace rakt
 
 pub struct FileFieldSpec {
@@ -10,8 +10,8 @@ pub struct FileFieldSpec {
     pub none: str = ""
 }
 
-/// A framed file picker. `names` are the files chosen; a press sends `msg`, for the app to open its file dialog.
-pub fn file_field<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, frame: rakt.FieldFrame, names: Vec<str>, spec: FileFieldSpec, move msg: Msg) {
+/// A framed file picker. `names` are the files chosen.
+pub fn file_field<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, frame: rakt.FieldFrame, names: Vec<str>, spec: FileFieldSpec, send: |move FileEdit| -> Msg) {
     let choose = if spec.choose.len() > 0 { spec.choose.clone() } else if spec.multiple { "Choose files" } else { "Choose file" }
     let said = ""
     for i in 0..names.len() {
@@ -30,13 +30,18 @@ pub fn file_field<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, frame: rakt
             file_words(mut v, t, t.part(rakt.parts.fields.FILE_BUTTON_OFF), choose, words, shown, more, rakt.Wear {})
         }
     } else {
-        rakt.press(mut v, t, "file", rakt.parts.fields.FILE, b, name, 0u8, rakt.Wear {}, move msg) { v, _, state =>
-            // The box is the control and shows where the keyboard is; the button in it only answers the pointer.
-            let on = if state == .Focus && t.live.pose is .None { rakt.State.Rest } else { state }
+        let id = v.scope_id().child("takes")
+        let held = t.live.held == id
+        let takes = v.open_stack("takes", ui.Box { w: .Fill, h: .Hug })
+        rakt.press(mut v, t, "file", rakt.parts.fields.FILE, b, name, 0u8, rakt.Wear {}, send(.Browse(id))) { v, _, state =>
+            // The box is the control and shows where the keyboard is; the button in it only answers the pointer, and files held over it.
+            let on = if held { rakt.State.Hover } else if state == .Focus && t.live.pose is .None { rakt.State.Rest } else { state }
             let button = rakt.parts.fields.FILE_BUTTON
             let wear = rakt.Wear {}.giving(mut v, t, "choose", t.give_of(button), t.size_of(v.scope_id().child("choose")), state == .Press)
-            file_words(mut v, t, t.part_in(button, on), choose, words, shown, more, wear)
+            file_words(mut v, t, t.part_in(button, on), if held { "Drop here" } else { choose }, words, shown, more, wear)
         }
+        v.end(move takes)
+        rakt.takes_files(mut v) { move files => send(.Add(move files)) }
     }
     rakt.field_close(mut v, t, move g, frame)
 }
@@ -49,13 +54,31 @@ fn file_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, face: rakt.Part, choose: 
 }
 
 /// A file as the list under a dropzone shows it.
-pub struct FileRow { pub name: str, pub bytes: u64 }
+@derive(Show)
+pub struct FileRow {
+    pub name: str
+    pub bytes: u64
+    /// Where it can be read from, with `std.sys.Fs`: its path, or in a browser one of the page's own. "" for one that is not here.
+    pub at: str = ""
+}
+
+/// Has the box just closed take the files dropped on it or chosen for it. `t.live.held` is its id while some are held over it. Tab
+/// passes it by: something in it has to be there for the keyboard.
+pub fn takes_files<Msg>(mut v: ui.View<Msg>, send: |move Vec<FileRow>| -> Msg) {
+    v.on_input { move e => match e.kind {
+        .Files { files } => ui.Reply.Send(send(rakt.file_rows(files)))
+        _ => ui.Reply.Pass
+    } }
+    v.takes_files()
+    // Tab stops at the control in it.
+    v.tab_skip()
+}
 
 /// "18 kB": thousands, one decimal under ten.
 pub fn file_size(bytes: u64) -> str {
     let units = ["kB", "MB", "GB", "TB"]
     if bytes == 1 { return "1 byte" }
-    if bytes < 1000 { return "$bytes byte" }
+    if bytes < 1000 { return "$bytes bytes" }
     let n = bytes.to_f64()
     let unit: u64 = 0
     n = n / 1000.0
@@ -69,8 +92,10 @@ pub fn file_size(bytes: u64) -> str {
 
 @derive(Show)
 pub enum FileEdit {
-    /// Open the file dialog.
-    Browse
+    /// Open the file dialog, for the box with this id.
+    Browse(ui.Id)
+    /// These were dropped on it, or chosen.
+    Add(Vec<FileRow>)
     /// Take away the file at this place in the list.
     Remove(u64)
 }
@@ -92,9 +117,12 @@ pub struct DropSpec {
     pub compact: bool = false
     pub wrong: bool = false
     pub disabled: bool = false
-    /// Files are held over it.
+    /// Drawn as while files are held over it, for a picture of it.
     pub over: bool = false
 }
+
+/// What the area says it takes, as a rule for `FileRules.take`.
+pub fn DropSpec.rules(s: DropSpec) -> rakt.FileRules { rakt.FileRules { accept: s.accept.clone(), max_size: s.max_size, max_files: s.max_files } }
 
 fn DropSpec.said(s: DropSpec) -> str {
     if s.hint.len() > 0 || s.badges.len() > 0 { return s.hint.clone() }
@@ -110,7 +138,7 @@ pub fn file_dropzone<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: s
         let skin = if spec.disabled { rakt.parts.fields.DROP_OFF } else if spec.wrong { rakt.parts.fields.DROP_WRONG } else { rakt.parts.fields.DROP }
         let id = v.scope_id().child("zone")
         let state = if spec.disabled { rakt.State.Rest } else { t.state(mut v, id) }
-        let p = t.part_in(if spec.over && !spec.disabled { rakt.parts.fields.DROP_OVER } else { skin }, state).to_owned()
+        let p = t.part_in(if (spec.over || t.live.held == id) && !spec.disabled { rakt.parts.fields.DROP_OVER } else { skin }, state).to_owned()
         if spec.compact {
             let small = t.part(rakt.parts.fields.DROP_SMALL)
             p.pad = small.pad
@@ -119,7 +147,7 @@ pub fn file_dropzone<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: s
         let b = ui.Box { w: .Fill, h: .Hug, align: .Center, gap: p.gap }
         let wear = rakt.Wear {}
         let outer = v.open_stack("zone", outer_box(mut v, p, b, wear))
-        if !spec.disabled { v.on_click(send(.Browse)) }
+        if !spec.disabled { v.on_click(send(.Browse(id))) }
         v.describe(if spec.disabled { ui.DISABLED } else { 0u8 }, label)
         // The button in it is the stop for Tab.
         v.tab_skip()
@@ -164,10 +192,11 @@ pub fn file_dropzone<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: s
             if spec.disabled {
                 rakt.hold(mut v, t, "browse", rakt.parts.fields.DROP_BUTTON_OFF, button, "$label: ${spec.button}", wear) { v, q => rakt.text(mut v, "words", q, spec.button) }
             } else {
-                rakt.press(mut v, t, "browse", rakt.parts.fields.DROP_BUTTON, button, "$label: ${spec.button}", 0u8, rakt.Wear { gives: .Some(true), ..wear }, send(.Browse)) { v, q, _ => rakt.text(mut v, "words", q, spec.button) }
+                rakt.press(mut v, t, "browse", rakt.parts.fields.DROP_BUTTON, button, "$label: ${spec.button}", 0u8, rakt.Wear { gives: .Some(true), ..wear }, send(.Browse(id))) { v, q, _ => rakt.text(mut v, "words", q, spec.button) }
             }
         }
         rakt.close(mut v, move d, p, wear)
+        if !spec.disabled { takes_files(mut v) { move files => send(.Add(move files)) } }
         if files.len() > 0 { file_list(mut v, t, files, spec.disabled, send) }
     }
 }

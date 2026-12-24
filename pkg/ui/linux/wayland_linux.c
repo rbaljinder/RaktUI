@@ -22,6 +22,7 @@ typedef struct WlClipOffer {
     struct wl_data_offer *offer;
     char                  mime[WL_CLIP_MIME_CAP];
     int                   rank;
+    bool                  files; // RaktUI
 } WlClipOffer;
 
 typedef struct WlClipState {
@@ -34,6 +35,9 @@ typedef struct WlClipState {
     char                           sel_mime[WL_CLIP_MIME_CAP];
     int                            sel_rank;
     struct wl_data_offer          *dnd_offer;
+    // RaktUI: it is files, and the number its answers are to carry.
+    bool                           dnd_files;
+    uint32_t                       dnd_serial;
     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
     uint32_t                       last_serial;
     bool                           has_serial;
@@ -152,11 +156,14 @@ static void wl_clip_record_mime(char *dst, size_t dst_cap, int *rank_io, const c
     *rank_io = rk;
 }
 
+#define WL_FILES "text/uri-list"
+
 static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *mime) {
     WlClipState *cs = (WlClipState *)d;
     if (!cs || !offer || !mime) return;
     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
         if (cs->pending_offers[i].offer == offer) {
+            if (strcmp(mime, WL_FILES) == 0) cs->pending_offers[i].files = true;
             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
             return;
         }
@@ -204,15 +211,25 @@ static void wl_clip_dd_offer(void *d, struct wl_data_device *dev, struct wl_data
     wl_data_offer_add_listener(id, &wl_clip_offer_l, cs);
 }
 
+// Files over the surface, whose own points are the window's before the reader's zoom (RaktUI).
+static void wl_files_over(WlClipState *cs, wl_fixed_t x, wl_fixed_t y) {
+    LinuxShell *s = (LinuxShell *)cs->owner;
+    ui_linux_files(s, UI_FILES_OVER, wl_fixed_to_double(x) / ui_scale_of(s), wl_fixed_to_double(y) / ui_scale_of(s));
+}
+
 static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
-    (void)dev; (void)sf; (void)x; (void)y;
+    (void)dev; (void)sf;
     WlClipState *cs = (WlClipState *)d;
     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
     if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
     cs->dnd_offer = id;
+    cs->dnd_files = false;
+    cs->dnd_serial = ser;
     if (id) {
+        for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) if (cs->pending_offers[i].offer == id) cs->dnd_files = cs->pending_offers[i].files;
         (void)wl_clip_take_pending(cs, id, NULL, NULL);
         wl_data_offer_accept(id, ser, NULL);
+        if (cs->dnd_files) wl_files_over(cs, x, y);
     }
 }
 
@@ -222,12 +239,54 @@ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
     if (cs && cs->dnd_offer) {
         wl_data_offer_destroy(cs->dnd_offer);
         cs->dnd_offer = NULL;
+        if (cs->dnd_files) ui_linux_files((LinuxShell *)cs->owner, UI_FILES_OUT, 0.0, 0.0);
+        cs->dnd_files = false;
     }
 }
 static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
-    (void)d; (void)dev; (void)tm; (void)x; (void)y;
+    (void)dev; (void)tm;
+    WlClipState *cs = (WlClipState *)d;
+    if (cs && cs->dnd_files) wl_files_over(cs, x, y);
 }
-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+
+UI_LINUX_INTERNAL void wayland_files_answer(LinuxShell *s) {
+    WlClipState *cs = wl_clip_find(s);
+    if (!cs || !cs->dnd_offer || !cs->dnd_files) return;
+    wl_data_offer_accept(cs->dnd_offer, cs->dnd_serial, s->files_welcome ? WL_FILES : NULL);
+    wl_display_flush(s->wl_dpy);
+}
+
+// The list is short and written by who dragged it, who is given a second for it.
+static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
+    (void)dev;
+    WlClipState *cs = (WlClipState *)d;
+    int fds[2];
+    if (!cs || !cs->dnd_offer || !cs->dnd_files || !ui_linux_files_pipe(fds)) return;
+    (void)fcntl(fds[0], F_SETFL, O_NONBLOCK);
+    LinuxShell *s = (LinuxShell *)cs->owner;
+    wl_data_offer_receive(cs->dnd_offer, WL_FILES, fds[1]);
+    wl_display_flush(s->wl_dpy);
+    close(fds[1]);
+    enum { MOST = 1 << 20 };
+    char *uris = (char *)malloc(MOST);
+    size_t n = 0u;
+    uint64_t until = mono_ns() + 1000000000uLL;
+    while (uris && n < MOST - 1u && mono_ns() < until) {
+        ssize_t got = read(fds[0], uris + n, MOST - 1u - n);
+        if (got == 0) break;
+        if (got > 0) { n += (size_t)got; continue; }
+        if (errno != EAGAIN && errno != EINTR) break;
+        struct pollfd p = { .fd = fds[0], .events = POLLIN };
+        (void)poll(&p, 1, 50);
+    }
+    close(fds[0]);
+    if (uris) uris[n] = 0;
+    (void)ui_linux_files_dropped(s, uris, s->files_x / 16.0, s->files_y / 16.0);
+    free(uris);
+    wl_data_offer_destroy(cs->dnd_offer);
+    cs->dnd_offer = NULL;
+    cs->dnd_files = false;
+}
 
 static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
     (void)dev;
@@ -760,6 +819,7 @@ static void app_id_of(const char *title, char *out, size_t cap) {
 }
 
 UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
+    ui_files_forget((uint64_t)(uintptr_t)s);
     wl_clip_release(s);
 #if UI_LINUX_HAS_TEXT_INPUT
     if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }

@@ -54,6 +54,8 @@ static inline uint32_t ui_inbox_evict_rank(HostEvent ev) {
             return 0u;
         case UI_EV_PREEDIT:
             return ev.mods == 0u ? 0u : 1u;
+        case UI_EV_FILES:
+            return ev.mods == UI_FILES_OVER ? 1u : 0u;
         case UI_INBOX_EV_TICK:
         case UI_INBOX_EV_MOVE:
         case UI_INBOX_EV_SCROLL:

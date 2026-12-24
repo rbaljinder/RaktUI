@@ -201,6 +201,30 @@ if now.dark != was.dark { t.ask(t.look.clone(), t.palette.clone(), if now.dark {
 if now != was { wants.write("list", .Keep { all: move now }) }
 ```
 
+## Files, and the clipboard
+
+A file field and a drop area take files that are dropped on them, light up while some are held over them, and open the system's dialog
+when they are pressed. One line in `on` does all of it, and says why a file was left out:
+
+```blood
+.File(edit) => { s.why = RULES.take(mut t, mut s.files, edit) }
+
+const RULES: rakt.FileRules = rakt.FileRules { accept: "image/*, .pdf", max_size: 10000000, max_files: 5 }
+```
+
+`s.files` is a list of `rakt.FileRow`. Each has a name, a size and `at`, where `std.sys.Fs` can read it. In a browser that is a path of
+the page's own: the file is in the page's memory, up to 256 MB in all, and nothing is sent anywhere.
+
+- `rakt.takes_files(mut v) { move files => .Dropped(move files) }` makes the box just closed take files. `t.live.held` is its id while some are over it.
+- `t.choose(id, ["csv"], false)` opens the dialog for that box. With `ui.Id.none()` the files come to `App.files`, as do those dropped
+  where nothing takes them.
+- `t.save("donors.csv", bytes)` asks where to put a file, and in a browser downloads it.
+- `t.clip(text)` copies. The button of a component that shows that text says "Copied" for a moment by itself; for a button of your own,
+  `t.clipped(text)` is true for as long.
+
+On Linux the dialog is `zenity` or `kdialog`, whichever the desktop has; without either, `t.choose` does nothing. On Windows none of the
+file parts works yet.
+
 ## In a browser
 
 The same app runs on a page. `web/records` is `examples/records` as a WebAssembly module: the page draws with one instance of it, and

@@ -280,7 +280,10 @@ navigation groups no arrow keys; the navigation menu neither opens on hover nor 
 
 **charts**: no SVG export (there is no SVG); numbers in US English.
 
-**display, feedback**: the app copies to the clipboard and keeps the toasts' clock; numbers and dates in US English.
+**files**: tried in Chrome and on Linux with X11. The Mac's panels and drops are written and compiled, and nobody has used them; nor have
+drops under Wayland. Windows has none of it. Pictures and files cannot be pasted, and nothing can be dragged out of a window.
+
+**display, feedback**: the app keeps the toasts' clock; numbers and dates in US English.
 
 **layout**: `flow` lines things up by their tops, middles or feet, not by their letters, and does not stretch them. Panes and scroll areas
 have not been dragged in a live window.

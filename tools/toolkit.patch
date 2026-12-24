@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,86 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -23,6 +23,11 @@
 +  window asks.
 +- **An address can be opened** (`Window.open_address`): `xdg-open` on Linux, `NSWorkspace` on a Mac, `ShellExecuteW` on Windows, a
 +  new tab in a browser. Only `http`, `https` and `mailto`, so that no text from elsewhere starts a program.
++- **Files come in, and go out.** A box marked with `View.takes_files` is handed what is dropped on it as `InputKind.Files`, and
++  `Scene.files_over` says while files are held over it; `Window.choose_files` opens the system's dialog and `Window.save_file` asks
++  where to put one. The host brings an `EV_FILES`. On a Mac these are AppKit's panels and dragging; on Linux drops come by XDND or
++  Wayland's data device and the dialog is the desktop's own `zenity` or `kdialog`; a browser has a chooser, its own drops, and a
++  download. On Windows there is none of it yet, and the calls say so.
 +- **Linux draws up to 16384 triangles and lines in a frame**, four times what it did: a page of charts passes 4096 of each, and
 +  what is over the limit is silently not drawn. macOS has no such limit; Windows still stops at 4096.
 +- **Linux builds as a package fetched from Git.** Blood compiles a fetched package's C with inline assembly off, which is how
@@ -80,8 +85,8 @@
 +- **What an app says of the screen reaches all it draws** (`View.dot`): how large a dot is, so that a sign made of squares can have
 +  whole ones without every caller handing the number on. The toolkit only carries it.
 +
-+The macOS and Windows parts are the size unit, that shader line, that title bar and opening an address. They have not been
-+compiled where RaktUI is tested, which is Linux.
++The macOS and Windows parts are the size unit, that shader line, that title bar, opening an address and, on macOS, files. The
++checks on GitHub compile the macOS part; nobody has compiled the Windows one.
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
 @@ -328,7 +328,7 @@
@@ -158,6 +163,123 @@
  }
  
  @derive(Copy)
+--- a/pkg/ui/files.blood
++++ b/pkg/ui/files.blood
+@@ -0,0 +1,114 @@
++/// Files from outside (RaktUI): dropped on the window, chosen in the system's dialog, or handed over by a test.
++namespace ui
++
++/// A file as the system names it. In a browser `path` is one of the page's own, under which the file can be read like any other.
++@derive(Eq, Show)
++pub struct GivenFile { pub path: str, pub size: u64 }
++
++/// Says that the box just closed takes files. They come to its `View.on_input`, which stands before this, as `InputKind.Files`.
++pub fn View.takes_files<Msg>(mut v: ui.View<Msg>) { ui.mark_control(mut v, ui.engine.Mark { node: 0u32, files: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }) }
++
++/// The box that takes the files held over `x`, `y`: the innermost one there, unless something else lies over it.
++priv fn taker<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> ui.Id {
++    let d = w.slab.v.decl
++    let rows = w.latch.routes().rows
++    let k = rows.len()
++    while k > 0 {
++        k -= 1
++        let r = rows[k]
++        if r.lane != .Control || ui.engine.beside(x, r.x, r.w) != 0.0 || ui.engine.beside(y, r.y, r.h) != 0.0 { continue }
++        let .Some(target) = r.target else { return ui.Id.none() }
++        let .Some(node) = d.find(ui.Id { bits: target.owner.key }) else { continue }
++        let up = node
++        while up != ui.NO_NODE {
++            if ui.engine.takes_files(d, up) { return d.id[up.to_u64()] }
++            up = d.parent[up.to_u64()]
++        }
++        return ui.Id.none()
++    }
++    let shown = w.slab.shown.presented
++    for m in 0..d.marks.len() {
++        let mark = d.marks[d.marks.len() - 1 - m]
++        let i = mark.node.to_u64()
++        if !mark.files || i >= shown.len() { continue }
++        if ui.engine.beside(x, shown[i].x, shown[i].w) == 0.0 && ui.engine.beside(y, shown[i].y, shown[i].h) == 0.0 { return d.id[i] }
++    }
++    ui.Id.none()
++}
++
++/// Files are held over `x`, `y`; true where something there takes them.
++pub fn Scene.hold_files<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
++    let at = taker(w, x, y)
++    if at != w.eph.files_over {
++        w.eph.files_over = at
++        w.invalidate()
++    }
++    !at.is_none()
++}
++
++/// No files are held over the window any more.
++pub fn Scene.unhold_files<Msg>(mut w: ui.Scene<Msg>) {
++    if w.eph.files_over.is_none() { return }
++    w.eph.files_over = ui.Id.none()
++    w.invalidate()
++}
++
++/// The box files are held over, if it takes them.
++pub fn Scene.files_over<Msg>(w: ui.Scene<Msg>) -> ui.Id { w.eph.files_over }
++
++/// Whether the node `id` is there and takes files, in sight or not.
++fn Scene.takes_files<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool { w.slab.v.decl.find(id) is .Some(node) && ui.engine.takes_files(w.slab.v.decl, node) }
++
++/// The files now being chosen are for `id`.
++pub fn Scene.files_for<Msg>(mut w: ui.Scene<Msg>, id: ui.Id) { w.eph.files_for = id }
++
++/// Files that came and that no box takes, once.
++pub fn Scene.loose_files<Msg>(mut w: ui.Scene<Msg>) -> Vec<GivenFile> { std.mem.take(mut w.loose) }
++
++namespace ui.engine
++
++fn takes_files(d: Decl, node: u32) -> bool {
++    for m in d.marks { if m.node == node && m.files { return true } }
++    false
++}
++
++/// Files held over the window, dropped on it or chosen: `mods` is one of `FILES_*`, `(a, b)` the place in 1/16 pt.
++pub const EV_FILES: u32 = 20u32
++pub const FILES_OVER: u32 = 0u32
++pub const FILES_OUT: u32 = 1u32
++pub const FILES_DROPPED: u32 = 2u32
++pub const FILES_CHOSEN: u32 = 3u32
++
++/// What the host has for the last `EV_FILES`: each file's size, a space, its path and a zero byte.
++priv fn host_files(host: u64) -> Vec<ui.GivenFile> needs { ui.WindowHost } {
++    let said = provide { std.mem.Arena } {
++        let empty: [u8] = std.slice.new<u8>(0, 0)
++        let n = ui.WindowHost.files_take(host, mut empty)
++        if n == 0u64 { return [] }
++        let raw: [u8] = std.slice.new<u8>(n, 0)
++        if ui.WindowHost.files_take(host, mut raw) != n { return [] }
++        std.text.from_utf8_lossy(raw[0u64..n])
++    }
++    let out: Vec<ui.GivenFile> = []
++    for one in said.split("\u{0}") {
++        let at = one.find(" ") ?? continue
++        out.push(ui.GivenFile { path: one[at + 1..].clone(), size: std.text.parse_u64(one[..at]) ?? 0u64 })
++    }
++    out
++}
++
++/// What an `EV_FILES` means for `w`: the input it brings, if any.
++fn files_input<Msg>(mut w: ui.Scene<Msg>, host: u64, ev: HostEvent) -> Option<ui.Input> needs { ui.WindowHost } {
++    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
++    match ev.mods {
++        FILES_OVER => { let _ = ui.WindowHost.files_welcome(host, if w.hold_files(x, y) { 1u64 } else { 0u64 }); .None }
++        FILES_DROPPED => {
++            let _ = w.hold_files(x, y)
++            let id = w.eph.files_over
++            w.unhold_files()
++            .Some(ui.Input.Files { id, files: host_files(host) })
++        }
++        FILES_CHOSEN => .Some(ui.Input.Files { id: std.mem.replace(mut w.eph.files_for, ui.Id.none()), files: host_files(host) })
++        _ => { w.unhold_files(); .None }
++    }
++}
 --- a/pkg/ui/gpu/abi.blood
 +++ b/pkg/ui/gpu/abi.blood
 @@ -612,6 +612,14 @@
@@ -388,16 +510,26 @@
  }
  
  /// Physical backing dimensions `(w, h)` in pixels reported by `Window.pixel_size`.
-@@ -463,6 +464,8 @@
+@@ -463,6 +464,18 @@
      fn field_offsets(host: u64, text: [u8], size_pt: f32, face: u64, bytes: [u64], mut out: [f32]) -> u64 = "blood_ui_field_offsets"
      fn clipboard_read(host: u64, mut out: [u8]) -> u64 = "blood_ui_clipboard_read"
      fn clipboard_write(host: u64, text: [u8]) -> u64 = "blood_ui_clipboard_write"
 +    /// RaktUI: has the system open a web or mail address in the program meant for it. 1 when that was begun.
 +    fn open_address(host: u64, address: [u8]) -> u64 = "blood_ui_open_address"
++    /// RaktUI: opens the system's dialog for choosing files. `kinds` are endings without their dot, one a line, or none for any; bit 0 of
++    /// `flags` lets several be chosen. 1 when it was opened; what is chosen comes as an `EV_FILES`.
++    fn choose_files(host: u64, kinds: [u8], flags: u64) -> u64 = "blood_ui_choose_files"
++    /// RaktUI: the files of the last `EV_FILES`, each its size, a space, its path and a zero byte. Returns how long that is, and hands it
++    /// out, once, where `out` has the room.
++    fn files_take(host: u64, mut out: [u8]) -> u64 = "blood_ui_files_take"
++    /// RaktUI: whether files held over the window can be dropped where they are.
++    fn files_welcome(host: u64, yes: u64) -> u64 = "blood_ui_files_welcome"
++    /// RaktUI: has the reader say where `bytes` are to be kept as a file, first called `name`. 1 when that was begun.
++    fn save_file(host: u64, name: [u8], bytes: [u8]) -> u64 = "blood_ui_save_file"
      fn measure_text(host: u64, text: [u8], size_pt: f32, weight: u64, family: [u8]) -> f32 = "blood_ui_measure_text"
      /// Fills `out` with `ui.FONT_METRICS_LEN` points (ascent, descent, leading, cap height) of
      /// slot `face` at `size_pt`; returns how many it wrote, zero when the host has no metrics.
-@@ -541,7 +544,7 @@
+@@ -541,7 +554,7 @@
  }
  
  /// `ui_host_abi_gen.h`: the C declarations for `DisplayMetrics`, `A11yNode`, `ImeCursor`, and
@@ -501,6 +633,270 @@
                  let single_line = (tr.align & ui.engine.RUN_TRIM_CAP) != 0u8 || r.h <= size_pt * 2.2
                  let align_base: u8 = tr.align & ALIGN_MASK
                  let hscroll_input = c.w > 0.0 && r.w > c.w + 4.0
+--- a/pkg/ui/linux/files_linux.c
++++ b/pkg/ui/linux/files_linux.c
+@@ -0,0 +1,261 @@
++// RaktUI: files dropped on the window, chosen in the desktop's dialog, or saved. Linux has no dialog of its own to call: this runs the
++// one the desktop brings, kdialog on KDE and zenity elsewhere, and waits for it on a thread. Part of shell_linux.c.
++#include <poll.h>
++#include <spawn.h>
++#include "../ui_files.h"
++
++extern char **environ;
++
++// A pipe that no other program this one starts is handed.
++UI_LINUX_INTERNAL bool ui_linux_files_pipe(int fds[2]) {
++    if (pipe(fds) != 0) return false;
++    (void)fcntl(fds[0], F_SETFD, FD_CLOEXEC);
++    (void)fcntl(fds[1], F_SETFD, FD_CLOEXEC);
++    return true;
++}
++
++// --- Dropped ---------------------------------------------------------------------------------
++
++UI_LINUX_INTERNAL void ui_linux_files(LinuxShell *s, uint32_t phase, double x_pt, double y_pt) {
++    int32_t x = clamp_fp16(x_pt), y = clamp_fp16(y_pt);
++    if (phase == UI_FILES_OVER) {
++        if (s->files_over && s->files_x == x && s->files_y == y) return;
++    } else {
++        s->files_welcome = false;
++    }
++    s->files_over = phase == UI_FILES_OVER;
++    s->files_x = x;
++    s->files_y = y;
++    push(s, (HostEvent){ .kind = UI_EV_FILES, .mods = phase, .a = x, .b = y, .t_ns = mono_ns() });
++}
++
++static int files_hex(char c) {
++    if (c >= '0' && c <= '9') return c - '0';
++    c = (char)(c | 32);
++    return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
++}
++
++// `uris` as text/uri-list has them, one a line. Overwrites them as it goes.
++static void files_from_uris(UiFilesDraft *d, char *uris) {
++    char *rest = NULL;
++    for (char *line = strtok_r(uris, "\r\n", &rest); line; line = strtok_r(NULL, "\r\n", &rest)) {
++        if (strncmp(line, "file://", 7) != 0) continue;
++        char *from = strchr(line + 7, '/');
++        if (!from) continue;
++        char *to = from;
++        for (char *c = from; *c; c++) {
++            int hi = c[0] == '%' ? files_hex(c[1]) : -1, lo = hi >= 0 ? files_hex(c[2]) : -1;
++            if (lo >= 0) { *to++ = (char)(hi * 16 + lo); c += 2; } else { *to++ = *c; }
++        }
++        *to = 0;
++        ui_files_add(d, from);
++    }
++}
++
++UI_LINUX_INTERNAL bool ui_linux_files_dropped(LinuxShell *s, char *uris, double x_pt, double y_pt) {
++    UiFilesDraft d = {0};
++    if (uris) files_from_uris(&d, uris);
++    bool any = ui_files_hold((uint64_t)(uintptr_t)s, &d);
++    ui_linux_files(s, any ? UI_FILES_DROPPED : UI_FILES_OUT, x_pt, y_pt);
++    return any;
++}
++
++// --- Chosen and saved ------------------------------------------------------------------------
++
++#define FILES_WORDS 12
++
++typedef struct FilesAsk {
++    uint64_t host;
++    char    *words[FILES_WORDS + 1];
++    int      n;
++    uint8_t *bytes;
++    uint64_t len;
++    bool     save;
++} FilesAsk;
++
++// One dialog at a time, whichever window it is for.
++static atomic_bool files_asking;
++
++static void files_free(FilesAsk *ask) {
++    for (int i = 0; i < ask->n; i++) free(ask->words[i]);
++    free(ask->bytes);
++    free(ask);
++}
++
++static void files_say(FilesAsk *ask, const char *word) {
++    char *own = ask->n < FILES_WORDS ? strdup(word) : NULL;
++    if (own) ask->words[ask->n++] = own;
++}
++
++static bool files_has(const char *tool) {
++    const char *at = getenv("PATH");
++    char full[4096];
++    while (at && *at) {
++        size_t n = strcspn(at, ":");
++        if (snprintf(full, sizeof full, "%.*s/%s", (int)n, at, tool) < (int)sizeof full && access(full, X_OK) == 0) return true;
++        at += n + (at[n] == ':');
++    }
++    return false;
++}
++
++static const char *files_tool(void) {
++    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
++    bool kde = desktop && strstr(desktop, "KDE") && files_has("kdialog");
++    return kde ? "kdialog" : files_has("zenity") ? "zenity" : files_has("kdialog") ? "kdialog" : NULL;
++}
++
++// What the dialog prints, or NULL where it was closed without an answer.
++static char *files_answer(char *const words[]) {
++    int fds[2];
++    if (!ui_linux_files_pipe(fds)) return NULL;
++    posix_spawn_file_actions_t acts;
++    posix_spawn_file_actions_init(&acts);
++    posix_spawn_file_actions_adddup2(&acts, fds[1], 1);
++    pid_t pid = 0;
++    int bad = posix_spawnp(&pid, words[0], &acts, NULL, words, environ);
++    posix_spawn_file_actions_destroy(&acts);
++    close(fds[1]);
++    char *out = NULL;
++    size_t len = 0u, cap = 0u;
++    while (!bad) {
++        if (len + 4096u > cap) {
++            char *more = (char *)realloc(out, cap = cap * 2u + 8192u);
++            if (!more) break;
++            out = more;
++        }
++        ssize_t got = read(fds[0], out + len, cap - len - 1u);
++        if (got < 0 && errno == EINTR) continue;
++        if (got <= 0) break;
++        len += (size_t)got;
++    }
++    close(fds[0]);
++    int status = 1;
++    if (!bad) while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
++    if (bad || !out || len == 0u || !WIFEXITED(status) || WEXITSTATUS(status) != 0) { free(out); return NULL; }
++    out[len] = 0;
++    return out;
++}
++
++static void files_write(const char *path, const uint8_t *bytes, uint64_t len) {
++    FILE *f = fopen(path, "wb");
++    bool whole = f && fwrite(bytes, 1, (size_t)len, f) == (size_t)len;
++    if (f && fclose(f) != 0) whole = false;
++    if (!whole) fprintf(stderr, "ui linux: could not write %s: %s\n", path, strerror(errno));
++}
++
++static void *files_wait(void *arg) {
++    FilesAsk *ask = (FilesAsk *)arg;
++    char *said = files_answer(ask->words), *rest = NULL;
++    UiFilesDraft d = {0};
++    for (char *line = said ? strtok_r(said, "\n", &rest) : NULL; line; line = strtok_r(NULL, "\n", &rest)) {
++        if (!ask->save) { ui_files_add(&d, line); continue; }
++        files_write(line, ask->bytes, ask->len);
++        break;
++    }
++    if (!ask->save) {
++        BORROW_SHELL(s, ask->host);
++        if (s && !s->dead && ui_files_hold((uint64_t)(uintptr_t)s, &d)) {
++            push(s, (HostEvent){ .kind = UI_EV_FILES, .mods = UI_FILES_CHOSEN, .t_ns = mono_ns() });
++            signal_wake(s);
++        }
++    }
++    free(d.bytes);
++    free(said);
++    files_free(ask);
++    atomic_store(&files_asking, false);
++    return NULL;
++}
++
++// Takes `ask` over.
++static uint64_t files_begin(FilesAsk *ask) {
++    pthread_t on;
++    if (atomic_exchange(&files_asking, true)) { files_free(ask); return 0uLL; }
++    if (pthread_create(&on, NULL, files_wait, ask) != 0) {
++        files_free(ask);
++        atomic_store(&files_asking, false);
++        return 0uLL;
++    }
++    pthread_detach(on);
++    return 1uLL;
++}
++
++uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds, uint64_t len, uint64_t flags) {
++    BORROW_SHELL(s, host);
++    const char *tool = files_tool();
++    if (!s || s->dead || s->kind == UI_SURFACE_HEADLESS || !tool || len > 1024uLL || (len > 0uLL && !kinds)) return 0uLL;
++    // Each ending in small letters and in capitals: "*.csv *.CSV".
++    char all[8192] = "";
++    size_t n = 0u;
++    for (uint64_t i = 0uLL; i < len;) {
++        uint64_t end = i;
++        while (end < len && kinds[end] != '\n') end++;
++        for (int big = 0; big < 2 && end > i; big++) {
++            n += (size_t)snprintf(all + n, sizeof all - n, "%s*.", n ? " " : "");
++            for (uint64_t c = i; c < end; c++) all[n++] = (char)(big && kinds[c] >= 'a' && kinds[c] <= 'z' ? kinds[c] - 32 : kinds[c]);
++            all[n] = 0;
++        }
++        i = end + 1uLL;
++    }
++    FilesAsk *ask = (FilesAsk *)calloc(1, sizeof *ask);
++    if (!ask) return 0uLL;
++    ask->host = host;
++    files_say(ask, tool);
++    if (strcmp(tool, "zenity") == 0) {
++        files_say(ask, "--file-selection");
++        if (flags & 1uLL) { files_say(ask, "--multiple"); files_say(ask, "--separator=\n"); }
++        if (n) {
++            char filter[8300];
++            snprintf(filter, sizeof filter, "--file-filter=%s", all);
++            files_say(ask, filter);
++        }
++    } else {
++        if (flags & 1uLL) { files_say(ask, "--multiple"); files_say(ask, "--separate-output"); }
++        files_say(ask, "--getopenfilename");
++        files_say(ask, ".");
++        if (n) files_say(ask, all);
++    }
++    return files_begin(ask);
++}
++
++uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name, uint64_t name_len, const uint8_t *bytes, uint64_t len) {
++    BORROW_SHELL(s, host);
++    const char *tool = files_tool();
++    if (!s || s->dead || s->kind == UI_SURFACE_HEADLESS || !tool || !name || name_len > 255uLL || (len > 0uLL && !bytes)) return 0uLL;
++    FilesAsk *ask = (FilesAsk *)calloc(1, sizeof *ask);
++    uint8_t *own = ask ? (uint8_t *)malloc((size_t)len + 1u) : NULL;
++    if (!own) { free(ask); return 0uLL; }
++    if (len) memcpy(own, bytes, (size_t)len);
++    *ask = (FilesAsk){ .host = host, .bytes = own, .len = len, .save = true };
++    // A name is no path.
++    char called[256], first[280];
++    for (uint64_t i = 0uLL; i < name_len; i++) called[i] = (char)(name[i] == '/' || name[i] < 32u ? '-' : name[i]);
++    called[name_len] = 0;
++    files_say(ask, tool);
++    if (strcmp(tool, "zenity") == 0) {
++        files_say(ask, "--file-selection");
++        files_say(ask, "--save");
++        files_say(ask, "--confirm-overwrite");
++        snprintf(first, sizeof first, "--filename=%s", called);
++        files_say(ask, first);
++    } else {
++        files_say(ask, "--getsavefilename");
++        files_say(ask, called);
++    }
++    return files_begin(ask);
++}
++
++uint64_t blood_ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) {
++    BORROW_SHELL(s, host);
++    return s ? ui_files_take((uint64_t)(uintptr_t)s, out, cap) : 0uLL;
++}
++
++uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return 0uLL;
++    bool now = s->files_over && yes != 0uLL;
++    if (s->files_welcome == now) return 1uLL;
++    s->files_welcome = now;
++    if (s->kind == UI_SURFACE_WAYLAND) wayland_files_answer(s);
++    if (s->kind == UI_SURFACE_XCB) x11_files_answer(s);
++    return 1uLL;
++}
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
 @@ -364,6 +364,8 @@
@@ -523,7 +919,16 @@
  }
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
-@@ -1652,6 +1652,25 @@
+@@ -529,6 +529,8 @@
+     key_down_repeat(s, key, false);
+ }
+ 
++#include "files_linux.c"
++
+ #ifdef UI_LINUX_SHELL_UNITY
+ #include "wayland_linux.c"
+ #include "x11_linux.c"
+@@ -1652,6 +1654,25 @@
      return 0uLL;
  }
  
@@ -549,13 +954,29 @@
  
  #else
  #include <errno.h>
-@@ -1944,6 +1963,11 @@
+@@ -1944,6 +1965,27 @@
      errno = ENOSYS;
      return 0uLL;
  }
 +uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
 +    (void)host; (void)address; (void)len;
 +    errno = ENOSYS;
++    return 0uLL;
++}
++uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds, uint64_t len, uint64_t flags) {
++    (void)host; (void)kinds; (void)len; (void)flags;
++    return 0uLL;
++}
++uint64_t blood_ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) {
++    (void)host; (void)out; (void)cap;
++    return 0uLL;
++}
++uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes) {
++    (void)host; (void)yes;
++    return 0uLL;
++}
++uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name, uint64_t name_len, const uint8_t *bytes, uint64_t len) {
++    (void)host; (void)name; (void)name_len; (void)bytes; (void)len;
 +    return 0uLL;
 +}
  #endif
@@ -571,6 +992,43 @@
  #include <wayland-client.h>
  #include <xcb/xcb.h>
  #include <xcb/xcbext.h>
+@@ -85,6 +86,9 @@
+ #define MOD_REPEAT  16u
+ _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT");
+ 
++// RaktUI: the words of X11's drag and drop, in the order of `x11_dnd_names`.
++enum { DND_AWARE, DND_ENTER, DND_POSITION, DND_STATUS, DND_LEAVE, DND_DROP, DND_FINISHED, DND_SELECTION, DND_TYPES, DND_COPY, DND_URIS, DND_HERE, UI_DND_ATOMS };
++
+ typedef struct LinuxShell {
+     UiSurfaceKind kind;
+     UiGpu        *gpu;
+@@ -160,6 +164,11 @@
+     int32_t               pending_w, pending_h;
+     bool                  pending_full;
+     double                ptr_x, ptr_y;
++    // RaktUI: files held over the window, where, and whether the app takes them there.
++    bool                  files_over, files_welcome;
++    int32_t               files_x, files_y;
++    xcb_atom_t            dnd[UI_DND_ATOMS];
++    xcb_window_t          dnd_from;
+     bool                  axis_fine;
+ 
+     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
+@@ -234,6 +243,14 @@
+     uint32_t  last_quads, last_runs, last_strokes, last_images;
+ } LinuxShell;
+ 
++// RaktUI, in files_linux.c: files at a place in the window, and those dropped there, as a text/uri-list that is overwritten.
++UI_LINUX_INTERNAL bool ui_linux_files_pipe(int fds[2]);
++UI_LINUX_INTERNAL void ui_linux_files(LinuxShell *s, uint32_t phase, double x_pt, double y_pt);
++UI_LINUX_INTERNAL bool ui_linux_files_dropped(LinuxShell *s, char *uris, double x_pt, double y_pt);
++// Tells whoever holds them whether they are taken where they are.
++UI_LINUX_INTERNAL void wayland_files_answer(LinuxShell *s);
++UI_LINUX_INTERNAL void x11_files_answer(LinuxShell *s);
++
+ static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
+     if (!buf || len == 0u) return;
+     volatile uint8_t *p = (volatile uint8_t *)buf;
 --- a/pkg/ui/linux/smoke_linux.c
 +++ b/pkg/ui/linux/smoke_linux.c
 @@ -35,7 +35,7 @@
@@ -816,6 +1274,133 @@
  #  define UI_LINUX_DEP_LIB(lib) \
       __asm__(".section .deplibs,\"MS\",%0x6fff4c04,1\n.asciz \"" lib "\"\n.previous")
  #else
+--- a/pkg/ui/linux/wayland_linux.c
++++ b/pkg/ui/linux/wayland_linux.c
+@@ -22,6 +22,7 @@
+     struct wl_data_offer *offer;
+     char                  mime[WL_CLIP_MIME_CAP];
+     int                   rank;
++    bool                  files; // RaktUI
+ } WlClipOffer;
+ 
+ typedef struct WlClipState {
+@@ -34,6 +35,9 @@
+     char                           sel_mime[WL_CLIP_MIME_CAP];
+     int                            sel_rank;
+     struct wl_data_offer          *dnd_offer;
++    // RaktUI: it is files, and the number its answers are to carry.
++    bool                           dnd_files;
++    uint32_t                       dnd_serial;
+     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
+     uint32_t                       last_serial;
+     bool                           has_serial;
+@@ -152,11 +156,14 @@
+     *rank_io = rk;
+ }
+ 
++#define WL_FILES "text/uri-list"
++
+ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *mime) {
+     WlClipState *cs = (WlClipState *)d;
+     if (!cs || !offer || !mime) return;
+     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+         if (cs->pending_offers[i].offer == offer) {
++            if (strcmp(mime, WL_FILES) == 0) cs->pending_offers[i].files = true;
+             wl_clip_record_mime(cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime);
+             return;
+         }
+@@ -204,15 +211,25 @@
+     wl_data_offer_add_listener(id, &wl_clip_offer_l, cs);
+ }
+ 
++// Files over the surface, whose own points are the window's before the reader's zoom (RaktUI).
++static void wl_files_over(WlClipState *cs, wl_fixed_t x, wl_fixed_t y) {
++    LinuxShell *s = (LinuxShell *)cs->owner;
++    ui_linux_files(s, UI_FILES_OVER, wl_fixed_to_double(x) / ui_scale_of(s), wl_fixed_to_double(y) / ui_scale_of(s));
++}
++
+ static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser, struct wl_surface *sf, wl_fixed_t x, wl_fixed_t y, struct wl_data_offer *id) {
+-    (void)dev; (void)sf; (void)x; (void)y;
++    (void)dev; (void)sf;
+     WlClipState *cs = (WlClipState *)d;
+     if (!cs) { if (id) wl_data_offer_destroy(id); return; }
+     if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
+     cs->dnd_offer = id;
++    cs->dnd_files = false;
++    cs->dnd_serial = ser;
+     if (id) {
++        for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) if (cs->pending_offers[i].offer == id) cs->dnd_files = cs->pending_offers[i].files;
+         (void)wl_clip_take_pending(cs, id, NULL, NULL);
+         wl_data_offer_accept(id, ser, NULL);
++        if (cs->dnd_files) wl_files_over(cs, x, y);
+     }
+ }
+ 
+@@ -222,12 +239,54 @@
+     if (cs && cs->dnd_offer) {
+         wl_data_offer_destroy(cs->dnd_offer);
+         cs->dnd_offer = NULL;
++        if (cs->dnd_files) ui_linux_files((LinuxShell *)cs->owner, UI_FILES_OUT, 0.0, 0.0);
++        cs->dnd_files = false;
+     }
+ }
+ static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
+-    (void)d; (void)dev; (void)tm; (void)x; (void)y;
++    (void)dev; (void)tm;
++    WlClipState *cs = (WlClipState *)d;
++    if (cs && cs->dnd_files) wl_files_over(cs, x, y);
++}
++
++UI_LINUX_INTERNAL void wayland_files_answer(LinuxShell *s) {
++    WlClipState *cs = wl_clip_find(s);
++    if (!cs || !cs->dnd_offer || !cs->dnd_files) return;
++    wl_data_offer_accept(cs->dnd_offer, cs->dnd_serial, s->files_welcome ? WL_FILES : NULL);
++    wl_display_flush(s->wl_dpy);
++}
++
++// The list is short and written by who dragged it, who is given a second for it.
++static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
++    (void)dev;
++    WlClipState *cs = (WlClipState *)d;
++    int fds[2];
++    if (!cs || !cs->dnd_offer || !cs->dnd_files || !ui_linux_files_pipe(fds)) return;
++    (void)fcntl(fds[0], F_SETFL, O_NONBLOCK);
++    LinuxShell *s = (LinuxShell *)cs->owner;
++    wl_data_offer_receive(cs->dnd_offer, WL_FILES, fds[1]);
++    wl_display_flush(s->wl_dpy);
++    close(fds[1]);
++    enum { MOST = 1 << 20 };
++    char *uris = (char *)malloc(MOST);
++    size_t n = 0u;
++    uint64_t until = mono_ns() + 1000000000uLL;
++    while (uris && n < MOST - 1u && mono_ns() < until) {
++        ssize_t got = read(fds[0], uris + n, MOST - 1u - n);
++        if (got == 0) break;
++        if (got > 0) { n += (size_t)got; continue; }
++        if (errno != EAGAIN && errno != EINTR) break;
++        struct pollfd p = { .fd = fds[0], .events = POLLIN };
++        (void)poll(&p, 1, 50);
++    }
++    close(fds[0]);
++    if (uris) uris[n] = 0;
++    (void)ui_linux_files_dropped(s, uris, s->files_x / 16.0, s->files_y / 16.0);
++    free(uris);
++    wl_data_offer_destroy(cs->dnd_offer);
++    cs->dnd_offer = NULL;
++    cs->dnd_files = false;
+ }
+-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
+ 
+ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
+     (void)dev;
+@@ -760,6 +819,7 @@
+ }
+ 
+ UI_LINUX_INTERNAL void teardown_wayland(LinuxShell *s) {
++    ui_files_forget((uint64_t)(uintptr_t)s);
+     wl_clip_release(s);
+ #if UI_LINUX_HAS_TEXT_INPUT
+     if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
 @@ -41,8 +41,8 @@
@@ -899,6 +1484,124 @@
      uint8_t face = (uint8_t)(weight < UI_FACE_SLOTS ? weight : 0u);
      if (family && family_len == 9u && memcmp(family, "monospace", 9u) == 0) {
          face = UI_FACE_MONO;
+--- a/pkg/ui/linux/x11_linux.c
++++ b/pkg/ui/linux/x11_linux.c
+@@ -330,6 +330,81 @@
+     return a;
+ }
+ 
++// --- Files dragged over the window (RaktUI): XDND, version 5 --------------------------------
++
++static const char *const x11_dnd_names[UI_DND_ATOMS] = {
++    "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished", "XdndSelection", "XdndTypeList",
++    "XdndActionCopy", "text/uri-list", "RAKTUI_DROPPED",
++};
++
++static void x11_dnd_open(LinuxShell *s) {
++    for (int i = 0; i < UI_DND_ATOMS; i++) s->dnd[i] = intern(s->xcb, x11_dnd_names[i]);
++    uint32_t version = 5u;
++    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->dnd[DND_AWARE], XCB_ATOM_ATOM, 32, 1, &version);
++}
++
++static void x11_dnd_say(LinuxShell *s, int what, uint32_t flags, uint32_t action) {
++    xcb_client_message_event_t say = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = s->dnd_from, .type = s->dnd[what] };
++    say.data.data32[0] = s->xwin;
++    say.data.data32[1] = flags;
++    if (what == DND_FINISHED) say.data.data32[2] = action; else say.data.data32[4] = action;
++    xcb_send_event(s->xcb, 0, s->dnd_from, XCB_EVENT_MASK_NO_EVENT, (const char *)&say);
++    xcb_flush(s->xcb);
++}
++
++UI_LINUX_INTERNAL void x11_files_answer(LinuxShell *s) {
++    // Bit 1 asks to be told of every move, however small.
++    if (s->dnd_from) x11_dnd_say(s, DND_STATUS, s->files_welcome ? 3u : 2u, s->files_welcome ? s->dnd[DND_COPY] : XCB_ATOM_NONE);
++}
++
++// Whether what is dragged is files. Three kinds stand in the message; more are kept on the window it comes from.
++static bool x11_dnd_files(LinuxShell *s, const uint32_t *said) {
++    if (!(said[1] & 1u)) return said[2] == s->dnd[DND_URIS] || said[3] == s->dnd[DND_URIS] || said[4] == s->dnd[DND_URIS];
++    xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, said[0], s->dnd[DND_TYPES], XCB_ATOM_ATOM, 0, 256), NULL);
++    bool found = false;
++    if (r && r->format == 32) {
++        const xcb_atom_t *all = (const xcb_atom_t *)xcb_get_property_value(r);
++        for (int i = 0, n = xcb_get_property_value_length(r) / 4; i < n; i++) found = found || all[i] == s->dnd[DND_URIS];
++    }
++    free(r);
++    return found;
++}
++
++static void x11_dnd_message(LinuxShell *s, const xcb_client_message_event_t *cm) {
++    const uint32_t *said = cm->data.data32;
++    if (cm->format != 32 || cm->type == XCB_ATOM_NONE) return;
++    if (cm->type == s->dnd[DND_ENTER]) {
++        s->dnd_from = x11_dnd_files(s, said) ? said[0] : XCB_NONE;
++    } else if (!s->dnd_from || said[0] != s->dnd_from) {
++        return;
++    } else if (cm->type == s->dnd[DND_POSITION]) {
++        xcb_translate_coordinates_reply_t *at = xcb_translate_coordinates_reply(s->xcb,
++            xcb_translate_coordinates(s->xcb, s->xroot, s->xwin, (int16_t)(said[2] >> 16), (int16_t)(said[2] & 0xffffu)), NULL);
++        if (at) ui_linux_files(s, UI_FILES_OVER, at->dst_x / effective_scale(s), at->dst_y / effective_scale(s));
++        free(at);
++        // At once, with what is known; the app's answer for this place follows if it is another.
++        x11_files_answer(s);
++    } else if (cm->type == s->dnd[DND_LEAVE]) {
++        s->dnd_from = XCB_NONE;
++        ui_linux_files(s, UI_FILES_OUT, 0.0, 0.0);
++    } else if (cm->type == s->dnd[DND_DROP]) {
++        xcb_convert_selection(s->xcb, s->xwin, s->dnd[DND_SELECTION], s->dnd[DND_URIS], s->dnd[DND_HERE], said[2]);
++        xcb_flush(s->xcb);
++    }
++}
++
++static void x11_dnd_dropped(LinuxShell *s, xcb_atom_t at) {
++    xcb_get_property_reply_t *r = at == XCB_ATOM_NONE ? NULL
++        : xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 1, s->xwin, at, XCB_GET_PROPERTY_TYPE_ANY, 0, 1u << 20), NULL);
++    int n = r && r->format == 8 ? xcb_get_property_value_length(r) : 0;
++    char *uris = n > 0 ? strndup((const char *)xcb_get_property_value(r), (size_t)n) : NULL;
++    bool any = ui_linux_files_dropped(s, uris, s->files_x / 16.0, s->files_y / 16.0);
++    free(uris);
++    free(r);
++    if (s->dnd_from) x11_dnd_say(s, DND_FINISHED, any ? 1u : 0u, any ? s->dnd[DND_COPY] : XCB_ATOM_NONE);
++    s->dnd_from = XCB_NONE;
++}
++
+ static void x11_set_identity(LinuxShell *s) {
+     // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
+     char host[256];
+@@ -1060,6 +1135,7 @@
+             xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->net_state, XCB_ATOM_ATOM, 32, sn, states);
+         }
+     }
++    x11_dnd_open(s);
+     x11_set_identity(s);
+     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
+     xcb_flush(s->xcb);
+@@ -1082,6 +1158,8 @@
+             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
+                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
+                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
++            } else {
++                x11_dnd_message(s, cm);
+             }
+         } else if (type == XCB_CONFIGURE_NOTIFY) {
+             const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
+@@ -1164,6 +1242,8 @@
+                 } else {
+                     x11_clip_read_prop(s, cs, sn->property);
+                 }
++            } else if (sn->selection == s->dnd[DND_SELECTION] && s->dnd[DND_SELECTION] != XCB_ATOM_NONE) {
++                x11_dnd_dropped(s, sn->property);
+             }
+         } else if (type == XCB_PROPERTY_NOTIFY) {
+             const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
+@@ -1378,6 +1458,7 @@
+ }
+ 
+ UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
++    ui_files_forget((uint64_t)(uintptr_t)s);
+     x11_clip_release(s);
+     free(s->x11_syms);
+     s->x11_syms = NULL;
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
 @@ -926,7 +926,7 @@
@@ -1002,7 +1705,82 @@
  }
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
-@@ -2373,12 +2373,14 @@
+@@ -43,6 +43,8 @@
+ #include "../ui_shell_core.h"
+ #include "../ui_ime.h"
+ #include "../ui_inbox.h"
++#include "../ui_files.h"
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+ 
+ #define INBOX_CAP 256
+ #define BENCH_MAX 512
+@@ -150,6 +152,8 @@
+     bool               resizing_programmatic;
+     float              scale;
+     float              ui_scale;
++    // RaktUI: files are held over the window, and the app takes them where they are.
++    bool               files_welcome;
+     float              min_w_pt;
+     float              min_h_pt;
+     uint32_t           w_pt;
+@@ -1362,6 +1366,13 @@
+ 
+ static uint32_t translate_mods(NSEventModifierFlags flags);
+ 
++// RaktUI: keeps these for blood_ui_files_take. False where none is a file.
++static bool files_hold_urls(uint64_t host, NSArray<NSURL *> *urls) {
++    UiFilesDraft d = {0};
++    for (NSURL *url in urls) if (url.isFileURL) ui_files_add(&d, url.fileSystemRepresentation);
++    return ui_files_hold(host, &d);
++}
++
+ @implementation UiMetalView
+ - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
+ - (BOOL)isFlipped { return YES; }
+@@ -1428,6 +1439,42 @@
+     post_wakeup_event();
+ }
+ 
++// RaktUI: files dragged over the window.
++- (NSDragOperation)filesHeld:(id<NSDraggingInfo>)info as:(uint32_t)phase {
++    BORROW_SHELL(s, self.shellHandle);
++    if (!s) return NSDragOperationNone;
++    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
++    NSPoint pt = [self convertPoint:info.draggingLocation fromView:nil];
++    if (phase != UI_FILES_OVER) s->files_welcome = false;
++    inbox_push(s, (HostEvent){
++        .kind = UI_EV_FILES,
++        .mods = phase,
++        .a = (int32_t)lround(pt.x * inv_ui * 16.0),
++        .b = (int32_t)lround(pt.y * inv_ui * 16.0),
++        .t_ns = shell_now_ns(s),
++    });
++    post_wakeup_event();
++    return s->files_welcome ? NSDragOperationCopy : NSDragOperationNone;
++}
++// AppKit asks again and again while the pointer rests, so the app's answer for a place is heard soon after it is reached.
++- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return [self filesHeld:info as:UI_FILES_OVER]; }
++- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self filesHeld:info as:UI_FILES_OVER]; }
++- (void)draggingExited:(id<NSDraggingInfo>)info {
++    BORROW_SHELL(s, self.shellHandle);
++    (void)info;
++    if (!s) return;
++    s->files_welcome = false;
++    inbox_push(s, (HostEvent){ .kind = UI_EV_FILES, .mods = UI_FILES_OUT, .t_ns = shell_now_ns(s) });
++    post_wakeup_event();
++}
++- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
++    NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[NSURL.class]
++                                                                     options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
++    bool any = files_hold_urls(self.shellHandle, urls);
++    (void)[self filesHeld:info as:any ? UI_FILES_DROPPED : UI_FILES_OUT];
++    return any;
++}
++
+ - (void)viewWillStartLiveResize {
+     [super viewWillStartLiveResize];
+     BORROW_SHELL(s, self.shellHandle);
+@@ -2373,12 +2420,14 @@
              win = panel;
          } else {
              NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -1020,7 +1798,25 @@
              if (unified_toolbar) {
                  NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"blood.unified"];
  #pragma clang diagnostic push
-@@ -3646,6 +3648,17 @@
+@@ -2449,6 +2498,7 @@
+         mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
+         mv.wantsLayer = YES;
+         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
++        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+         [root addSubview:mv];
+ 
+         s->window = win;
+@@ -2914,7 +2964,8 @@
+                 if (!dst && e.window == nil && t == NSEventTypeFlagsChanged) {
+                     dst = borrow_shell_for_nswindow([NSApp keyWindow], &dst_handle);
+                 }
+-                if (!dst) {
++                // What is under an open dialog is AppKit's too, which lets nothing through to it.
++                if (!dst || dst->window.attachedSheet) {
+                     tl_live_poll.in_appkit_send = true;
+                     [NSApp sendEvent:e];
+                     tl_live_poll.in_appkit_send = false;
+@@ -3646,6 +3697,71 @@
      }
  }
  
@@ -1035,10 +1831,72 @@
 +    }
 +}
 +
++uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds, uint64_t len, uint64_t flags) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->window || s->headless || ![NSThread isMainThread] || s->window.attachedSheet || (len > 0uLL && !kinds)) return 0;
++    @autoreleasepool {
++        NSOpenPanel *panel = [NSOpenPanel openPanel];
++        panel.canChooseFiles = YES;
++        panel.canChooseDirectories = NO;
++        panel.allowsMultipleSelection = (flags & 1uLL) != 0uLL;
++        NSMutableArray<UTType *> *types = [NSMutableArray array];
++        NSString *all = len ? [[NSString alloc] initWithBytes:kinds length:len encoding:NSUTF8StringEncoding] : @"";
++        for (NSString *one in [all componentsSeparatedByString:@"\n"]) {
++            UTType *type = one.length ? [UTType typeWithFilenameExtension:one] : nil;
++            if (type) [types addObject:type];
++        }
++        if (types.count) panel.allowedContentTypes = types;
++        [panel beginSheetModalForWindow:s->window completionHandler:^(NSModalResponse said) {
++            if (said != NSModalResponseOK || !files_hold_urls(host, panel.URLs)) return;
++            BORROW_SHELL(now, host);
++            if (!now) return;
++            inbox_push(now, (HostEvent){ .kind = UI_EV_FILES, .mods = UI_FILES_CHOSEN, .t_ns = shell_now_ns(now) });
++            post_wakeup_event();
++        }];
++        return 1;
++    }
++}
++
++uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name, uint64_t name_len, const uint8_t *bytes, uint64_t len) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->window || s->headless || ![NSThread isMainThread] || s->window.attachedSheet || !name || (len > 0uLL && !bytes)) return 0;
++    @autoreleasepool {
++        NSData *data = [NSData dataWithBytes:bytes length:len];
++        NSString *called = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
++        NSSavePanel *panel = [NSSavePanel savePanel];
++        panel.canCreateDirectories = YES;
++        if (called.length) panel.nameFieldStringValue = called;
++        [panel beginSheetModalForWindow:s->window completionHandler:^(NSModalResponse said) {
++            NSError *why = nil;
++            if (said == NSModalResponseOK && panel.URL && ![data writeToURL:panel.URL options:NSDataWritingAtomic error:&why]) {
++                (void)[NSApp presentError:why];
++            }
++        }];
++        return 1;
++    }
++}
++
++uint64_t blood_ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) { return ui_files_take(host, out, cap); }
++
++uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes) {
++    BORROW_SHELL(s, host);
++    if (!s) return 0;
++    s->files_welcome = yes != 0uLL;
++    return 1;
++}
++
  float blood_ui_measure_text(
      uint64_t host,
      const uint8_t *text, uint64_t text_len,
-@@ -6277,7 +6290,7 @@
+@@ -4820,6 +4936,7 @@
+         return UI_CLOSE_WRONG_THREAD;
+     }
+     (void)ui_host_table_close(&g_shells, host, wake_shell_for_close, finish_close_shell_cb);
++    ui_files_forget(host);
+     return 0uLL;
+ }
+ 
+@@ -6277,7 +6394,7 @@
          TextRun tr;
          memset(&tr, 0, sizeof(tr));
          tr.rect = (blood_f32x4){ 2.0f, 2.0f, 300.0f, 48.0f };
@@ -1353,6 +2211,18 @@
      let .Some(cover) = modal_backdrop_cover(d, s, k) else { return false }
      clip_to(cover, test_area) == test_area
  }
+--- a/pkg/ui/routing/ephemera.blood
++++ b/pkg/ui/routing/ephemera.blood
+@@ -136,6 +136,9 @@
+     input_hover: Option<ui.engine.InputTarget> = .None
+     input_focused: Option<ui.engine.InputTarget> = .None
+     input_focused_rect: ui.Rect = ui.Rect.zero()
++    /// Where files are held over the window, and who the ones being chosen are for (RaktUI).
++    files_over: ui.Id = ui.Id.none()
++    files_for: ui.Id = ui.Id.none()
+     input_clicks: ui.engine.InputClickTracker = ui.engine.InputClickTracker {}
+     focus: ui.Id
+     /// The live incarnation `focus` was last confirmed against, so a retired
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
 @@ -413,13 +413,18 @@
@@ -1798,7 +2668,25 @@
      s.ghost_bytes_from = 0u32
 --- a/pkg/ui/step.blood
 +++ b/pkg/ui/step.blood
-@@ -826,6 +826,10 @@
+@@ -113,6 +113,8 @@
+     Voice { id: ui.Id }
+     Resize { width: f32, height: f32 }
+     Tick { now_ns: u64 }
++    /// Files for the node `id`, or for whoever asks `Scene.loose_files` (RaktUI).
++    Files { id: ui.Id, files: Vec<ui.GivenFile> }
+ }
+ 
+ namespace ui.engine
+@@ -164,6 +166,8 @@
+     clipboard: str
+     /// True after a local copy/cut until the next sync_field_clipboard_out flush attempt (not retried on failure without a host change counter).
+     clipboard_dirty: bool = false
++    /// Files no node takes, until `Scene.loose_files` (RaktUI).
++    loose: Vec<ui.GivenFile> = []
+     host_clip: HostClip = .Local
+     /// True iff the most recent painted step changed any `View.surface` placement; cleared on `Idle`.
+     surfaces_dirty: bool = false
+@@ -826,6 +830,10 @@
      w.draft.drag_request = .None
      let reply = move w.draft.reply
      w.draft.reply = .None
@@ -1809,7 +2697,7 @@
      w.draft.disarm_simple_fields()
      w.slab.v.take_simple_fields(mut w.draft)
      w.slab.v.clear_simple_field_rollback()
-@@ -1444,11 +1448,8 @@
+@@ -1444,11 +1452,8 @@
              clear_pending_focus(mut w)
              if key.is_none() {
                  if focus_button(mut w.eph, ui.Id.none()) { w.pending = w.pending.join(.Paint) }
@@ -1823,7 +2711,15 @@
              } else {
                  let moved = focus_button(mut w.eph, ui.Id.none())
                  if w.authority.right(key.bits) is .Some(r) && r.enabled
-@@ -1874,7 +1875,7 @@
+@@ -1854,6 +1859,7 @@
+         ui.Input.Voice { id } => ui.Input.Voice { id }
+         ui.Input.Resize { width, height } => ui.Input.Resize { width, height }
+         ui.Input.Tick { now_ns } => ui.Input.Tick { now_ns }
++        ui.Input.Files { id, files } => ui.Input.Files { id, files: files.clone() }
+     }
+ }
+ 
+@@ -1874,7 +1880,7 @@
      ui.InputEvent { kind: move kind, x: 0.0, y: 0.0, rect, mods, time_ns }
  }
  
@@ -1832,7 +2728,7 @@
      let id = w.eph.focus
      if id.is_none() || w.routing.displayed.is_occluded(id) { return .None }
      if w.control(id) is .Some(p) {
-@@ -2309,6 +2310,8 @@
+@@ -2309,6 +2315,8 @@
                      let meta = d.input_meta
                      let kind: ui.InputKind = if meta.from_text && meta.text_scalar != 0u32 {
                          ui.InputKind.Text { text: std.text.from_scalar(meta.text_scalar) }
@@ -1841,7 +2737,24 @@
                      } else {
                          ui.InputKind.Key { key, repeat: meta.repeat }
                      }
-@@ -3410,24 +3413,109 @@
+@@ -2439,6 +2447,16 @@
+     let has_any = w.has_input_handlers() || w.eph.input_grip is .Some(_) || w.eph.input_hover is .Some(_)
+         || w.eph.input_focused is .Some(_) || !(w.routing.displayed.inputs.is_empty())
+         || w.routing.displayed.focused_input is .Some(_)
++    if ev is ui.Input.Files { id, files } {
++        if id.is_none() || !w.takes_files(id) {
++            for f in files { w.loose.push(f.clone()) }
++            ui.input_finish(mut w, .Idle)
++            return (InputDriver {}, .Done)
++        }
++        let rect = w.input_rect_for(id.bits) ?? ui.Rect.zero()
++        let p = start_probe(mut d, mut w, id.bits, .NotifyOnly, make_focus_ev(.Files { files: files.clone() }, rect, meta.mods, meta.time_ns))
++        return (move d, move p)
++    }
+     if !has_any {
+         if ev is ui.Input.Down { .. } | ui.Input.Cancel {
+             w.eph.input_clicks.reset()
+@@ -3410,24 +3428,109 @@
      drv.edited()
  }
  
@@ -1924,7 +2837,8 @@
 +    if moved {
 +        w.scroll_moved = true
 +        w.pending = w.pending.join(.Paint)
-+    }
+     }
+-    first
 +    moved
 +}
 +
@@ -1957,8 +2871,7 @@
 +        let end = w.slab.v.decl.end[at].to_u64()
 +        for i in at + 1..end { if w.tab_target(i, true) is .Some(_) { return focus_brought(mut w, w.slab.v.decl.id[i]) } }
 +        return .None
-     }
--    first
++    }
 +    let moved = focus_button(mut w.eph, id)
 +    w.eph.focus_owner = .Some(target.owner)
 +    let placed = ui.engine.place_field_focus(mut w, id)
@@ -1967,7 +2880,7 @@
  }
  
  /// Initial pose for an `Effect.Animate` track that has no prior motion track yet: reads the
-@@ -3573,9 +3661,7 @@
+@@ -3573,9 +3676,7 @@
          ui.KeyIn.Tab => {
              clear_pending_focus(mut w)
              let target = tab_focus(w, mods.shift)
@@ -1978,7 +2891,7 @@
          }
          ui.KeyIn.Enter | ui.KeyIn.Space => {
              if key is ui.KeyIn.Space && ui.engine.focused_single_field(w) is .Some {
-@@ -3919,12 +4005,9 @@
+@@ -3919,12 +4020,9 @@
              if id.is_none() {
                  clear_pending_focus(mut w)
                  (paint_if(focus_button(mut w.eph, ui.Id.none())), .Done)
@@ -1993,6 +2906,15 @@
              } else { (ui.engine.FrameKind.Idle, .Done) }
          }
          ui.Input.Voice { id } => (paint_if(w.eph.voice_to(id)), .Done)
+@@ -3946,6 +4044,8 @@
+                 (input_tick_need(w), .Done)
+             }
+         }
++        // `InputDriver.begin_input_with_meta` takes these to who they are for.
++        ui.Input.Files { .. } => (ui.engine.FrameKind.Idle, .Done)
+     }
+     .Ready { need, action: move action }
+ }
 --- a/pkg/ui/touch.blood
 +++ b/pkg/ui/touch.blood
 @@ -0,0 +1,169 @@
@@ -2165,16 +3087,140 @@
 +    w.eph.pointer_y = py
 +    moved
 +}
+--- a/pkg/ui/ui_files.h
++++ b/pkg/ui/ui_files.h
+@@ -0,0 +1,90 @@
++// RaktUI: files from outside, as `UI_EV_FILES` brings them. A host adds each path to a draft, holds the draft for its window and pushes
++// the event; the app then takes what is held with `blood_ui_files_take`, as "<size> <path>\0" for each file.
++#pragma once
++#include <pthread.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++
++typedef struct UiFilesDraft {
++    char  *bytes;
++    size_t len, cap;
++} UiFilesDraft;
++
++typedef struct UiFilesHeld {
++    struct UiFilesHeld *next;
++    uint64_t            host;
++    char               *bytes;
++    size_t              len;
++} UiFilesHeld;
++
++static pthread_mutex_t ui_files_mu = PTHREAD_MUTEX_INITIALIZER;
++static UiFilesHeld    *ui_files_first = NULL;
++
++// Only a file that is there: a folder is left out.
++static inline void ui_files_add(UiFilesDraft *d, const char *path) {
++    struct stat st;
++    if (!path || path[0] != '/' || stat(path, &st) != 0 || !S_ISREG(st.st_mode)) return;
++    char size[32];
++    size_t head = (size_t)snprintf(size, sizeof size, "%llu ", (unsigned long long)st.st_size), n = strlen(path) + 1u;
++    if (d->len + head + n > d->cap) {
++        size_t cap = (d->len + head + n) * 2u;
++        char *more = (char *)realloc(d->bytes, cap);
++        if (!more) return;
++        d->bytes = more;
++        d->cap = cap;
++    }
++    memcpy(d->bytes + d->len, size, head);
++    memcpy(d->bytes + d->len + head, path, n);
++    d->len += head + n;
++}
++
++// Takes the draft over. False where there was nothing in it.
++static inline bool ui_files_hold(uint64_t host, UiFilesDraft *d) {
++    UiFilesHeld *one = d->len > 0u ? (UiFilesHeld *)malloc(sizeof *one) : NULL;
++    if (!one) {
++        free(d->bytes);
++        *d = (UiFilesDraft){0};
++        return false;
++    }
++    *one = (UiFilesHeld){ .host = host, .bytes = d->bytes, .len = d->len };
++    *d = (UiFilesDraft){0};
++    pthread_mutex_lock(&ui_files_mu);
++    UiFilesHeld **at = &ui_files_first;
++    while (*at) at = &(*at)->next;
++    *at = one;
++    pthread_mutex_unlock(&ui_files_mu);
++    return true;
++}
++
++static inline uint64_t ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) {
++    pthread_mutex_lock(&ui_files_mu);
++    UiFilesHeld **at = &ui_files_first;
++    while (*at && (*at)->host != host) at = &(*at)->next;
++    UiFilesHeld *one = *at;
++    uint64_t n = one ? (uint64_t)one->len : 0uLL;
++    if (one && out && cap >= n) {
++        memcpy(out, one->bytes, one->len);
++        *at = one->next;
++        free(one->bytes);
++        free(one);
++    }
++    pthread_mutex_unlock(&ui_files_mu);
++    return n;
++}
++
++// For a window that closes.
++static inline void ui_files_forget(uint64_t host) {
++    pthread_mutex_lock(&ui_files_mu);
++    for (UiFilesHeld **at = &ui_files_first; *at;) {
++        UiFilesHeld *one = *at;
++        if (one->host != host) { at = &one->next; continue; }
++        *at = one->next;
++        free(one->bytes);
++        free(one);
++    }
++    pthread_mutex_unlock(&ui_files_mu);
++}
+--- a/pkg/ui/ui_host_abi.h
++++ b/pkg/ui/ui_host_abi.h
+@@ -67,6 +67,13 @@
+ // macOS applicationShouldHandleReopen:hasVisibleWindows:; mods bit 0 and a are 1 when visible
+ // windows exist, 0 otherwise. Matches ui.EV_REOPEN in pkg/ui/host/abi.blood.
+ #define UI_EV_REOPEN      19u
++// RaktUI: files held over the window, dropped on it or chosen in a dialog. `mods` says which, a and b where, in 1/16 pt;
++// blood_ui_files_take hands over the files. Matches ui.engine.EV_FILES in pkg/ui/files.blood.
++#define UI_EV_FILES       20u
++#define UI_FILES_OVER     0u
++#define UI_FILES_OUT      1u
++#define UI_FILES_DROPPED  2u
++#define UI_FILES_CHOSEN   3u
+ // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
+ // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
+ // commit came from OS key auto-repeat; the two flags are never combined.
 --- a/pkg/ui/ui_host_abi_gen.h
 +++ b/pkg/ui/ui_host_abi_gen.h
-@@ -136,6 +136,7 @@
+@@ -136,6 +136,11 @@
  extern uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text_ptr, uint64_t text_len, float size_pt, uint64_t face, const uint64_t *bytes_ptr, uint64_t bytes_len, float *out_ptr, uint64_t out_len);
  extern uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
  extern uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text_ptr, uint64_t text_len);
 +extern uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address_ptr, uint64_t address_len);
++extern uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds_ptr, uint64_t kinds_len, uint64_t flags);
++extern uint64_t blood_ui_files_take(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
++extern uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes);
++extern uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name_ptr, uint64_t name_len, const uint8_t *bytes_ptr, uint64_t bytes_len);
  extern float blood_ui_measure_text(uint64_t host, const uint8_t *text_ptr, uint64_t text_len, float size_pt, uint64_t weight, const uint8_t *family_ptr, uint64_t family_len);
  extern uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out_ptr, uint64_t out_len);
  extern uint64_t blood_ui_image(uint64_t host, uint64_t id, const uint8_t *rgba_ptr, uint64_t rgba_len, uint64_t w, uint64_t h);
+--- a/pkg/ui/ui_inbox.h
++++ b/pkg/ui/ui_inbox.h
+@@ -54,6 +54,8 @@
+             return 0u;
+         case UI_EV_PREEDIT:
+             return ev.mods == 0u ? 0u : 1u;
++        case UI_EV_FILES:
++            return ev.mods == UI_FILES_OVER ? 1u : 0u;
+         case UI_INBOX_EV_TICK:
+         case UI_INBOX_EV_MOVE:
+         case UI_INBOX_EV_SCROLL:
 --- a/pkg/ui/view.blood
 +++ b/pkg/ui/view.blood
 @@ -24,6 +24,11 @@
@@ -2197,15 +3243,16 @@
      v.is_probe = false
      v.last_closed = ui.NO_NODE
      v.request_consumed = false
-@@ -1001,6 +1007,7 @@
+@@ -1001,6 +1007,8 @@
  priv fn clone_input_kind(k: ui.InputKind) -> ui.InputKind {
      match k {
          .Text { text } => .Text { text: text.clone() }
 +        .Paste { text } => .Paste { text: text.clone() }
++        .Files { files } => .Files { files: files.clone() }
          .Composing { text, caret } => .Composing { text: text.clone(), caret }
          _ => k
      }
-@@ -1035,6 +1042,7 @@
+@@ -1035,6 +1043,7 @@
      v.scopes.push(ui.engine.KeyScope { depth: start_open, id: child_scope_id })
      ui.View<Child> {
          window: v.window
@@ -2213,7 +3260,7 @@
          decl: std.mem.replace(mut v.decl, ui.engine.decl_empty())
          simple_fields: std.mem.replace(mut v.simple_fields, ui.engine.SimpleFieldBook {})
          springs: std.mem.replace(mut v.springs, ui.engine.SpringBook {})
-@@ -1292,6 +1300,7 @@
+@@ -1292,6 +1301,7 @@
      if !had_reply {
          v.request_consumed = saved_consumed || child_consumed
          v.input_reply = child_input_reply
@@ -2221,7 +3268,7 @@
      }
      if child_last_closed != ui.NO_NODE && child_last_closed.to_u64() >= start_nodes {
          v.last_closed = child_last_closed
-@@ -1517,12 +1526,13 @@
+@@ -1517,12 +1527,13 @@
  }
  
  /// Reply returned by `View.on_input`.
@@ -2236,16 +3283,18 @@
      /// Leave the event for normal routing (shortcuts, focus, clicks, drags, or scrolling).
      Pass
  }
-@@ -1551,6 +1561,8 @@
+@@ -1551,6 +1562,10 @@
      Mods
      /// Committed UTF-8 text while this node holds keyboard focus (from `EV_TEXT` or `EV_COMMIT`).
      Text { text: str }
 +    /// The clipboard's words, on the Paste chord while this node holds keyboard focus (RaktUI). Never empty.
 +    Paste { text: str }
++    /// Files dropped on this node, or chosen for it in the system's dialog (RaktUI). Never empty.
++    Files { files: Vec<ui.GivenFile> }
      /// Active IME composition text while this node holds keyboard focus; empty `text` clears composition, and `caret` is the byte offset.
      Composing { text: str, caret: u64 }
      /// This node gained keyboard focus.
-@@ -1592,6 +1604,11 @@
+@@ -1592,6 +1607,11 @@
                      v.input_reply = ui.engine.INPUT_REPLY_SEND
                  }
                  .Take => { v.input_reply = ui.engine.INPUT_REPLY_TAKE }
@@ -2257,7 +3306,7 @@
                  .Pass => { v.input_reply = ui.engine.INPUT_REPLY_PASS }
              }
          }
-@@ -1919,6 +1936,12 @@
+@@ -1919,6 +1939,12 @@
      n
  }
  
@@ -2270,7 +3319,7 @@
  priv fn SimpleFieldBook.record_rollback(mut b: SimpleFieldBook, idx: u64, f: ui.TextField) {
      let id = b.entries[idx].id
      for i in b.rb_floor..b.rollback.len() {
-@@ -2191,6 +2214,9 @@
+@@ -2191,6 +2217,9 @@
      /// Explicit font override; `.None` uses `style`'s font (or `ui.Font.body()` when unset).
      font: Option<ui.Font> = Option.None
      style: ui.StyleId = ui.StyleId.none()
@@ -2280,7 +3329,7 @@
  }
  
  @budget(max_heap_allocs: 0)
-@@ -2246,6 +2272,7 @@
+@@ -2246,6 +2275,7 @@
      font: Font,
      style_slot: u32,
      value: str,
@@ -2288,7 +3337,7 @@
  ) -> Option<str> {
      let id = scope_id(v).child(key)
      let is_probe = v.request is .Some(_) || v.drag_request is .Some(_) || v.request_consumed || v.reply is .Some(_) || v.input_request is .Some(_) || v.is_probe
-@@ -2263,9 +2290,11 @@
+@@ -2263,9 +2293,11 @@
          let clean = ui.field_single_line(value)
          if !std.bytes.eq(f.value, clean) {
              if existed { book.record_rollback(idx, f) }
@@ -2301,7 +3350,7 @@
      declare_field_styled(mut v, key, label, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
      let emitted: Option<str> = if v.request is .Some(_) {
          let change = take_field_change(mut v, f)
-@@ -2273,7 +2302,10 @@
+@@ -2273,7 +2305,10 @@
              if existed { book.record_rollback(idx, f) }
              v.request_consumed = true
              let action = f.apply_change(item)
@@ -2313,7 +3362,7 @@
          } else {
              .None
          }
-@@ -2297,15 +2329,16 @@
+@@ -2297,15 +2332,16 @@
      font: Font,
      style_slot: u32,
      value: str,
@@ -2332,7 +3381,7 @@
  }
  
  /// Declares a single-line text field backed by a plain `str` with engine-held `TextField` state
-@@ -2318,6 +2351,16 @@
+@@ -2318,6 +2354,16 @@
      if emitted is .Some(next) { v.reply = .Some(send(move next)) }
  }
  
@@ -2349,7 +3398,7 @@
  /// The identity of the last declaration, for linking its paint-only affordances.
  @budget(max_heap_allocs: 0)
  pub fn View.last_id<Msg>(v: ui.View<Msg>) -> ui.Id {
-@@ -2715,6 +2758,17 @@
+@@ -2715,6 +2761,19 @@
      decorative: bool = false
      draggable: bool = false
      input_handler: bool = false
@@ -2364,10 +3413,12 @@
 +    grab: Option<ui.Grab> = .None
 +    menus: bool = false
 +    keys: ui.Keys = .Text
++    /// It takes files from outside: what `View.takes_files` marked (RaktUI).
++    files: bool = false
      flags: u8
      value_at: u32
      value_len: u32
-@@ -2732,6 +2786,44 @@
+@@ -2732,6 +2791,44 @@
      })
      v.edit_gen = v.edit_gen.wrapping_add(1u64)
  }
@@ -2474,7 +3525,7 @@
              float adv = ui_text_measure(ui_gpu_text(s->gpu), 0.0f, gb, gl_m, fit_pt, 0u, NULL, 0u);
              if (isfinite(adv) && adv > side) pt = fit_pt * (side * 0.96f) / adv;
          }
-@@ -3604,3 +3604,17 @@
+@@ -3604,3 +3604,35 @@
  uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
      return ui_win_clipboard_set_utf8(host, text, len) ? 1 : 0;
  }
@@ -2491,6 +3542,24 @@
 +    typedef HINSTANCE (WINAPI *OpenFn)(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, INT);
 +    OpenFn open = shell ? (OpenFn)(void *)GetProcAddress(shell, "ShellExecuteW") : NULL;
 +    return open && (INT_PTR)open(NULL, L"open", at, NULL, NULL, SW_SHOWNORMAL) > 32 ? 1 : 0;
++}
++
++// RaktUI: files are not taken here yet, neither dropped nor through a dialog.
++uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds, uint64_t len, uint64_t flags) {
++    (void)host; (void)kinds; (void)len; (void)flags;
++    return 0uLL;
++}
++uint64_t blood_ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) {
++    (void)host; (void)out; (void)cap;
++    return 0uLL;
++}
++uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes) {
++    (void)host; (void)yes;
++    return 0uLL;
++}
++uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name, uint64_t name_len, const uint8_t *bytes, uint64_t len) {
++    (void)host; (void)name; (void)name_len; (void)bytes; (void)len;
++    return 0uLL;
 +}
 --- a/pkg/ui/win/smoke_win.c
 +++ b/pkg/ui/win/smoke_win.c
@@ -2618,7 +3687,7 @@
      let single_line = (r.align & ui.engine.RUN_TRIM_CAP) != 0u8 || rc[3u64] <= size_pt * 2.2
      let ay = if single_line { rc[1u64] + rc[3u64] * 0.5 } else { rc[1u64] }
      (ax, ay)
-@@ -572,6 +615,20 @@
+@@ -572,6 +615,31 @@
      ui.engine.host_clipboard_write(sh.core.host_handle(), text)
  }
  
@@ -2626,6 +3695,17 @@
 +/// or nothing could be begun.
 +pub fn Window.open_address(sh: ui.Window, address: str) -> bool needs { ui.WindowHost } {
 +    ui.is_address(address) && ui.WindowHost.open_address(sh.core.host_handle(), std.bytes.of_str(address).view_of()) == 1u64
++}
++
++/// Opens the system's dialog for choosing files, those that end in one of `kinds` ("csv") or any. They come to the node named with
++/// `Scene.files_for`. False where there is no such dialog (RaktUI).
++pub fn Window.choose_files(sh: ui.Window, kinds: Vec<str>, many: bool) -> bool needs { ui.WindowHost } {
++    ui.WindowHost.choose_files(sh.core.host_handle(), std.bytes.of_str(std.text.join(kinds, "\n")).view_of(), if many { 1u64 } else { 0u64 }) == 1u64
++}
++
++/// Asks where to put a file, first called `name`, and writes `bytes` there; a browser downloads it. False where neither can be done (RaktUI).
++pub fn Window.save_file(sh: ui.Window, name: str, bytes: [u8]) -> bool needs { ui.WindowHost } {
++    ui.WindowHost.save_file(sh.core.host_handle(), std.bytes.of_str(name).view_of(), bytes) == 1u64
 +}
 +
 +/// Whether `address` may be handed to the system: `http`, `https` or `mailto`, in one piece. Anything else might run a program.
@@ -2639,6 +3719,16 @@
  namespace ui.engine
  
  @derive(Copy, Eq)
+@@ -671,7 +739,8 @@
+         d.flags = route_finish_dispatch(sh, mut w)
+         return (move d, .Done)
+     }
+-    if sh.event_input(d.ev, w.eph.pointer_x, w.eph.pointer_y) is Option.Some(input) {
++    let brought = if d.ev.kind == EV_FILES { files_input(mut w, sh.core.host_handle(), d.ev) } else { sh.event_input(d.ev, w.eph.pointer_x, w.eph.pointer_y) }
++    if brought is Option.Some(input) {
+         let meta = input_meta_from_host(d.ev, w.now_ns)
+         let (idrv, pump) = InputDriver.begin_input_with_meta(mut w, input, 0u64, meta)
+         if !(pump is .Done) {
 --- a/pkg/ui/window/reserve.blood
 +++ b/pkg/ui/window/reserve.blood
 @@ -163,6 +163,7 @@

@@ -1,0 +1,114 @@
+/// Files from outside (RaktUI): dropped on the window, chosen in the system's dialog, or handed over by a test.
+namespace ui
+
+/// A file as the system names it. In a browser `path` is one of the page's own, under which the file can be read like any other.
+@derive(Eq, Show)
+pub struct GivenFile { pub path: str, pub size: u64 }
+
+/// Says that the box just closed takes files. They come to its `View.on_input`, which stands before this, as `InputKind.Files`.
+pub fn View.takes_files<Msg>(mut v: ui.View<Msg>) { ui.mark_control(mut v, ui.engine.Mark { node: 0u32, files: true, flags: 0u8, value_at: 0u32, value_len: 0u32 }) }
+
+/// The box that takes the files held over `x`, `y`: the innermost one there, unless something else lies over it.
+priv fn taker<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> ui.Id {
+    let d = w.slab.v.decl
+    let rows = w.latch.routes().rows
+    let k = rows.len()
+    while k > 0 {
+        k -= 1
+        let r = rows[k]
+        if r.lane != .Control || ui.engine.beside(x, r.x, r.w) != 0.0 || ui.engine.beside(y, r.y, r.h) != 0.0 { continue }
+        let .Some(target) = r.target else { return ui.Id.none() }
+        let .Some(node) = d.find(ui.Id { bits: target.owner.key }) else { continue }
+        let up = node
+        while up != ui.NO_NODE {
+            if ui.engine.takes_files(d, up) { return d.id[up.to_u64()] }
+            up = d.parent[up.to_u64()]
+        }
+        return ui.Id.none()
+    }
+    let shown = w.slab.shown.presented
+    for m in 0..d.marks.len() {
+        let mark = d.marks[d.marks.len() - 1 - m]
+        let i = mark.node.to_u64()
+        if !mark.files || i >= shown.len() { continue }
+        if ui.engine.beside(x, shown[i].x, shown[i].w) == 0.0 && ui.engine.beside(y, shown[i].y, shown[i].h) == 0.0 { return d.id[i] }
+    }
+    ui.Id.none()
+}
+
+/// Files are held over `x`, `y`; true where something there takes them.
+pub fn Scene.hold_files<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    let at = taker(w, x, y)
+    if at != w.eph.files_over {
+        w.eph.files_over = at
+        w.invalidate()
+    }
+    !at.is_none()
+}
+
+/// No files are held over the window any more.
+pub fn Scene.unhold_files<Msg>(mut w: ui.Scene<Msg>) {
+    if w.eph.files_over.is_none() { return }
+    w.eph.files_over = ui.Id.none()
+    w.invalidate()
+}
+
+/// The box files are held over, if it takes them.
+pub fn Scene.files_over<Msg>(w: ui.Scene<Msg>) -> ui.Id { w.eph.files_over }
+
+/// Whether the node `id` is there and takes files, in sight or not.
+fn Scene.takes_files<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool { w.slab.v.decl.find(id) is .Some(node) && ui.engine.takes_files(w.slab.v.decl, node) }
+
+/// The files now being chosen are for `id`.
+pub fn Scene.files_for<Msg>(mut w: ui.Scene<Msg>, id: ui.Id) { w.eph.files_for = id }
+
+/// Files that came and that no box takes, once.
+pub fn Scene.loose_files<Msg>(mut w: ui.Scene<Msg>) -> Vec<GivenFile> { std.mem.take(mut w.loose) }
+
+namespace ui.engine
+
+fn takes_files(d: Decl, node: u32) -> bool {
+    for m in d.marks { if m.node == node && m.files { return true } }
+    false
+}
+
+/// Files held over the window, dropped on it or chosen: `mods` is one of `FILES_*`, `(a, b)` the place in 1/16 pt.
+pub const EV_FILES: u32 = 20u32
+pub const FILES_OVER: u32 = 0u32
+pub const FILES_OUT: u32 = 1u32
+pub const FILES_DROPPED: u32 = 2u32
+pub const FILES_CHOSEN: u32 = 3u32
+
+/// What the host has for the last `EV_FILES`: each file's size, a space, its path and a zero byte.
+priv fn host_files(host: u64) -> Vec<ui.GivenFile> needs { ui.WindowHost } {
+    let said = provide { std.mem.Arena } {
+        let empty: [u8] = std.slice.new<u8>(0, 0)
+        let n = ui.WindowHost.files_take(host, mut empty)
+        if n == 0u64 { return [] }
+        let raw: [u8] = std.slice.new<u8>(n, 0)
+        if ui.WindowHost.files_take(host, mut raw) != n { return [] }
+        std.text.from_utf8_lossy(raw[0u64..n])
+    }
+    let out: Vec<ui.GivenFile> = []
+    for one in said.split("\u{0}") {
+        let at = one.find(" ") ?? continue
+        out.push(ui.GivenFile { path: one[at + 1..].clone(), size: std.text.parse_u64(one[..at]) ?? 0u64 })
+    }
+    out
+}
+
+/// What an `EV_FILES` means for `w`: the input it brings, if any.
+fn files_input<Msg>(mut w: ui.Scene<Msg>, host: u64, ev: HostEvent) -> Option<ui.Input> needs { ui.WindowHost } {
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    match ev.mods {
+        FILES_OVER => { let _ = ui.WindowHost.files_welcome(host, if w.hold_files(x, y) { 1u64 } else { 0u64 }); .None }
+        FILES_DROPPED => {
+            let _ = w.hold_files(x, y)
+            let id = w.eph.files_over
+            w.unhold_files()
+            .Some(ui.Input.Files { id, files: host_files(host) })
+        }
+        FILES_CHOSEN => .Some(ui.Input.Files { id: std.mem.replace(mut w.eph.files_for, ui.Id.none()), files: host_files(host) })
+        _ => { w.unhold_files(); .None }
+    }
+}

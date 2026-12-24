@@ -20,6 +20,11 @@ upstream.
   window asks.
 - **An address can be opened** (`Window.open_address`): `xdg-open` on Linux, `NSWorkspace` on a Mac, `ShellExecuteW` on Windows, a
   new tab in a browser. Only `http`, `https` and `mailto`, so that no text from elsewhere starts a program.
+- **Files come in, and go out.** A box marked with `View.takes_files` is handed what is dropped on it as `InputKind.Files`, and
+  `Scene.files_over` says while files are held over it; `Window.choose_files` opens the system's dialog and `Window.save_file` asks
+  where to put one. The host brings an `EV_FILES`. On a Mac these are AppKit's panels and dragging; on Linux drops come by XDND or
+  Wayland's data device and the dialog is the desktop's own `zenity` or `kdialog`; a browser has a chooser, its own drops, and a
+  download. On Windows there is none of it yet, and the calls say so.
 - **Linux draws up to 16384 triangles and lines in a frame**, four times what it did: a page of charts passes 4096 of each, and
   what is over the limit is silently not drawn. macOS has no such limit; Windows still stops at 4096.
 - **Linux builds as a package fetched from Git.** Blood compiles a fetched package's C with inline assembly off, which is how
@@ -77,5 +82,5 @@ upstream.
 - **What an app says of the screen reaches all it draws** (`View.dot`): how large a dot is, so that a sign made of squares can have
   whole ones without every caller handing the number on. The toolkit only carries it.
 
-The macOS and Windows parts are the size unit, that shader line, that title bar and opening an address. They have not been
-compiled where RaktUI is tested, which is Linux.
+The macOS and Windows parts are the size unit, that shader line, that title bar, opening an address and, on macOS, files. The
+checks on GitHub compile the macOS part; nobody has compiled the Windows one.

@@ -137,6 +137,10 @@ extern uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text_ptr, u
 extern uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
 extern uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text_ptr, uint64_t text_len);
 extern uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address_ptr, uint64_t address_len);
+extern uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds_ptr, uint64_t kinds_len, uint64_t flags);
+extern uint64_t blood_ui_files_take(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
+extern uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes);
+extern uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name_ptr, uint64_t name_len, const uint8_t *bytes_ptr, uint64_t bytes_len);
 extern float blood_ui_measure_text(uint64_t host, const uint8_t *text_ptr, uint64_t text_len, float size_pt, uint64_t weight, const uint8_t *family_ptr, uint64_t family_len);
 extern uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out_ptr, uint64_t out_len);
 extern uint64_t blood_ui_image(uint64_t host, uint64_t id, const uint8_t *rgba_ptr, uint64_t rgba_len, uint64_t w, uint64_t h);

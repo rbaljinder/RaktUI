@@ -8,7 +8,8 @@ import { reader } from './reader.js'
 import { touches } from './touch.js'
 
 const decoder = new TextDecoder(), encoder = new TextEncoder()
-const EV = { tick: 1, resize: 2, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, blur: 12, focus: 13, preedit: 15, commit: 16, action: 17 }
+const EV = { tick: 1, resize: 2, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, blur: 12, focus: 13, preedit: 15, commit: 16, action: 17, files: 20 }
+const FILES = { over: 0, out: 1, dropped: 2, chosen: 3 }
 const MOD = { primary: 1, shift: 2, alt: 4, control: 8, repeat: 16 }
 const KEYS = {
   Tab: 9, Enter: 13, Escape: 27, ' ': 32, Backspace: 127, ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
@@ -30,7 +31,7 @@ const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
 export function host(canvas, { wake, quit = () => {}, embedded = false, hands = null, disk = null }) {
   const paint = painter(canvas)
   let memory = null, dpr = 1, cssW = 0, cssH = 0, queue = [], again = false, pictures = 1, lately = 0
-  let clipboard = '', preedit = '', commits = [], ime = null, pressed = [0, 0], field = null, tree = null, opened = 1
+  let clipboard = '', preedit = '', commits = [], ime = null, pressed = [0, 0], field = null, tree = null, opened = 1, brought = [], over = '', welcome = false
   const stats = { frames: 0, quads: 0, runs: 0, strips: 0, strokes: 0, tris: 0, images: 0 }, unmet = new Set()
   const text = letters((...strip) => paint.strip(...strip), () => wake('fonts'))
   // `ui` is the window's own scale, `dots` the screen's pixels to a point of it.
@@ -43,6 +44,13 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
   const said = (at, n) => decoder.decode(bytes(at, n))
   const words = (at, n) => (n ? new Uint32Array(memory.buffer, at >>> 0, n >>> 0) : new Uint32Array(0))
   const push = (kind, mods = 0, a = 0, b = 0) => { queue.push([kind, mods, a | 0, b | 0, now()]); wake() }
+  // Hands the app the reader's files once they can be read.
+  async function bring(how, list, at = [0, 0]) {
+    const given = await disk?.give([...list]).catch(e => { console.warn(e) })
+    if (!given?.length) return push(EV.files, FILES.out)
+    brought.push(given.map(one => `${one.size} ${one.path}\0`).join(''))
+    push(EV.files, how, ...at)
+  }
   const sixteenths = v => Math.max(-0x7fffffff, Math.min(0x7fffffff, Math.round(v * 16)))
   const milli = pt => Math.min(65535, Math.max(1, Math.round(pt * 64)))
   const resized = () => push(EV.resize, 0, sixteenths(cssW / main.ui), sixteenths(cssH / main.ui))
@@ -163,6 +171,29 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     clipboard_write(_, at, n) {
       clipboard = said(at, n)
       navigator.clipboard?.writeText(clipboard).catch(() => {})
+      return 1n
+    },
+    // The dialog opens only within a press: a browser wants to see that the reader asked for it.
+    choose_files(_, at, n, many) {
+      if (!disk) return 0n
+      const ask = Object.assign(document.createElement('input'), { type: 'file', multiple: !!(many & 1n) })
+      ask.accept = said(at, n).split('\n').filter(Boolean).map(e => `.${e}`).join()
+      ask.addEventListener('change', () => bring(FILES.chosen, ask.files))
+      ask.click()
+      return 1n
+    },
+    files_take(_, at, cap) {
+      const b = encoder.encode(brought[0] ?? '')
+      if (b.length <= cap >>> 0) { bytes(at, b.length).set(b); if (b.length) brought.shift() }
+      return BigInt(b.length)
+    },
+    files_welcome(_, yes) { welcome = !!yes; return 1n },
+    save_file(_, name, n, at, len) {
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([bytes(at, len).slice()]))
+      link.download = said(name, n)
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000)
       return 1n
     },
     open_address(_, at, n) { globalThis.open(said(at, n), '_blank', 'noopener'); return 1n },
@@ -384,6 +415,29 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       if (e.target !== document.body) return
       field.focus({ preventScroll: true })
       struck(e)
+    })
+    // Files dragged over the page. They are the app's from the first moment: a browser would open them in its place.
+    const carries = e => e.dataTransfer?.types.includes('Files')
+    addEventListener('dragover', e => {
+      if (!carries(e)) return
+      e.preventDefault()
+      const at = e.target === canvas ? point(e) : [-16, -16]
+      if (at.join() !== over) push(EV.files, FILES.over, ...at)
+      over = at.join()
+      e.dataTransfer.dropEffect = welcome ? 'copy' : 'none'
+    })
+    addEventListener('dragleave', e => {
+      if (!carries(e) || e.relatedTarget) return
+      over = ''
+      welcome = false
+      push(EV.files, FILES.out)
+    })
+    addEventListener('drop', e => {
+      if (!carries(e)) return
+      e.preventDefault()
+      over = ''
+      welcome = false
+      bring(FILES.dropped, e.dataTransfer.files, e.target === canvas ? point(e) : [-16, -16])
     })
     field.addEventListener('paste', e => {
       e.preventDefault()

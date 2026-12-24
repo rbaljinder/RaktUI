@@ -44,7 +44,7 @@ pub fn run<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, move book
     p.screen.alone = inside && !files.window
     loop {
         if if inside { !files.next(mut p.reader.desk) } else { !p.take(200) } { break }
-        p.screen.follow(mut p.reader)
+        p.follow()
         for _ in 0..4 {
             if !prepare(mut p.reader.lib, mut p.screen.stage.win, p.screen.stage.room()) && !p.screen.stage.fresh { break }
             p.screen.stage.again()
@@ -79,15 +79,30 @@ pub fn Panel.close<S, Msg>(mut p: Panel<S, Msg>) needs { ui.WindowHost } { p.scr
 /// False once the window has closed.
 pub fn Panel.take<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, wait: u64) -> bool needs { ui.WindowHost } { p.screen.listen(mut p.reader, wait) }
 
+/// Brings the screen after what the reader and the library did, and does what the library wants of the window.
+fn Panel.follow<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>) needs { ui.WindowHost, std.sys.Fs } {
+    p.screen.follow(mut p.reader)
+    for want in Library.wants(mut p.reader.lib) { p.screen.grant(want) }
+}
+
 /// Draws what has changed, the story first. `prepare` is as for `run`.
 @inline
 pub fn Panel.show<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, prepare: |mut S, mut ui.Window, move Room| -> bool) needs { ui.WindowHost, std.sys.Fs } {
-    p.screen.follow(mut p.reader)
+    p.follow()
     for _ in 0..4 {
         if !prepare(mut p.reader.lib, mut p.screen.stage.win, p.screen.stage.room()) && !p.screen.stage.fresh { break }
         p.screen.stage.again()
     }
     p.screen.draw(mut p.reader)
+}
+
+fn Screen.grant<Msg>(mut s: Screen<Msg>, want: Want) needs { ui.WindowHost } {
+    match want {
+        .Visit { address } => { let _ = s.main.open_address(address) }
+        .Clip { text } => { let _ = s.main.clipboard_write(text) }
+        .Choose { id, endings, many } => { if s.main.choose_files(endings, many) { s.stage.scene.files_for(id) } }
+        .Save { name, bytes } => { let _ = s.main.save_file(name, bytes) }
+    }
 }
 
 /// How often a story that waits is looked at.
@@ -316,6 +331,10 @@ fn Screen.route<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, 
     if kind == ui.engine.EV_TICK || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_MODS { s.play(mut r, ev) }
     if closes(ev) && r.desk.open_axis.is_none() { s.play(mut r, ev) }
     if pointer { s.point(mut r, ev) }
+    if kind == ui.engine.EV_FILES {
+        s.files(mut r, ev)
+        return true
+    }
     if ui.engine.ev_needs_routes(ev) && s.scene.needs_routes_step() {
         let _ = s.scene.step_host(r.desk, mut s.main)
         s.scene.invalidate()
@@ -365,6 +384,14 @@ fn Screen.point<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, 
     let (x, y) = s.framed.point(s.pointer.0, s.pointer.1)
     s.play(mut r, ui.engine.HostEvent { kind: ev.kind, mods: ev.mods, a: (x * 16.0).round().to_i32(), b: (y * 16.0).round().to_i32(), t_ns: ev.t_ns })
     if ev.kind == ui.engine.EV_UP { s.held = false }
+}
+
+/// Files held over the story or dropped on it are the story's, and so are those chosen for it.
+fn Screen.files<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>, ev: ui.engine.HostEvent) needs { ui.WindowHost } {
+    let (x, y) = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
+    let on_it = ev.mods == ui.engine.FILES_CHOSEN || s.on_story(r.desk, x, y)
+    let (sx, sy): (f32, f32) = if on_it { s.framed.point(x, y) } else { (-1.0, -1.0) }
+    s.play(mut r, ui.engine.HostEvent { kind: ev.kind, mods: ev.mods, a: (sx * 16.0).round().to_i32(), b: (sy * 16.0).round().to_i32(), t_ns: ev.t_ns })
 }
 
 /// Whether the tree stands where the story would.

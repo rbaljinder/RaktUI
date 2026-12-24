@@ -330,6 +330,81 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
     return a;
 }
 
+// --- Files dragged over the window (RaktUI): XDND, version 5 --------------------------------
+
+static const char *const x11_dnd_names[UI_DND_ATOMS] = {
+    "XdndAware", "XdndEnter", "XdndPosition", "XdndStatus", "XdndLeave", "XdndDrop", "XdndFinished", "XdndSelection", "XdndTypeList",
+    "XdndActionCopy", "text/uri-list", "RAKTUI_DROPPED",
+};
+
+static void x11_dnd_open(LinuxShell *s) {
+    for (int i = 0; i < UI_DND_ATOMS; i++) s->dnd[i] = intern(s->xcb, x11_dnd_names[i]);
+    uint32_t version = 5u;
+    xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->dnd[DND_AWARE], XCB_ATOM_ATOM, 32, 1, &version);
+}
+
+static void x11_dnd_say(LinuxShell *s, int what, uint32_t flags, uint32_t action) {
+    xcb_client_message_event_t say = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = s->dnd_from, .type = s->dnd[what] };
+    say.data.data32[0] = s->xwin;
+    say.data.data32[1] = flags;
+    if (what == DND_FINISHED) say.data.data32[2] = action; else say.data.data32[4] = action;
+    xcb_send_event(s->xcb, 0, s->dnd_from, XCB_EVENT_MASK_NO_EVENT, (const char *)&say);
+    xcb_flush(s->xcb);
+}
+
+UI_LINUX_INTERNAL void x11_files_answer(LinuxShell *s) {
+    // Bit 1 asks to be told of every move, however small.
+    if (s->dnd_from) x11_dnd_say(s, DND_STATUS, s->files_welcome ? 3u : 2u, s->files_welcome ? s->dnd[DND_COPY] : XCB_ATOM_NONE);
+}
+
+// Whether what is dragged is files. Three kinds stand in the message; more are kept on the window it comes from.
+static bool x11_dnd_files(LinuxShell *s, const uint32_t *said) {
+    if (!(said[1] & 1u)) return said[2] == s->dnd[DND_URIS] || said[3] == s->dnd[DND_URIS] || said[4] == s->dnd[DND_URIS];
+    xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0, said[0], s->dnd[DND_TYPES], XCB_ATOM_ATOM, 0, 256), NULL);
+    bool found = false;
+    if (r && r->format == 32) {
+        const xcb_atom_t *all = (const xcb_atom_t *)xcb_get_property_value(r);
+        for (int i = 0, n = xcb_get_property_value_length(r) / 4; i < n; i++) found = found || all[i] == s->dnd[DND_URIS];
+    }
+    free(r);
+    return found;
+}
+
+static void x11_dnd_message(LinuxShell *s, const xcb_client_message_event_t *cm) {
+    const uint32_t *said = cm->data.data32;
+    if (cm->format != 32 || cm->type == XCB_ATOM_NONE) return;
+    if (cm->type == s->dnd[DND_ENTER]) {
+        s->dnd_from = x11_dnd_files(s, said) ? said[0] : XCB_NONE;
+    } else if (!s->dnd_from || said[0] != s->dnd_from) {
+        return;
+    } else if (cm->type == s->dnd[DND_POSITION]) {
+        xcb_translate_coordinates_reply_t *at = xcb_translate_coordinates_reply(s->xcb,
+            xcb_translate_coordinates(s->xcb, s->xroot, s->xwin, (int16_t)(said[2] >> 16), (int16_t)(said[2] & 0xffffu)), NULL);
+        if (at) ui_linux_files(s, UI_FILES_OVER, at->dst_x / effective_scale(s), at->dst_y / effective_scale(s));
+        free(at);
+        // At once, with what is known; the app's answer for this place follows if it is another.
+        x11_files_answer(s);
+    } else if (cm->type == s->dnd[DND_LEAVE]) {
+        s->dnd_from = XCB_NONE;
+        ui_linux_files(s, UI_FILES_OUT, 0.0, 0.0);
+    } else if (cm->type == s->dnd[DND_DROP]) {
+        xcb_convert_selection(s->xcb, s->xwin, s->dnd[DND_SELECTION], s->dnd[DND_URIS], s->dnd[DND_HERE], said[2]);
+        xcb_flush(s->xcb);
+    }
+}
+
+static void x11_dnd_dropped(LinuxShell *s, xcb_atom_t at) {
+    xcb_get_property_reply_t *r = at == XCB_ATOM_NONE ? NULL
+        : xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 1, s->xwin, at, XCB_GET_PROPERTY_TYPE_ANY, 0, 1u << 20), NULL);
+    int n = r && r->format == 8 ? xcb_get_property_value_length(r) : 0;
+    char *uris = n > 0 ? strndup((const char *)xcb_get_property_value(r), (size_t)n) : NULL;
+    bool any = ui_linux_files_dropped(s, uris, s->files_x / 16.0, s->files_y / 16.0);
+    free(uris);
+    free(r);
+    if (s->dnd_from) x11_dnd_say(s, DND_FINISHED, any ? 1u : 0u, any ? s->dnd[DND_COPY] : XCB_ATOM_NONE);
+    s->dnd_from = XCB_NONE;
+}
+
 static void x11_set_identity(LinuxShell *s) {
     // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
     char host[256];
@@ -1060,6 +1135,7 @@ UI_LINUX_INTERNAL bool open_x11(LinuxShell *s) {
             xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->net_state, XCB_ATOM_ATOM, 32, sn, states);
         }
     }
+    x11_dnd_open(s);
     x11_set_identity(s);
     if (ui_shell_core_is_visible(&s->core)) xcb_map_window(s->xcb, s->xwin);
     xcb_flush(s->xcb);
@@ -1082,6 +1158,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
+            } else {
+                x11_dnd_message(s, cm);
             }
         } else if (type == XCB_CONFIGURE_NOTIFY) {
             const xcb_configure_notify_event_t *cn = (const xcb_configure_notify_event_t *)ev;
@@ -1164,6 +1242,8 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
                 } else {
                     x11_clip_read_prop(s, cs, sn->property);
                 }
+            } else if (sn->selection == s->dnd[DND_SELECTION] && s->dnd[DND_SELECTION] != XCB_ATOM_NONE) {
+                x11_dnd_dropped(s, sn->property);
             }
         } else if (type == XCB_PROPERTY_NOTIFY) {
             const xcb_property_notify_event_t *pn = (const xcb_property_notify_event_t *)ev;
@@ -1378,6 +1458,7 @@ UI_LINUX_INTERNAL uint64_t x11_clipboard_read(LinuxShell *s, uint8_t *out, uint6
 }
 
 UI_LINUX_INTERNAL void teardown_x11(LinuxShell *s) {
+    ui_files_forget((uint64_t)(uintptr_t)s);
     x11_clip_release(s);
     free(s->x11_syms);
     s->x11_syms = NULL;

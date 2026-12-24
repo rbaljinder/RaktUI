@@ -43,6 +43,8 @@
 #include "../ui_shell_core.h"
 #include "../ui_ime.h"
 #include "../ui_inbox.h"
+#include "../ui_files.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #define INBOX_CAP 256
 #define BENCH_MAX 512
@@ -150,6 +152,8 @@ typedef struct MacShell {
     bool               resizing_programmatic;
     float              scale;
     float              ui_scale;
+    // RaktUI: files are held over the window, and the app takes them where they are.
+    bool               files_welcome;
     float              min_w_pt;
     float              min_h_pt;
     uint32_t           w_pt;
@@ -1362,6 +1366,13 @@ static _Thread_local bool     tl_test_ime_skip_saw_repeat = false;
 
 static uint32_t translate_mods(NSEventModifierFlags flags);
 
+// RaktUI: keeps these for blood_ui_files_take. False where none is a file.
+static bool files_hold_urls(uint64_t host, NSArray<NSURL *> *urls) {
+    UiFilesDraft d = {0};
+    for (NSURL *url in urls) if (url.isFileURL) ui_files_add(&d, url.fileSystemRepresentation);
+    return ui_files_hold(host, &d);
+}
+
 @implementation UiMetalView
 - (CALayer *)makeBackingLayer { return [CAMetalLayer layer]; }
 - (BOOL)isFlipped { return YES; }
@@ -1426,6 +1437,42 @@ static uint32_t translate_mods(NSEventModifierFlags flags);
     if (s->left_drag_owner != 0u || ([NSEvent pressedMouseButtons] & 1u) != 0u) return;
     inbox_push(s, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = shell_now_ns(s) });
     post_wakeup_event();
+}
+
+// RaktUI: files dragged over the window.
+- (NSDragOperation)filesHeld:(id<NSDraggingInfo>)info as:(uint32_t)phase {
+    BORROW_SHELL(s, self.shellHandle);
+    if (!s) return NSDragOperationNone;
+    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+    NSPoint pt = [self convertPoint:info.draggingLocation fromView:nil];
+    if (phase != UI_FILES_OVER) s->files_welcome = false;
+    inbox_push(s, (HostEvent){
+        .kind = UI_EV_FILES,
+        .mods = phase,
+        .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+        .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+        .t_ns = shell_now_ns(s),
+    });
+    post_wakeup_event();
+    return s->files_welcome ? NSDragOperationCopy : NSDragOperationNone;
+}
+// AppKit asks again and again while the pointer rests, so the app's answer for a place is heard soon after it is reached.
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return [self filesHeld:info as:UI_FILES_OVER]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self filesHeld:info as:UI_FILES_OVER]; }
+- (void)draggingExited:(id<NSDraggingInfo>)info {
+    BORROW_SHELL(s, self.shellHandle);
+    (void)info;
+    if (!s) return;
+    s->files_welcome = false;
+    inbox_push(s, (HostEvent){ .kind = UI_EV_FILES, .mods = UI_FILES_OUT, .t_ns = shell_now_ns(s) });
+    post_wakeup_event();
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+                                                                     options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    bool any = files_hold_urls(self.shellHandle, urls);
+    (void)[self filesHeld:info as:any ? UI_FILES_DROPPED : UI_FILES_OUT];
+    return any;
 }
 
 - (void)viewWillStartLiveResize {
@@ -2451,6 +2498,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
         mv.wantsLayer = YES;
         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         [root addSubview:mv];
 
         s->window = win;
@@ -2916,7 +2964,8 @@ static uint64_t blood_ui_poll_impl(
                 if (!dst && e.window == nil && t == NSEventTypeFlagsChanged) {
                     dst = borrow_shell_for_nswindow([NSApp keyWindow], &dst_handle);
                 }
-                if (!dst) {
+                // What is under an open dialog is AppKit's too, which lets nothing through to it.
+                if (!dst || dst->window.attachedSheet) {
                     tl_live_poll.in_appkit_send = true;
                     [NSApp sendEvent:e];
                     tl_live_poll.in_appkit_send = false;
@@ -3657,6 +3706,60 @@ uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t l
         NSURL *url = str ? [NSURL URLWithString:str] : nil;
         return url && [NSWorkspace.sharedWorkspace openURL:url] ? 1 : 0;
     }
+}
+
+uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds, uint64_t len, uint64_t flags) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->window || s->headless || ![NSThread isMainThread] || s->window.attachedSheet || (len > 0uLL && !kinds)) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = (flags & 1uLL) != 0uLL;
+        NSMutableArray<UTType *> *types = [NSMutableArray array];
+        NSString *all = len ? [[NSString alloc] initWithBytes:kinds length:len encoding:NSUTF8StringEncoding] : @"";
+        for (NSString *one in [all componentsSeparatedByString:@"\n"]) {
+            UTType *type = one.length ? [UTType typeWithFilenameExtension:one] : nil;
+            if (type) [types addObject:type];
+        }
+        if (types.count) panel.allowedContentTypes = types;
+        [panel beginSheetModalForWindow:s->window completionHandler:^(NSModalResponse said) {
+            if (said != NSModalResponseOK || !files_hold_urls(host, panel.URLs)) return;
+            BORROW_SHELL(now, host);
+            if (!now) return;
+            inbox_push(now, (HostEvent){ .kind = UI_EV_FILES, .mods = UI_FILES_CHOSEN, .t_ns = shell_now_ns(now) });
+            post_wakeup_event();
+        }];
+        return 1;
+    }
+}
+
+uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name, uint64_t name_len, const uint8_t *bytes, uint64_t len) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->window || s->headless || ![NSThread isMainThread] || s->window.attachedSheet || !name || (len > 0uLL && !bytes)) return 0;
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:bytes length:len];
+        NSString *called = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.canCreateDirectories = YES;
+        if (called.length) panel.nameFieldStringValue = called;
+        [panel beginSheetModalForWindow:s->window completionHandler:^(NSModalResponse said) {
+            NSError *why = nil;
+            if (said == NSModalResponseOK && panel.URL && ![data writeToURL:panel.URL options:NSDataWritingAtomic error:&why]) {
+                (void)[NSApp presentError:why];
+            }
+        }];
+        return 1;
+    }
+}
+
+uint64_t blood_ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) { return ui_files_take(host, out, cap); }
+
+uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes) {
+    BORROW_SHELL(s, host);
+    if (!s) return 0;
+    s->files_welcome = yes != 0uLL;
+    return 1;
 }
 
 float blood_ui_measure_text(
@@ -4833,6 +4936,7 @@ uint64_t blood_ui_close(uint64_t host) {
         return UI_CLOSE_WRONG_THREAD;
     }
     (void)ui_host_table_close(&g_shells, host, wake_shell_for_close, finish_close_shell_cb);
+    ui_files_forget(host);
     return 0uLL;
 }
 

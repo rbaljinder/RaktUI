@@ -86,6 +86,9 @@
 #define MOD_REPEAT  16u
 _Static_assert(MOD_REPEAT == UI_MOD_REPEAT, "MOD_REPEAT must match UI_MOD_REPEAT");
 
+// RaktUI: the words of X11's drag and drop, in the order of `x11_dnd_names`.
+enum { DND_AWARE, DND_ENTER, DND_POSITION, DND_STATUS, DND_LEAVE, DND_DROP, DND_FINISHED, DND_SELECTION, DND_TYPES, DND_COPY, DND_URIS, DND_HERE, UI_DND_ATOMS };
+
 typedef struct LinuxShell {
     UiSurfaceKind kind;
     UiGpu        *gpu;
@@ -161,6 +164,11 @@ typedef struct LinuxShell {
     int32_t               pending_w, pending_h;
     bool                  pending_full;
     double                ptr_x, ptr_y;
+    // RaktUI: files held over the window, where, and whether the app takes them there.
+    bool                  files_over, files_welcome;
+    int32_t               files_x, files_y;
+    xcb_atom_t            dnd[UI_DND_ATOMS];
+    xcb_window_t          dnd_from;
     bool                  axis_fine;
 
     // Keyboard: xkbcommon state, and key repeat on Wayland (X11 repeats on its own).
@@ -234,6 +242,14 @@ typedef struct LinuxShell {
     uint32_t  gpu_n;
     uint32_t  last_quads, last_runs, last_strokes, last_images;
 } LinuxShell;
+
+// RaktUI, in files_linux.c: files at a place in the window, and those dropped there, as a text/uri-list that is overwritten.
+UI_LINUX_INTERNAL bool ui_linux_files_pipe(int fds[2]);
+UI_LINUX_INTERNAL void ui_linux_files(LinuxShell *s, uint32_t phase, double x_pt, double y_pt);
+UI_LINUX_INTERNAL bool ui_linux_files_dropped(LinuxShell *s, char *uris, double x_pt, double y_pt);
+// Tells whoever holds them whether they are taken where they are.
+UI_LINUX_INTERNAL void wayland_files_answer(LinuxShell *s);
+UI_LINUX_INTERNAL void x11_files_answer(LinuxShell *s);
 
 static inline void ui_linux_scrub(uint8_t *buf, size_t len) {
     if (!buf || len == 0u) return;
