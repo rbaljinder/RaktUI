@@ -1,0 +1,248 @@
+/// What was wrong with an answer, said so that the model that wrote it can put it right.
+namespace raktui
+
+/// As many as are told of one answer.
+const DRAWN_PROBLEMS: u64 = 50
+
+@derive(Eq)
+pub struct DrawnProblem {
+    /// The line of the answer it is in, from 1.
+    pub line: u64
+    /// The part's id as it was written; empty where it has none.
+    pub id: str = ""
+    /// What is wrong, and what to write instead. It is for a model, so it is always in English.
+    pub said: str
+}
+
+/// All that could not be read, drawn or put in its place, in the order of the lines, and no more than fifty. An answer that came by a
+/// tool call can hand them back, and the model sends those parts again, with the same ids:
+///
+///     for p in answer.problems() { out.push("Line ${p.line} ${p.id}: ${p.said}\n") }
+///
+/// Where parts stand is only looked at once the answer is whole. What is put right by a later line is no problem any more.
+pub fn DrawnAnswer.problems(a: DrawnAnswer) -> Vec<DrawnProblem> {
+    let out = a.faults.clone()
+    for i in 0..a.parts.len() {
+        let p = a.parts[i]
+        if p.gone { continue }
+        let id = if p.id.starts_with("~") { "" } else { p.id.clone() }
+        for said in p.faults { out.push(DrawnProblem { line: p.line, id: id.clone(), said: drawn_sentence(said) }) }
+        if a.whole && !a.cut && !p.id.contains("/") {
+            let said = a.misplaced(i)
+            if said.len() > 0 { out.push(DrawnProblem { line: p.line, id, said: drawn_sentence(said) }) }
+        }
+    }
+    out.sort_by { x, y => x.line.cmp(y.line) }
+    out.truncate(DRAWN_PROBLEMS)
+    out
+}
+
+fn drawn_sentence(said: str) -> str {
+    let first = std.text.decode_char(said, 0).len
+    "${said[0..first].upper()}${said[first..said.len()]}."
+}
+
+/// Keeps what was wrong with the line being read, where it did not become a part.
+fn DrawnAnswer.fault(mut a: DrawnAnswer, said: str) {
+    if a.faults.len() < DRAWN_PROBLEMS { a.faults.push(DrawnProblem { line: a.line, said: drawn_sentence(said) }) }
+}
+
+/// The line is no JSON. An object broken over several lines is one mistake and not one for each of them.
+fn DrawnAnswer.broken(mut a: DrawnAnswer, line: str) {
+    a.lost += 1
+    let goes_on = a.split > 0 && a.split + 1 == a.line && !(line.starts_with("{") && line.contains("\"kind\""))
+    a.split = a.line
+    if !goes_on { a.fault("this is not valid JSON, so nothing of it was read: write each part as one whole object on one line, with every quote and brace closed") }
+}
+
+/// Why a part does not stand where it says, or nothing.
+fn DrawnAnswer.misplaced(a: DrawnAnswer, i: u64) -> str {
+    let p = a.parts[i]
+    if p.within.len() > 0 {
+        let .Some(k) = a.find(p.within) else { return "it says it is in `${drawn_brief(p.within)}`, and no part has that id: use the id of a card, columns or tabs, or leave `in` out" }
+        if k == i { return "it says it is in itself: use the id of another part, or leave `in` out" }
+        if !a.parts[k].kind.holds() && a.parts[k].lacks.len() == 0 { return "it says it is in `${drawn_brief(p.within)}`, which holds no other parts: only card, columns and tabs do" }
+        let deep: u64 = 0
+        let at = k
+        while a.parts[at].within.len() > 0 && deep <= a.parts.len() {
+            let .Some(next) = a.find(a.parts[at].within) else { break }
+            if next == i { return "it says it is in `${drawn_brief(p.within)}`, which is in it: one of the two has to stand outside the other" }
+            at = next
+            deep += 1
+        }
+        if deep >= DRAWN_DEEP { return "it is more than $DRAWN_DEEP parts deep, so it was put further out: use fewer parts inside one another" }
+    }
+    if p.after.len() > 0 {
+        let .Some(k) = a.find(p.after) else { return "it says it comes after `${drawn_brief(p.after)}`, and no part has that id: use the id of a part beside it, or leave `after` out" }
+        if k != i && a.parts[k].within != p.within { return "it says it comes after `${drawn_brief(p.after)}`, which does not stand beside it: give both the same `in`" }
+    }
+    ""
+}
+
+/// Every kind there is for this answer, for one who asked for another.
+fn DrawnAnswer.kinds_said(a: DrawnAnswer, before: u64) -> str {
+    let all: Vec<str> = [r.name.clone() for r in drawn_rows()]
+    for x in a.own { all.push(x.name.clone()) }
+    for i in 0..std.num.min(a.blocks.len(), before) { if a.blocks[i].lacks.len() == 0 { all.push(a.blocks[i].name.clone()) } }
+    std.text.join(all, ", ")
+}
+
+/// What is wrong with the fields of an object: what is missing, what is something else than it should be, what was cut, and what nobody
+/// reads. `whose` is what takes them, as "`bars`".
+fn drawn_faults(v: std.json.Value, takes: Vec<DrawnTake>, whose: str, part: bool) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in takes {
+        let x = v.get_view(f.name)
+        if x is .Some(some) && !some.is_null() {
+            let said = drawn_fault(some, f)
+            if said.len() > 0 { out.push(said) }
+        } else if f.need { out.push("it has no `${f.name}`, which it needs${if f.said.len() > 0 { " (${f.said})" } else { "" }}: write ${drawn_like(f.takes, f.of)}") }
+    }
+    if v is .Object { keys, .. } {
+        let unread: Vec<str> = []
+        for i in 0..keys.len() {
+            let name = keys[i]
+            if part && (name == "id" || name == "in" || name == "after" || name == "kind") { continue }
+            let known = false
+            for f in takes { if f.name == name { known = true } }
+            if !known && name == "from_zero" && whose == "`bars`" {
+                out.push("its axis always begins at zero, as the length of a bar is what is read: leave `from_zero` out, or use `lines`")
+                continue
+            }
+            if !known && unread.len() < 4 { unread.push("`${drawn_brief(name)}`") }
+        }
+        if unread.len() > 0 {
+            let names: Vec<str> = ["`${f.name}`" for f in takes]
+            out.push("nothing reads its ${std.text.join(unread, ", ")}: $whose ${if names.len() > 0 { "takes ${std.text.join(names, ", ")}" } else { "takes nothing more" }}")
+        }
+    }
+    out
+}
+
+/// What a value of this sort looks like.
+fn drawn_like(takes: DrawnTakes, of: str) -> str {
+    match takes {
+        .Line => "a few words in quotes"
+        .Text => "words in quotes, with \\n for a new line"
+        .Number => "a number without quotes, unit or thousands separator, such as 1250.5"
+        .Flag => "true or false"
+        .Day => "a day such as \"2026-05-14\""
+        .Tone => "one of ${DRAWN_TONES}"
+        .Tones => "a list with one of ${DRAWN_TONES} for each, or null"
+        .Word => "one of ${of.replace(" ", ", ")}"
+        .Lines => "a list of words, such as [\"Mon\",\"Tue\"]"
+        .Numbers => "a list of numbers, such as [4,null,7], with null where there is none"
+        .Rows => "a list of rows, each a list of cells, such as [[\"A\",1],[\"B\",2]]"
+        .Things => {
+            let names: Vec<str> = ["`${f.name}`${if f.need { "" } else { " (if any)" }}" for f in drawn_thing(of)]
+            "a list of objects with ${std.text.join(names, ", ")}"
+        }
+    }
+}
+
+const DRAWN_TONES: str = "neutral, info, good, warning, critical, accent"
+
+/// What is wrong with a value a field was given, or nothing.
+fn drawn_fault(v: std.json.Value, f: DrawnTake) -> str {
+    let its = "its `${f.name}`"
+    match f.takes {
+        .Line | .Text => {
+            let most = if f.takes is .Text { DRAWN_TEXT } else { DRAWN_WORDS }
+            if v is .Str { value } {
+                if value.len() > most { return "$its was cut, as it is longer than $most bytes: say it shorter" }
+                // Nothing said where nothing had to be is no mistake.
+                if value.trim().len() == 0 { return if f.need { "$its is empty: write ${drawn_like(f.takes, f.of)}" } else { "" } }
+            }
+        }
+        .Tones | .Numbers => {
+            if !v.is_array() { return drawn_not(v, f) }
+            if v.len() > DRAWN_POINTS { return "$its was cut, as it has more than $DRAWN_POINTS: send fewer" }
+            let bad: u64 = 0
+            let some = false
+            for i in 0..v.len() {
+                let .Some(one) = v.at_view(i) else { break }
+                if one.is_null() { continue }
+                if (if f.takes is .Numbers { drawn_figure(one) is .Some(_) } else { drawn_tone(one) is .Some(_) }) { some = true } else { bad += 1 }
+            }
+            if bad > 0 { return "$its has $bad that ${if bad == 1 { "is" } else { "are" }} no ${if f.takes is .Numbers { "number" } else { "tone" }}: write ${drawn_like(f.takes, f.of)}" }
+            return if !some && f.takes is .Numbers { "$its has no number in it: write ${drawn_like(f.takes, f.of)}" } else { "" }
+        }
+        .Lines => if v.is_array() {
+            if v.len() == 0 { return if f.need { "$its is empty: write ${drawn_like(f.takes, f.of)}" } else { "" } }
+            if v.len() > DRAWN_POINTS { return "$its was cut, as it has more than $DRAWN_POINTS: send fewer" }
+        }
+        .Rows => {
+            if !v.is_array() { return drawn_not(v, f) }
+            if v.len() > DRAWN_ROWS { return "$its was cut, as it has more than $DRAWN_ROWS: send the ones that matter most" }
+            for i in 0..v.len() {
+                let .Some(row) = v.at_view(i) else { break }
+                if !row.is_array() { return "number ${i + 1} of $its is no list, so it was left out: write ${drawn_like(f.takes, f.of)}" }
+                if row.len() > DRAWN_COLUMNS { return "number ${i + 1} of $its was cut, as it has more than $DRAWN_COLUMNS cells: use fewer columns" }
+            }
+        }
+        .Things => {
+            if !v.is_array() { return drawn_not(v, f) }
+            let most = if f.of == "series" { DRAWN_SETS } else { DRAWN_THINGS }
+            if v.len() == 0 { return if f.need { "$its is empty: write ${drawn_like(f.takes, f.of)}" } else { "" } }
+            if v.len() > most { return "$its was cut, as it has more than $most: send the ones that matter most" }
+            let takes = drawn_thing(f.of)
+            let first = ""
+            let more: u64 = 0
+            for i in 0..v.len() {
+                let .Some(one) = v.at_view(i) else { break }
+                let said = if one.is_object() {
+                    let all = drawn_faults(one, takes, "each", false)
+                    if all.len() > 0 { all[0].clone() } else { "" }
+                } else if takes.len() > 0 && (takes.len() == 1 || !takes[1].need) && drawn_said(one, false) is .Some(_) { "" } else { "it is no object: write ${drawn_like(f.takes, f.of)}" }
+                if said.len() == 0 { continue }
+                if first.len() == 0 { first = "in $its, number ${i + 1}: $said" } else { more += 1 }
+            }
+            return if more > 0 { "$first ($more more of them ${if more == 1 { "is" } else { "are" }} wrong, too)" } else { first }
+        }
+        _ => ()
+    }
+    if drawn_value(v, f.takes, f.of) is .None { drawn_not(v, f) } else { "" }
+}
+
+fn drawn_not(v: std.json.Value, f: DrawnTake) -> str { "its `${f.name}` cannot be `${drawn_brief(v.encode())}`: write ${drawn_like(f.takes, f.of)}" }
+
+/// Something the model wrote, short enough to be said back.
+fn drawn_brief(said: str) -> str { drawn_clean(said, 40, false) }
+
+/// What no field alone says: figures and labels that are not as many, cells without a column, a moment the chart does not have.
+fn DrawnPart.uneven(p: DrawnPart) -> Vec<str> {
+    let out: Vec<str> = []
+    if p.kind == .Bars || p.kind == .Lines {
+        let labels = p.thing.many("labels")
+        let sets = p.thing.things("series")
+        let one = p.thing.figures("values").len()
+        if sets.len() == 0 && one != labels.len() { out.push("it has ${labels.len()} `labels` and $one `values`: give one value for each label, null where there is none") }
+        for s in sets {
+            let n = s.figures("values").len()
+            if n == labels.len() { continue }
+            out.push("it has ${labels.len()} `labels`, and its series `${drawn_brief(s.say("label"))}` has $n `values`: give one value for each label, null where there is none")
+            break
+        }
+        if p.thing.off("from_zero") && p.thing.on("filled") { out.push("its axis begins at zero although `from_zero` is false, as what is `filled` is read from there: leave one of the two out") }
+        for m in p.thing.things("marks") {
+            if !labels.contains(m.say("at")) { out.push("its mark `${drawn_brief(m.say("label"))}` is at `${drawn_brief(m.say("at"))}`, which is none of its `labels`: use one of them, as it is written there") }
+        }
+    }
+    if p.kind == .Stats {
+        for x in p.thing.things("items") {
+            if x.say("unit").len() == 0 || drawn_grouped(x.say("value")) is .Some(_) { continue }
+            out.push("its number `${drawn_brief(x.say("label"))}` has a `unit`, and its `value` is `${drawn_brief(x.say("value"))}`: write the value as a number, or leave the unit out")
+            break
+        }
+    }
+    if p.kind == .Table {
+        let columns = p.thing.many("columns").len()
+        let rows = p.thing.rows()
+        for i in 0..rows.len() {
+            if rows[i].len() <= columns { continue }
+            out.push("it has $columns `columns`, and number ${i + 1} of its `rows` has ${rows[i].len()} cells: give one cell for each column")
+            break
+        }
+    }
+    out
+}

@@ -156,8 +156,28 @@ await page.mouse.click(...await box('A page elsewhere'))
 await page.keyboard.up(mac ? 'Meta' : 'Control')
 await expect('a press with the key for another tab opens one', 'https://example.com/there', async () => opened.splice(1).map(other => other.url()).join())
 await page.bringToFront()
-await page.mouse.click(...await box('A page elsewhere'), { button: 'middle' })
-await expect('the wheel opens a link in another tab', 'https://example.com/there', async () => opened.slice(1).map(other => other.url()).join())
+// What the wheel does with a link is the browser's own: Chromium and Firefox open a tab, and WebKit without Safari round it goes there
+// in the same one. So a plain link on a plain page says what is wanted of ours.
+await page.context().route('**/plain.html', route => route.fulfill({ contentType: 'text/html', body: '<a href="https://example.com/there" style="position:fixed;left:0;top:0;font-size:60px">there</a>' }))
+async function wheel(address, ready, find) {
+  const on = await page.context().newPage(), more = []
+  await on.goto(`http://127.0.0.1:${server.address().port}/${address}`)
+  await on.waitForFunction(ready, null, { timeout: 60000 })
+  const at = await on.evaluate(find)
+  on.context().on('page', other => more.push(other))
+  await on.mouse.click(...at, { button: 'middle' })
+  const there = one => one.url() === 'https://example.com/there'
+  for (const until = Date.now() + 5000; Date.now() < until && !there(on) && !more.some(there);) await page.waitForTimeout(50)
+  const said = more.some(there) ? 'in a tab of its own' : there(on) ? 'in the same tab' : 'nowhere'
+  for (const other of [on, ...more]) await other.close()
+  return said
+}
+const plain = await wheel('plain.html', () => document.querySelector('a'), () => [30, 30])
+await expect('the wheel opens a plain link', true, async () => plain !== 'nowhere')
+await expect('and one of ours just as that', plain, () => wheel('index.html?app=trial&mode=light', () => document.querySelector('a[aria-label="A page elsewhere"]'), () => {
+  const at = document.querySelector('a[aria-label="A page elsewhere"]').getBoundingClientRect()
+  return [at.x + 40, at.y + at.height / 2]
+}))
 await page.bringToFront()
 await expect('the right button has the browser’s menu for a link, and none beside it', 'false true', () => page.evaluate(() => {
   const asks = e => { const ask = new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }); e.dispatchEvent(ask); return ask.defaultPrevented }

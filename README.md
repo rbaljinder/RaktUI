@@ -64,8 +64,8 @@ for one. Then:
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
 
 To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. There is no version of RaktUI yet, so `package.blood` names a
-commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. The package was called `rakt` once: an
-app from then writes `raktui` in its place, in `package.blood` too. `raktui` and `ui` both come from here,
+commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
+at in your app then, and what is new. `raktui` and `ui` both come from here,
 because `pkg/ui` is Blood's toolkit with changes RaktUI needs, and `allow_ffi` lets them run native code, which is how the toolkit
 opens a window.
 

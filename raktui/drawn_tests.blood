@@ -338,3 +338,88 @@ test "an assistant that reads from the top stands still at the last question" {
     s.newest()
     assert !s.away
 }
+
+test "each mistake is told with its line and what to write instead" {
+    let five = r#"{"id":"share","kind":"piechart","items":[]}
+{"id":"top","kind":"heading","note":"This morning"}
+{"id":"goal","kind":"progress","label":"Gifts","value":"many"}
+{"id":"half","kind":"words",
+  "text":"Broken over
+}
+{"id":"fine","kind":"words","text":"Nothing wrong here"}
+"#
+    let many = ""
+    for i in 0..raktui.DRAWN_PARTS - 3 { many.push(some("p$i", "")) }
+    let a = raktui.DrawnAnswer.of("$five$many")
+    let all = a.problems()
+    assert all.len() == 5
+    assert all[0].line == 1 && all[0].id == "share" && all[0].said.starts_with("There is no kind `piechart`: use one of words, heading, stats, bars,")
+    assert all[1].line == 2 && all[1].id == "top" && all[1].said == "It has no `text`, which it needs (the title): write a few words in quotes."
+    assert all[2].line == 3 && all[2].id == "goal" && all[2].said == "Its `value` cannot be `\"many\"`: write a number without quotes, unit or thousands separator, such as 1250.5."
+    assert all[3].line == 4 && all[3].id == "" && all[3].said.starts_with("This is not valid JSON")
+    assert all[4].line == raktui.DRAWN_PARTS + 4 && all[4].said.starts_with("The answer has more than 200 parts, so `p196` was left out")
+}
+
+test "what is cut, left over, uneven or in no place is told, and what a later line puts right is not" {
+    let a = raktui.DrawnAnswer {}
+    a.feed(r#"{"id":"a","kind":"bars","labels":["x","y"],"values":[1,"no"],"value":3}
+{"id":"b","kind":"lines","labels":["x","y"],"series":[{"label":"One","values":[1]}]}
+{"id":"c","in":"nowhere","kind":"words","text":"Hello"}
+{"id":"d","in":"c","kind":"words","text":"Hello"}
+{"id":"e","kind":"stats","items":[{"label":"One","value":1},{"value":2},{"label":"Three"}]}
+{"id":"f","kind":"gauge"}
+"#)
+    assert a.problems().len() == 5
+    a.feed(r#"{"id":"f","kind":"gauge","value":4}"#)
+    a.end()
+    let said = ""
+    for p in a.problems() { said.push("${p.line} ${p.id} ${p.said}\n") }
+    assert said.starts_with(r#"1 a Its `values` has 1 that is no number: write a list of numbers, such as [4,null,7], with null where there is none.
+1 a Nothing reads its `value`: `bars` takes `title`, `text`, `labels`, `values`, `series`, `stacked`, `across`, `target`, `target_label`, `tones`, `marks`, `unit`, `decimals`.
+2 b It has 2 `labels`, and its series `One` has 1 `values`: give one value for each label, null where there is none.
+3 c It says it is in `nowhere`, and no part has that id: use the id of a card, columns or tabs, or leave `in` out.
+4 d It says it is in `c`, which holds no other parts: only card, columns and tabs do.
+5 e In its `items`, number 2: it has no `label`"#)
+    assert said.contains("(1 more of them is wrong, too).")
+    // One that was stopped has not finished, and that is no mistake.
+    let b = raktui.DrawnAnswer {}
+    b.feed(r#"{"id":"c","in":"later","kind":"words","text":"Hello"}
+{"id":"box","ki"#)
+    b.stop()
+    assert b.problems().len() == 0
+}
+
+test "every example there is has nothing wrong with it" {
+    for r in raktui.drawn_rows() { assert raktui.DrawnAnswer.of(r.shown).problems() == [] }
+    assert raktui.DrawnAnswer.of(raktui.DRAWN_BLOCK_SHOWN).problems() == []
+}
+
+test "a moment in a drawn chart stands at one of its labels, or is told" {
+    let a = raktui.DrawnAnswer.of(r#"{"id":"p95","kind":"lines","title":"Sign-in","labels":["09:30","09:45","10:00"],"series":[{"label":"p95","values":[180,610,640]}],"marks":[{"at":"09:45","label":"Version 41","tone":"warning"},{"at":"09:38","label":"Restart"}]}"#)
+    assert a.parts[0].lacks == "" && a.parts[0].thing.things("marks").len() == 2
+    assert a.problems().len() == 1 && a.problems()[0].said == "Its mark `Restart` is at `09:38`, which is none of its `labels`: use one of them, as it is written there."
+    assert raktui.drawn_guide().contains("list of {at*, label*, tone}")
+}
+
+test "a drawn figure says what it is of, and a line's axis may begin near its lowest value" {
+    let a = raktui.DrawnAnswer.of(r#"{"id":"p95","kind":"lines","labels":["a","b"],"values":[640,3400],"unit":"ms","decimals":0,"from_zero":false}
+{"id":"s","kind":"stats","items":[{"label":"Slowest","value":3400,"unit":"ms"},{"label":"Spent","value":1284.5,"unit":"€"},{"label":"Lowest","value":"O−"}]}
+{"id":"b","kind":"bars","labels":["a"],"values":[1],"from_zero":false}
+{"id":"f","kind":"lines","labels":["a","b"],"values":[1,2],"filled":true,"from_zero":false}
+{"id":"w","kind":"stats","items":[{"label":"Lowest","value":"O−","unit":"ms"}]}"#)
+    let said = a.problems()
+    assert said.len() == 3
+    assert said[0].id == "b" && said[0].said == "Its axis always begins at zero, as the length of a bar is what is read: leave `from_zero` out, or use `lines`."
+    assert said[1].id == "f" && said[1].said.contains("what is `filled` is read from there")
+    assert said[2].id == "w" && said[2].said.contains("write the value as a number")
+    let code = a.source()
+    assert code.contains("unit: \"ms\"") && code.contains("decimals: .Some(0)") && code.contains("from_zero: false")
+    assert code.contains("raktui.in_unit(") && code.contains("1284.5, \"€\", .None")
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let all = a.parts[1].thing.things("items")
+        assert all[0].said_in(t) == "3.4\u{a0}s" && all[1].said_in(t) == "€1,284.50" && all[2].said_in(t) == "O−"
+        let spec = raktui.drawn_chart_spec(t, a.parts[0], t.ground())
+        assert spec.unit == "ms" && spec.decimals == .Some(0) && !spec.from_zero
+    }
+}

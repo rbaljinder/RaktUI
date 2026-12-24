@@ -1,0 +1,64 @@
+# Changes
+
+Newest first, for an app that takes RaktUI at a commit or a tag and wants to go on to a newer one: what no longer compiles or does
+something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
+commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
+
+## Next, after `7d9cfb8b`
+
+**Look at this in your app**
+
+- An upright `raktui.ChartReference` in a bar chart stands at the label its `value` counts to, from 0, as it does in a line chart. It was
+  drawn at the wrong place before.
+- Where two levels of a chart's axis read the same, as 0 and 0 between 0 and 0.04, they have as many decimals as tell them apart. A
+  `format` of your own is left as it is.
+
+**New**
+
+- `raktui.chart_moments` marks what happened in a chart, each at its label: a release, a price change. The names keep off each other and off
+  the lines, and a screen reader hears them.
+- `ChartSpec.unit` and `decimals` say what a chart's figures are of, on the axis, under the pointer and to a screen reader: `ms`, `s`, `min`,
+  `h`, `bytes`, `%`, `$`, `€` or any word. Time and bytes go up to the size that fits. `raktui.in_unit` says one figure the same way.
+- `ChartSpec.from_zero: false` lets the axis of a line chart begin near the lowest value, and breaks its foot to show it. Bars and areas
+  always begin at zero.
+- Drawn answers: `marks`, `unit`, `decimals` and `from_zero` in charts, and `unit` and `decimals` in `stats`.
+- `DrawnAnswer.problems()` says what was wrong with an answer, by line and part, in words for the model that wrote it.
+- Large letters made of blocks, as Ichor has them, also take a figure with a unit after it.
+
+## `7d9cfb8b`, 24 December 2026, after `c34b0a4e`
+
+**Look at this in your app**
+
+- In a browser, Ctrl or Command with F and P are the browser's own. An app that wants them says so: `open(canvas, { keys: 'fp', … })`.
+- A page of your own takes the files in `web/js` as they are now, all of them together: what `host.js`, `page.js` and `reader.js` hand each
+  other has changed.
+- A test that looks for a tab or an entry of a menu by its role finds `.Tab`, `.TabList`, `.Menu` and `.MenuItem` in place of `.Button`.
+
+**Looks different**
+
+- Where a look's accent is as red as an error, a field that is typed in is ringed in the colour of its text, so that red says only that
+  something is wrong.
+- Polish, Turkish, Vietnamese, Russian and Greek names are in the look's own letters. A look of your own gets them from
+  `python3 tools/more.py`, after `tools/fonts.py --only-add`.
+
+**New**
+
+- `SideItem`, `Crumb`, `MenuLink` and `MenuEntry` take an `address`, and are then real links in a browser. `View.leads_to` and
+  `View.stands_as` do the same for a control you draw yourself.
+- An app keeps the page's address, so that Back and Forward work: `page_link` and `page_go`.
+- `app.tell` tells an app what its server sends, `hands` has the page do an app's requests itself, and `build.py --names` names files for
+  what is in them, to be kept for good. See [web](docs/web.md).
+
+## `c34b0a4e`, 24 December 2026, and before
+
+**What to write instead**
+
+- The package `rakt` is `raktui`: `raktui.button`, `raktui.Theme`, and `raktui` in `package.blood`.
+- Components take their lists as a `Vec` where they took a slice, so a list you kept as an array gets a type: `let all: Vec<str> = [...]`.
+  `raktui.draft_wizard` still takes a slice.
+- `Theme.asks` only looks at what a component asked for; `Theme.take_ask` takes it.
+
+**New**
+
+- `raktui.Kept` holds the states of an app's small controls, `raktui.picture` draws an app into a file, `docs/components.json` is every
+  component as data, and `CardSpec.flush` is a card whose parts reach its edges.

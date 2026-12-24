@@ -30,14 +30,29 @@ fn ChartSeries.at(s: ChartSeries, i: u64) -> Option<f64> {
     match s.values[i] { .Some(x) => if std.f64.is_finite(x) { .Some(x) } else { .None }, .None => .None }
 }
 
-/// A target or a threshold drawn across a plot.
+/// A target or a threshold drawn across a plot, or a moment that stands upright in it.
 pub struct ChartReference {
     pub value: f64
     pub label: str = ""
-    /// Stands upright at the label numbered `value`.
+    /// Stands at the label numbered `value`, or between two of them: 1.5 is halfway from the second to the third. In bars that run across
+    /// it lies there. `raktui.chart_moments` finds the numbers.
     pub upright: bool = false
     pub color: Option<ui.Color> = .None
     pub solid: bool = false
+}
+
+/// Something that happened at one of a chart's labels: "Version 41" at "09:45".
+pub struct ChartMoment {
+    pub at: str
+    pub label: str
+    pub tone: raktui.Tone = .Neutral
+}
+
+/// The lines for what happened, to be a chart's `references`, after those in `beside`. One whose label the chart does not have is left out.
+pub fn chart_moments(t: raktui.Theme, labels: Vec<str>, all: Vec<ChartMoment>, beside: Vec<ChartReference> = []) -> Vec<ChartReference> {
+    let out = beside.clone()
+    for m in all { for i in 0..labels.len() { if labels[i] == m.at { out.push(ChartReference { value: i.to_f64(), label: m.label.clone(), upright: true, color: .Some(t.tone(m.tone).solid) }); break } } }
+    out
 }
 
 /// What someone is doing with a chart. The app keeps one for each chart, and hands it each event with `take`.
@@ -277,6 +292,13 @@ pub struct ChartSpec {
     pub legend: bool = true
     /// How a value is said on the axis, in the readout and to assistive technology.
     pub format: fn(f64) -> str = raktui.chart_words()
+    /// What the values are of, in place of `format`: `ms`, `bytes`, `%`, `€` or any word, said as `raktui.in_unit` does.
+    pub unit: str = ""
+    /// How many decimals a value always has; unset, no more than say it.
+    pub decimals: Option<u64> = .None
+    /// Unset, an axis of lines alone begins near the lowest value, and its foot is broken to show it. Bars and areas always begin
+    /// at zero: their length is what is read.
+    pub from_zero: bool = true
     pub format_right: fn(f64) -> str = raktui.chart_words()
     /// After the right axis's values: `ms`, or `%`.
     pub right_unit: str = ""
@@ -303,8 +325,46 @@ const CHART_TOP: f64 = 14.0
 const CHART_FOOT: f64 = 28.0
 
 fn ChartSpec.left_say(s: ChartSpec, t: raktui.Theme, x: f64) -> str {
+    if s.unit.len() > 0 || s.decimals is .Some(_) { return in_unit(t, x, s.unit, s.decimals) }
     let f = s.format
+    // Close to one another, the values need more places than a chart's figure has.
+    if !s.from_zero && f(x) == chart_number(x) { return in_unit(t, x, "") }
     charted(t, f, x)
+}
+
+/// The axis over figures from `low` to `high`. Time is ruled at whole minutes and hours once there is enough of it.
+fn ChartSpec.scale(s: ChartSpec, low: f64, high: f64, zero: bool) -> NiceScale {
+    let (from, to) = if zero || s.from_zero { (if low < 0.0 { low } else { 0.0 }, if high > 0.0 { high } else { 0.0 }) } else { (low, high) }
+    let sizes = sizes_of(s.unit)
+    if sizes.len() == 4 {
+        let one = sizes[size_named(sizes, s.unit)].of
+        if (to - from) * one >= 120000.0 {
+            let steps: Vec<f64> = [x * 1000.0 / one for x in DURATION_STEPS]
+            return nice_scale(from, to, 4, steps)
+        }
+    }
+    nice_scale(from, to, 4, [])
+}
+
+/// What the levels of the left axis say: all in one size, and with as many places as tell them apart.
+fn ChartSpec.levels_said(s: ChartSpec, t: raktui.Theme, of: NiceScale) -> Vec<str> {
+    if s.unit.len() > 0 || s.decimals is .Some(_) {
+        let sizes = sizes_of(s.unit)
+        let most = if of.max.abs() > of.min.abs() { of.max.abs() } else { of.min.abs() }
+        let size = if sizes.len() > 0 { size_fitting(sizes, s.unit, most) } else { 0 }
+        let step = if sizes.len() > 0 { of.step * (sizes[size_named(sizes, s.unit)].of / sizes[size].of) } else { of.step }
+        let places = step_places(step)
+        return [measured_in(t, x, s.unit, .None, sizes, size, .Some(places)) for x in of.levels]
+    }
+    let f = s.format
+    let out: Vec<str> = [charted(t, f, x) for x in of.levels]
+    for i in 1..out.len() {
+        if out[i] != out[i - 1] { continue }
+        for x in of.levels { if f(x) != chart_number(x) { return out } }
+        let places = step_places(of.step)
+        return [measured_in(t, x, "", .None, [], 0, .Some(places)) for x in of.levels]
+    }
+    out
 }
 
 fn ChartSpec.right_say(s: ChartSpec, t: raktui.Theme, x: f64) -> str {
@@ -339,9 +399,10 @@ fn plot_tall(t: raktui.Theme, h: f64, y: NiceScale) -> f64 {
 }
 
 /// The lowest and highest reading of the series that `take`, nought included.
-fn series_extent(series: Vec<ChartSeries>, take: Vec<u64>) -> (f64, f64) {
-    let lo: f64 = 0.0
-    let hi: f64 = 0.0
+/// `zero`: from zero, or to it, whatever they reach.
+fn series_extent(series: Vec<ChartSeries>, take: Vec<u64>, zero: bool = true) -> (f64, f64) {
+    let lo: f64 = if zero { 0.0 } else { std.f64.INFINITY }
+    let hi: f64 = if zero { 0.0 } else { -std.f64.INFINITY }
     for k in take {
         for i in 0..series[k].values.len() {
             if series[k].at(i) is .Some(x) {
@@ -350,7 +411,7 @@ fn series_extent(series: Vec<ChartSeries>, take: Vec<u64>) -> (f64, f64) {
             }
         }
     }
-    (lo, hi)
+    if lo > hi { (0.0, 0.0) } else { (lo, hi) }
 }
 
 /// The range stacks cover: the tallest over the zero line and the deepest under it.
@@ -367,11 +428,11 @@ fn stack_extent(series: Vec<ChartSeries>, take: Vec<u64>, n: u64) -> (f64, f64) 
     (lo, hi)
 }
 
-fn with_references(at: (f64, f64), lines: Vec<ChartReference>, upright: bool) -> (f64, f64) {
+fn with_references(at: (f64, f64), lines: Vec<ChartReference>) -> (f64, f64) {
     let lo = at.0
     let hi = at.1
     for r in lines {
-        if (r.upright && !upright) || !std.f64.is_finite(r.value) { continue }
+        if r.upright || !std.f64.is_finite(r.value) { continue }
         if r.value < lo { lo = r.value }
         if r.value > hi { hi = r.value }
     }
@@ -394,9 +455,75 @@ fn value_axis(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, words: Vec
     if p.right is .Some(s) { for i in 0..right.len() { axis_words(mut out, t, right[i].clone(), p.left + p.wide + 8.0, p.at_right(s.levels[i]) + 3.5, .Start) } }
 }
 
-fn reference_line(mut out: Vec<ChartMark>, t: raktui.Theme, r: ChartReference, a: ChartPt, b: ChartPt) {
-    reference_rule(mut out, t, r, a, b)
-    reference_words(mut out, t, r, a, b, .None)
+/// The foot of an axis that does not begin at zero: a break at its start.
+fn foot_broken(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, ground: ui.Color) {
+    if p.y.min <= 0.0 && p.y.max >= 0.0 { return }
+    let y = p.foot()
+    let x = p.left
+    out.push(chart_line(ChartPt { x, y }, ChartPt { x: x + 16.0, y }, 4.0, ground))
+    let turns: [(f64, f64); 5] = [(0.0, 0.0), (4.0, -5.0), (8.0, 5.0), (12.0, -5.0), (16.0, 0.0)]
+    for i in 0..4 { out.push(chart_line(ChartPt { x: x + turns[i].0, y: y + turns[i].1 }, ChartPt { x: x + turns[i + 1].0, y: y + turns[i + 1].1 }, 1.25, t.line_strong())) }
+}
+
+/// How far along the labels a moment stands, given where each of them does; nothing where the chart ends before it.
+fn moment_at(r: ChartReference, along: Vec<f64>) -> Option<f64> {
+    if !r.upright || !(r.value >= 0.0) || r.value > along.len().to_f64() - 1.0 { return .None }
+    let i = std.f64.floor(r.value).to_u64()
+    let part = r.value - i.to_f64()
+    .Some(if part > 0.0 { along[i] + (along[i + 1] - along[i]) * part } else { along[i] })
+}
+
+/// The rules of the moments, under what the chart draws. `across`: the labels run down.
+fn moment_rules(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, all: Vec<ChartReference>, along: Vec<f64>, across: bool) {
+    for r in all {
+        let .Some(at) = moment_at(r, along) else { continue }
+        if across { reference_rule(mut out, t, r, ChartPt { x: p.left, y: at }, ChartPt { x: p.left + p.wide, y: at }) }
+        else { reference_rule(mut out, t, r, ChartPt { x: at, y: CHART_TOP }, ChartPt { x: at, y: p.foot() }) }
+    }
+}
+
+/// The most rows of moments' names there are at the top of a plot.
+const MOMENT_ROWS: u64 = 4
+const MOMENT_ROW: f64 = 14.0
+
+/// What the moments are, over all else. Each at the top of its rule and right of it: left of it, or a row further down, where another
+/// one's words are or the drawing in `under` runs through. Where nothing is free it stands on a plate.
+fn moment_words(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, all: Vec<ChartReference>, along: Vec<f64>, across: bool, under: Vec<ChartMark>, ground: ui.Color) {
+    let taken: Vec<(f64, f64, f64)> = []
+    let ways: Vec<f64> = []
+    for r in all { if moment_at(r, along) is .Some(at) { ways.push(at) } }
+    for r in all {
+        let .Some(at) = moment_at(r, along) else { continue }
+        if r.label.len() == 0 { continue }
+        // Letters that are all as wide are wider than most.
+        let letter = std.f64.max(AXIS_CHAR, t.manner.cell_w.to_f64())
+        let said = chart_cut(r.label, std.f64.max(4.0, std.f64.floor((p.wide - 12.0) / letter)).to_u64())
+        let w = chart_len(said).to_f64() * letter
+        // The first place that nothing else has, and the first that at least no other moment's name has.
+        let free: Option<(f64, f64)> = .None
+        let next: Option<(f64, f64)> = .None
+        for row in 0..MOMENT_ROWS {
+            for side in 0..2 {
+                if free is .Some(_) { continue }
+                let (x, y) = if across { (if side == 0 { p.left + p.wide - 4.0 - w } else { p.left + 4.0 }, if row % 2 == 0 { at - 4.0 } else { at + 12.0 }) }
+                    else { (if side == 0 { at + 4.0 } else { at - 4.0 - w }, CHART_TOP + 10.0 + row.to_f64() * MOMENT_ROW) }
+                if x < p.left || x + w > p.left + p.wide || y - 10.0 < 0.0 || y + 3.0 > p.foot() { continue }
+                let crossed = false
+                for o in taken { if o.0 < x + w + 6.0 && o.1 > x - 6.0 && (o.2 - y).abs() < 12.0 { crossed = true } }
+                if crossed { continue }
+                if next is .None { next = .Some((x, y)) }
+                // Another's rule would run through the words.
+                for o in ways { if o != at && (if across { o > y - 11.0 && o < y + 4.0 } else { o > x - 3.0 && o < x + w + 3.0 }) { crossed = true } }
+                if !crossed && !bar_under(under, x, x + w, y) && !stroke_under(under, x, x + w, y) { free = .Some((x, y)) }
+            }
+        }
+        let last = if across { (p.left + 4.0, at - 4.0) } else { (std.f64.max(p.left, std.f64.min(at + 4.0, p.left + p.wide - w)), CHART_TOP + 10.0) }
+        let (x, y) = free ?? (next ?? last)
+        taken.push((x, x + w, y))
+        // The width is a guess, so words that end at a rule are set from there.
+        let ends = if across { x > p.left + 4.0 } else { x < at }
+        axis_words(mut out, t, move said, if ends { x + w } else { x }, y, if ends { .End } else { .Start }, if free is .None { .Some(ground) } else { .None })
+    }
 }
 
 fn reference_rule(mut out: Vec<ChartMark>, t: raktui.Theme, r: ChartReference, a: ChartPt, b: ChartPt) {
@@ -431,17 +558,22 @@ fn bar_under(marks: Vec<ChartMark>, x0: f64, x1: f64, y: f64) -> bool {
 }
 
 /// What is told to assistive technology in place of the drawing: its name, then a line a label.
-fn chart_said(t: raktui.Theme, name: str, labels: Vec<str>, series: Vec<ChartSeries>, state: ChartState, spec: ChartSpec) -> str {
+/// `from`: where the axis begins, when that is not zero.
+fn chart_said(t: raktui.Theme, name: str, labels: Vec<str>, series: Vec<ChartSeries>, state: ChartState, spec: ChartSpec, from: str = "") -> str {
     let out = if name.len() > 0 { name.clone() } else { "" }
     if name.len() == 0 { for k in 0..series.len() { out = "$out${if k > 0 { ", " } else { "" }}${series[k].label}" } }
+    if from.len() > 0 { out = "$out. ${t.say_of("The axis starts at {value}", [("value", from.clone())])}" }
     for i in 0..labels.len() {
-        out = "$out. ${labels[i]}: "
+        out = "$out. ${labels[i]}"
+        for r in spec.references { if r.upright && r.label.len() > 0 && r.value == i.to_f64() { out = "$out, ${r.label}" } }
+        out.push(": ")
         let first = true
         for k in 0..series.len() {
             if !state.shows(k) { continue }
             out = "$out${if first { "" } else { ", " }}${series[k].label} ${spec.say(t, series[k], i)}"
             first = false
         }
+        for r in spec.references { if r.upright && r.label.len() > 0 && r.value > i.to_f64() && r.value < i.to_f64() + 1.0 { out = "$out. ${r.label}" } }
     }
     out
 }

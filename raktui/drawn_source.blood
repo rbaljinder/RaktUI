@@ -166,7 +166,7 @@ fn drawn_type(f: DrawnTake) -> str {
         .Lines => "Vec<str>"
         .Numbers => "Vec<Option<f64>>"
         .Rows => "Vec<Vec<raktui.TableCell>>"
-        .Things => match f.of { "stat" => "Vec<raktui.Kpi>", "series" => "Vec<raktui.ChartSeries>", "slice" => "Vec<raktui.Slice>", "item" => "Vec<raktui.Item>", "fact" => "Vec<raktui.Fact>", "event" => "Vec<raktui.Moment>", _ => "Vec<raktui.Choice>" }
+        .Things => match f.of { "stat" => "Vec<raktui.Kpi>", "series" => "Vec<raktui.ChartSeries>", "mark" => "Vec<raktui.ChartMoment>", "slice" => "Vec<raktui.Slice>", "item" => "Vec<raktui.Item>", "fact" => "Vec<raktui.Fact>", "event" => "Vec<raktui.Moment>", _ => "Vec<raktui.Choice>" }
         _ => "str"
     }
 }
@@ -441,7 +441,7 @@ fn DrawnWriter.drawn(mut w: DrawnWriter, n: DrawnNode) {
                 let change = x.get_view("change") is .Some(_)
                 let tone = w.tone(x)
                 let delta = if change || tone == ".None" { w.words(x, "change") } else { w.words(x, "note") }
-                "raktui.Kpi { label: ${w.words(x, "label")}, value: ${w.words(x, "value")}, spec: raktui.StatSpec { delta: $delta, tone: $tone, hint: ${if change || tone == ".None" { w.words(x, "note") } else { "\"\"" }} } }"
+                "raktui.Kpi { label: ${w.words(x, "label")}, value: ${w.in_unit(x)}, spec: raktui.StatSpec { delta: $delta, tone: $tone, hint: ${if change || tone == ".None" { w.words(x, "note") } else { "\"\"" }} } }"
             }
             let many = drawn_each(v, "items").len()
             w.line("raktui.kpi_strip(mut v, t, $key, ${if many > 4 || many == 0 { 3 } else { many }}, $all) { _ => ${w.none()} }")
@@ -588,6 +588,7 @@ fn DrawnWriter.given(w: DrawnWriter, v: std.json.Value, f: DrawnTake) -> str {
         .Things => match f.of {
             "stat" => w.things(v, f.name, "stat") { w, x => "raktui.Kpi { label: ${w.words(x, "label")}, value: ${w.words(x, "value")}, spec: raktui.StatSpec { hint: ${w.words(x, "note")}, delta: ${w.words(x, "change")}, tone: ${w.tone(x)} } }" }
             "series" => w.things(v, f.name, "series") { w, x => "raktui.ChartSeries { label: ${w.words(x, "label")}, values: ${w.all(x, "values", .Numbers)} }" }
+            "mark" => drawn_moments(w, v, f.name)
             "slice" => w.things(v, f.name, "slice") { w, x => "raktui.Slice { label: ${w.words(x, "label")}, value: ${w.figure(x, "value", 0.0)}, tone: ${w.tone(x)} }" }
             "item" => w.things(v, f.name, "item") { w, x => "raktui.Item { title: ${w.words(x, "title")}, note: ${w.words(x, "note")}, meta: ${w.words(x, "meta")}, tone: ${w.toned(x, ".Neutral")} }" }
             "fact" => w.things(v, f.name, "fact") { w, x => "raktui.Fact { label: ${w.words(x, "label")}, value: ${w.words(x, "value")}, tone: ${w.tone(x)} }" }
@@ -611,6 +612,32 @@ fn DrawnWriter.keeps(mut w: DrawnWriter, id: str, holds: str, first: str, msg: s
     w.msgs.push(if msg.len() > 0 { "    $title($msg)\n" } else { "    $title\n" })
     w.acts.push("            ${act.replace("%M", title).replace("%F", "s.$name")}\n")
     (name, title)
+}
+
+fn drawn_moments(w: DrawnWriter, v: std.json.Value, name: str) -> str {
+    w.things(v, name, "mark") { w, x => "raktui.ChartMoment { at: ${w.words(x, "at")}, label: ${w.words(x, "label")}, tone: ${w.toned(x, ".Neutral")} }" }
+}
+
+/// How many decimals it asks for.
+fn DrawnWriter.places(w: DrawnWriter, v: std.json.Value) -> str {
+    let x = w.maybe(v, "decimals")
+    if !x.starts_with(".Some(") { return if x == ".None" { x } else { "raktui.drawn_places($x)" } }
+    match v.get_view("decimals") {
+        .Some(n) => match drawn_places(drawn_figure(n)) { .Some(k) => ".Some($k)", .None => if drawn_figure(n) is .None { "raktui.drawn_places($x)" } else { ".None" } }
+        .None => ".None"
+    }
+}
+
+/// The value of a number that matters, in its unit where it has one.
+fn DrawnWriter.in_unit(w: DrawnWriter, x: std.json.Value) -> str {
+    let words = w.words(x, "value")
+    let places = w.places(x)
+    let bare = x.get_view("unit") is .None
+    if bare && places == ".None" { return words }
+    // What was read of an answer has its numbers as words.
+    let figure: Option<f64> = if x.get_view("value") is .Some(.Str { value }) { drawn_grouped(value) } else { .None }
+    let said = if figure is .Some(n) { drawn_float(n) } else if w.maybe(x, "value") != ".None" { w.figure(x, "value", 0.0) } else { return words }
+    "raktui.in_unit(t, $said, ${w.words(x, "unit")}, $places)"
 }
 
 fn DrawnWriter.chart(mut w: DrawnWriter, n: DrawnNode, key: str) {
@@ -640,11 +667,18 @@ fn DrawnWriter.chart(mut w: DrawnWriter, n: DrawnNode, key: str) {
         let x = w.maybe(v, "target")
         if x.starts_with(".Some(") { "[raktui.ChartReference { value: ${x[6..x.len() - 1]}, label: ${w.words(v, "target_label")} }]" } else { "(match $x { .Some(x) => [raktui.ChartReference { value: x, label: ${w.words(v, "target_label")} }], .None => [] })" }
     } else { "[]" }
+    let labels = w.all(v, "labels", .Lines)
+    if v.get_view("marks") is .Some(_) {
+        marks = "raktui.chart_moments(t, $labels, ${drawn_moments(w, v, "marks")}${if marks == "[]" { "" } else { ", $marks" }})"
+    }
+    let figures = if v.get_view("unit") is .Some(_) { ", unit: ${w.words(v, "unit")}" } else { "" }
+    if w.places(v) != ".None" { figures = "$figures, decimals: ${w.places(v)}" }
+    if n.kind == .Lines && v.get_view("from_zero") is .Some(_) { figures = "$figures, from_zero: ${w.flag(v, "from_zero")}" }
     let across = w.flag(v, "across") == "true"
     let rows = drawn_each(v, "labels").len()
     let high = if across { 48 + 34 * std.num.min(if rows > 0 { rows } else { 6 }, 24) } else { 220 }
     let which = if n.kind == .Lines { if w.flag(v, "filled") == "true" { "area_chart" } else { "line_chart" } } else if w.flag(v, "stacked") == "true" { "stacked_bar_chart" } else { "bar_chart" }
-    w.line("raktui.$which(mut v, t, \"chart\", $name, ${w.all(v, "labels", .Lines)}, $sets, $state, raktui.ChartSpec { height: $high.0, across: ${if across { "true" } else { "false" }}, legend: ${if drawn_each(v, "series").len() > 1 { "true" } else { "false" }}, references: $marks }) $send")
+    w.line("raktui.$which(mut v, t, \"chart\", $name, $labels, $sets, $state, raktui.ChartSpec { height: $high.0, across: ${if across { "true" } else { "false" }}, legend: ${if drawn_each(v, "series").len() > 1 { "true" } else { "false" }}, references: $marks$figures }) $send")
     w.shut()
 }
 
