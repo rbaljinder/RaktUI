@@ -23,7 +23,7 @@ const server = createServer((ask, answer) => {
 await new Promise(done => server.listen(0, '127.0.0.1', done))
 const browser = await browsers[kind].launch(kind === 'chromium' ? { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } : {})
 console.log(kind, browser.version(), real ? '' : 'with fingers made up')
-let page = await (await browser.newContext({ viewport: { width: 900, height: 500 }, ...kind === 'chromium' && { permissions: ['clipboard-read', 'clipboard-write'] } })).newPage()
+let page = await (await browser.newContext({ viewport: { width: 900, height: 600 }, ...kind === 'chromium' && { permissions: ['clipboard-read', 'clipboard-write'] } })).newPage()
 const wrong = []
 page.on('pageerror', e => wrong.push(String(e.stack)))
 
@@ -76,6 +76,26 @@ await expect('the browser finds words where they are drawn', true, () => page.ev
   getSelection().removeAllRanges()
   return word.left > at.left + at.width * 0.25 && word.right < at.right && word.top >= at.top && word.bottom <= at.bottom
 }))
+
+// Words that are only read are taken with the pointer and copied.
+const copied = async () => {
+  await page.keyboard.press('ControlOrMeta+c')
+  await page.waitForTimeout(100)
+  return page.evaluate(() => navigator.clipboard.readText()).catch(e => String(e))
+}
+const words = await page.evaluate(() => {
+  const at = [...document.querySelectorAll('[data-id]')].find(e => e.textContent === 'Words that are only there to be read.').getBoundingClientRect()
+  return [at.x, at.y + at.height / 2, at.width]
+})
+if (kind === 'chromium') {
+  await page.mouse.click(words[0] + 20, words[1], { clickCount: 2 })
+  await expect('two presses take a word', 'Words', copied)
+  await page.mouse.move(words[0] + words[2] + 40, words[1])
+  await page.mouse.down()
+  await page.mouse.move(words[0] - 4, words[1], { steps: 5 })
+  await page.mouse.up()
+  await expect('and a pull all that it goes over', 'Words that are only there to be read.', copied)
+}
 
 await click('Name')
 await page.keyboard.type('Añe b')

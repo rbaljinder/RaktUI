@@ -1,0 +1,444 @@
+/// Words that are only read can be taken with the pointer and copied, as on a web page: a press begins, a second one takes the word and a
+/// third all that stands in one piece, and Shift goes on from where one began. What answers a press itself, a button or a field, does so as
+/// before. A window of `raktui.run` and a page do this by themselves, a loop of an app's own with `Theme.hear` and `Theme.finish`. No component
+/// does anything for it.
+namespace raktui
+
+/// A place in the words on the page: the text drawn as `id`, and how many bytes into it.
+@derive(Copy, Eq)
+struct TakenAt { id: ui.Id = ui.Id.none(), at: u64 = 0 }
+
+/// What is taken: from where the pointer went down to where it is, whichever comes first.
+pub struct Taken {
+    from: TakenAt = TakenAt {}
+    to: TakenAt = TakenAt {}
+    held: bool = false
+    /// How many presses began it: one goes by the letter, two by the word, three by the whole text.
+    by: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    at_ns: u64 = 0
+    /// What of each text to lay a colour under, measured from the corner of its box.
+    marks: Vec<TakenMark> = []
+}
+
+@derive(Eq)
+struct TakenMark { id: ui.Id, rects: Vec<ui.Rect> }
+
+/// A line of a text as it is drawn: the bytes in it, and where it stands in the text's box.
+@derive(Copy, Eq)
+struct TakenLine { from: u64, to: u64, y: f32, h: f32 }
+
+/// The next press within this counts on, if it is this near.
+const TAKEN_AGAIN_NS: u64 = 500_000_000
+const TAKEN_AGAIN: f32 = 4.0
+
+/// What stands in the nodes `from..to` of the frame shown and is there to be read, in the order it is read in: no icons, nothing that only
+/// decorates, and nothing in a button or in a field, which has a selection of its own.
+fn taken_texts<Msg>(w: ui.Scene<Msg>, from: u64, to: u64) -> Vec<u64> {
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let n = std.num.min<u64>(std.num.min<u64>(d.len(), shown.presented.len()), to)
+    let shut: Vec<bool> = [false for _ in 0..n]
+    for m in d.marks { if m.decorative { for i in m.node.to_u64()..std.num.min<u64>(d.end[m.node.to_u64()].to_u64(), n) { shut[i] = true } } }
+    for f in w.slab.v.fields { if f.node.to_u64() < n { shut[f.node.to_u64()] = true } }
+    // Nor a button's own words. A link among others is read with them.
+    for i in 0..n { if d.msg[i] is .Some(_) && !shut[i] && taken_lines_of(d, i) is .None { for at in i..std.num.min<u64>(d.end[i].to_u64(), n) { shut[at] = true } } }
+    for i in w.routing.displayed.inputs {
+        if d.find(ui.Id { bits: i.key }) is .Some(node) { for at in node.to_u64()..std.num.min<u64>(d.end[node.to_u64()].to_u64(), n) { shut[at] = true } }
+    }
+    [i for i in from..n if !shut[i] && d.kind[i] is ui.engine.Kind.Text && d.text_len[i] > 0u32 && !taken_sign(d.font[i].face) && shown.alpha[i] > 0.0]
+}
+
+fn taken_sign(face: u8) -> bool { face == raktui.FACE_ICONS || face == raktui.FACE_ICONS_BOLD || face == raktui.FACE_ICONS_FILL }
+
+fn taken_words<Msg>(w: ui.Scene<Msg>, i: u64) -> str {
+    let d = w.slab.v.decl
+    let at = d.text_at[i].to_u64()
+    str.from_utf8([b for b in d.bytes[at..at + d.text_len[i].to_u64()]]) ?? ""
+}
+
+/// The nodes that are taken from together with what is at `x`, `y`: those of the layer that covers it, and there of the innermost box that
+/// scrolls. Words in a list beside the page are not taken along with the page's.
+fn taken_reach<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> (u64, u64) {
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let n = std.num.min<u64>(d.len(), shown.presented.len())
+    let out: (u64, u64) = (0, n)
+    if d.has_overlay {
+        for i in 0..n {
+            if !d.styles[d.style[i].to_u64()].overlay { continue }
+            let end = std.num.min<u64>(d.end[i].to_u64(), n)
+            let covers = d.styles[d.style[i].to_u64()].blocks_input && inside(shown.presented[i], x, y)
+            for j in i..end { if !covers && shown.alpha[j] > 0.0 && d.styles[d.style[j].to_u64()].bg is .Some(_) && inside(shown.presented[j], x, y) { covers = true } }
+            // Not one without words, such as the lines of a screen drawn over the page.
+            let says = false
+            for j in i..end { if d.kind[j] is ui.engine.Kind.Text { says = true } }
+            if covers && says { out = (i, end) }
+        }
+    }
+    let (from, to) = out
+    for i in from..to { if d.kind[i] is ui.engine.Kind.Scroll && inside(shown.presented[i], x, y) && inside(shown.clip[i], x, y) { out = (i, std.num.min<u64>(d.end[i].to_u64(), n)) } }
+    out
+}
+
+/// A box without an extent stands for no clip.
+fn inside(r: ui.Rect, x: f32, y: f32) -> bool { (r.w <= 0.0 && r.h <= 0.0) || (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) }
+
+fn beyond(v: f32, from: f32, to: f32) -> f32 { if v < from { from - v } else if v > to { v - to } else { 0.0 } }
+
+/// Of `texts` the one at `x`, `y`, else the nearest: in the same line first.
+fn taken_near<Msg>(w: ui.Scene<Msg>, texts: Vec<u64>, x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let (down, aside): (f32, f32) = (0.0, 0.0)
+    for i in texts {
+        let r = w.slab.shown.presented[i]
+        let c = w.slab.shown.clip[i]
+        if (c.w > 0.0 || c.h > 0.0) && (r.x >= c.x + c.w || r.x + r.w <= c.x || r.y >= c.y + c.h || r.y + r.h <= c.y) { continue }
+        let (dy, dx) = (beyond(y, r.y, r.y + r.h), beyond(x, r.x, r.x + r.w))
+        if best is .None || dy < down || (dy == down && dx <= aside) {
+            best = .Some(i)
+            down = dy
+            aside = dx
+        }
+    }
+    best
+}
+
+/// The lines of `said` in `font`, in a box `room` wide and `tall` high, broken as the toolkit's hosts break them: at a space, which hangs over
+/// the edge, and inside a word that is longer than the line. With `hyphens` after a hyphen between letters too, as macOS does. `wide`
+/// measures a piece.
+fn taken_lines(said: str, room: f32, tall: f32, size: f32, pitch: f32, hyphens: bool, wide: |move str| -> f32) -> Vec<TakenLine> {
+    if tall <= size * 2.2 { return [TakenLine { from: 0, to: said.len(), y: 0.0, h: tall }] }
+    let owned = std.bytes.of_str(said)
+    let bytes = owned.view_of()
+    let out: Vec<TakenLine> = []
+    let start: u64 = 0
+    while start <= said.len() {
+        let hard = start
+        while hard < said.len() && said.byte(hard) != '\n' { hard += 1 }
+        loop {
+            let y = pitch * out.len().to_f32()
+            // As far as the letters fit.
+            let stops: Vec<u64> = [start]
+            while stops[stops.len() - 1] < hard { stops.push(ui.next_utf8_cluster(bytes, stops[stops.len() - 1], hard)) }
+            let low: u64 = 0
+            let high = stops.len() - 1
+            while low < high {
+                let mid = (low + high + 1) / 2
+                if wide(said[start..stops[mid]].clone()) <= room + 0.02 { low = mid } else { high = mid - 1 }
+            }
+            if low == 0 && stops.len() > 1 { low = 1 }
+            let end = stops[low]
+            let next = end
+            if end < hard {
+                let at = end
+                while at > start && said.byte(at) != ' ' && !(hyphens && at > start + 1 && said.byte(at - 1) == '-' && said.byte(at - 2) != ' ') { at -= 1 }
+                if at > start {
+                    end = at
+                    next = if said.byte(at) == ' ' { at + 1 } else { at }
+                }
+            }
+            out.push(TakenLine { from: start, to: end, y, h: pitch })
+            start = next
+            if start >= hard { break }
+        }
+        if hard >= said.len() { break }
+        start = hard + 1
+    }
+    out
+}
+
+/// How a text is measured: its font, its lines, and where it begins on them.
+struct TakenText { said: str, font: ui.Font, lines: Vec<TakenLine>, align: ui.TextAlign, room: f32, host: u64 }
+
+fn taken_text<Msg>(w: ui.Scene<Msg>, sh: ui.Window, i: u64) -> TakenText needs { ui.WindowHost } {
+    let d = w.slab.v.decl
+    let r = w.slab.shown.presented[i]
+    let font = d.font[i]
+    let said = taken_words(w, i)
+    let size = font.effective_pt()
+    let pitch = match sh.font_metrics(size, font.face) { .Some(m) => m.line_h(), .None => ui.FontMetrics.fallback(font.effective_scale()).line_h() }
+    let lines = taken_lines(said, r.w, r.h, size, pitch, std.os.target() is .MacOs) { move some => taken_wide(sh.host_handle(), font, some) }
+    let align = d.styles[d.style[i].to_u64()].text_align ?? font.align
+    if raktui.turned_at(w, i) { align = match align { .Left => .Right, .Right => .Left, .Center => .Center } }
+    TakenText { said, font, lines, align, room: r.w, host: sh.host_handle() }
+}
+
+fn taken_wide(host: u64, font: ui.Font, some: str) -> f32 needs { ui.WindowHost } {
+    let bytes = std.bytes.of_str(some)
+    ui.engine.HostText { handle: host }.line(font, bytes, 0u32, bytes.len().to_u32()).w
+}
+
+/// Where the places `at` of the line `l` stand, from the left of the text's box.
+fn TakenText.stand(x: TakenText, l: TakenLine, at: Vec<u64>) -> Vec<f32> needs { ui.WindowHost } {
+    let said = x.said[l.from..l.to].clone()
+    let owned = std.bytes.of_str(said)
+    let out: Vec<f32> = []
+    // It counts from the line's beginning.
+    let first = at.len() == 0 || at[0] != l.from
+    let stops: Vec<u64> = if first { [0] } else { [] }
+    for a in at { stops.push(a - l.from) }
+    if ui.host_field_offsets(x.host, owned, x.font.effective_pt(), x.font.face.to_u64(), stops, mut out) == stops.len() {
+        if first { out = [out[i] for i in 1..out.len()] }
+    } else {
+        out = [taken_wide(x.host, x.font, x.said[l.from..a]) for a in at]
+    }
+    let wide = taken_wide(x.host, x.font, said.trim_end())
+    let spare = ui.nonneg_f32(x.room - wide)
+    let off = match x.align { .Left => 0.0, .Center => spare / 2.0, .Right => spare }
+    [o + off for o in out]
+}
+
+/// The place in the text nearest to `px`, `py`, both measured from the corner of its box.
+fn TakenText.place(x: TakenText, px: f32, py: f32) -> u64 needs { ui.WindowHost } {
+    let line = x.lines[0]
+    for l in x.lines { if py >= l.y { line = l } }
+    let owned = std.bytes.of_str(x.said)
+    let stops: Vec<u64> = [line.from]
+    while stops[stops.len() - 1] < line.to { stops.push(ui.next_utf8_cluster(owned.view_of(), stops[stops.len() - 1], line.to)) }
+    let at = x.stand(line, stops)
+    let best: u64 = 0
+    for i in 0..stops.len() { if (at[i] - px).abs() < (at[best] - px).abs() { best = i } }
+    stops[best]
+}
+
+/// What the bytes `from..to` of it cover.
+fn TakenText.cover(x: TakenText, from: u64, to: u64) -> Vec<ui.Rect> needs { ui.WindowHost } {
+    let out: Vec<ui.Rect> = []
+    for l in x.lines {
+        let a = std.num.max<u64>(from, l.from)
+        let b = std.num.min<u64>(to, l.to)
+        if a >= b { continue }
+        let at = x.stand(l, [a, b])
+        let left = std.num.min<f32>(at[0], at[1])
+        let right = std.num.max<f32>(at[0], at[1])
+        // Where letters of both directions stand in a line, its ends may meet.
+        if right - left < 0.5 && a == l.from && b == l.to {
+            left = 0.0
+            right = x.room
+        }
+        out.push(ui.Rect.new(left, l.y, std.num.min<f32>(right, x.room) - left, l.h))
+    }
+    out
+}
+
+/// What is taken, in the order it is read: the nodes it begins and ends in, and the bytes there. None where nothing is, or what it was in is gone.
+fn Taken.span<Msg>(k: Taken, w: ui.Scene<Msg>) -> Option<((u64, u64), (u64, u64))> {
+    if k.by == 0 { return .None }
+    let d = w.slab.v.decl
+    let .Some(a) = d.find(k.from.id) else { return .None }
+    let .Some(b) = d.find(k.to.id) else { return .None }
+    let one: (u64, u64) = (a.to_u64(), k.from.at)
+    let two: (u64, u64) = (b.to_u64(), k.to.at)
+    if one.0 >= w.slab.shown.presented.len() || two.0 >= w.slab.shown.presented.len() { return .None }
+    if two.0 < one.0 || (two.0 == one.0 && two.1 < one.1) {
+        let other = one
+        one = two
+        two = other
+    }
+    let first = taken_words(w, one.0)
+    let last = taken_words(w, two.0)
+    // The words may have changed since.
+    one.1 = taken_whole(first, one.1)
+    two.1 = taken_whole(last, two.1)
+    if k.by == 2 {
+        one.1 = ui.edit_run(std.bytes.of_str(first).view_of(), 0, first.len(), one.1).0
+        two.1 = ui.edit_run(std.bytes.of_str(last).view_of(), 0, last.len(), two.1).1
+    }
+    if k.by > 2 {
+        one.1 = 0
+        two.1 = last.len()
+    }
+    if one == two { .None } else { .Some((one, two)) }
+}
+
+fn taken_whole(said: str, at: u64) -> u64 {
+    let out = std.num.min<u64>(at, said.len())
+    while !said.is_char_boundary(out) { out -= 1 }
+    out
+}
+
+/// The nodes something was taken from together.
+fn taken_round<Msg>(w: ui.Scene<Msg>, i: u64) -> (u64, u64) {
+    let d = w.slab.v.decl
+    let at = d.parent[i]
+    while at != ui.NO_NODE {
+        let up = at.to_u64()
+        if d.kind[up] is ui.engine.Kind.Scroll || d.styles[d.style[up].to_u64()].overlay { return (up, d.end[up].to_u64()) }
+        at = d.parent[up]
+    }
+    (0, d.len())
+}
+
+/// The words that are taken, as they go on the clipboard: what stands beside each other in a line with a space or, further apart as in a
+/// table, a tab between, and what stands under each other on lines of its own. A sentence that only goes on under itself for want of room,
+/// which `wide` tells, stays one.
+fn Taken.words<Msg>(k: Taken, w: ui.Scene<Msg>, wide: |move str, ui.Font| -> f32) -> str {
+    let .Some((from, to)) = k.span(w) else { return "" }
+    let d = w.slab.v.decl
+    let (start, end) = taken_round(w, from.0)
+    let out = ""
+    let was: Option<u64> = .None
+    for i in taken_texts(w, std.num.max<u64>(start, from.0), std.num.min<u64>(end, to.0 + 1)) {
+        let said = taken_words(w, i)
+        let some = said[(if i == from.0 { from.1 } else { 0 })..(if i == to.0 { to.1 } else { said.len() })]
+        if was is .Some(p) {
+            let (a, b) = (w.slab.shown.presented[p], w.slab.shown.presented[i])
+            let level = (a.y + a.h / 2.0 - b.y - b.h / 2.0).abs() < std.num.max<f32>(a.h, b.h) / 2.0
+            let gap = if b.x >= a.x { b.x - a.x - a.w } else { a.x - b.x - b.w }
+            let ends = out.ends_with(" ") || out.ends_with("\n") || some.starts_with(" ")
+            if level { if gap > d.font[i].effective_pt() * 1.5 { out.push("\t") } else if gap > 0.5 && !ends { out.push(" ") } }
+            else if taken_on(d, w.slab.shown.presented, p, i) && wide("${taken_words(w, p)} ${said.split(" ")[0]}", d.font[p]) > taken_room(d, w.slab.shown.presented, p) { if !ends && !out.ends_with("-") { out.push(" ") } }
+            else { out.push("\n") }
+        }
+        out.push(some)
+        was = .Some(i)
+    }
+    out
+}
+
+/// Whether text `i` may be the line after text `p`: in one column that `raktui.rich` broke, or right under it in the same font.
+fn taken_on(d: ui.engine.Decl, at: Vec<ui.Rect>, p: u64, i: u64) -> bool {
+    if taken_lines_of(d, i) is .Some(_) { return taken_lines_of(d, p) == taken_lines_of(d, i) }
+    d.parent[p] == d.parent[i] && d.font[p] == d.font[i] && (at[i].y - at[p].y - at[p].h).abs() < 0.6
+}
+
+/// How wide a line may be there.
+fn taken_room(d: ui.engine.Decl, at: Vec<ui.Rect>, p: u64) -> f32 {
+    if d.parent[p] == ui.NO_NODE { return at[p].w }
+    // The words of a line of runs are measured without what comes before them.
+    if taken_lines_of(d, p) is .Some(_) { return 0.0 }
+    let up = d.parent[p].to_u64()
+    at[up].w - d.pad[up].left - d.pad[up].right + 0.5
+}
+
+/// The column of lines `raktui.rich` broke, if `i` stands in one.
+fn taken_lines_of(d: ui.engine.Decl, i: u64) -> Option<u32> {
+    let at = d.parent[i]
+    for _ in 0..6 {
+        if at == ui.NO_NODE { return .None }
+        if keyed(d, at.to_u64(), RICH_LINES) { return .Some(at) }
+        at = d.parent[at.to_u64()]
+    }
+    .None
+}
+
+/// For an app with a window loop of its own that sees the host's events: to be called with each, after the scene has had it. Words that are
+/// only read can then be taken with the pointer and copied, as in a window of `raktui.run`; `Theme.finish` draws what is taken.
+pub fn Theme.hear<Msg>(mut t: raktui.Theme, ev: ui.engine.HostEvent, w: ui.Scene<Msg>, sh: ui.Window) needs { ui.WindowHost } {
+    if t.live.taken.hear(ev, w, sh) is .Some(said) { t.clip(said) }
+}
+
+/// Measures what is taken in the frame just laid out, as `Theme.after` does by itself. True where a frame is to be drawn for it.
+pub fn Theme.marked<Msg>(mut t: raktui.Theme, w: ui.Scene<Msg>, sh: ui.Window) -> bool needs { ui.WindowHost } { t.live.taken.mark(w, sh) }
+
+/// Belongs after the last control of a frame, as `ready` does before the first.
+pub fn Theme.finish<Msg>(t: raktui.Theme, mut v: ui.View<Msg>) {
+    t.live.taken.draw(mut v, t.accent_ink().with_alpha(if t.mode == .Dark { 0.16 } else { 0.25 }))
+}
+
+/// Follows the pointer over what is there to be read. The words to be copied, where the keys ask for that.
+fn Taken.hear<Msg>(mut k: Taken, ev: ui.engine.HostEvent, w: ui.Scene<Msg>, sh: ui.Window) -> Option<str> needs { ui.WindowHost } {
+    // Whoever types goes on in a field, which copies what is marked there.
+    if ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { k.by = 0 }
+    let .Some(what) = ev.input(w.eph.pointer_x, w.eph.pointer_y) else { return .None }
+    match what {
+        .Down { x, y } => {
+            if ui.engine.button_from_mods(ev.mods) != .Left { return .None }
+            let on = k.by > 0 && ui.engine.mac_mods(ev.mods).shift
+            let again = !on && k.at_ns > 0 && ev.t_ns >= k.at_ns && ev.t_ns - k.at_ns < TAKEN_AGAIN_NS && (x - k.x).abs() < TAKEN_AGAIN && (y - k.y).abs() < TAKEN_AGAIN
+            let by = if on { k.by } else if again && k.by < 3 { k.by + 1 } else { 1 }
+            k.x = x
+            k.y = y
+            k.at_ns = ev.t_ns
+            k.held = false
+            if w.pick(.Control, x, y) is .Some(_) {
+                k.by = 0
+                return .None
+            }
+            let (from, to) = taken_reach(w, x, y)
+            let .Some(i) = taken_near(w, taken_texts(w, from, to), x, y) else {
+                k.by = 0
+                return .None
+            }
+            let spot = taken_spot(w, sh, i, x, y)
+            if !on { k.from = spot }
+            k.to = spot
+            k.by = by
+            k.held = true
+        }
+        .Move { x, y } if k.held => {
+            let .Some(node) = w.slab.v.decl.find(k.from.id) else { return .None }
+            let (from, to) = taken_round(w, node.to_u64())
+            if taken_near(w, taken_texts(w, from, to), x, y) is .Some(i) { k.to = taken_spot(w, sh, i, x, y) }
+        }
+        .Up { .. } | .Cancel => { k.held = false }
+        .Key { key, mods } if mods.cmd && !mods.shift && !mods.opt && key == .Char { ch: 99u32 } => {
+            let said = k.words(w) { move some, font => taken_wide(sh.host_handle(), font, some) }
+            if said.len() > 0 { return .Some(said) }
+        }
+        // A step with the keys in a field is one away from here.
+        .Key { .. } => { if !w.focused().is_none() { k.by = 0 } }
+        _ => ()
+    }
+    .None
+}
+
+fn taken_spot<Msg>(w: ui.Scene<Msg>, sh: ui.Window, i: u64, x: f32, y: f32) -> TakenAt needs { ui.WindowHost } {
+    let r = w.slab.shown.presented[i]
+    TakenAt { id: w.slab.v.decl.id[i], at: taken_text(w, sh, i).place(x - r.x, y - r.y) }
+}
+
+/// Measures what is taken in the frame just laid out. True where it is to be drawn otherwise than it was.
+fn Taken.mark<Msg>(mut k: Taken, w: ui.Scene<Msg>, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    let next: Vec<TakenMark> = []
+    if k.span(w) is .Some((from, to)) {
+        let (start, end) = taken_round(w, from.0)
+        for i in taken_texts(w, std.num.max<u64>(start, from.0), std.num.min<u64>(end, to.0 + 1)) {
+            let t = taken_text(w, sh, i)
+            let rects = t.cover(if i == from.0 { from.1 } else { 0 }, if i == to.0 { to.1 } else { t.said.len() })
+            // What is drawn on a row that is turned over is turned with it.
+            if raktui.turned_at(w, i) { rects = [ui.Rect.new(t.room - r.x - r.w, r.y, r.w, r.h) for r in rects] }
+            next.push(TakenMark { id: w.slab.v.decl.id[i], rects })
+        }
+    }
+    if next == k.marks { return false }
+    k.marks = move next
+    true
+}
+
+/// Lays `ink` under what is taken, in the frame `v` has declared.
+fn Taken.draw<Msg>(k: Taken, mut v: ui.View<Msg>, ink: ui.Color) {
+    if k.marks.len() == 0 { return }
+    let more: Vec<ui.engine.PaintAt> = []
+    for m in k.marks {
+        let .Some(node) = v.decl.find(m.id) else { continue }
+        for r in m.rects { more.push(ui.engine.PaintAt { node, mark: ui.PaintRect { at: r, fill: ink } }) }
+    }
+    // They are drawn in the order of what they are on.
+    let had = std.mem.take(mut v.decl.paints)
+    let out: Vec<ui.engine.PaintAt> = []
+    let i: u64 = 0
+    for p in more {
+        while i < had.len() && had[i].node <= p.node {
+            out.push(had[i])
+            i += 1
+        }
+        out.push(p)
+    }
+    for at in i..had.len() { out.push(had[at]) }
+    v.decl.paints = move out
+}
+
+/// Whether the pointer is over words that can be taken.
+fn taken_under<Msg>(w: ui.Scene<Msg>) -> bool {
+    let (x, y) = (w.eph.pointer_x, w.eph.pointer_y)
+    if w.pick(.Control, x, y) is .Some(_) { return false }
+    let some = false
+    for i in 0..std.num.min<u64>(w.slab.v.decl.len(), w.slab.shown.presented.len()) { if w.slab.v.decl.kind[i] is ui.engine.Kind.Text && inside(w.slab.shown.presented[i], x, y) { some = true } }
+    if !some { return false }
+    let (from, to) = taken_reach(w, x, y)
+    for i in taken_texts(w, from, to) { if inside(w.slab.shown.presented[i], x, y) && inside(w.slab.shown.clip[i], x, y) { return true } }
+    false
+}

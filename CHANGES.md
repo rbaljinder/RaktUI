@@ -4,7 +4,19 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `612d622e`
+## Next, after `4219aa91`
+
+**New**
+
+- Words that are only read can be taken with the pointer and copied, in a window and on a page: *Files, and the clipboard* in `docs/state.md`.
+  An app does nothing for it. Not yet in the stories of Bloodpanel, nor with fingers beyond a double tap. `Theme.hear` and `Theme.finish` are
+  for a window loop of your own.
+
+**In the toolkit**
+
+- A colour laid on a text with `View.paint_rect` is drawn under its letters; it was drawn over them.
+
+## `4219aa91`, 24 December 2026, after `612d622e`
 
 **New**
 

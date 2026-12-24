@@ -90,6 +90,8 @@ upstream.
 - **What fades in can take the focus on its first frame.** It began quite invisible, and nothing invisible takes the focus, so
   a letter typed before the second frame of a dialog's opening was lost. It begins at an opacity of 0.0001, which draws nothing.
 
+- **A mark on a text lies under its letters** (`View.paint_rect` on a `Kind.Text`). It was drawn over them, which dulls what is marked. On a box
+  it lies over the box's own ground, as before.
 - **A window on macOS keeps its title bar.** The page ran under a hidden one, so that the window's buttons lay over it and there
   was no bar to move the window by or to double-click. One with a unified toolbar is as it was.
 - **What an app says of the screen reaches all it draws** (`View.dot`): how large a dot is, so that a sign made of squares can have

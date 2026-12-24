@@ -242,6 +242,9 @@ the page's own: the file is in the page's memory, up to 256 MB in all, and nothi
 - `t.choose(id, ["csv"], false)` opens the dialog for that box. With `ui.Id.none()` the files come to `App.files`, as do those dropped
   where nothing takes them.
 - `t.save("donors.csv", bytes)` asks where to put a file, and in a browser downloads it.
+- What is only read can be taken with the pointer and copied, without a line of the app's: two presses take a word, three all that stands
+  in one piece, and Shift goes on from where one began. A press on a button, a link or a field is theirs as ever. What stands side by side
+  is copied with a tab between, so that it falls into the cells of a sheet.
 - `t.clip(text)` copies. The button of a component that shows that text says "Copied" for a moment by itself; for a button of your own,
   `t.clipped(text)` is true for as long.
 
