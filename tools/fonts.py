@@ -45,6 +45,9 @@ STATIC = {"barlow": {400: "barlow-400", 600: "barlow-600"}, "barlowsc": {700: "b
 FACES = os.path.join(HERE, "faces")
 DISPLAY = {"rocker": "new-rocker-latin-400-normal", "blackops": "black-ops-one-latin-400-normal"}
 
+# Variable faces from npm that a look here brings: @fontsource-variable/geist.
+OWN_VARIABLE = {"geist": "geist-latin-wght-normal"}
+
 # The scripts and symbols kept of the two faces taken from the system, which cover far more than an interface says.
 KEEP = [(0x20, 0x24F), (0x2B0, 0x4FF), (0x1E00, 0x1EFF), (0x2000, 0x22FF), (0x2300, 0x23FF), (0x2500, 0x27BF), (0xFFFD, 0xFFFD)]
 
@@ -79,6 +82,8 @@ def source(family, weight, italic=False):
         return installed.format(style=("Italic" if style == "Regular" else style + "Italic") if italic else style), None
     if family in VARIABLE:
         return f"{SRC}/{VARIABLE[family]}.woff2", weight
+    if family in OWN_VARIABLE:
+        return f"{FACES}/{OWN_VARIABLE[family]}.woff2", weight
     if family in DISPLAY:
         return f"{FACES}/{DISPLAY[family]}.woff2", None
     if family in STATIC:

@@ -39,7 +39,7 @@ ALL = [
 LOOKS = [l for l in ALL if (root / f'assets/themes/{l[0]}-light').exists()]
 IDS = [l[0] for l in LOOKS]
 # Those for the app on the front page: all of them would push it off a phone's screen
-FRONT = [i for i in ['lumen', 'workshop', 'plain', 'meridian', 'leaf', 'graphite', 'parlor', 'vein', 'ichor', 'brimstone', 'riso', 'arcade', 'gumdrop'] if i in IDS] if 'riso' in IDS else IDS
+FRONT = [i for i in ['lumen', 'workshop', 'plain', 'meridian', 'leaf', 'graphite', 'parlor', 'vein', 'ichor', 'brimstone', 'riso', 'arcade', 'gumdrop'] if i in IDS]
 # The palettes only one look has: name, the colour of its dot, the look
 OWN = [o for o in [
     ('brimstone', '#ff6a1f', 'brimstone'), ('bile', '#a6d61c', 'brimstone'), ('bone', '#d8d3cb', 'vein'),

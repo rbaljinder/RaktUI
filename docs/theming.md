@@ -153,7 +153,24 @@ filled with burns. Any look can have what it is made of:
 A fire is worked out from its place and the time, twelve times a second and only while some of it is in the window. With
 `Theme.motion = .Still`, and in pictures, the flames stand still.
 
-To wear it, put it into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces:
+### Looks people know
+
+Four looks start from interfaces many have worked in, each with a palette of its own that comes first:
+
+| | |
+|---|---|
+| `plain`, `soot` | greys without a tint, a main button as good as black, corners of 8 to 10 points, a wide grey ring: after shadcn/ui |
+| `meridian`, `dusk` | near-black with a cold tint, hairlines, rows close together, indigo for what comes next: after Linear |
+| `leaf`, `ribbon` | a white page beside a warm grey side, hardly a line, muted tags, a blue main button: after Notion |
+| `delta`, `onyx` | black and white, frames one pixel wide, large tight titles, blue for links and focus: after Vercel |
+
+What they share is in `looks/common.blood`: controls without a bevel (`flat`, `push`), one ring for everything (`ringed`), a side
+rail (`side_rail`), quiet tags (`outlined`, `tags`). A look of your own can call them too. `dials` in the look's `rakt.Manner`
+draws the way of a gauge in the colour of a bar's.
+
+### To wear it
+
+Put the look into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces:
 
     blood run looks.main -- library
     python3 tools/fonts.py --only-add
@@ -168,7 +185,7 @@ let t = rakt.dress(looks.Library {}, "assets", "tide", .Light)?
 A look can start from any that has roots, in `assets/roots`: `lumen` and `mono`. They say what each number of each part hangs on,
 and were measured in a browser once; `node tools/extract.mjs --roots --look parlor` measures another. When an
 area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood`,
-`looks/ichor.blood` and `looks/brimstone.blood` are whole looks made this way.
+`looks/ichor.blood`, `looks/brimstone.blood` and the four above are whole looks made this way.
 
 ## A theme file of mistri's
 
