@@ -37,6 +37,9 @@ upstream.
   download. On Windows there is none of it yet, and the calls say so.
 - **Linux draws up to 16384 triangles and lines in a frame**, four times what it did: a page of charts passes 4096 of each, and
   what is over the limit is silently not drawn. macOS has no such limit; Windows still stops at 4096.
+- **A mark can have a squircle's corners** (`PaintRect.squircle`), as a box can with `Style.squircle`: a focus ring or a border painted
+  round such a box had a circle's. And what such a box cuts off (`inner_clip_box`) goes along the arc that is nearest to its corner; it
+  went along one of the same radius, which left the box's own ground showing.
 - **Linux builds as a package fetched from Git.** Blood compiles a fetched package's C with inline assembly off, which is how
   `ui_linux.h` named its libraries to the linker. Where it is off the header leaves them out, and the manifest names them
   outright (RaktUI: `libs`, no longer `optional=`), so a Linux build always needs them installed.

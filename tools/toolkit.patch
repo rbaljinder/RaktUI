@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,96 @@
+@@ -0,0 +1,99 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -40,6 +40,9 @@
 +  download. On Windows there is none of it yet, and the calls say so.
 +- **Linux draws up to 16384 triangles and lines in a frame**, four times what it did: a page of charts passes 4096 of each, and
 +  what is over the limit is silently not drawn. macOS has no such limit; Windows still stops at 4096.
++- **A mark can have a squircle's corners** (`PaintRect.squircle`), as a box can with `Style.squircle`: a focus ring or a border painted
++  round such a box had a circle's. And what such a box cuts off (`inner_clip_box`) goes along the arc that is nearest to its corner; it
++  went along one of the same radius, which left the box's own ground showing.
 +- **Linux builds as a package fetched from Git.** Blood compiles a fetched package's C with inline assembly off, which is how
 +  `ui_linux.h` named its libraries to the linker. Where it is off the header leaves them out, and the manifest names them
 +  outright (RaktUI: `libs`, no longer `optional=`), so a Linux build always needs them installed.
@@ -692,7 +695,16 @@
  }
 --- a/pkg/ui/gpu/paint_rect.blood
 +++ b/pkg/ui/gpu/paint_rect.blood
-@@ -67,6 +67,8 @@
+@@ -16,6 +16,8 @@
+     pin_y: Pin = .Start
+     border_w: f32 = 0.0
+     border_color: Color = Color.clear()
++    /// RaktUI: corners as `Style.squircle` has them.
++    squircle: bool = false
+ }
+ 
+ @budget(max_heap_allocs: 0)
+@@ -67,6 +69,8 @@
      if !(box.w > 0.0 && box.h > 0.0 && alpha > 0.0 && alpha <= 1.0) { return }
      if !ui.paint_bounds_ok(box) || !ui.paint_bounds_ok(s.clip[i]) { return }
      let rect = p.at.offset(box.x + p.pin_x.offset(box.w - p.at.w), box.y + p.pin_y.offset(box.h - p.at.h))
@@ -701,6 +713,14 @@
      let base_r = s.clip_radii_at(i)
      let (clip, clip_r) = if own_clip {
          ui.engine.clip_rounded_to(s.clip[i], base_r, box, resolve_corner_radii(s.style[i], box))
+@@ -82,6 +86,7 @@
+     // current band instead of bumping subsequent text runs past band 0.
+     let flags = quad_band_flags(mut bands, s.style[i].overlay, rect, clip, !own_clip)
+         | (if own_clip { ui.engine.QUAD_FIELD_MARK } else { 0u32 })
++        | (if p.squircle { ui.engine.QUAD_SQUIRCLE } else { 0u32 })
+     let q = quad(rect, clip, QUAD_RECT, flags, p.radius, border_w, p.fill, border_col, 0.0, 0.0, 0.0, alpha)
+     fb.quads.push(apply_quad_clip(q, clip, clip_r, mut fb))
+ }
 --- a/pkg/ui/gpu/paint_text.blood
 +++ b/pkg/ui/gpu/paint_text.blood
 @@ -124,22 +124,27 @@
@@ -3359,7 +3379,51 @@
      /// The live incarnation `focus` was last confirmed against, so a retired
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -357,6 +357,8 @@
+@@ -127,6 +127,25 @@
+     (rect, out)
+ }
+ 
++/// RaktUI: hosts cut children off along a circle's arc, which would leave a gap at a squircle's corner. The arc returned here meets the
++/// squircle in the middle of the corner, where the two are furthest apart.
++@budget(max_heap_allocs: 0)
++fn clip_arcs(style: ui.Style, rect: ui.Rect, r: [f32; 4]) -> [f32; 4] {
++    let (_, bent) = ui.engine.resolve_corners(style, rect)
++    if !bent { return r }
++    let half = std.num.min<f32>(rect.w, rect.h) * 0.5
++    let out = r
++    for i in 0u64..4u64 {
++        let own = std.num.min<f32>(r[i], half)
++        // Outside of this the shaders draw a circle's arc too.
++        if !(own > 1.5) || !(own < half * 0.95) { continue }
++        let x = std.f32.clamp((own / half - 0.55) / 0.4, 0.0, 1.0)
++        let power = 2.7 - 0.7 * x * x * (3.0 - 2.0 * x)
++        out[i] = own * (1.0 - std.f32.pow(0.5, 1.0 / power)) / 0.29289322
++    }
++    out
++}
++
+ /// Insets `rect` and `style`'s resolved corner radii strictly inward by `style.border_w`
+ /// (matching the GPU shaders' inward `d + bw` border ring). This is a deliberate geometric
+ /// width-reservation rule independent of paint eligibility (`border`, opacity fades,
+@@ -140,7 +159,7 @@
+ pub fn inner_clip_box(style: ui.Style, rect: ui.Rect) -> (ui.Rect, [f32; 4]) {
+     let bw = ui.nonneg_f32(style.border_w)
+     if bw == 0.0 {
+-        return (rect, ui.engine.resolve_corner_radii(style, rect))
++        return (rect, clip_arcs(style, rect, ui.engine.resolve_corner_radii(style, rect)))
+     }
+     if !finite_rect(rect) || !(rect.w > 0.0 && rect.h > 0.0) {
+         return (empty_clip(), [0.0, 0.0, 0.0, 0.0])
+@@ -160,7 +179,7 @@
+     if !finite_rect(inner) || !(inner.w > 0.0 && inner.h > 0.0) {
+         return (empty_clip(), [0.0, 0.0, 0.0, 0.0])
+     }
+-    let own_r = clamp_own_radii(ui.engine.resolve_corner_radii(style, rect), rect.w, rect.h)
++    let own_r = clip_arcs(style, rect, clamp_own_radii(ui.engine.resolve_corner_radii(style, rect), rect.w, rect.h))
+     let inner_r: [f32; 4] = [
+         ui.nonneg_f32(own_r[0u64] - bw),
+         ui.nonneg_f32(own_r[1u64] - bw),
+@@ -357,6 +376,8 @@
      let hover_ix: u64 = std.u64.MAX
      let press_ix: u64 = std.u64.MAX
      let any_hover_fx = false
@@ -3368,7 +3432,7 @@
      for i in 0..n {
          let id = decl.id[i]
          let l = laid.target[i]
-@@ -413,18 +415,33 @@
+@@ -413,18 +434,33 @@
                  }
              }
          }
@@ -3403,7 +3467,7 @@
          shown.clip.push(p_clip)
          shown.clip_radii.push(p_clip_radii)
          push_style_reserved(decl, i, mut shown.style)
-@@ -433,6 +450,7 @@
+@@ -433,6 +469,7 @@
          let snap_fade = shown.style[i].transition is .Snap
          let inherit_ov = false
          let next_fade = if snap_fade { false } else { cur_fade }
@@ -3411,7 +3475,7 @@
          // Resolve the layer once, in tree order. Only a declared overlay
          // owns a backdrop or frosts the content underneath it.
          if p_node != ui.NO_NODE {
-@@ -442,10 +460,11 @@
+@@ -442,10 +479,11 @@
              }
              if !snap_fade && (cur_fade || shown.style[p_ix].fade_exit) {
                  next_fade = !decl.snaps_children(p_ix)
@@ -3424,7 +3488,7 @@
              let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
              if tracked {
                  op = motion.opacity(id, op, t_ns).x
-@@ -453,11 +472,15 @@
+@@ -453,11 +491,15 @@
              }
              if has_pad { st[0u64].pad = decl.pad[i] }
              if motion.styling { motion.surface_at(id, mut st[0u64], t_ns) }
@@ -3441,7 +3505,7 @@
          }
          let inh = shown.style[i].inherit_hover
          let has_hop = shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_)
-@@ -486,10 +509,20 @@
+@@ -486,10 +528,20 @@
          }
      }
      shown.has_hover_effects = any_hover_fx
@@ -3462,7 +3526,7 @@
      paint_live(decl, t_ns, mut shown)
      collect_surfaces(decl, mut shown)
      resolve_tris(decl, mut shown)
-@@ -536,6 +569,10 @@
+@@ -536,6 +588,10 @@
          for i in rec.from.to_u64()..rec.to.to_u64() {
              let moved = if rec.drifts { ui.canvas.drifted(decl.strokes[i], decl.drift[i], t_ns) } else { decl.strokes[i] }
              let local = decl.canvas_clip[i]
@@ -3473,7 +3537,7 @@
              let no_local = is_no_clip(local)
              let (eff, eff_r) = if no_local {
                  (clip, clip_r)
-@@ -643,6 +680,65 @@
+@@ -643,6 +699,65 @@
          || (decl.has_routes && (decl.msg[i] is .Some(_) || is_draggable_node(decl, i) || is_input_handler_node(decl, i))))
  }
  
@@ -3539,7 +3603,7 @@
  /// Point hits already stop at backdrops. Remove buttons hidden entirely behind
  /// one as well, so Tab, direct activation and host targets see the same scene.
  /// Partly visible buttons remain usable. No extra pass without an overlay.
-@@ -761,6 +857,7 @@
+@@ -761,6 +876,7 @@
          if paint && quad { out.quads.push(ui.engine.Quad { at, clip, state: shown.state[i], alpha }) }
          if paint && run { out.runs.push(ui.engine.Run { at, clip, text_at: decl.text_at[i], text_len: decl.text_len[i], alpha }) }
      }
@@ -3547,7 +3611,7 @@
      if has_backdrop { remove_covered(mut out.hits) }
  }
  
-@@ -797,7 +894,7 @@
+@@ -797,7 +913,7 @@
  priv fn button_covered(d: Decl, s: Shown, i: u64, at: ui.Rect) -> bool {
      if !d.has_overlay { return false }
      for k in 0..d.len() {

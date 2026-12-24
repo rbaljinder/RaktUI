@@ -88,6 +88,9 @@ rest. Every part of every component follows: a button's hover shade, the ring ro
 parts and not only in those you thought of. Your own palettes come first; `like` names the one of the base's that yours is
 nearest to, for the few colours no token says. The fifteen others work too, and so does any "#2d4fd6".
 
+`d.smooth_corners = true` bends every corner in slowly, as those of macOS do, with its border, its focus ring and its shadow. It shows
+from a radius of about 10 on. For one part alone, set `p.smooth` in `parts`.
+
 **`parts`** runs after that, and changes single parts by name, those of `raktui.parts`:
 
 | | |

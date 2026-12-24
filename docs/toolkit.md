@@ -41,6 +41,7 @@ different:
 | A screen reader | hears a button where RaktUI's toolkit says tab, menu or link |
 | Labels | a press on one does not go to its field |
 | Movement | takes the toolkit's own times, a button does not sink as it is pressed, and what comes in from the side fades in |
+| Smooth corners | the box and its border have them, a focus ring and a solid shadow round it do not |
 | Edges | are not put on whole dots of the screen, so a thin line can look softer |
 | Icons made of blocks, as in Ichor and Vein | are drawn as lines |
 | Fingers | press and scroll as the toolkit has it |

@@ -83,6 +83,7 @@ pub fn Part.style(p: raktui.Part, radii: ui.CornerRadii) -> ui.Style {
     let even = p.even_edge() && p.edge.top > 0.0 && !p.dashed && p.plain_edge()
     raktui.eased(ui.Style {
         radii: .Some(radii)
+        squircle: p.bends()
         bg: .Some(p.bg ?? ui.Color.clear())
         gradient: p.gradient
         border_w: if even { p.edge.top } else { 0.0 }
@@ -91,7 +92,7 @@ pub fn Part.style(p: raktui.Part, radii: ui.CornerRadii) -> ui.Style {
 }
 
 fn Part.outer_style(p: raktui.Part, radii: ui.CornerRadii) -> ui.Style {
-    let st = raktui.eased(ui.Style { radii: .Some(radii), bg: .Some(ui.Color.clear()) }, .Some(raktui.EASE_HOVER))
+    let st = raktui.eased(ui.Style { radii: .Some(radii), squircle: p.bends(), bg: .Some(ui.Color.clear()) }, .Some(raktui.EASE_HOVER))
     for s in p.shadows {
         if soft(s) && s.spread == 0.0 && p.halo <= 0.0 {
             return ui.Style { shadow_blur: s.blur, shadow_dy: s.y, shadow_alpha: shade_alpha(s.color), ..st }
@@ -116,7 +117,7 @@ fn pale(c: ui.Color) -> bool { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 > 0.4 
 
 /// A soft shadow that is pale, which the toolkit's black ones cannot be: plates half a point apart, each adding what the blur
 /// has there. An opaque box hides their middle.
-fn glow<Msg>(mut v: ui.View<Msg>, s: raktui.Shadow, radii: ui.CornerRadii, w: f32, h: f32) {
+fn glow<Msg>(mut v: ui.View<Msg>, s: raktui.Shadow, radii: ui.CornerRadii, smooth: bool, w: f32, h: f32) {
     // The renderer blends in linear light: the alpha that gives the same grey over a dark page.
     let ground: f32 = 0.08
     let off = if s.y.abs() > s.x.abs() { s.y.abs() } else { s.x.abs() }
@@ -129,7 +130,7 @@ fn glow<Msg>(mut v: ui.View<Msg>, s: raktui.Shadow, radii: ui.CornerRadii, w: f3
         let grown = out + s.spread
         let add = (seen - behind) / (1.0 - behind)
         let at = ui.Rect.new(s.x - grown, s.y - grown, w + grown * 2.0, h + grown * 2.0)
-        let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color { a: add, ..s.color }, radius: grow(radii, grown) })
+        raktui.bent(mut v, ui.PaintRect { at, fill: ui.Color { a: add, ..s.color }, radius: grow(radii, grown) }, smooth)
         behind = seen
         out -= step
     }
@@ -138,6 +139,7 @@ fn glow<Msg>(mut v: ui.View<Msg>, s: raktui.Shadow, radii: ui.CornerRadii, w: f3
 /// Everything of `p` that lies outside its box, behind it. `size` is the box, once the layout has told it, and `x`, `y` its place.
 fn paint_outside<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>, x: f32, y: f32) {
     let .Some((w, h)) = size else { return }
+    let smooth = p.bends()
     if p.cast is .Some(ink) { cast_shade(mut v, p, w, h, ink) }
     let i = p.shadows.len()
     while i > 0 {
@@ -147,22 +149,22 @@ fn paint_outside<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii
             let at = ui.Rect.new(s.x - s.spread, s.y - s.spread, w + s.spread * 2.0, h + s.spread * 2.0)
             let radius = grow(radii, s.spread)
             // One that is even all round is a ring that reaches just under the box, not to darken it while it fades in.
-            let _ = if s.x == x && s.y == y && s.spread > 0.0 { v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius, border_w: s.spread + 1.0, border_color: s.color }) }
-                else { v.paint_rect(ui.PaintRect { at, fill: s.color, radius }) }
+            let ring = s.x == x && s.y == y && s.spread > 0.0
+            raktui.bent(mut v, if ring { ui.PaintRect { at, fill: ui.Color.clear(), radius, border_w: s.spread + 1.0, border_color: s.color } } else { ui.PaintRect { at, fill: s.color, radius } }, smooth)
         } else if soft(s) && (pale(s.color) || p.halo > 0.0) && p.bg is .Some(fill) && fill.a >= 1.0 {
-            glow(mut v, s, radii, w, h)
+            glow(mut v, s, radii, smooth, w, h)
         }
     }
     let out = p.ring_off + p.ring_w
     if p.ring is .Some(color) && p.ring_w > 0.0 && out > 0.0 {
         let at = ui.Rect.new(x - out, y - out, w + out * 2.0, h + out * 2.0)
-        let _ = v.paint_rect(ui.PaintRect {
+        raktui.bent(mut v, ui.PaintRect {
             at
             fill: ui.Color.clear()
             radius: grow(radii, out)
             border_w: p.ring_w
             border_color: color
-        })
+        }, smooth)
     }
 }
 
@@ -193,6 +195,7 @@ fn soft_shadows<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii,
         let radius = grow(radii, 0.0 - inset)
         let st = v.style(raktui.eased(ui.Style {
             radius
+            squircle: p.bends()
             bg: .Some(ui.Color.clear())
             shadow_blur: s.blur
             shadow_dy: s.y
@@ -261,7 +264,8 @@ fn Part.undercut(p: raktui.Part, radii: ui.CornerRadii, wear: Wear) -> Option<(f
 /// Borders that differ by side, following the corners: the box in their colour, then its inside in the fill.
 fn rim_fill<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, w: f32, h: f32, ink: ui.Color, fill: ui.Color) {
     let e = p.edge
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: ink, radius: radii.tl })
+    let smooth = p.bends()
+    raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: ink, radius: radii.tl }, smooth)
     // Round above and square below, as the head of a round box is.
     let square = radii.bl <= 0.0 && radii.br <= 0.0
     if square { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h / 2.0, w, h / 2.0), fill: ink }) }
@@ -271,12 +275,12 @@ fn rim_fill<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, w: 
     let at = ui.Rect.new(e.left, e.top, w - e.left - e.right, h - e.top - e.bottom)
     for s in p.shadows {
         if !s.inset || s.blur > 0.0 || s.spread > 0.0 || s.x != 0.0 || s.y <= 0.0 { continue }
-        let _ = v.paint_rect(ui.PaintRect { at, fill: s.color, radius })
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y + s.y, at.w, at.h - s.y), fill, radius })
+        raktui.bent(mut v, ui.PaintRect { at, fill: s.color, radius }, smooth)
+        raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(at.x, at.y + s.y, at.w, at.h - s.y), fill, radius }, smooth)
         if square { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, h / 2.0, at.w, h / 2.0 - e.bottom), fill }) }
         return
     }
-    let _ = v.paint_rect(ui.PaintRect { at, fill, radius })
+    raktui.bent(mut v, ui.PaintRect { at, fill, radius }, smooth)
     if square { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, h / 2.0, at.w, h / 2.0 - e.bottom), fill }) }
 }
 
@@ -383,7 +387,7 @@ fn glaze<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32) {
     let much = 0.05 + 0.3 * (bed.r * 0.2126 + bed.g * 0.7152 + bed.b * 0.0722)
     let radius = std.f32.min(ui.nonneg_f32(p.radii.tl - e), tall / 2.0)
     let aside = e + std.f32.min(2.0, radius)
-    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(aside, e, w - aside * 2.0, tall), fill: ui.Color.from_rgb(0xffffff, much), radius })
+    raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(aside, e, w - aside * 2.0, tall), fill: ui.Color.from_rgb(0xffffff, much), radius }, p.bends())
 }
 
 fn on_dot(at: f32) -> f32 { (at * 2.0 + 0.5).floor() / 2.0 }
@@ -403,8 +407,8 @@ fn lights<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size:
         let part = if s.x != 0.0 || s.y == 0.0 || end >= at.h { at }
             else if s.y < 0.0 { ui.Rect.new(at.x, at.y + at.h - end, at.w, end) }
             else { ui.Rect.new(at.x, at.y, at.w, end) }
-        let _ = v.paint_rect(ui.PaintRect { at: part, fill: s.color, radius })
-        let _ = v.paint_rect(ui.PaintRect { at: at.offset(s.x, s.y), fill, radius })
+        raktui.bent(mut v, ui.PaintRect { at: part, fill: s.color, radius }, p.bends())
+        raktui.bent(mut v, ui.PaintRect { at: at.offset(s.x, s.y), fill, radius }, p.bends())
     }
 }
 
@@ -430,7 +434,7 @@ fn edges<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: 
         i += 1
         if !s.inset || s.blur > 0.0 || p.lit() || (rimmed && s.spread == 0.0 && s.x == 0.0 && s.y > 0.0) { continue }
         if s.spread > 0.0 {
-            inner_ring(mut v, i, radii, p.edge, s.spread, s.color)
+            inner_ring(mut v, i, radii, p.bends(), p.edge, s.spread, s.color)
         } else if s.y > 0.0 {
             bar(mut v, "lit-t", .Fill, .Fixed { pt: s.y }, .Start, .Start, s.color)
         } else if s.y < 0.0 {
@@ -444,8 +448,8 @@ fn edges<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: 
     // A field's ring straddles its border: `paint_outside` drew the outer part, this is the part over the border.
     if p.ring is .Some(color) && p.ring_w > 0.0 && p.ring_off < 0.0 {
         let out = p.ring_off + p.ring_w
-        if out > 0.0 { inner_ring(mut v, 99, radii, ui.Insets.zero(), 0.0 - p.ring_off, color) }
-        else { inner_ring(mut v, 99, radii, ui.Insets.all(0.0 - out), p.ring_w, color) }
+        if out > 0.0 { inner_ring(mut v, 99, radii, p.bends(), ui.Insets.zero(), 0.0 - p.ring_off, color) }
+        else { inner_ring(mut v, 99, radii, p.bends(), ui.Insets.all(0.0 - out), p.ring_w, color) }
     }
 }
 
@@ -627,9 +631,10 @@ fn bar<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, align: ui
     }
 }
 
-fn inner_ring<Msg>(mut v: ui.View<Msg>, ix: u64, radii: ui.CornerRadii, inset: ui.Insets, width: f32, color: ui.Color) {
+fn inner_ring<Msg>(mut v: ui.View<Msg>, ix: u64, radii: ui.CornerRadii, smooth: bool, inset: ui.Insets, width: f32, color: ui.Color) {
     let st = v.style(raktui.eased(ui.Style {
         radius: grow(radii, 0.0 - inset.top)
+        squircle: smooth
         bg: .Some(ui.Color.clear())
         border_w: width
         border: .Some(color)
@@ -754,7 +759,7 @@ fn open_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move outer: ui.Group, id: 
     if framed && p.rule != .None && size is .Some((w, h)) { ruled(mut v, p, w, h) }
     let within = if framed { less(pad, p.edge) } else { pad }
     let inside = ui.Box {
-        style: if framed { v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: grow(radii, 0.0 - p.edge.top) }) } else { ground }
+        style: if framed { v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: grow(radii, 0.0 - p.edge.top), squircle: p.bends() }) } else { ground }
         w: .Fill
         h: .Fill
         gap: if b.gap > 0.0 { b.gap } else if flow is .Col { p.row_gap } else { p.gap }
@@ -769,7 +774,7 @@ fn open_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move outer: ui.Group, id: 
         .Scroll => v.open_scroll("in", inside)
     }
     let first = if t.as_css { ui.NO_NODE.to_u64() } else { v.decl.len() }
-    if cut is .Some((x, y)) && size is .Some((w, h)) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, w - x, h - y), fill, radius: radii.tl }) }
+    if cut is .Some((x, y)) && size is .Some((w, h)) { raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(x, 0.0, w - x, h - y), fill, radius: radii.tl }, p.bends()) }
     if lit && !framed { lights(mut v, p, radii, size, fill) }
     if !framed && p.rule != .None && size is .Some((w, h)) { ruled(mut v, p, w, h) }
     if !framed && p.rimmed(radii, wear) is .Some(ink) && size is .Some((w, h)) { rim_fill(mut v, p, radii, w, h, ink, fill) }

@@ -18,6 +18,13 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
   [toolkit](docs/toolkit.md).
 - An app with a window loop of its own, such as `ui.app.Runner`, says `t.fonts()` before its first frame and `t.after(…)` after each turn.
   `tools/start.py --from window` starts one.
+- `d.smooth_corners = true` in a look's `tokens` bends corners in slowly, as macOS does, in a window and in a browser: boxes, borders,
+  focus rings, solid shadows, and what a box cuts off. Pills, circles and dashed borders stay. No look that comes with RaktUI has it on.
+
+**Looks different**
+
+- A picture from `raktui.picture` is as large as it was asked for when the theme's density is not `Compact`: it had an empty strip at its
+  right and foot. It can be a dot smaller where the points do not come out even.
 
 ## `3705c863`, 24 December 2026, after `ac074315`
 
