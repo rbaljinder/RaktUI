@@ -63,6 +63,22 @@ struct DateCtl {
     month: CalendarSpec
     /// The value has a time after its day.
     timed: bool = false
+    /// Between the parts of a day.
+    mark: str = "/"
+}
+
+/// As `t` writes days, unless the app asked for another order.
+fn DateCtl.spoken(c: DateCtl, t: rakt.Tongue) -> DateCtl {
+    let c = c.clone()
+    if c.order == .MonthFirst { c.order = t.dates }
+    if c.order == t.dates { c.mark = t.date_mark.clone() }
+    if t.monday { c.month.monday_first = true }
+    c
+}
+
+/// What an empty box asks for, in the words of `t`.
+fn DateCtl.asks(c: DateCtl, t: rakt.Tongue) -> str {
+    match c.order { .MonthFirst => t.say("MM/DD/YYYY"), .DayFirst => t.say("DD/MM/YYYY"), .YearFirst => t.say("YYYY-MM-DD") }
 }
 
 fn DateCtl.cal(c: DateCtl) -> Cal { Cal.of(c.value, c.today, c.state.calendar, c.month) }
@@ -99,7 +115,7 @@ fn DateCtl.says(c: DateCtl, end: bool) -> str {
     let typed = if end { c.state.typed_end.clone() } else { c.state.typed.clone() }
     if typed is .Some(w) { return w.clone() }
     if c.value.len() <= i { return "" }
-    match date_of(c.value[i]) { .Some(n) => date_shown(n, c.order), .None => c.value[i].clone() }
+    match date_of(c.value[i]) { .Some(n) => date_shown(n, c.order, c.mark), .None => c.value[i].clone() }
 }
 
 fn DateCtl.type_in(c: DateCtl, end: bool, text: str) -> DatePick {
@@ -219,7 +235,7 @@ pub fn date_field<Msg>(
 ) {
     let month = CalendarSpec { min: spec.min.clone(), max: spec.max.clone(), fixed_weeks: false, monday_first: spec.monday_first }
     let one: Vec<str> = if value.len() > 0 { [value.clone()] } else { [] }
-    v.scope(key, { move p => send(move p) }) { v => date_box(mut v, t, label, DateCtl { value: one, today: today.clone(), state: state.clone(), order: spec.order, range: false, month, timed: spec.with_time }, spec) }
+    v.scope(key, { move p => send(move p) }) { v => date_box(mut v, t, label, DateCtl { value: one, today: today.clone(), state: state.clone(), order: spec.order, range: false, month, timed: spec.with_time }.spoken(t.tongue), spec) }
 }
 
 /// What a day, or a day and a time, typed in the box is as a value: the text itself while it is neither.
@@ -258,8 +274,8 @@ fn date_field_said(c: DateCtl) -> str {
     let value = if c.value.len() > 0 { c.value[0].clone() } else { "" }
     if c.state.typed is .Some(w) && date_value(w, c.order, c.timed) == value { return w.clone() }
     let .Some(n) = date_of(value) else { return value }
-    if !c.timed { return if value.len() == 10 { date_shown(n, c.order) } else { value } }
-    if value.len() > 11 { "${date_shown(n, c.order)} ${value[11..value.len()]}" } else { value }
+    if !c.timed { return if value.len() == 10 { date_shown(n, c.order, c.mark) } else { value } }
+    if value.len() > 11 { "${date_shown(n, c.order, c.mark)} ${value[11..value.len()]}" } else { value }
 }
 
 fn date_field_bad(c: DateCtl) -> bool {
@@ -282,12 +298,12 @@ fn date_box(mut v: ui.View<DatePick>, t: rakt.Theme, label: str, c: DateCtl, spe
         let d = rakt.open(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: p.edge }, rakt.Wear {})
         let words = t.part(if spec.disabled { rakt.parts.pickers.DATE_INPUT_OFF } else if spec.framed { rakt.parts.pickers.DATE_INPUT_FRAMED } else { rakt.parts.pickers.DATE_INPUT })
         let ghost = t.part(rakt.parts.pickers.DATE_GHOST)
-        let asks = if spec.placeholder.len() > 0 { spec.placeholder.clone() } else if c.timed { "${c.order.asks()} HH:MM" } else { c.order.asks() }
+        let asks = if spec.placeholder.len() > 0 { spec.placeholder.clone() } else if c.timed { "${c.asks(t.tongue)} HH:MM" } else { c.asks(t.tongue) }
         date_words_in(mut v, label, c, words, ghost, asks, room, spec.disabled)
         if c.timed { date_clock(mut v, t, label, c, spec) }
         let px = t.part(rakt.parts.pickers.DATE_GLYPH).w
         let b = ui.Box { w: .Fixed { pt: button.w }, h: .Fixed { pt: button.h }, align: .Center, justify: .Center }
-        let name = if label.len() > 0 { "Choose date for $label" } else { "Choose date" }
+        let name = if label.len() > 0 { t.say_of("Choose date for {label}", [("label", "${label}")]) } else { t.say("Choose date") }
         v.row("end", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: button.margin.right, bottom: 0.0 } }) { v =>
             if spec.disabled { rakt.hold(mut v, t, "open", rakt.parts.pickers.DATE_BUTTON_OFF, b, name, rakt.Wear {}) { v, p => date_glyph(mut v, px, p.fg) } }
             else { rakt.press(mut v, t, "open", rakt.parts.pickers.DATE_BUTTON, b, name, if c.state.open { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, c.toggled()) { v, p, _ => date_glyph(mut v, px, p.fg) } }
@@ -316,7 +332,7 @@ fn date_native(mut v: ui.View<DatePick>, t: rakt.Theme, label: str, c: DateCtl, 
             let apart = c.state.typed is .None && said.len() == 10 && t.live.focus != id.child("in").child("entry").child("words").child("input")
             let hid = words.clone()
             if apart { hid.fg = ui.Color.clear() }
-            date_entry(mut v, "words", label, c, false, hid, words, c.order.asks(), room, false)
+            date_entry(mut v, "words", label, c, false, hid, words, c.asks(t.tongue), room, false)
             if apart {
                 v.stack("parts", ui.Box { h: .Fixed { pt: room } }) { v =>
                     v.decorative()
@@ -337,7 +353,7 @@ fn date_native(mut v: ui.View<DatePick>, t: rakt.Theme, label: str, c: DateCtl, 
         let end = if w is .Fill { p.pad.right + 14.93 * k } else { p.size * 1.5 }
         v.stack("open", ui.Box { w: .Fixed { pt: end }, h: .Fixed { pt: room } }) { v =>
             v.on_click(c.toggled())
-            v.describe(flags, "Choose date for $label")
+            v.describe(flags, t.say_of("Choose date for {label}", [("label", "${label}")]))
             native_month(mut v, room, p, k)
         }
         rakt.close(mut v, move d, p, rakt.Wear {})
@@ -394,7 +410,7 @@ fn date_clock(mut v: ui.View<DatePick>, t: rakt.Theme, label: str, c: DateCtl, s
             .Some(w) => .Some(if w.len() == 0 { if day.len() > 0 { [day.clone()] } else { [] } } else { ["${if day.len() > 0 { day } else { c.today }} $w"] })
         }
         DatePick { state: DateState { time: p.state.clone(), typed: .None, ..c.state.clone() }, value }
-    }) { v => clock_box(mut v, t, "time", if label.len() > 0 { "Time for $label" } else { "Time" }, Clock.of(now, c.state.time, .Minute, true), skin) }
+    }) { v => clock_box(mut v, t, "time", if label.len() > 0 { t.say_of("Time for {label}", [("label", "${label}")]) } else { t.say("Time") }, Clock.of(now, c.state.time, .Minute, true), skin) }
 }
 
 fn date_panel(mut v: ui.View<DatePick>, t: rakt.Theme, anchor: ui.Id, c: DateCtl) {
@@ -405,12 +421,12 @@ fn date_panel(mut v: ui.View<DatePick>, t: rakt.Theme, anchor: ui.Id, c: DateCtl
     let held = open_spot(mut v, t, anchor, rakt.AnchorSpec { along: .End, gap: p.margin.top })
     let cal = c.cal()
     rakt.box(mut v, t, "panel", p, .Col, ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { v =>
-        v.scope("cal", { move a: CalendarPick => c.turned(a) }) { v => calendar_shell(mut v, t, "shell", "Choose date", cal, false, CalSkin { plain: true, popup: true }) }
+        v.scope("cal", { move a: CalendarPick => c.turned(a) }) { v => calendar_shell(mut v, t, "shell", t.say("Choose date"), cal, false, CalSkin { plain: true, popup: true }) }
         v.col("feet", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: p.row_gap, right: 0.0, bottom: 0.0 } }) { v =>
             rakt.box(mut v, t, "foot", foot, .Row, ui.Box { w: .Fill, h: .Fixed { pt: foot.h }, justify: .SpaceBetween }) { v =>
-                rakt.button(mut v, t, "clear", "Clear", rakt.ButtonSpec { variant: .Ghost, size: .Sm }, c.chosen([], false))
+                rakt.button(mut v, t, "clear", t.say("Clear"), rakt.ButtonSpec { variant: .Ghost, size: .Sm }, c.chosen([], false))
                 let now = date_of(c.today) ?? 0
-                rakt.button(mut v, t, "today", "Today", rakt.ButtonSpec { variant: .Ghost, size: .Sm, disabled: !cal.within(now) }, c.chosen([c.with_time(date_iso(now))], false))
+                rakt.button(mut v, t, "today", t.say("Today"), rakt.ButtonSpec { variant: .Ghost, size: .Sm, disabled: !cal.within(now) }, c.chosen([c.with_time(date_iso(now))], false))
             }
         }
     }
@@ -448,7 +464,7 @@ pub fn date_picker<Msg>(
     send: |move rakt.DatePick| -> Msg,
 ) {
     let one: Vec<str> = if value.len() > 0 { [value.clone()] } else { [] }
-    v.scope(key, { move p => send(move p) }) { v => picker_box(mut v, t, label, picker_ctl(one, today, state, spec, false), spec) }
+    v.scope(key, { move p => send(move p) }) { v => picker_box(mut v, t, label, picker_ctl(t, one, today, state, spec, false), spec) }
 }
 
 /// A first and a last day.
@@ -456,15 +472,15 @@ pub fn date_range_picker<Msg>(
     mut v: ui.View<Msg>, t: rakt.Theme, key: str, label: str, value: Vec<str>, today: str, state: rakt.DateState, spec: DatePickerSpec,
     send: |move rakt.DatePick| -> Msg,
 ) {
-    v.scope(key, { move p => send(move p) }) { v => picker_box(mut v, t, label, picker_ctl(value, today, state, spec, true), spec) }
+    v.scope(key, { move p => send(move p) }) { v => picker_box(mut v, t, label, picker_ctl(t, value, today, state, spec, true), spec) }
 }
 
-fn picker_ctl(value: Vec<str>, today: str, state: DateState, spec: DatePickerSpec, range: bool) -> DateCtl {
+fn picker_ctl(t: rakt.Theme, value: Vec<str>, today: str, state: DateState, spec: DatePickerSpec, range: bool) -> DateCtl {
     let month = CalendarSpec {
         mode: if range { .Range } else { .Single }, months: if spec.months > 0 { spec.months } else if range { 2 } else { 1 }
         min: spec.min.clone(), max: spec.max.clone(), unavailable: spec.unavailable.clone(), monday_first: spec.monday_first
     }
-    DateCtl { value: value.clone(), today: today.clone(), state: state.clone(), order: spec.order, range, month }
+    DateCtl { value: value.clone(), today: today.clone(), state: state.clone(), order: spec.order, range, month }.spoken(t.tongue)
 }
 
 /// The parts of a picker's line: the kit's at a size, or the ones it has inside a date and time.
@@ -498,7 +514,7 @@ fn picker_box(mut v: ui.View<DatePick>, t: rakt.Theme, label: str, c: DateCtl, s
 fn picker_line(mut v: ui.View<DatePick>, t: rakt.Theme, label: str, c: DateCtl, spec: DatePickerSpec, skin: PickSkin) {
     let button = t.part(skin.button)
     let b = ui.Box { w: .Fixed { pt: button.w }, h: .Fixed { pt: button.h }, align: .Center, justify: .Center }
-    let name = if c.range { "Choose date range" } else { "Choose date" }
+    let name = if c.range { t.say("Choose date range") } else { t.say("Choose date") }
     // A disabled button is fainter than its box: half of what the box already is, and without a ground of its own.
     if skin.faint is .Some(ink) {
         v.row("open", b) { v => rakt.icon(mut v, "glyph", rakt.icons.CALENDAR_BLANK, skin.glyph, ink) }
@@ -508,19 +524,19 @@ fn picker_line(mut v: ui.View<DatePick>, t: rakt.Theme, label: str, c: DateCtl, 
     let words = t.part(skin.input)
     let ghost = t.part(skin.ghost)
     let ghost = rakt.Part { size: words.size, lead: words.lead, ..ghost.to_owned() }
-    let asks = if c.range && spec.placeholder == "Select date" { "Start date" } else { spec.placeholder.clone() }
+    let asks = if c.range && spec.placeholder == "Select date" { t.say("Start date") } else { t.say(spec.placeholder) }
     date_entry(mut v, "entry", label, c, false, words, ghost, asks, words.h + skin.more, spec.disabled)
     if c.range {
         let sep = t.part(rakt.parts.pickers.PICK_SEP)
         rakt.icon(mut v, "sep", rakt.icons.ARROW_RIGHT, sep.w, if skin.faint is .Some(ink) { ink } else { sep.fg })
-        date_entry(mut v, "entry-end", "$label, end", c, true, words, ghost, spec.placeholder_end, words.h + skin.more, spec.disabled)
+        date_entry(mut v, "entry-end", t.say_of("{label}, end", [("label", "${label}")]), c, true, words, ghost, t.say(spec.placeholder_end), words.h + skin.more, spec.disabled)
     }
     let full = c.value.len() > 0 || c.typing()
     if spec.clearable && !spec.disabled && full {
         let x = t.part(skin.cross)
         let b = ui.Box { w: .Fixed { pt: x.w }, h: .Fixed { pt: x.h }, align: .Center, justify: .Center }
         v.row("end", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: x.margin.right, bottom: 0.0 } }) { v =>
-            rakt.press(mut v, t, "clear", skin.cross, b, "Clear date", 0u8, rakt.Wear { skip: true }, c.chosen([], true)) { v, p, _ => rakt.icon(mut v, "glyph", rakt.icons.X, 16.0, p.fg, .Bold) }
+            rakt.press(mut v, t, "clear", skin.cross, b, t.say("Clear date"), 0u8, rakt.Wear { skip: true }, c.chosen([], true)) { v, p, _ => rakt.icon(mut v, "glyph", rakt.icons.X, 16.0, p.fg, .Bold) }
         }
     }
 }
@@ -532,7 +548,7 @@ fn picker_panel(mut v: ui.View<DatePick>, t: rakt.Theme, anchor: ui.Id, c: DateC
     let held = open_spot(mut v, t, anchor, rakt.AnchorSpec { gap: p.margin.top })
     rakt.box(mut v, t, "panel", p, .Row, ui.Box { w: .Hug, h: .Hug, gap: t.part(rakt.parts.pickers.PICK_LAYOUT).gap }) { v =>
         if spec.presets.len() > 0 { picker_presets(mut v, t, c, spec) }
-        v.scope("cal", { move a: CalendarPick => c.turned(a) }) { v => calendar_shell(mut v, t, "shell", if c.range { "Choose date range" } else { "Choose date" }, c.cal(), spec.month_year, CalSkin { popup: true }) }
+        v.scope("cal", { move a: CalendarPick => c.turned(a) }) { v => calendar_shell(mut v, t, "shell", if c.range { t.say("Choose date range") } else { t.say("Choose date") }, c.cal(), spec.month_year, CalSkin { popup: true }) }
     }
     close_spot(mut v, move held)
     rakt.close_layer(mut v, move layer)
@@ -544,17 +560,17 @@ fn picker_presets(mut v: ui.View<DatePick>, t: rakt.Theme, c: DateCtl, spec: Dat
     let head = t.part(rakt.parts.pickers.PICK_LABEL)
     let wide = item.w
     for q in spec.presets {
-        let w = v.measure_text(q.label, item.font()) + item.insets().left + item.insets().right
+        let w = v.measure_text(t.say(q.label), item.font()) + item.insets().left + item.insets().right
         if w > wide { wide = w }
     }
     rakt.box(mut v, t, "presets", p, .Col, ui.Box { w: .Fixed { pt: wide + p.insets().left + p.insets().right }, h: .Fixed { pt: p.h }, gap: p.row_gap }) { v =>
-        v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: head.h }, pad: head.insets() }) { v => rakt.text(mut v, "words", head, spec.presets_label) }
+        v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: head.h }, pad: head.insets() }) { v => rakt.text(mut v, "words", head, t.say(spec.presets_label)) }
         for i in 0..spec.presets.len() {
             let q = spec.presets[i]
             let on = c.value == q.days
             let skin = if on { rakt.parts.pickers.PICK_PRESET_ON } else { rakt.parts.pickers.PICK_PRESET }
             v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { v =>
-                rakt.press(mut v, t, "preset", skin, ui.Box { w: .Fill, h: .Fixed { pt: item.h }, align: .Center }, q.label, if on { ui.SELECTED } else { 0u8 }, rakt.Wear {}, c.chosen(q.days, false)) { v, p, _ => rakt.text(mut v, "words", p, q.label) }
+                rakt.press(mut v, t, "preset", skin, ui.Box { w: .Fill, h: .Fixed { pt: item.h }, align: .Center }, t.say(q.label), if on { ui.SELECTED } else { 0u8 }, rakt.Wear {}, c.chosen(q.days, false)) { v, p, _ => rakt.text(mut v, "words", p, t.say(q.label)) }
             }
         }
     }

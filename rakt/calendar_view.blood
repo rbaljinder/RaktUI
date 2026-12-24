@@ -70,28 +70,19 @@ pub enum CalendarViewDid {
 /// (`ui.Cmds.focus`).
 pub struct CalendarViewPick { pub state: rakt.CalendarViewState, pub did: rakt.CalendarViewDid = .Nothing, pub focus: Option<ui.Id> = .None }
 
-/// "9 AM", "9:30 AM".
-pub fn clock_words(minutes: i64) -> str {
-    let m = if minutes < 0 { 0 } else if minutes > 1440 { 1440 } else { minutes }
-    let h = m / 60 % 24
-    let past = m % 60
-    let on = if h % 12 == 0 { 12 } else { h % 12 }
-    let half = if h < 12 { "AM" } else { "PM" }
-    if past == 0 { "$on $half" } else { "$on:${date_two(past)} $half" }
-}
-
-const FULL_WEEKDAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+/// "9 AM", "9:30 AM"; `Tongue.clock` has it as another tongue does.
+pub fn clock_words(minutes: i64) -> str { rakt.Tongue.english().clock(minutes) }
 
 /// "Monday, Sep 14, 2026".
-fn view_day_words(n: i64) -> str {
-    let (y, _, _) = date_parts(n)
-    "${FULL_WEEKDAYS[date_weekday(n).to_u64()]}, ${view_short(n)}, $y"
+fn view_day_words(t: rakt.Tongue, n: i64) -> str {
+    let (y, m, d) = date_parts(n)
+    t.day_words("{weekday}, {month} {day}, {year}", t.weekday_whole(date_weekday(n).to_u64()), t.month_short(m.to_u64()), d, y)
 }
 
 /// "Sep 14".
-fn view_short(n: i64) -> str {
+fn view_short(t: rakt.Tongue, n: i64) -> str {
     let (_, m, d) = date_parts(n)
-    "${MONTHS[(m - 1).to_u64()][0..3]} $d"
+    t.day_words("{month} {day}", "", t.month_short(m.to_u64()), d, 0)
 }
 
 struct CalView {
@@ -151,13 +142,13 @@ fn CalView.turn(c: CalView, by: i64) -> CalendarViewPick {
     }
 }
 
-fn CalView.title(c: CalView) -> str {
+fn CalView.title(c: CalView, t: rakt.Tongue) -> str {
     match c.state.mode {
-        .Month => month_name(c.month)
-        .Day => view_day_words(c.at)
+        .Month => month_name(t, c.month)
+        .Day => view_day_words(t, c.at)
         .Week => {
             let days = c.days()
-            if date_month(days[0]) == date_month(days[6]) { month_name(date_month(days[0])) } else { "${view_short(days[0])} – ${view_short(days[6])}" }
+            if date_month(days[0]) == date_month(days[6]) { month_name(t, date_month(days[0])) } else { "${view_short(t, days[0])} – ${view_short(t, days[6])}" }
         }
     }
 }
@@ -204,7 +195,7 @@ fn CalView.line(c: CalView) -> SpansSpec { SpansSpec { min: (c.spec.from_hour * 
 
 /// The timed events of the days in view as stretches inside the hours shown, each with its place in the list. One with no
 /// start stands at nine.
-fn CalView.spans(c: CalView) -> (Vec<SpansSpan>, Vec<u64>) {
+fn CalView.spans(c: CalView, t: rakt.Theme) -> (Vec<SpansSpan>, Vec<u64>) {
     let r = c.line()
     let out: Vec<SpansSpan> = []
     let of: Vec<u64> = []
@@ -218,8 +209,8 @@ fn CalView.spans(c: CalView) -> (Vec<SpansSpan>, Vec<u64>) {
         let end = span_most(start + r.step, span_least(r.max, match e.end { .Some(m) => m.to_f64(), .None => start + 60.0 }))
         let one = SpansSpan { id: e.id.hash(), name: "", track: (day - days[0]).to_u64(), start, end, fixed: e.locked }
         let at = c.state.spans.stands(one)
-        let when = match view_times(e, at, at != one) { .Some(m) => ", ${clock_words(m.0)} to ${clock_words(m.1)}", .None => "" }
-        out.push(SpansSpan { name: "${e.title}, ${view_day_words(days[at.track])}$when", ..one })
+        let when = match view_times(e, at, at != one) { .Some(m) => t.say_of(", {from} to {to}", [("from", "${t.tongue.clock(m.0)}"), ("to", "${t.tongue.clock(m.1)}")]), .None => "" }
+        out.push(SpansSpan { name: "${e.title}, ${view_day_words(t.tongue, days[at.track])}$when", ..one })
         of.push(i)
     }
     (out, of)
@@ -276,20 +267,20 @@ fn ends_bar<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, p: rakt.Part, lef
 fn view_head(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView) {
     ends_bar(mut v, t, "head", t.part(rakt.parts.schedule.CAL_HEAD), { v =>
         v.row("title", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(rakt.parts.schedule.CAL_TITLES).gap }) { v =>
-            rakt.text(mut v, "words", t.part(rakt.parts.schedule.CAL_TITLE), c.title())
+            rakt.text(mut v, "words", t.part(rakt.parts.schedule.CAL_TITLE), c.title(t.tongue))
             v.row("nav", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(rakt.parts.schedule.CAL_NAV).gap }) { v =>
-                v.describe(0u8, "Calendar navigation")
+                v.describe(0u8, t.say("Calendar navigation"))
                 let step = rakt.ButtonSpec { variant: .Outline, size: .Sm, icon_px: 13.0, icon_weight: .Bold }
-                rakt.icon_button(mut v, t, "back", "Previous period", rakt.icons.CARET_LEFT, step, c.turn(-1))
-                rakt.button(mut v, t, "today", "Today", rakt.ButtonSpec { variant: .Outline, size: .Sm }, c.just(c.today))
-                rakt.icon_button(mut v, t, "on", "Next period", rakt.icons.CARET_RIGHT, step, c.turn(1))
+                rakt.icon_button(mut v, t, "back", t.say("Previous period"), rakt.icons.CARET_LEFT, step, c.turn(-1))
+                rakt.button(mut v, t, "today", t.say("Today"), rakt.ButtonSpec { variant: .Outline, size: .Sm }, c.just(c.today))
+                rakt.icon_button(mut v, t, "on", t.say("Next period"), rakt.icons.CARET_RIGHT, step, c.turn(1))
             }
         }
     }, { v =>
         v.row("controls", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(rakt.parts.schedule.CAL_CONTROLS).gap }) { v =>
             view_modes(mut v, t, c)
             if c.spec.can_create {
-                rakt.button(mut v, t, "new", "New event", rakt.ButtonSpec { variant: .Primary, size: .Sm, leading: rakt.icons.PLUS, icon_px: 13.0, icon_weight: .Bold },
+                rakt.button(mut v, t, "new", t.say("New event"), rakt.ButtonSpec { variant: .Primary, size: .Sm, leading: rakt.icons.PLUS, icon_px: 13.0, icon_weight: .Bold },
                     CalendarViewPick { state: c.state.clone(), did: .Create { date: date_iso(c.at), start: 540 } })
             }
         }
@@ -301,11 +292,11 @@ fn view_modes(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView) {
     let now: u64 = match c.state.mode { .Month => 0, .Week => 1, .Day => 2 }
     let p = t.part(rakt.parts.schedule.CAL_MODES)
     rakt.box(mut v, t, "modes", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v =>
-        v.describe(0u8, "Calendar view mode")
+        v.describe(0u8, t.say("Calendar view mode"))
         for i in 0..3 {
             let on = i == now
             let skin = rakt.parts.schedule.CAL_MODE.plus(if on { 1 } else { 0 })
-            let name = match i { 0 => "Month", 1 => "Week", _ => "Day" }
+            let name = match i { 0 => t.say("Month"), 1 => t.say("Week"), _ => t.say("Day") }
             let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h } }
             choice_hit(mut v, t, "mode$i", .Stack, b, name, ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }), false, c.shown(modes[i]),
                 { v => choice_arrows(mut v, i, 3, .Some(now), { _ => false }, { k => c.shown(modes[k]) }) }) { v, state =>
@@ -336,13 +327,13 @@ fn view_month(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, room:
         let p = t.part(rakt.parts.schedule.CAL_WEEKDAY)
         for i in 0..7 {
             v.row_ix(i, ui.Box { w: .Fixed { pt: view_edge(room, 7, i + 1) - view_edge(room, 7, i) }, h: .Hug, pad: p.insets() }) { v =>
-                rakt.text_in(mut v, "t", p, WEEKDAYS[if c.spec.sunday_first { i } else { (i + 1) % 7 }], .Fill, p.fg)
+                rakt.text_in(mut v, "t", p, t.tongue.weekday(if c.spec.sunday_first { i } else { (i + 1) % 7 }), .Fill, p.fg)
             }
         }
     }
     let (from, weeks) = c.weeks()
     v.col("month", ui.Box {}) { v =>
-        v.describe(0u8, c.title())
+        v.describe(0u8, c.title(t.tongue))
         let grid = v.scope_id()
         for w in 0..weeks {
             let own = [c.on(from + (w * 7 + i).to_i64()) for i in 0..7]
@@ -389,7 +380,7 @@ fn view_day(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, grid: u
     if col == 6 { p.edge = ui.Insets { right: 0.0, ..p.edge } }
     v.stack(key, ui.Box.fixed(w, h)) { v =>
         v.on_click(c.just(n))
-        v.describe((if chosen { ui.SELECTED } else { 0u8 }) | ui.SELECTABLE, view_day_words(n))
+        v.describe((if chosen { ui.SELECTED } else { 0u8 }) | ui.SELECTABLE, view_day_words(t.tongue, n))
         let keys: [ui.KeyIn; 8] = [.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown]
         for k in keys {
             let to = c.step(n, k)
@@ -415,7 +406,7 @@ fn view_number(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, n: i
     let p = t.part(if n == c.today { rakt.parts.schedule.CAL_NUM_TODAY } else if outside { rakt.parts.schedule.CAL_NUM_OUTSIDE } else { rakt.parts.schedule.CAL_NUM })
     let least = t.part(rakt.parts.schedule.CAL_NUM_TODAY).h
     rakt.box(mut v, t, "number", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: least }, min_w: least, align: .Center, justify: .Center }) { v =>
-        rakt.text(mut v, "t", p, if d == 1 { view_short(n) } else { "$d" })
+        rakt.text(mut v, "t", p, if d == 1 { view_short(t.tongue, n) } else { "$d" })
     }
 }
 
@@ -423,7 +414,7 @@ fn view_number(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, n: i
 fn view_add(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, n: i64, c: CalView, near: bool) {
     let skin = rakt.parts.schedule.CAL_ADD
     let rest = t.part(skin)
-    choice_hit(mut v, t, "add", .Stack, ui.Box.fixed(rest.w, rest.h), "Create event on ${date_iso(n)}", 0u8, false,
+    choice_hit(mut v, t, "add", .Stack, ui.Box.fixed(rest.w, rest.h), t.say_of("Create event on {date}", [("date", "${date_iso(n)}")]), 0u8, false,
         CalendarViewPick { state: c.shown(c.state.mode).state, did: .Create { date: date_iso(n), start: 540 } }, { _ => () }) { v, state =>
         if !near && !(state is .Focus) { return }
         let p = t.part_in(skin, state)
@@ -437,7 +428,7 @@ fn view_pill(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, i: u64, c: CalView
     rakt.press(mut v, t, "event$i", skin, ui.Box { h: .Fixed { pt: h }, align: .Center }, e.title, 0u8, rakt.Wear { clip: true }, c.open(e)) { v, p, _ =>
         if !e.all_day && e.start is .Some(m) {
             let time = t.part(rakt.parts.schedule.CAL_PILL_TIME)
-            rakt.text_in(mut v, "time", time, clock_words(m), .Hug, p.fg)
+            rakt.text_in(mut v, "time", time, t.tongue.clock(m), .Hug, p.fg)
         }
         rakt.text_in(mut v, "title", t.part(rakt.parts.schedule.CAL_PILL_TITLE), e.title, .Fill, p.fg)
     }
@@ -450,17 +441,17 @@ fn view_more(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, n: i64
     let skin = rakt.parts.schedule.CAL_MORE
     let shut = c.shown(c.state.mode)
     let asks = CalendarViewPick { state: CalendarViewState { more: if open { .None } else { .Some(n) }, ..c.shown(c.state.mode).state } }
-    rakt.press(mut v, t, "more", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, "+${own.len() - most} more", if open { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, asks) { v, p, _ =>
-        rakt.text(mut v, "t", p, "+${own.len() - most} more")
+    rakt.press(mut v, t, "more", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, t.say_of("+{n} more", [("n", "${own.len() - most}")]), if open { ui.EXPANDED } else { 0u8 }, rakt.Wear {}, asks) { v, p, _ =>
+        rakt.text(mut v, "t", p, t.say_of("+{n} more", [("n", "${own.len() - most}")]))
     }
     if !open { return }
     let p = t.part(rakt.parts.schedule.CAL_POP)
     rakt.anchored(mut v, t, "all", id, rakt.AnchorSpec { min_w: p.w, max_w: p.w }, shut) { v, move room =>
         v.describe_dialog()
-        v.describe(0u8, view_day_words(n))
+        v.describe(0u8, view_day_words(t.tongue, n))
         rakt.box(mut v, t, "box", p, .Scroll, ui.Box { w: .Fixed { pt: p.w }, h: .Hug, max_h: room.max_h }) { v =>
             let head = t.part(rakt.parts.schedule.CAL_POP_HEAD)
-            v.col("head", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: head.margin.bottom } }) { v => rakt.text(mut v, "t", head, view_day_words(n)) }
+            v.col("head", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: head.margin.bottom } }) { v => rakt.text(mut v, "t", head, view_day_words(t.tongue, n)) }
             v.col("list", ui.Box { gap: t.part(rakt.parts.schedule.CAL_POP_LIST).row_gap }) { v =>
                 for i in 0..own.len() { view_pill(mut v, t, i, c, c.events[own[i]]) }
             }
@@ -504,7 +495,7 @@ fn view_columns(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, day
     // Where one of them has no room for its name and date side by side, that one has them under each other, and all are as tall.
     let two: Vec<bool> = []
     for i in 0..days.len() {
-        let said = WEEKDAYS[date_weekday(days[i]).to_u64()]
+        let said = t.tongue.weekday(date_weekday(days[i]).to_u64())
         let w = v.measure_text(if name.upper { said.upper() } else { said.clone() }, name.font())
         two.push(w + one.gap + disc.w > edges[i + 1] - edges[i] - pad.left - pad.right)
     }
@@ -518,10 +509,10 @@ fn view_columns(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, day
             let (_, _, d) = date_parts(n)
             let skin = if i + 1 == days.len() { rakt.parts.schedule.CAL_COL_LAST } else { rakt.parts.schedule.CAL_COL }
             let b = ui.Box.fixed(edges[i + 1] - edges[i], h)
-            choice_hit(mut v, t, "day$i", .Stack, b, view_day_words(n), if n == c.at { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, false, c.just(n), { _ => () }) { v, state =>
+            choice_hit(mut v, t, "day$i", .Stack, b, view_day_words(t.tongue, n), if n == c.at { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, false, c.just(n), { _ => () }) { v, state =>
                 let p = t.part_in(skin, state)
                 rakt.box(mut v, t, "face", p, if two[i] { .Col } else { .Row }, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: if two[i] { 0.0 } else { p.gap } }) { v =>
-                    rakt.text(mut v, "name", name, WEEKDAYS[date_weekday(n).to_u64()])
+                    rakt.text(mut v, "name", name, t.tongue.weekday(date_weekday(n).to_u64()))
                     let q = t.part(if n == c.today { rakt.parts.schedule.CAL_COL_NUM_TODAY } else { rakt.parts.schedule.CAL_COL_NUM })
                     rakt.box(mut v, t, "date", q, .Row, ui.Box { w: .Fixed { pt: q.w }, h: .Fixed { pt: q.h }, align: .Center, justify: .Center }) { v => rakt.text(mut v, "t", q, "$d") }
                 }
@@ -537,7 +528,7 @@ fn view_all_day(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, day
     let pad = cell.insets()
     let h = pad.top + pad.bottom + most.to_f32() * t.part(rakt.parts.schedule.CAL_PILL_ALL_NEUTRAL).h + (most - 1).to_f32() * cell.row_gap
     rakt.box(mut v, t, "whole", strip, .Row, ui.Box { h: .Fixed { pt: h + strip.edge.bottom } }) { v =>
-        rakt.box(mut v, t, "label", label, .Row, ui.Box { w: .Fixed { pt: label.w }, h: .Fixed { pt: h }, align: .Center, justify: .End }) { v => rakt.text(mut v, "t", label, "All day") }
+        rakt.box(mut v, t, "label", label, .Row, ui.Box { w: .Fixed { pt: label.w }, h: .Fixed { pt: h }, align: .Center, justify: .End }) { v => rakt.text(mut v, "t", label, t.say("All day")) }
         for i in 0..days.len() {
             let p = cell.to_owned()
             if i + 1 == days.len() { p.edge = ui.Insets { right: 0.0, ..p.edge } }
@@ -564,15 +555,15 @@ fn view_clock(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, w: f3
         for i in 0..(hours + 1).to_u64() {
             let y = h * i.to_f32() / hours.to_f32()
             let top = if i == 0 { y + 2.0 } else if i.to_i64() == hours { y - line - 2.0 } else { y - line / 2.0 }
-            let _ = v.paint_text(clock_words((c.spec.from_hour + i.to_i64()) * 60), ui.PaintText { at: ui.Rect.new(0.0, top, w - p.edge.right - 8.0, line), color: q.fg, font: ui.Font.aligned(q.size, q.face, .Right) })
+            let _ = v.paint_text(t.tongue.clock((c.spec.from_hour + i.to_i64()) * 60), ui.PaintText { at: ui.Rect.new(0.0, top, w - p.edge.right - 8.0, line), color: q.fg, font: ui.Font.aligned(q.size, q.face, .Right) })
         }
     }
 }
 
 /// The days side by side, and their events over them.
 fn view_tracks(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView, days: Vec<i64>, edges: Vec<f32>) {
-    let (value, of) = c.spans()
-    let g = rakt.spans_group(v, t.live, "days", c.title(), [i for i in 0..days.len()], value, c.state.spans, c.line())
+    let (value, of) = c.spans(t)
+    let g = rakt.spans_group(v, t.live, "days", c.title(t.tongue), [i for i in 0..days.len()], value, c.state.spans, c.line())
     let lanes = span_lanes([s.stretch() for s in g.spans])
     let h = c.spec.height
     let wide = edges[days.len()]
@@ -634,7 +625,7 @@ fn view_event(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, g: rakt.SpansGrou
             let d = rakt.open(mut v, t, "face", p, .Stack, ui.Box { h: .Fill, pad: p.edge }, rakt.Wear { clip: true })
             let body = t.part(rakt.parts.schedule.CAL_SPAN_BODY)
             v.col("body", ui.Box { h: .Hug, pad: body.insets(), gap: body.row_gap }) { v =>
-                if view_times(e, one, moved) is .Some(m) { rakt.text_in(mut v, "time", t.part(rakt.parts.schedule.CAL_SPAN_TIME), "${clock_words(m.0)} – ${clock_words(m.1)}", .Fill, p.fg) }
+                if view_times(e, one, moved) is .Some(m) { rakt.text_in(mut v, "time", t.part(rakt.parts.schedule.CAL_SPAN_TIME), "${t.tongue.clock(m.0)} – ${t.tongue.clock(m.1)}", .Fill, p.fg) }
                 rakt.text_in(mut v, "title", t.part(rakt.parts.schedule.CAL_SPAN_TITLE), e.title, .Fill, p.fg)
                 if e.location.len() > 0 && one.end - one.start >= 60.0 {
                     let q = t.part(rakt.parts.schedule.CAL_SPAN_LOC)
@@ -683,18 +674,18 @@ fn view_agenda(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView) {
         any = true
         list.lead_w = std.f32.max(list.lead_w, list.dot_w(t, e.tone))
     } }
-    if !any { rakt.items_empty(mut v, t, "agenda", "No scheduled events", "") { _ => () }; return }
+    if !any { rakt.items_empty(mut v, t, "agenda", t.say("No scheduled events"), "") { _ => () }; return }
     rakt.item_list(mut v, t, "agenda", list) { v =>
-        v.describe(0u8, c.title())
+        v.describe(0u8, c.title(t.tongue))
         for n in from..to {
             let own = c.on(n)
             if own.len() == 0 { continue }
-            rakt.item_group_head(mut v, t, "head$n", view_day_words(n), "", first)
+            rakt.item_group_head(mut v, t, "head$n", view_day_words(t.tongue, n), "", first)
             first = false
             v.col("day$n", ui.Box {}) { v =>
                 for i in 0..own.len() {
                     let e = c.events[own[i]]
-                    rakt.item_press(mut v, t, list.at_in_group(i, own.len()), rakt.Item { title: e.title.clone(), note: view_note(e), tone: e.tone }, c.open(e)) { _ => () }
+                    rakt.item_press(mut v, t, list.at_in_group(i, own.len()), rakt.Item { title: e.title.clone(), note: view_note(t, e), tone: e.tone }, c.open(e)) { _ => () }
                 }
             }
         }
@@ -702,11 +693,11 @@ fn view_agenda(mut v: ui.View<CalendarViewPick>, t: rakt.Theme, c: CalView) {
 }
 
 /// "9 AM – 10 AM · Plant room".
-fn view_note(e: CalendarEvent) -> str {
-    let when = if e.all_day { "All day" } else {
+fn view_note(t: rakt.Theme, e: CalendarEvent) -> str {
+    let when = if e.all_day { t.say("All day") } else {
         match e.start {
-            .None => "All day"
-            .Some(m) => match e.end { .Some(z) => "${clock_words(m)} – ${clock_words(z)}", .None => clock_words(m) }
+            .None => t.say("All day")
+            .Some(m) => match e.end { .Some(z) => "${t.tongue.clock(m)} – ${t.tongue.clock(z)}", .None => t.tongue.clock(m) }
         }
     }
     if e.location.len() > 0 { "$when · ${e.location}" } else { when }

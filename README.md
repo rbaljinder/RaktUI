@@ -120,6 +120,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |
+| `docs/languages.md` | messages in other languages, with their dates and numbers |
 | `docs/porting.md` | how a component is made and measured |
 | `docs/parity.md` | every component of mistri, and what it is called here |
 | `docs/roadmap.md` | what comes next, in order |

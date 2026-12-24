@@ -3,7 +3,7 @@
 
 Each app is the package `web.<app>`, a WebAssembly module; `centre` where none is named. What else it needs beside it is
 put there by its own `web/<app>/files.py DIR`, if it has one. Beside them go the page, its
-scripts, the looks as one table file for each mode, and the fonts, which a page fetches only as it draws with them.
+scripts, the looks as one table file for each mode, the words of each language, and the fonts, which a page fetches only as it draws with them.
 
 Many of `assets/fonts` differ in nothing but how high their lines are. Here each distinct one is there once, and
 `fonts/index.json` says for every name which it is and how high it stands. With fontTools and brotli installed they are WOFF2
@@ -157,6 +157,7 @@ def main():
         pack(base, assets / "looks" / f"roots-{base.name}.txt")
     shutil.copy(ROOT / "assets/emoji.rgba", assets)
     shutil.copytree(ROOT / "assets/samples", assets / "samples", dirs_exist_ok=True)
+    shutil.copytree(ROOT / "assets/words", assets / "words", dirs_exist_ok=True)
     (assets / "cells.txt").write_text("".join(f"={f.stem}\n{f.read_text().rstrip()}\n" for f in sorted((ROOT / "assets/cells").glob("*.txt"))))
     fonts(assets / "fonts", a.out.parent / "web-fonts")
     shutil.copy(ROOT / "assets/fonts/faces.txt", assets / "fonts")

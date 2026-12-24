@@ -26,7 +26,7 @@ const encoder = new TextEncoder(), decoder = new TextDecoder()
 export async function open(canvas, { wasm, assets, look, palette, dark = false, density = 'comfortable', embedded = false, link = null, work = null, onlook = () => {}, onground = null, onlink = () => {}, onfail = e => { throw e } }) {
   const lack = lacks()
   if (lack) throw Error(lack)
-  let page = 0n, place = link, went = true, frame = 0, timer = 0, dead = false, e = null, fonts = false, ready
+  let page = 0n, place = link, went = true, frame = 0, timer = 0, spoken = '', dead = false, e = null, fonts = false, ready
   const shown = new Promise(done => { ready = done })
   const times = []
   const wake = why => {
@@ -108,6 +108,9 @@ export async function open(canvas, { wasm, assets, look, palette, dark = false, 
         if (now !== place) onlink(place = now, !went)
         went = false
       }
+      // For assistive technology, and for the letters Chinese and Japanese share but draw apart.
+      const tongue = e.page_tongue ? said('page_tongue') : ''
+      if (tongue !== spoken) canvas.parentElement.lang = spoken = tongue
       const more = view.moving() || view.queued || answers.length || due === 0
       // What the browser shows beside the app, round a notch or under its own bars, goes on in the app's colour.
       if (onground && !more && view.stats.frames !== coloured) {

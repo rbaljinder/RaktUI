@@ -258,7 +258,7 @@ not been tried with a real one, and on Linux the toolkit has them on Wayland onl
 
 **selects, pickers**: Tab closes a list without moving on; pressing a type-ahead's own words does not open it; lists show no scroll bar.
 A focused list's ring is not clipped to the list's corners, as mistri's is, and a time field keeps its ground when focused.
-Dates in other languages have their order in numbers only. The colour field reads no CSS colour names and has no eyedropper.
+The colour field reads no CSS colour names and has no eyedropper.
 
 **media**: no pinch; the app makes the adjusted picture itself (`PictureLight.pixels`).
 

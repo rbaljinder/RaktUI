@@ -20,13 +20,14 @@ anything new. What is known to be off stands in [status](status.md).
 - **Only the story.** Bloodpanel gives a component the whole window, with one ribbon to go on to the next.
 - **Every script.** Hindi, Punjabi, Arabic, Hebrew, Chinese, Japanese, Korean and Thai are drawn on Linux too, joined and in the
   direction they are read. What is left: letters such as Ł in the look's own font, and the caret in a field that runs right to left.
+- **Languages.** The library's own words in German, Spanish, French, Hindi, Punjabi and Japanese, an app's beside them, with plurals,
+  dates, numbers and sorting, changed while the app runs. See [languages](languages.md).
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
 
 ## Now
 
 - **Drawn answers with a real model.** `examples/ask` can ask one. How well it keeps to the guide has to be seen, and the guide to be bettered.
-- **Languages.** The library's own words and an app's messages in any language, with their plurals, changed while the app runs. Dates,
-  numbers and sorting as the reader is used to, every script drawn, and writing from right to left.
+- **Languages, the rest.** Pages that run from right to left. The translations read through by people who speak them.
 - **Screen readers.** The names and roles are there; nobody has listened yet, with VoiceOver, NVDA or Orca.
 
 ## Then: for real apps
