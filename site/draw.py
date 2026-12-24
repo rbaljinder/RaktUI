@@ -22,8 +22,10 @@ def draw(job):
     if not to.exists():
         with tempfile.TemporaryDirectory() as d:
             shot = f'{d}/a.png'
-            subprocess.run([root / '.artifacts/centre', '--look', look, '--palette', palette, '--picture', shot] + (['--dark'] if mode == 'dark' else []), cwd=root, check=True)
-            Image.open(shot).convert('RGB').resize((1920, 1200), Image.LANCZOS).save(to, quality=82, method=6)
+            subprocess.run([root / '.artifacts/centre', '--look', look, '--palette', palette, '--twice', '--picture', shot] + (['--dark'] if mode == 'dark' else []), cwd=root, check=True)
+            shown = Image.open(shot)
+            assert shown.width >= 1920, f'{shot} is {shown.width} wide: it would be blown up'
+            shown.convert('RGB').resize((1920, 1200), Image.LANCZOS).save(to, quality=82, method=6)
     return to
 
 wanted = sys.argv[1:] or LOOKS
