@@ -18,4 +18,5 @@ of the font they come from.
 | `sys-helvetica*` | Liberation Sans, as wide as Helvetica | SIL Open Font License 1.1, `Liberation.txt` |
 | `sys-mono*` | JetBrains Mono, which mistri's code stack names (DejaVu Sans Mono where it is not installed) | SIL Open Font License 1.1, `JetBrainsMono-OFL.txt`; the Bitstream Vera licence, `DejaVu.txt` |
 | `sys-menlo*`, and the shortcut key marks (⌘ and its kin) in `geistmono*` and `plexmono*` | DejaVu Sans Mono, which is what Menlo grew from | the Bitstream Vera licence, `DejaVu.txt` |
+| `more/*` | what the families above have beyond the Latin letters, from the npm packages named in `tools/more.py`; for some, letters it puts together from the family's own | the SIL Open Font License 1.1, as the family's own files |
 | `rakt-icons*` | Phosphor Icons, © Phosphor Icons | MIT, `Phosphor.txt` |

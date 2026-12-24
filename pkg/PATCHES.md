@@ -13,6 +13,11 @@ upstream.
 - **A wrapped paragraph is measured the way it is drawn.** Its lines were added up from its words, measured one by one, and then
   shaped whole; letters are kerned across spaces, so a line could be a point wider than it was taken for and lose its end. Near the
   edge the line is measured whole now.
+- **Linux draws every script** (`linux/parts_linux.h`). A text is cut into parts of one script, direction and font before HarfBuzz
+  shapes it, and a letter its face lacks comes from the font Fontconfig finds for it. It was shaped whole in one face with one spare.
+- **The rest of a family's letters is a file beside the face** (Linux): a cut of RaktUI's, `geist_500_-_0_1400_-.ttf`, goes
+  to `more/geist_500_-_-.ttf` for a letter it lacks before any other font is asked, and spaces it as its own. It goes by the names of
+  RaktUI's files.
 - **Letters may reach a quarter of their size past their box** (Linux), as they may in a browser: they were cut at it, and tails in
   lines set close together lost their ends.
 - **Boxes sit on device pixels** (`Window.snap_boxes`). Layout still works between pixels; edges are rounded as they are

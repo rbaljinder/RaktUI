@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,91 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -16,6 +16,11 @@
 +- **A wrapped paragraph is measured the way it is drawn.** Its lines were added up from its words, measured one by one, and then
 +  shaped whole; letters are kerned across spaces, so a line could be a point wider than it was taken for and lose its end. Near the
 +  edge the line is measured whole now.
++- **Linux draws every script** (`linux/parts_linux.h`). A text is cut into parts of one script, direction and font before HarfBuzz
++  shapes it, and a letter its face lacks comes from the font Fontconfig finds for it. It was shaped whole in one face with one spare.
++- **The rest of a family's letters is a file beside the face** (Linux): a cut of RaktUI's, `geist_500_-_0_1400_-.ttf`, goes
++  to `more/geist_500_-_-.ttf` for a letter it lacks before any other font is asked, and spaces it as its own. It goes by the names of
++  RaktUI's files.
 +- **Letters may reach a quarter of their size past their box** (Linux), as they may in a browser: they were cut at it, and tails in
 +  lines set close together lost their ends.
 +- **Boxes sit on device pixels** (`Window.snap_boxes`). Layout still works between pixels; edges are rounded as they are
@@ -979,18 +984,21 @@
 +}
 --- a/pkg/ui/linux/parts_linux.h
 +++ b/pkg/ui/linux/parts_linux.h
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,401 @@
 +// RaktUI: a text cut into the parts HarfBuzz can shape, each of one script, one direction and one font that has its letters.
 +// text_linux.c draws by them and wgpu_linux.c measures by them, so a text is as wide as it is drawn.
 +//
 +// The direction of each letter is the Unicode Bidirectional Algorithm's (UAX #9), without its explicit marks and its rule for
 +// brackets; a text runs the way its first letter with a direction does. A letter its own face lacks is drawn from the font that
-+// Fontconfig finds for it, in the weight and slant of the face.
++// Fontconfig finds for it, in the weight and slant of the face; before that from the file beside RaktUI's cuts that holds the rest
++// of the family's letters (tools/more.py), so that a Polish name is all of one face.
 +#pragma once
 +#include <stdint.h>
 +#include <stdbool.h>
 +#include <stdlib.h>
 +#include <string.h>
++#include <stdio.h>
++#include <math.h>
 +#include <fontconfig/fontconfig.h>
 +#include <ft2build.h>
 +#include FT_FREETYPE_H
@@ -998,7 +1006,7 @@
 +#include <hb.h>
 +
 +#define PART_PATH_CAP 1024u
-+#define FOUND_CAP     64u
++#define FOUND_CAP     256u
 +#define LACKING_CAP   512u
 +
 +// Which font a part is drawn from: its own face, the spare one, or from 0 on one that was found.
@@ -1019,6 +1027,8 @@
 +    int        weight;
 +    bool       slanted;
 +    char       lang[8];
++    // The rest of a cut's own family, which is spaced out as the cut is.
++    bool       more;
 +} FoundFont;
 +
 +typedef struct {
@@ -1037,6 +1047,10 @@
 +    uint32_t  chars_cap;
 +    TextPart *parts;
 +    uint32_t  parts_cap;
++    // The cut last asked about, which of `found` has the rest of its letters, and its spacing in thousandths of an em.
++    char      cut[PART_PATH_CAP];
++    int32_t   more;
++    int32_t   track;
 +} TextParts;
 +
 +// The kinds of UAX #9.
@@ -1153,7 +1167,7 @@
 +static int32_t part_find(TextParts *p, uint32_t ch, int weight, bool slanted, const char *lang) {
 +    for (uint32_t i = 0; i < p->found_n; i++) {
 +        const FoundFont *f = &p->found[i];
-+        if (f->weight == weight && f->slanted == slanted && strcmp(f->lang, lang) == 0 && FcCharSetHasChar(f->has, ch)) return (int32_t)i;
++        if (!f->more && f->weight == weight && f->slanted == slanted && strcmp(f->lang, lang) == 0 && FcCharSetHasChar(f->has, ch)) return (int32_t)i;
 +    }
 +    uint32_t *lack = &p->lacking[(ch * 2654435761u) >> 23];
 +    if (*lack == ch || p->found_n >= FOUND_CAP) return PART_OWN;
@@ -1197,6 +1211,47 @@
 +    return at;
 +}
 +
++// Which of p->found holds the rest of the letters of the cut at 'path', PART_OWN where there is none. A cut is named
++// family_weight_features_tracking_line_slant.ttf, and the file with the rest more/family_weight_forms_slant.ttf.
++static int32_t part_more(TextParts *p, FT_Library lib, const char *path) {
++    if (!path || !path[0]) return PART_OWN;
++    if (strcmp(p->cut, path) == 0) return p->more;
++    if (strlen(path) >= PART_PATH_CAP) return PART_OWN;
++    strcpy(p->cut, path);
++    p->more = PART_OWN;
++    p->track = 0;
++    const char *name = strrchr(path, '/');
++    char family[32], features[64], slant = 0;
++    int weight = 0, track = 0, line = 0;
++    if (!name || sscanf(name + 1, "%31[^_]_%d_%63[^_]_%d_%d_%c.ttf", family, &weight, features, &track, &line, &slant) != 6) return PART_OWN;
++    char at[PART_PATH_CAP];
++    const char *forms = strcmp(family, "inter") == 0 && strstr(features, "cv11") ? "alt" : "-";
++    int n = snprintf(at, sizeof(at), "%.*s/more/%s_%d_%s_%c.ttf", (int)(name - path), path, family, weight, forms, slant);
++    if (n <= 0 || (size_t)n >= sizeof(at)) return PART_OWN;
++    p->track = track;
++    for (uint32_t i = 0; i < p->found_n; i++) {
++        if (p->found[i].more && strcmp(p->found[i].path, at) == 0) return p->more = (int32_t)i;
++    }
++    FT_Face face = NULL;
++    if (p->found_n >= FOUND_CAP || FT_New_Face(lib, at, 0, &face) != 0) return PART_OWN;
++    FcCharSet *has = FcCharSetCreate();
++    FT_UInt gid = 0;
++    if (has) for (FT_ULong ch = FT_Get_First_Char(face, &gid); gid != 0u; ch = FT_Get_Next_Char(face, ch, &gid)) FcCharSetAddChar(has, (FcChar32)ch);
++    FT_Done_Face(face);
++    if (!has) return PART_OWN;
++    FoundFont *f = &p->found[p->found_n];
++    memset(f, 0, sizeof(*f));
++    strcpy(f->path, at);
++    f->has = has;
++    f->more = true;
++    return p->more = (int32_t)p->found_n++;
++}
++
++// How much further each letter of 'font' moves the pen, in pixels, at 'px' pixels to the em.
++static float part_track(const TextParts *p, int32_t font, float px) {
++    return font >= 0 && p->found[font].more ? (float)p->track * px / 1000.0f : 0.0f;
++}
++
 +static bool part_has(const TextParts *p, FT_Face own, FT_Face spare, int32_t font, uint32_t ch) {
 +    if (font == PART_OWN) return FT_Get_Char_Index(own, ch) != 0u;
 +    if (font == PART_SPARE) return spare && FT_Get_Char_Index(spare, ch) != 0u;
@@ -1219,8 +1274,8 @@
 +}
 +
 +// Cuts 's' into p->parts, in the order it is read. Answers how many there are, 0 where nothing is to be cut: then the whole of
-+// it runs from left to right in its own face, as most text does. 'base' gets the level of the text itself.
-+static uint32_t parts_cut(TextParts *p, FT_Face own, FT_Face spare, const uint8_t *s, uint32_t len, uint8_t *base) {
++// it runs from left to right in its own face, as most text does. 'path' is where that face is. 'base' gets the level of the text itself.
++static uint32_t parts_cut(TextParts *p, FT_Library lib, const char *path, FT_Face own, FT_Face spare, const uint8_t *s, uint32_t len, uint8_t *base) {
 +    *base = 0;
 +    uint32_t i = 0;
 +    while (i < len && s[i] < 0x80u) i++;
@@ -1254,6 +1309,7 @@
 +    }
 +    if (whole) return 0;
 +    *base = part_levels(c, n);
++    int32_t more = part_more(p, lib, path);
 +
 +    const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(own, FT_SFNT_OS2);
 +    int weight = os2 && os2->usWeightClass >= 100u && os2->usWeightClass <= 900u ? os2->usWeightClass : 400;
@@ -1275,6 +1331,10 @@
 +            if (at->kind == BIDI_BN || part_has(p, own, spare, at->font, at->ch)) continue;
 +            // An e and an accent are drawn as the one letter they make.
 +            if (hb_unicode_compose(u, prev->ch, at->ch, &both) && part_has(p, own, spare, at->font, both)) continue;
++            if (more != PART_OWN && prev->font == PART_OWN && hb_unicode_compose(u, prev->ch, at->ch, &both) && part_has(p, own, spare, more, both)) {
++                prev->font = at->font = more;
++                continue;
++            }
 +            int32_t other = part_has(p, own, spare, PART_SPARE, at->ch) ? PART_SPARE : part_find(p, at->ch, weight, slanted, "");
 +            if (other == PART_OWN) continue;
 +            at->font = other;
@@ -1287,9 +1347,10 @@
 +            continue;
 +        }
 +        if (at->font == PART_OWN) continue;
++        if (more != PART_OWN && part_has(p, own, spare, more, at->ch)) { at->font = more; continue; }
 +        bool cjk = at->script == HB_SCRIPT_HAN || at->script == HB_SCRIPT_HIRAGANA || at->script == HB_SCRIPT_KATAKANA || at->script == HB_SCRIPT_HANGUL ||
 +            (at->ch >= 0x3000u && at->ch <= 0x303Fu) || (at->ch >= 0xFF00u && at->ch <= 0xFFEFu);
-+        if (prev && prev->font != PART_OWN && prev->script == at->script && part_has(p, own, spare, prev->font, at->ch)) { at->font = prev->font; continue; }
++        if (prev && prev->font != PART_OWN && prev->font != more && prev->script == at->script && part_has(p, own, spare, prev->font, at->ch)) { at->font = prev->font; continue; }
 +        bool sign = hb_unicode_script(u, at->ch) == HB_SCRIPT_COMMON;
 +        if (sign && !cjk && part_has(p, own, spare, PART_SPARE, at->ch)) { at->font = PART_SPARE; continue; }
 +        at->font = part_find(p, at->ch, weight, slanted, cjk ? han : "");
@@ -1644,7 +1705,7 @@
      if (!err) err = FT_Render_Glyph(f->ft->glyph, FT_RENDER_MODE_NORMAL);
      FT_Set_Transform(f->ft, NULL, NULL);
      const FT_Bitmap *bm = &f->ft->glyph->bitmap;
-@@ -358,9 +415,50 @@
+@@ -358,9 +415,54 @@
      return e;
  }
  
@@ -1671,15 +1732,18 @@
 +        const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
 +        bool back = (at.level & 1u) != 0u;
 +        t->turned = t->turned || at.level != 0u;
++        float track = part_track(&t->cut, at.font, (float)(f->key & 0xFFFFu) / 32.0f);
 +        for (uint32_t i = 0; i < count && n < SHAPE_CAP; i++) {
 +            uint32_t j = back ? count - 1u - i : i;
++            float adv = (float)pos[j].x_advance / 64.0f;
++            if (adv > 0.0f) adv += track;
 +            t->shaped[n++] = (Shaped){
 +                .gid = info[j].codepoint, .cluster = info[j].cluster,
-+                .adv = (float)pos[j].x_advance / 64.0f,
++                .adv = adv,
 +                .dx = (float)pos[j].x_offset / 64.0f, .dy = (float)pos[j].y_offset / 64.0f,
 +                .font = (int16_t)at.font, .level = at.level,
 +            };
-+            w += (float)pos[j].x_advance / 64.0f;
++            w += adv;
 +        }
 +    }
 +    *width_px = w;
@@ -1690,12 +1754,13 @@
  // glyph count and, through width_px, their whole advance.
  static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px) {
 +    t->turned = false;
-+    uint32_t parts = parts_cut(&t->cut, f->ft, fb ? fb->ft : NULL, s, len > 0x7FFFFFFFu ? 0x7FFFFFFFu : len, &t->base);
++    uint32_t slot = f->key >> 16;
++    uint32_t parts = parts_cut(&t->cut, t->ft, slot < UI_FACE_SLOTS ? t->faces[slot].path : "", f->ft, fb ? fb->ft : NULL, s, len > 0x7FFFFFFFu ? 0x7FFFFFFFu : len, &t->base);
 +    if (parts > 0) return shape_parts(t, f, fb, s, len, parts, width_px);
      hb_buffer_clear_contents(t->buf);
      // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.
      int hb_len = len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len;
-@@ -377,12 +475,12 @@
+@@ -377,12 +479,12 @@
              .gid = info[i].codepoint, .cluster = info[i].cluster,
              .adv = (float)pos[i].x_advance / 64.0f,
              .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
@@ -1711,7 +1776,7 @@
              }
          }
          t->shaped[i] = g;
-@@ -404,6 +502,8 @@
+@@ -404,6 +506,8 @@
  
  static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx, float base_px, float dy) {
      if (em->n >= em->cap || !isfinite(gx) || !isfinite(base_px) || !isfinite(dy)) return;
@@ -1720,7 +1785,7 @@
      float fl = floorf(gx);
      uint32_t subbin = (uint32_t)floorf((gx - fl) * 4.0f) & 3u;
      const GlyphEntry *e = raster(t, f, gid, subbin);
-@@ -428,16 +528,46 @@
+@@ -428,16 +532,46 @@
      g->clip_ix = em->clip_ix;
  }
  
@@ -1770,7 +1835,7 @@
  static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
      float sc = t->scale;
      float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
-@@ -445,14 +575,18 @@
+@@ -445,14 +579,18 @@
      uint32_t n = shape(t, f, fb, s, len, &tw);
      uint32_t keep = n;
      uint32_t ell = 0;
@@ -1790,7 +1855,7 @@
          tw = w + ell_adv;
      }
      float ox = box_x;
-@@ -461,8 +595,14 @@
+@@ -461,8 +599,14 @@
      else if (al == 2 && tw < box_w) ox += box_w - tw;
      float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
          ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
@@ -1807,7 +1872,7 @@
      if (keep < n && ell) {
          float pen = ox;
          for (uint32_t i = 0; i < keep; i++) pen += t->shaped[i].adv;
-@@ -476,7 +616,7 @@
+@@ -476,7 +620,7 @@
      float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
      float bottom = (tr->rect[1] + tr->rect[3]) * sc;
      float pitch = f->line_px;
@@ -1816,7 +1881,7 @@
      uint32_t lines = 0;
      uint32_t p0 = 0;
      while (p0 <= len) {
-@@ -491,14 +631,32 @@
+@@ -491,14 +635,32 @@
              uint32_t i = start, brk = UINT32_MAX;
              while (i < n) {
                  float a = t->shaped[i].adv;
@@ -1851,7 +1916,7 @@
              lines++;
              base += pitch;
              start = next;
-@@ -552,8 +710,10 @@
+@@ -552,8 +714,10 @@
          bool banded = (tr->align & (UI_RUN_BANDED | UI_RUN_CLIP_INDEX)) == (UI_RUN_BANDED | UI_RUN_CLIP_INDEX);
          ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
          bool has_ref = false;
@@ -1864,7 +1929,7 @@
          if (clip_indexed) {
              uint32_t ref_ix = 0u;
              memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
-@@ -579,6 +739,7 @@
+@@ -579,6 +743,7 @@
          if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
          // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
          if (!clips || !clip_count || *clip_count >= clip_cap) continue;
@@ -1872,7 +1937,7 @@
          SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
          SizedFont *f = get_font(t, tr->face, tr->size_milli);
          if (!f) continue;
-@@ -602,7 +763,7 @@
+@@ -602,7 +767,7 @@
                  .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
              };
          }
@@ -1881,7 +1946,7 @@
          em.clip_ix = clip_ix | (pol << 30);
          float a = (float)tr->rgba[3] / 255.0f;
          em.color = (blood_f16x4){
-@@ -613,7 +774,7 @@
+@@ -613,7 +778,7 @@
          if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
          if (fb == f) fb = NULL;
          const uint8_t *s = text_bytes + tr->byte_off;
@@ -1890,7 +1955,7 @@
          if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
          else emit_line(t, &em, f, fb, s, tr->byte_len, tr);
      }
-@@ -636,8 +797,8 @@
+@@ -636,8 +801,8 @@
  // Matches ui.engine.size_pt_to_milli in pkg/ui/gpu/abi.blood for finite sizes; invalid/non-finite sizes return 0.
  static uint16_t ft_size_milli(float size_pt) {
      if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
@@ -2111,14 +2176,14 @@
              double best_diff = fabs((double)ft_face->available_sizes[0].height - want_px);
              for (int si = 1; si < ft_face->num_fixed_sizes; si++) {
                  double d = fabs((double)ft_face->available_sizes[si].height - want_px);
-@@ -1946,6 +1949,29 @@
+@@ -1946,6 +1949,30 @@
      }
      if (fb == f) fb = NULL;
  
 +    double w_px = 0.0;
 +    // RaktUI: cut where the drawing is.
 +    uint8_t base = 0;
-+    uint32_t parts = parts_cut(&g_measure.cut, f->ft, fb ? fb->ft : NULL, text, (uint32_t)text_len, &base);
++    uint32_t parts = parts_cut(&g_measure.cut, g_measure.ft, f->path, f->ft, fb ? fb->ft : NULL, text, (uint32_t)text_len, &base);
 +    for (uint32_t k = 0; k < parts; k++) {
 +        TextPart at = g_measure.cut.parts[k];
 +        MeasureSizedFont *in = at.font == PART_SPARE && fb ? fb : f;
@@ -2135,13 +2200,14 @@
 +        part_shape(g_measure.buf, in->hb, text, (uint32_t)text_len, &at);
 +        unsigned int many = 0;
 +        const hb_glyph_position_t *set = hb_buffer_get_glyph_positions(g_measure.buf, &many);
-+        for (unsigned int i = 0; i < many; i++) w_px += (double)set[i].x_advance / 64.0;
++        double track = (double)part_track(&g_measure.cut, at.font, (float)px_q4 / 32.0f);
++        for (unsigned int i = 0; i < many; i++) w_px += (double)set[i].x_advance / 64.0 + (set[i].x_advance > 0 ? track : 0.0);
 +    }
 +    if (parts == 0) {
      hb_buffer_clear_contents(g_measure.buf);
      hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
      hb_buffer_guess_segment_properties(g_measure.buf);
-@@ -1953,17 +1979,17 @@
+@@ -1953,17 +1980,17 @@
      unsigned int count = 0;
      const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
      const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
@@ -2161,7 +2227,7 @@
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
          MeasureWidthEntry *we = &g_measure.widths[wslot];
-@@ -2000,9 +2026,9 @@
+@@ -2000,9 +2027,9 @@
      const uint8_t *s, uint32_t len, float *out_pt
  ) {
      // Clamp size_milli >= 96 (6.0 pt, matching text_linux.c's get_font floor) so box_h = 1.5 * real_pt
@@ -2174,7 +2240,7 @@
      double need_w = (double)len * (double)real_pt * 2.0 + 512.0;
      float box_w = need_w > 1048576.0 ? 1048576.0f : (float)need_w;
      float box_h = real_pt * 1.5f;
-@@ -2056,7 +2082,7 @@
+@@ -2056,7 +2083,7 @@
      float sc = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
      uint16_t size_milli = ui_linux_size_milli(size_pt);
      if (size_milli == 0u) return 0.0f;

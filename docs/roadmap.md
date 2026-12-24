@@ -19,7 +19,7 @@ anything new. What is known to be off stands in [status](status.md).
 - **Files and clipboard.** Choosing, dropping, saving and copying are done by the library instead of by each app.
 - **Only the story.** Bloodpanel gives a component the whole window, with one ribbon to go on to the next.
 - **Every script.** Hindi, Punjabi, Arabic, Hebrew, Chinese, Japanese, Korean and Thai are drawn on Linux too, joined and in the
-  direction they are read. What is left: letters such as Ł in the look's own font.
+  direction they are read, and a name such as Łukasz, Şahin or Hương is all in the look's own letters.
 - **Languages.** The library's own words in Arabic, German, Spanish, French, Hindi, Punjabi and Japanese, an app's beside them, with
   plurals, dates, numbers and sorting, changed while the app runs. In Arabic and Hebrew the page is turned over, to be read from the
   right. See [languages](languages.md).

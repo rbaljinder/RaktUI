@@ -7,7 +7,8 @@ scripts, the looks as one table file for each mode, the words of each language, 
 
 Many of `assets/fonts` differ in nothing but how high their lines are. Here each distinct one is there once, and
 `fonts/index.json` says for every name which it is and how high it stands. With fontTools and brotli installed they are WOFF2
-and in two files each: the letters most text is made of, and the rest.
+and in two files each: the letters most text is made of, and the rest. The letters a family has beyond those (tools/more.py) are
+one file for all the cuts of a weight, which the page spaces out as the cut is.
 """
 
 import argparse
@@ -105,12 +106,39 @@ def split(data):
     return {".woff2": cut(has & CORE), "-more.woff2": cut(has - CORE)}, ranges(has - CORE)
 
 
+def wider(out, name, far, more):
+    """Where in `far` the file with the other letters of the cut called `name` is, or -1. As `part_more` in
+    pkg/ui/linux/parts_linux.h finds it."""
+    parts = name.split("_")
+    if len(parts) != 6:
+        return -1
+    family, weight, features, _, _, slant = parts
+    file = f"{family}_{weight}_{'alt' if family == 'inter' and 'cv11' in features else '-'}_{slant}.ttf"
+    source = ROOT / "assets/fonts/more" / file
+    if not source.exists():
+        return -1
+    files = [f for f, _ in far]
+    if file not in files:
+        try:
+            from fontTools.ttLib import TTFont
+        except ImportError:
+            return -1
+        (out / "more").mkdir(exist_ok=True)
+        shutil.copy(source, out / "more" / file)
+        letters = ranges(TTFont(source, lazy=True).getBestCmap())
+        if letters not in more:
+            more.append(letters)
+        far.append([file, more.index(letters)])
+        return len(far) - 1
+    return files.index(file)
+
+
 def fonts(out, kept):
     """Splits every distinct font once; `kept` is where the pieces stay for the next time."""
     kept.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
-    index, made, more = {}, {}, []
+    index, made, more, far = {}, {}, [], []
     for file in sorted((ROOT / "assets/fonts").glob("*.ttf")):
         data = file.read_bytes()
         t = tables_of(data)
@@ -132,8 +160,8 @@ def fonts(out, kept):
             if rest and rest not in more:
                 more.append(rest)
             made[key] = [files[0], more.index(rest) if rest else -1]
-        index[file.stem] = [*made[key], *heights(t, file.name)]
-    (out / "index.json").write_text(json.dumps({"core": ranges(CORE), "more": more, "fonts": index}, separators=(",", ":")))
+        index[file.stem] = [*made[key], *heights(t, file.name), wider(out, file.stem, far, more)]
+    (out / "index.json").write_text(json.dumps({"core": ranges(CORE), "more": more, "far": far, "fonts": index}, separators=(",", ":")))
     shutil.copytree(ROOT / "assets/fonts/licenses", out / "licenses")
 
 

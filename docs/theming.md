@@ -193,10 +193,12 @@ draws the way of a gauge in the colour of a bar's.
 
 ### To wear it
 
-Put the look into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces:
+Put the look into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces, the second time for the letters
+of Polish, Turkish, Russian and their like:
 
     blood run looks.main -- library
     python3 tools/fonts.py --only-add
+    python3 tools/more.py
 
 It takes seconds and neither a browser nor node. The look is then a folder like any other, for `Theme.load`, `tools/pack.py`, the
 gallery and the browser build. While you work on it you can skip the files and ask for the theme itself:
