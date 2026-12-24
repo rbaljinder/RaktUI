@@ -1604,6 +1604,7 @@ UI_LINUX_DEP_LIB("freetype");
 #include FT_FREETYPE_H
 #include <hb.h>
 #include <hb-ft.h>
+#include "parts_linux.h"
 
 #define MEASURE_PATH_CAP  1024u
 #define MEASURE_FONT_CAP  64u
@@ -1645,6 +1646,7 @@ typedef struct {
     MeasureSizedFont  fonts[MEASURE_FONT_CAP];
     uint64_t          clock;
     MeasureWidthEntry widths[MEASURE_WIDTH_CAP];
+    TextParts         cut;
 } UiMeasureCtx;
 
 static pthread_mutex_t g_measure_mu = PTHREAD_MUTEX_INITIALIZER;
@@ -1947,6 +1949,29 @@ float ui_text_measure(
     }
     if (fb == f) fb = NULL;
 
+    double w_px = 0.0;
+    // RaktUI: cut where the drawing is.
+    uint8_t base = 0;
+    uint32_t parts = parts_cut(&g_measure.cut, f->ft, fb ? fb->ft : NULL, text, (uint32_t)text_len, &base);
+    for (uint32_t k = 0; k < parts; k++) {
+        TextPart at = g_measure.cut.parts[k];
+        MeasureSizedFont *in = at.font == PART_SPARE && fb ? fb : f;
+        if (at.font >= 0) {
+            const FoundFont *from = &g_measure.cut.found[at.font];
+            MeasureFaceFile file = { .face_ix = from->index, .set = true };
+            memcpy(file.path, from->path, sizeof(file.path));
+            file.path_hash = ui_measure_fnv1a((const uint8_t *)file.path, strlen(file.path));
+            f->last_use = ++g_measure.clock;
+            if (fb) fb->last_use = ++g_measure.clock;
+            in = ui_measure_get_sized_locked(&file, px_q4);
+            if (!in) in = f;
+        }
+        part_shape(g_measure.buf, in->hb, text, (uint32_t)text_len, &at);
+        unsigned int many = 0;
+        const hb_glyph_position_t *set = hb_buffer_get_glyph_positions(g_measure.buf, &many);
+        for (unsigned int i = 0; i < many; i++) w_px += (double)set[i].x_advance / 64.0;
+    }
+    if (parts == 0) {
     hb_buffer_clear_contents(g_measure.buf);
     hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
     hb_buffer_guess_segment_properties(g_measure.buf);
@@ -1954,7 +1979,6 @@ float ui_text_measure(
     unsigned int count = 0;
     const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
     const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
-    double w_px = 0.0;
     for (unsigned int i = 0; i < count; i++) {
         if (info[i].codepoint == 0u && fb && fb->used) {
             FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
@@ -1964,6 +1988,7 @@ float ui_text_measure(
             }
         }
         w_px += (double)pos[i].x_advance / 64.0;
+    }
     }
     float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
     if (cacheable) {

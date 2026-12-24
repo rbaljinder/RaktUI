@@ -22,6 +22,7 @@ UI_LINUX_DEP_LIB("freetype");
 #include FT_TRUETYPE_TABLES_H
 #include <hb.h>
 #include <hb-ft.h>
+#include "parts_linux.h"
 
 #define FONT_CACHE   96u
 // The glyph map is open-addressed; GLYPH_BITS sizes it, a power of two.
@@ -33,6 +34,8 @@ UI_LINUX_DEP_LIB("freetype");
 #define GLYPH_MAX_PX 256u
 // The fallback face takes the slot after the last registrable one.
 #define FALLBACK_SLOT UI_FACE_SLOTS
+// RaktUI: and what was found for letters those lack, the slots after that.
+#define FOUND_SLOT (UI_FACE_SLOTS + 1u)
 
 // Where a face slot's glyphs come from: a font file and the face inside it.
 typedef struct {
@@ -63,12 +66,14 @@ typedef struct {
     bool     used;
 } GlyphEntry;
 
-// One shaped glyph: its id in its face (the fallback face when fb), its advance and offsets in pixels.
+// One shaped glyph: its id in its font (PART_OWN, PART_SPARE or a found one), its advance and offsets in pixels. RaktUI: they are kept
+// in the order they are read, and 'level' says which way they run.
 typedef struct {
     uint32_t gid;
     uint32_t cluster;
     float    adv, dx, dy;
-    bool     fb;
+    int16_t  font;
+    uint8_t  level;
 } Shaped;
 
 struct UiText {
@@ -86,6 +91,12 @@ struct UiText {
     bool         atlas_full;
     hb_buffer_t *buf;
     Shaped       shaped[SHAPE_CAP];
+    TextParts    cut;
+    // The size of the run being shaped, whether anything in it runs from right to left, and the order its glyphs are drawn in.
+    uint16_t     size_now;
+    uint8_t      base;
+    bool         turned;
+    uint16_t     order[SHAPE_CAP];
 };
 
 static float srgb_to_lin(uint8_t c) {
@@ -184,6 +195,7 @@ void ui_text_destroy(UiText *t) {
     }
     if (t->buf) hb_buffer_destroy(t->buf);
     if (t->ft) FT_Done_FreeType(t->ft);
+    parts_free(&t->cut);
     free(t->atlas);
     free(t);
 }
@@ -247,7 +259,14 @@ static SizedFont *get_font(UiText *t, uint32_t slot, uint16_t size_milli) {
     // A zero size is the invalid/non-positive sentinel: draw nothing, never clamp up to 6 pt.
     if (!t || size_milli == 0u) return NULL;
     const FaceFile *ff;
-    if (slot == FALLBACK_SLOT) {
+    FaceFile found;
+    if (slot >= FOUND_SLOT) {
+        if (slot - FOUND_SLOT >= t->cut.found_n) return NULL;
+        const FoundFont *from = &t->cut.found[slot - FOUND_SLOT];
+        memcpy(found.path, from->path, sizeof(found.path));
+        found.index = from->index;
+        ff = &found;
+    } else if (slot == FALLBACK_SLOT) {
         ff = &t->fallback;
     } else {
         if (slot >= UI_FACE_SLOTS || !t->faces[slot].set) slot = 0;
@@ -396,9 +415,50 @@ static const GlyphEntry *raster(UiText *t, SizedFont *f, uint32_t gid, uint32_t 
     return e;
 }
 
+// RaktUI: the font a part or a glyph is drawn from. The two at hand are touched, so that making another does not push them out.
+static SizedFont *font_of(UiText *t, SizedFont *f, SizedFont *fb, int32_t font) {
+    if (font == PART_OWN) return f;
+    if (font == PART_SPARE) return fb ? fb : f;
+    f->last_use = ++t->clock;
+    if (fb) fb->last_use = ++t->clock;
+    return get_font(t, FOUND_SLOT + (uint32_t)font, t->size_now);
+}
+
+// RaktUI: shapes a text that is not all of one script, direction and font, part by part.
+static uint32_t shape_parts(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, uint32_t parts, float *width_px) {
+    uint32_t n = 0;
+    float w = 0.0f;
+    for (uint32_t k = 0; k < parts && n < SHAPE_CAP; k++) {
+        TextPart at = t->cut.parts[k];
+        SizedFont *in = font_of(t, f, fb, at.font);
+        if (!in) { in = f; at.font = PART_OWN; }
+        part_shape(t->buf, in->hb, s, len, &at);
+        unsigned int count = 0;
+        const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(t->buf, &count);
+        const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
+        bool back = (at.level & 1u) != 0u;
+        t->turned = t->turned || at.level != 0u;
+        for (uint32_t i = 0; i < count && n < SHAPE_CAP; i++) {
+            uint32_t j = back ? count - 1u - i : i;
+            t->shaped[n++] = (Shaped){
+                .gid = info[j].codepoint, .cluster = info[j].cluster,
+                .adv = (float)pos[j].x_advance / 64.0f,
+                .dx = (float)pos[j].x_offset / 64.0f, .dy = (float)pos[j].y_offset / 64.0f,
+                .font = (int16_t)at.font, .level = at.level,
+            };
+            w += (float)pos[j].x_advance / 64.0f;
+        }
+    }
+    *width_px = w;
+    return n;
+}
+
 // Shapes 'len' bytes into t->shaped; a glyph 'f' lacks comes from the fallback face. Answers the
 // glyph count and, through width_px, their whole advance.
 static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px) {
+    t->turned = false;
+    uint32_t parts = parts_cut(&t->cut, f->ft, fb ? fb->ft : NULL, s, len > 0x7FFFFFFFu ? 0x7FFFFFFFu : len, &t->base);
+    if (parts > 0) return shape_parts(t, f, fb, s, len, parts, width_px);
     hb_buffer_clear_contents(t->buf);
     // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.
     int hb_len = len > 0x7FFFFFFFu ? 0x7FFFFFFF : (int)len;
@@ -415,12 +475,12 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, 
             .gid = info[i].codepoint, .cluster = info[i].cluster,
             .adv = (float)pos[i].x_advance / 64.0f,
             .dx = (float)pos[i].x_offset / 64.0f, .dy = (float)pos[i].y_offset / 64.0f,
-            .fb = false,
+            .font = PART_OWN,
         };
         if (g.gid == 0 && fb) {
             FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
             if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_NO_HINTING) == 0) {
-                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
+                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .font = PART_SPARE };
             }
         }
         t->shaped[i] = g;
@@ -468,12 +528,38 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
     g->clip_ix = em->clip_ix;
 }
 
-// Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
-static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, uint32_t i0, uint32_t i1, float x_px, float base_px) {
-    float pen = x_px;
+// RaktUI: the order in which the glyphs [i0, i1) of one line stand from left to right (UAX #9, L1 and L2). 's' is what they were shaped
+// from: spaces at the end of a line run the way the text does.
+static void turn(UiText *t, const uint8_t *s, uint32_t i0, uint32_t i1) {
+    for (uint32_t i = i1; i-- > i0 && s[t->shaped[i].cluster] == ' ';) t->shaped[i].level = t->base;
+    uint8_t top = 0;
     for (uint32_t i = i0; i < i1; i++) {
-        const Shaped *g = &t->shaped[i];
-        emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
+        t->order[i] = (uint16_t)i;
+        if (t->shaped[i].level > top) top = t->shaped[i].level;
+    }
+    for (uint8_t level = top; level > 0; level--) {
+        for (uint32_t i = i0; i < i1;) {
+            if (t->shaped[t->order[i]].level < level) { i++; continue; }
+            uint32_t j = i;
+            while (j < i1 && t->shaped[t->order[j]].level >= level) j++;
+            for (uint32_t a = i, b = j - 1u; a < b; a++, b--) {
+                uint16_t held = t->order[a];
+                t->order[a] = t->order[b];
+                t->order[b] = held;
+            }
+            i = j;
+        }
+    }
+}
+
+// Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t i0, uint32_t i1, float x_px, float base_px) {
+    float pen = x_px;
+    if (t->turned) turn(t, s, i0, i1);
+    for (uint32_t i = i0; i < i1; i++) {
+        const Shaped *g = &t->shaped[t->turned ? t->order[i] : i];
+        SizedFont *in = font_of(t, f, fb, g->font);
+        if (in) emit_glyph(t, em, in, g->gid, pen + g->dx, base_px, g->dy);
         pen += g->adv;
     }
 }
@@ -489,6 +575,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
     uint32_t n = shape(t, f, fb, s, len, &tw);
     uint32_t keep = n;
     uint32_t ell = 0;
+    float kept_px = tw;
     if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
         // Too wide: as many glyphs as fit beside an ellipsis, then the ellipsis.
         float ell_adv = 0.0f;
@@ -497,6 +584,9 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
         float w = 0.0f;
         keep = 0;
         while (keep < n && w + t->shaped[keep].adv <= box_w - ell_adv) w += t->shaped[keep++].adv;
+        // RaktUI: a letter and its accents stay together.
+        while (keep > 0 && keep < n && t->shaped[keep].cluster == t->shaped[keep - 1u].cluster) w -= t->shaped[--keep].adv;
+        kept_px = w;
         tw = w + ell_adv;
     }
     float ox = box_x;
@@ -506,7 +596,13 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
     float base = ((tr->align & UI_RUN_TRIM_CAP) != 0u && f->cap_px > 0.0f)
         ? (tr->rect[1] * sc + (tr->rect[3] * sc + f->cap_px) * 0.5f)
         : (tr->rect[1] * sc + lead_above(f, tr->rect[3] * sc) + f->own_asc);
-    emit_range(t, em, f, fb, 0, keep, ox, base);
+    // RaktUI: what is cut off a text that runs from right to left is at its left.
+    if (keep < n && ell && t->base == 1u) {
+        emit_glyph(t, em, f, ell, ox, base, 0.0f);
+        emit_range(t, em, f, fb, s, 0, keep, ox + tw - kept_px, base);
+        return;
+    }
+    emit_range(t, em, f, fb, s, 0, keep, ox, base);
     if (keep < n && ell) {
         float pen = ox;
         for (uint32_t i = 0; i < keep; i++) pen += t->shaped[i].adv;
@@ -544,9 +640,13 @@ static void emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const
                 w += a;
                 i++;
             }
+            /* RaktUI: a letter and its accents stay together. */
+            uint32_t whole = i;
+            while (whole > start && whole < n && t->shaped[whole].cluster == t->shaped[whole - 1u].cluster) whole--;
+            if (whole > start) i = whole;
             uint32_t end = i, next = i;
             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
-            emit_range(t, em, f, fb, start, end, box_x, base);
+            emit_range(t, em, f, fb, s + p0, start, end, box_x, base);
             lines++;
             base += pitch;
             start = next;
@@ -629,6 +729,7 @@ uint32_t ui_text_shape_band(
         if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
         // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
         if (!clips || !clip_count || *clip_count >= clip_cap) continue;
+        t->size_now = tr->size_milli;
         SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
         SizedFont *f = get_font(t, tr->face, tr->size_milli);
         if (!f) continue;

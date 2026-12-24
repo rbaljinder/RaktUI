@@ -3,6 +3,11 @@
 // strip, a line of one run, where it is a glyph there; the browser puts the letters in it on quarter pixels, as they do.
 
 const decoder = new TextDecoder()
+
+// A text runs the way its first letter with a direction does, as in parts_linux.h. What is drawn from right to left begins with the
+// mark that says so, which takes no room.
+const TURNED = /[\p{sc=Hebr}\p{sc=Arab}\p{sc=Syrc}\p{sc=Thaa}\p{sc=Nkoo}]/u, BACK = '\u200f'
+const way = text => TURNED.test(text) && TURNED.test(text.match(/\p{L}/u)?.[0] ?? '') ? BACK : ''
 const ATLAS = 2048
 // The toolkit's own faces, which rakt names only where a look names none.
 const OWN = ['400', '500', '600', '700', '400', '300', '400']
@@ -141,6 +146,7 @@ export function letters(strip, arrived) {
     out = []
     const most = room + 0.02
     for (const paragraph of text.split('\n')) {
+      const turned = way(paragraph)
       let from = 0
       do {
         let end = paragraph.length, next = end
@@ -155,7 +161,7 @@ export function letters(strip, arrived) {
           if (to > from) { end = to; next = to + 1 }
           else end = next = from + Math.max(fit(s, paragraph.slice(from), most).length, 1)
         }
-        out.push(paragraph.slice(from, end))
+        out.push(turned + paragraph.slice(from, end))
         from = next
       } while (from < paragraph.length)
     }
@@ -172,6 +178,8 @@ export function letters(strip, arrived) {
     let c = strips.get(key)
     if (c !== undefined) return c
     use(s)
+    const face = () => { pen.textAlign = 'left'; pen.direction = text[0] === BACK ? 'rtl' : 'ltr' }
+    face()
     const m = pen.measureText(text)
     const left = Math.max(0, Math.ceil(m.actualBoundingBoxLeft)) + 2, up = Math.ceil(m.actualBoundingBoxAscent) + 2
     const w = Math.min(left + Math.ceil(m.actualBoundingBoxRight) + 3, ATLAS - 2), h = up + Math.ceil(m.actualBoundingBoxDescent) + 2
@@ -183,6 +191,7 @@ export function letters(strip, arrived) {
       pen.canvas.height = Math.max(pen.canvas.height, h)
       pen.font = s.font
       pen.textRendering = 'geometricPrecision'
+      face()
     }
     pen.clearRect(0, 0, w, h)
     pen.fillStyle = INK
@@ -264,7 +273,7 @@ export function letters(strip, arrived) {
       let left = x * scale
       const side = align & 3
       if (side && tw < w * scale) left += (w * scale - tw) * (side === 1 ? 0.5 : 1)
-      line(words, left, align & TRIM_CAP && s.cap > 0 ? y * scale + (h * scale + s.cap) * 0.5 : y * scale + lead(h * scale) + s.above)
+      line(way(said) + words, left, align & TRIM_CAP && s.cap > 0 ? y * scale + (h * scale + s.cap) * 0.5 : y * scale + lead(h * scale) + s.above)
     }
     const spans = new Map(), words = []
     let first = 0

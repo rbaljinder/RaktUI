@@ -18,6 +18,8 @@ anything new. What is known to be off stands in [status](status.md).
 - **Answers that are screens.** What a model writes is drawn with the library's parts, and an app adds blocks of its own.
 - **Files and clipboard.** Choosing, dropping, saving and copying are done by the library instead of by each app.
 - **Only the story.** Bloodpanel gives a component the whole window, with one ribbon to go on to the next.
+- **Every script.** Hindi, Punjabi, Arabic, Hebrew, Chinese, Japanese, Korean and Thai are drawn on Linux too, joined and in the
+  direction they are read. What is left: letters such as Ł in the look's own font, and the caret in a field that runs right to left.
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
 
 ## Now
