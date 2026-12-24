@@ -1,0 +1,199 @@
+/// What becomes of a question, of the words that come back, and of a button that was pressed.
+namespace ask.desk
+
+/// Puts a question, or what someone did, and waits for the answer to it. `told` is what a model hears of it.
+fn Desk.ask(mut s: Desk, said: str, told: str) {
+    s.panel.newest()
+    s.turns.push(Turn { said: said.clone(), told: told.clone() })
+    s.turns.push(Turn { answer: rakt.DrawnAnswer.with(own(), s.kept) })
+    s.live = true
+    if s.model.len() > 0 { s.asks = true } else { s.gives(written(said, s.kept)) }
+}
+
+/// Begins to give an answer that is there already.
+fn Desk.gives(mut s: Desk, move script: str) {
+    s.live = true
+    s.script = move script
+    s.went = 0
+}
+
+fn Turn.take(mut x: Turn, mut t: rakt.Theme, move ev: rakt.DrawnEvent) -> Option<rakt.DrawnPress> { x.state.take(mut t, x.answer, move ev) }
+
+/// An answer from elsewhere, whole.
+pub fn Desk.shows(mut s: Desk, lines: str) {
+    s.turns.push(Turn { said: "Show this", told: "Show this" })
+    s.turns.push(Turn { answer: rakt.DrawnAnswer.with(own(), s.kept) })
+    s.gives(lines.clone())
+    while s.live { s.more() }
+}
+
+/// The next piece of the written answer: cut anywhere, as a model's is.
+fn Desk.more(mut s: Desk) {
+    if s.went >= s.script.len() { return }
+    let end = s.script.floor_char_boundary(s.went + STEP)
+    if end <= s.went { end = s.script.len() }
+    let piece = s.script[s.went..end].clone()
+    s.went = end
+    s.hear(piece)
+    if s.went >= s.script.len() { s.end() }
+}
+
+/// More of the answer has come.
+pub fn Desk.hear(mut s: Desk, piece: str) { if s.live && s.turns.len() > 0 { s.turns[s.turns.len() - 1].answer.feed(piece) } }
+
+/// All of the answer has come.
+pub fn Desk.end(mut s: Desk) {
+    if s.live && s.turns.len() > 0 { s.turns[s.turns.len() - 1].answer.end() }
+    s.live = false
+    s.script = ""
+    s.went = 0
+}
+
+/// Nothing more will come, and why.
+pub fn Desk.fail(mut s: Desk, why: str) {
+    if !s.live { return }
+    s.end()
+    s.turns[s.turns.len() - 1].answer.feed("${line("trouble", "callout", "\"tone\":\"critical\",\"title\":\"There is no answer\",\"text\":${quoted(why)}")}\n")
+}
+
+fn Desk.stop(mut s: Desk) {
+    s.stops = true
+    s.end()
+}
+
+fn Desk.again(mut s: Desk, id: str) {
+    if s.live { return }
+    for i in 0..s.turns.len() {
+        if id != "m$i" || i == 0 { continue }
+        let asked = s.turns[i - 1].clone()
+        s.turns.truncate(i - 1)
+        s.ask(asked.said, asked.told)
+        return
+    }
+}
+
+/// A button in an answer was pressed. What an answer can bring about is written here and nowhere else: a plan is looked
+/// through before it is kept, and only a yes to the plan on the table puts a drive in the book. Any other name does nothing but
+/// go back to who answers.
+fn Desk.pressed(mut s: Desk, turn: u64, press: rakt.DrawnPress) {
+    if press.keeps.len() > 0 {
+        // One of a name: the last that was kept.
+        let name = press.label
+        s.kept.retain { k => rakt.drawn_kept_name(k, own()) != name }
+        s.kept.push(press.keeps.clone())
+        return
+    }
+    match press.action {
+        "plan_drive" => {
+            let d = Drive { place: press.said("place").trim().clone(), day: press.said("day"), part: press.said("part"), chairs: press.said("chairs").parse_u64() ?? 0, tells: press.said("tell") == "Yes" }
+            if d.place.len() == 0 {
+                s.turns[turn].state.refuse("place", "Say which town.")
+                return
+            }
+            if d.day <= TODAY {
+                s.turns[turn].state.refuse("day", "Choose a day after today.")
+                return
+            }
+            s.turns[turn].held = true
+            let said = "Plan it: ${d.place}, ${day_words(d.day)}"
+            s.plan = .Some(d.clone())
+            s.acts(said, press, summary(d))
+        }
+        "change_drive" => {
+            s.turns[turn].held = true
+            let d = s.plan.clone() ?? FIRST_PLAN.clone()
+            s.plan = .None
+            s.acts(press.label, press, form(d))
+        }
+        "accept_drive" => {
+            let .Some(d) = s.plan.clone() else { return }
+            s.turns[turn].held = true
+            s.plan = .None
+            s.drives.push(d.clone())
+            s.acts(press.label, press, kept(d))
+        }
+        "decline_drive" => {
+            s.turns[turn].held = true
+            s.plan = .None
+            s.acts(press.label, press, left())
+        }
+        // Nobody is called: the card only shows that it was pressed.
+        "call_donor" => if donor(press.thing.say("donor")) is .Some(d) && d.waits().len() == 0 && !s.calls.contains(d.id) { s.calls.push(d.id.clone()) }
+        "ask_drive" | "ask_stock" | "ask_week" | "ask_bay" if s.model.len() == 0 => s.ask(press.label, press.label)
+        _ => {
+            s.turns[turn].held = true
+            s.ask(press.label, press.json())
+        }
+    }
+}
+
+/// What a press comes to is known here, so its answer is the desk's own even where a model gives the others; the model hears
+/// of it with the next question.
+fn Desk.acts(mut s: Desk, said: str, press: rakt.DrawnPress, move answer: str) {
+    s.panel.newest()
+    s.turns.push(Turn { said: said.clone(), told: press.json() })
+    s.turns.push(Turn { answer: rakt.DrawnAnswer.with(own(), s.kept) })
+    s.gives(move answer)
+}
+
+/// The talk so far as a model is told it: who, and what. A drawn answer is told as the lines it was made of.
+pub struct Told { pub person: bool, pub said: str }
+
+pub fn Desk.told(s: Desk) -> Vec<Told> {
+    let out: Vec<Told> = []
+    for x in s.turns {
+        if x.said.len() > 0 { out.push(Told { person: true, said: x.told.clone() }) } else if x.answer.raw.len() > 0 { out.push(Told { person: false, said: x.answer.raw.clone() }) }
+    }
+    out
+}
+
+/// "Saturday 23 May"
+fn day_words(iso: str) -> str {
+    let .Some(n) = rakt.date_of(iso) else { return iso.clone() }
+    let part = iso.split("-")
+    let month = (part[1].parse_u64() ?? 1) - 1
+    "${WEEK[((n % 7 + 10) % 7).to_u64()]} ${part[2].parse_u64() ?? 1} ${MONTHS[month]}"
+}
+const WEEK: [str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+const MONTHS: [str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+
+/// Starts with something done, for a picture or a test: steps with `;` between them. `keep NAME` keeps a block and `shelf` opens the
+/// list of them. `call PART` presses Call in a donor's card. `ask WORDS` and
+/// `press ACTION` run until
+/// their answer is whole, or for as many moments as a `wait N` after them says.
+pub fn Desk.begins(mut s: Desk, mut t: rakt.Theme, steps: str) {
+    let all = [x.trim().clone() for x in steps.split(";")]
+    for i in 0..all.len() {
+        let gap = all[i].find(" ") ?? all[i].len()
+        let rest = all[i][gap..all[i].len()].trim().clone()
+        match all[i][0..gap] {
+            "ask" => s.ask(rest, rest)
+            "press" => s.press(mut t, rest)
+            "call" => if s.turns[s.turns.len() - 1].answer.does(rest, "call_donor") is .Some(ev) { s.does(mut t, s.turns.len() - 1, move ev) }
+            "keep" => s.keep(mut t, rest)
+            "shelf" => s.shelf = true
+            _ => continue
+        }
+        let most: u64 = 100000
+        if i + 1 < all.len() && all[i + 1].starts_with("wait ") { most = all[i + 1][5..all[i + 1].len()].parse_u64() ?? most }
+        for _ in 0..most {
+            if !s.live { break }
+            s.more()
+        }
+    }
+}
+
+/// Presses the button for `action` in the last answer.
+fn Desk.press(mut s: Desk, mut t: rakt.Theme, action: str) {
+    if s.turns.len() == 0 { return }
+    let turn = s.turns.len() - 1
+    let .Some(ev) = s.turns[turn].answer.button(action) else { return }
+    s.does(mut t, turn, move ev)
+}
+
+fn Desk.keep(mut s: Desk, mut t: rakt.Theme, name: str) {
+    let turn = s.turns.len() - 1
+    for i in 0..s.turns[turn].answer.blocks.len() { if s.turns[turn].answer.blocks[i].name == name { s.does(mut t, turn, rakt.DrawnEvent { part: 0, act: .Keep(i) }) } }
+}
+
+fn Desk.does(mut s: Desk, mut t: rakt.Theme, turn: u64, move ev: rakt.DrawnEvent) { if s.turns[turn].take(mut t, move ev) is .Some(press) { s.pressed(turn, press) } }

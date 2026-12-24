@@ -1,0 +1,128 @@
+/// The words of an answer: a small part of markdown. What it does not know is left as it was written, and an address is shown,
+/// never opened.
+namespace rakt
+
+/// Which text of the scale is as large as an answer's words in this look.
+fn drawn_size(t: rakt.Theme) -> rakt.PartId {
+    let want = t.part(rakt.parts.ai.THREAD_BODY).size
+    let best = rakt.parts.tokens.TEXT_BASE_400
+    for i in 0..7 {
+        let one = rakt.parts.tokens.TEXT_2XS_400.plus(i * 3)
+        if (t.part(one).size - want).abs() < (t.part(best).size - want).abs() { best = one }
+    }
+    best
+}
+
+/// Words with a little markdown in them: paragraphs, lists, titles, `**bold**` and code. An address in them is words too.
+pub fn marked_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, said: str) {
+    let id = drawn_size(t)
+    let body = rakt.Part { lead: t.part(rakt.parts.ai.THREAD_BODY).lead, ..t.part(id).to_owned() }
+    v.col(key, ui.Box { h: .Hug, gap: t.gap(.Sm) }) { v =>
+        let all = drawn_pieces(said)
+        for i in 0..all.len() {
+            let b = all[i]
+            match b.mark {
+                "" => rakt.rich(mut v, t, "b$i", body, drawn_runs(t, b.said, id))
+                "#" => rakt.heading(mut v, t, "b$i", .Sm, drawn_bare(b.said))
+                _ => v.row("b$i", ui.Box { h: .Hug, gap: t.gap(.Xs), pad: ui.Insets { left: t.gap(.Xs), top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                    v.row("mark", ui.Box { w: .Fixed { pt: 16.0 }, h: .Hug, justify: .End }) { v => rakt.text(mut v, "t", rakt.Part { fg: t.ink_muted(), ..body.clone() }, b.mark) }
+                    v.stack("said", ui.Box { h: .Hug }) { v => rakt.rich(mut v, t, "t", body, drawn_runs(t, b.said, id)) }
+                }
+            }
+        }
+    }
+}
+
+/// `mark` is what stands before it: nothing, `•`, a number, or `#` for a title.
+@derive(Eq, Show)
+struct DrawnPiece { mark: str, said: str }
+
+/// Paragraphs, things of a list and titles.
+fn drawn_pieces(said: str) -> Vec<DrawnPiece> {
+    let out: Vec<DrawnPiece> = []
+    let fresh = true
+    for raw in said.lines() {
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("```") {
+            fresh = true
+            continue
+        }
+        let digits: u64 = 0
+        while digits < line.len() && digits < 3 && line.byte(digits) >= '0' && line.byte(digits) <= '9' { digits += 1 }
+        let hashes: u64 = 0
+        while hashes < line.len() && line.byte(hashes) == '#' { hashes += 1 }
+        if line.starts_with("- ") || line.starts_with("* ") || line.starts_with("• ") {
+            out.push(DrawnPiece { mark: "•", said: line[(if line.byte(0) > 127 { 4u64 } else { 2u64 })..line.len()].trim() })
+        } else if digits > 0 && line[digits..line.len()].starts_with(". ") {
+            out.push(DrawnPiece { mark: "${line[0..digits]}.", said: line[digits + 2..line.len()].trim() })
+        } else if hashes > 0 && hashes <= 6 && line[hashes..line.len()].starts_with(" ") {
+            out.push(DrawnPiece { mark: "#", said: line[hashes..line.len()].trim() })
+            fresh = true
+            continue
+        } else if fresh || out.len() == 0 { out.push(DrawnPiece { mark: "", said: line.clone() }) } else {
+            // A line that goes on where the last one stopped.
+            out[out.len() - 1].said.push(" $line")
+        }
+        fresh = false
+    }
+    out
+}
+
+@derive(Copy, Eq, Show)
+enum DrawnFace { Plain, Bold, Code }
+
+@derive(Eq, Show)
+struct DrawnBit { said: str, face: DrawnFace }
+
+/// The words with what is bold and what is code set apart. A mark without its other end is a letter like any other.
+fn drawn_bits(raw: str) -> Vec<DrawnBit> {
+    let said = drawn_links(raw)
+    let out: Vec<DrawnBit> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < said.len() {
+        let b = said.byte(at)
+        let long: u64 = if b == '`' { 1 } else if b == '*' && at + 1 < said.len() && said.byte(at + 1) == '*' { 2 } else { 0 }
+        let mark = if long == 1 { "`" } else { "**" }
+        let end = if long > 0 { said.find_from(mark, at + long) ?? 0 } else { 0 }
+        if long == 0 || end <= at + long {
+            at += if long > 0 { long } else { 1 }
+            continue
+        }
+        if at > from { out.push(DrawnBit { said: said[from..at].clone(), face: .Plain }) }
+        out.push(DrawnBit { said: said[at + long..end].clone(), face: if long == 1 { .Code } else { .Bold } })
+        at = end + long
+        from = at
+    }
+    if from < said.len() { out.push(DrawnBit { said: said[from..said.len()].clone(), face: .Plain }) }
+    out
+}
+
+/// `[words](address)` as words with the address after them: a reader sees where it would go, and nothing goes there.
+fn drawn_links(said: str) -> str {
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < said.len() {
+        if said.byte(at) != '[' {
+            at += 1
+            continue
+        }
+        let shut = said.find_from("](", at) ?? said.len()
+        let end = if shut < said.len() { said.find_from(")", shut) ?? said.len() } else { said.len() }
+        if end >= said.len() { break }
+        out.push(said[from..at])
+        out.push("${said[at + 1..shut]} (${said[shut + 2..end]})")
+        at = end + 1
+        from = at
+    }
+    out.push(said[from..said.len()])
+    out
+}
+
+fn drawn_bare(said: str) -> str { std.text.join([b.said.clone() for b in drawn_bits(said)], "") }
+
+fn drawn_runs(t: rakt.Theme, said: str, id: rakt.PartId) -> Vec<rakt.Run> {
+    let code = rakt.parts.ai.THREAD_BODY_CODE
+    [rakt.Run { said: b.said.clone(), part: match b.face { .Plain => id, .Bold => id.plus(2), .Code => code }, chip: b.face == .Code, over: b.face == .Code, drop: if b.face == .Code { .Some(t.part(code).y) } else { .None } } for b in drawn_bits(said)]
+}

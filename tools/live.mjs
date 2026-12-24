@@ -1,4 +1,4 @@
-// Opens the site as a visitor does and presses its two buttons: `node tools/live.mjs [address] [folder for pictures] [chromium, firefox or webkit]`.
+// Opens the site as a visitor does and presses its buttons: `node tools/live.mjs [address] [folder for pictures] [chromium, firefox or webkit]`.
 // It fails where a page has an error, an app does not draw, or an app does not answer a click. Needs Playwright with that browser.
 // WebKit is what Safari is made of.
 import { createRequire } from 'node:module';
@@ -57,7 +57,7 @@ const visit = async (button, name, click) => {
   await page.screenshot({ path: `${folder}/${name}-2.png` });
   console.log(`${name}: ${drawn ? 'drawn' : 'blank'} after ${took} s, ${answered ? 'answers' : 'does not answer'} a click, ${page.url()}`);
 };
-for (const file of ['app/centre.wasm', 'app/showcase.wasm']) {
+for (const file of ['app/centre.wasm', 'app/showcase.wasm', 'app/ask.wasm']) {
   const r = await fetch(`${site}/${file}`, { headers: { 'accept-encoding': 'br, gzip' } });
   console.log(`${file}: ${r.status} ${r.headers.get('content-type')} ${r.headers.get('content-encoding') ?? 'not compressed'}`);
 }
@@ -84,8 +84,9 @@ for (const name of ['Vein', 'Ichor', 'Brimstone']) {
 }
 await visit('Open the sample app', 'sample-app', [75, 208]);
 await visit('Open Bloodpanel', 'bloodpanel', [65, 159]);
+await visit('Ask it something', 'assistant', [340, 385]);
 // The pages beside the front one: whole, and with every picture there.
-for (const [path, name, least] of [['looks', 'looks', 14], ['components', 'components', 190], ['components/tables/data-table', 'component', 1]]) {
+for (const [path, name, least] of [['looks', 'looks', 23], ['components', 'components', 190], ['components/tables/data-table', 'component', 1]]) {
   const page = await context.newPage();
   const answer = await page.goto(new URL(path, site).href);
   await page.evaluate(async () => { for (let y = 0; y < document.body.scrollHeight; y += 600) { scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); } scrollTo(0, 0); });

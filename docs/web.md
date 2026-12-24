@@ -4,14 +4,14 @@ The same library and the same app, built as WebAssembly and drawn on a canvas wi
 more host for the toolkit's `ui.WindowHost`, beside the ones for macOS, Windows and Linux, and hands it a window, a pointer, keys
 and somewhere to draw. The browser draws the letters, a line at a time, from the fonts of the look worn.
 
-    python3 web/build.py centre showcase        into .artifacts/web
-    python3 -m http.server -d .artifacts/web      then /index.html, /showcase.html or /embed.html
+    python3 web/build.py centre ask showcase    into .artifacts/web
+    python3 -m http.server -d .artifacts/web      then /index.html, /?app=ask, /showcase.html or /embed.html
     node tools/browsers.mjs                            after web/build.py trial fingers
 
 On a Mac the compiler has to be Homebrew's, as Apple's clang does not build WebAssembly. Nobody has tried this yet:
 
     brew install llvm lld
-    BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang python3 web/build.py centre showcase
+    BLOOD_CC=/opt/homebrew/opt/llvm/bin/clang python3 web/build.py centre ask showcase
 
 The files are static, but have to be served: opened from a folder a browser runs none of it. The server has to say `application/wasm` for the modules and ought to compress them.
 

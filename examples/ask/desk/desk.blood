@@ -1,0 +1,147 @@
+/// Drop Inn's assistant: what is asked and answered, and what a button in an answer may bring about. The answers are screens
+/// the library draws from their parts; here they are only kept, fed and told what someone did in them.
+namespace ask.desk
+
+/// Thursday, 14 May.
+const TODAY: str = "2026-05-14"
+/// How long one step of a written answer takes, in milliseconds, and how many bytes of it that is.
+const TICK: i64 = 30
+const STEP: u64 = 22
+
+pub struct Turn {
+    /// What the person asked or did; empty in the assistant's.
+    pub said: str = ""
+    pub answer: rakt.DrawnAnswer = rakt.DrawnAnswer {}
+    pub state: rakt.DrawnState = rakt.DrawnState {}
+    /// What a model is told the turn was, where that is more than the words on the screen.
+    pub told: str = ""
+    /// One of its buttons was pressed, so what it asked for is settled.
+    pub held: bool = false
+}
+
+pub struct Desk {
+    pub turns: Vec<Turn> = []
+    pub panel: rakt.AssistantState = rakt.AssistantState {}
+    /// Who answers: a model by its name, or empty for the answers written beforehand.
+    pub model: str = ""
+    /// A question the model has yet to be asked, for whoever can reach it.
+    pub asks: bool = false
+    /// The reader gave up on the answer.
+    pub stops: bool = false
+    /// Blocks someone kept, each as its definition. The next answers can use them; they are gone when the window closes.
+    pub kept: Vec<str> = []
+    /// The list of them is open.
+    shelf: bool = false
+    copied: Option<u64> = .None
+    /// Donors whose Call was pressed.
+    pub calls: Vec<str> = []
+    /// Drives the person said yes to.
+    pub drives: Vec<Drive> = []
+    /// The drive that is on the table: what a yes would be to.
+    plan: Option<Drive> = .None
+    /// The written answer that is being given, and how much of it has been.
+    script: str = ""
+    went: u64 = 0
+    live: bool = false
+}
+
+@derive(Eq)
+pub struct Drive { pub place: str, pub day: str, pub part: str, pub chairs: u64, pub tells: bool }
+
+@derive(Show)
+pub enum Msg {
+    Panel(rakt.AssistantEvent)
+    Drawn { turn: u64, ev: rakt.DrawnEvent }
+    Tick
+    /// More of a model's answer: `no` is the question's number, and `over` says why nothing more comes, empty where all is said.
+    Heard { no: u64, said: str, over: Option<str> }
+    /// Opens and closes the list of blocks that were kept.
+    Shelf(bool)
+    Remove(u64)
+    /// Puts the code of a kept block on the clipboard, and says so for a moment.
+    Copy(u64)
+    Copied
+}
+
+/// Starts with a window's first message, as `rakt.live.run` wants one.
+pub const FIRST: Msg = .Tick
+
+fn Desk.spec(s: Desk) -> rakt.AssistantSpec {
+    rakt.AssistantSpec {
+        title: "Drop Inn", subtitle: if s.model.len() > 0 { "Answers come from ${s.model}" } else { "A demo: these answers were written beforehand" }, place: .Page, from_top: true
+        tools: if s.kept.len() > 0 { [rakt.AssistantTool { label: "Blocks (${s.kept.len()})", icon: rakt.icons.CUBE }] } else { [] }
+        empty: "What would you like to know?", empty_line: "Ask about the shelf, the week or the next drive. Answers come as something to look at and use."
+        starters: [
+            rakt.Starter { title: "Which groups run out first?", said: "A chart, a table and what helps", prompt: "Which groups run out first?", category: "Stock", icon: rakt.icons.DROP }
+            rakt.Starter { title: "Plan a drive at Tern Bay", said: "A form, and a plan to say yes or no to", prompt: "Plan a drive at Tern Bay", category: "Drives", icon: rakt.icons.TRUCK }
+            rakt.Starter { title: "How was the week?", said: "Gifts a day, where they came from, and the goal", prompt: "How was the week?", category: "Report", icon: rakt.icons.CHART_LINE }
+            rakt.Starter { title: "Who can I call for O−?", said: "Donors who may give now, from the centre's own list", prompt: "Who can I call for O−?", category: "Donors", icon: rakt.icons.USERS }
+            rakt.Starter { title: "Compare the last three drives", said: "A card for each, from a block the answer makes itself", prompt: "Compare the last three drives", category: "Drives", icon: rakt.icons.CUBE }
+            rakt.Starter { title: "How did Tern Bay do?", said: "The same card again, if you kept its block", prompt: "How did Tern Bay do?", category: "Drives", icon: rakt.icons.MAP_PIN }
+        ]
+        composer: rakt.PromptSpec { placeholder: "Ask about the centre", busy: s.live, arrow: true }
+        thread: rakt.ThreadSpec { author: "Drop Inn" }
+    }
+}
+
+fn Desk.messages(s: Desk) -> Vec<rakt.Message> {
+    let out: Vec<rakt.Message> = []
+    for i in 0..s.turns.len() {
+        let x = s.turns[i]
+        out.push(if x.said.len() > 0 { rakt.Message { id: "m$i", by: .Person, said: x.said.clone() } } else { rakt.Message { id: "m$i", blocks: [true], anew: !s.live && !x.held && i + 1 == s.turns.len() } })
+    }
+    out
+}
+
+impl rakt.App<Msg> for Desk {
+    fn draw(s: Desk, t: rakt.Theme, mut v: ui.View<Msg>) {
+        let ground = v.style(ui.Style { bg: .Some(t.ground()) })
+        v.stack("page", ui.Box { style: ground, w: .Fill, h: .Fill }) { v =>
+            rakt.assistant_panel(mut v, t, "ask", s.spec(), s.messages(), s.panel, { move ev => .Panel(move ev) }) { v, i, _ =>
+                let x = s.turns[i]
+                let spec = rakt.DrawnSpec { live: s.live && i + 1 == s.turns.len(), held: x.held, today: TODAY, keeps: true, kept: s.kept.clone() }
+                rakt.drawn_answer_with(mut v, t, "answer", x.answer, x.state, spec, { move ev => .Drawn { turn: i, ev: move ev } }) { v, x => donor_card(mut v, t, x, s.calls) }
+            }
+            if s.shelf { shelf(mut v, t, s) }
+        }
+    }
+
+    fn on(mut s: Desk, mut t: rakt.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Panel(ev) => match s.panel.take(s.spec(), s.messages(), ev.clone()) {
+                .Some(.Say(words)) => if !s.live { s.ask(words, words) }
+                .Some(.Composer(.Stop)) => s.stop()
+                .Some(.New) | .Some(.Clear) => {
+                    if s.live { s.stop() }
+                    s.turns = []
+                    s.plan = .None
+                }
+                .Some(.Tool(_)) => s.shelf = true
+                .Some(.Thread(.Again(id))) => s.again(id)
+                _ => ()
+            }
+            .Drawn { turn, ev } => if turn < s.turns.len() {
+                let done = s.turns[turn].take(mut t, ev.clone())
+                if done is .Some(press) && !s.live { s.pressed(turn, press) }
+            }
+            .Tick => s.more()
+            .Heard { said, over, .. } => {
+                s.hear(said)
+                if over is .Some(why) { if why.len() > 0 { s.fail(why) } else { s.end() } }
+            }
+            .Shelf(open) => s.shelf = open
+            .Copy(i) => if i < s.kept.len() {
+                t.clip(rakt.drawn_source(s.kept[i], own()))
+                s.copied = .Some(i)
+                cmds.after(std.time.millis(1500), .Copied)
+            }
+            .Copied => s.copied = .None
+            .Remove(i) => if i < s.kept.len() {
+                let _ = s.kept.remove(i) ?? ""
+                s.copied = .None
+                if s.kept.len() == 0 { s.shelf = false }
+            }
+        }
+        if s.script.len() > s.went { cmds.after(std.time.millis(TICK), .Tick) }
+    }
+}

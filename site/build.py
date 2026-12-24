@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Fills site/index.src.html with what belongs to the example app: its code; and with the mark. Writes site/out, which is the whole
-site. What `web/build.py centre` made goes to site/out/app, so that the app runs on the page; without it the page shows pictures."""
+site. What `web/build.py centre ask` made goes to site/out/app, so that the app runs on the page; without it the page shows pictures."""
 import textwrap, base64, html, json, pathlib, re, shutil
 from PIL import Image
 import components, looks
@@ -18,8 +18,8 @@ visits = '\n'.join((root / 'examples/visits' / f'{name}.blood').read_text() for 
 pieces = {name: html.escape(textwrap.dedent(said).strip()) for name, said in re.findall(r'^ *// Page: (\w+)\n(.*?)^ *// Page: end$', visits, re.S | re.M)}
 page = re.sub(r'@@VISITS (\w+)@@', lambda m: pieces[m[1]], page)
 web = root / '.artifacts/web'
-panel, live = [(web / f'{name}.wasm').exists() for name in ('showcase', 'centre')]
-page = page.replace('@@LOOKS@@', str(len(looks.IDS))).replace('@@LOOKLIST@@', json.dumps(looks.IDS)).replace('@@FRONT@@', json.dumps(looks.FRONT)).replace('@@OWN@@', json.dumps(looks.OWN)).replace('@@PANEL@@', 'true' if panel else 'false').replace('@@APP@@', 'true' if live else 'false')
+panel, live, asks = [(web / f'{name}.wasm').exists() for name in ('showcase', 'centre', 'ask')]
+page = page.replace('@@LOOKS@@', str(len(looks.IDS))).replace('@@LOOKLIST@@', json.dumps(looks.IDS)).replace('@@FRONT@@', json.dumps(looks.FRONT)).replace('@@OWN@@', json.dumps(looks.OWN)).replace('@@PANEL@@', 'true' if panel else 'false').replace('@@APP@@', 'true' if live else 'false').replace('@@ASK@@', 'true' if live and asks else 'false')
 out = root / 'site/out'
 (out / 'pictures').mkdir(parents=True, exist_ok=True)
 (out / '_headers').write_text('/pictures/*\n  Cache-Control: public, max-age=86400\n/app/assets/fonts/*.woff2\n  Cache-Control: public, max-age=31536000, immutable\n')
@@ -35,8 +35,12 @@ if (out / 'pictures/window').exists():
     print(looks.make(out, page, mark, icon), 'looks')
 (out / 'index.html').write_text(page.replace('@@PARTS@@', '' if parts else 'hidden'))
 # A page that has the window to itself stands beside the site's own, so what it names is in app/.
-def whole(source, name):
-    text = (web / source).read_text().replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<base href="app/">', 1)
+def whole(source, name, *turns):
+    text = (web / source).read_text()
+    for was, now in turns:
+        assert was in text, was
+        text = text.replace(was, now, 1)
+    text = text.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<base href="app/">', 1)
     (out / name).write_text(text)
 if live:
     shutil.rmtree(out / 'app', ignore_errors=True)
@@ -44,6 +48,9 @@ if live:
     shutil.copy(web / 'centre.wasm', out / 'app')
     for part in ('js', 'assets'): shutil.copytree(web / part, out / 'app' / part)
     whole('index.html', 'dropinn.html')
+    if asks:
+        shutil.copy(web / 'ask.wasm', out / 'app')
+        whole('index.html', 'assistant.html', ("asked.get('app') ?? 'centre'", "'ask'"), ('<title>Drop Inn</title>', "<title>Drop Inn's assistant, a demo</title>"))
     if panel:
         shutil.copy(web / 'showcase.wasm', out / 'app')
         whole('showcase.html', 'bloodpanel.html')

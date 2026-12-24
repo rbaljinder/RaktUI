@@ -1,0 +1,89 @@
+/// Drop Inn's assistant. Ask it something, and the answer is a screen: figures, charts, tables and forms, drawn by RaktUI from
+/// what the model writes.
+///
+///     ask                                        with the answers that were written beforehand
+///     ask --look ichor --palette blood --dark    in another look
+///     ask --picture FILE --size 1280x820         save it as a PNG, without a window
+///     ask --do "ask How was the week?; wait 60"  start with something done; `press ACTION` presses a button
+///     ask --answer FILE                          show the answer in a file, one JSON object a line
+///     ask --answer FILE --code FILE              write it as Blood code, without a window
+///
+/// These answers are the ones it was given beforehand. model.blood is where a model goes behind it.
+///
+/// Run it from the repository's root, or say where the looks are with `--assets DIR`.
+namespace ask
+
+struct Asked { assets: str, look: str, palette: str, dark: bool, picture: str, does: str, answer: str, code: str, w: f32, h: f32 }
+
+fn asked() -> Asked needs { std.sys.Env } {
+    let a = Asked { assets: "assets", look: "lumen", palette: "blood", dark: false, picture: "", does: "", answer: "", code: "", w: 1180.0, h: 820.0 }
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == "--dark" { a.dark = true }
+        if i + 1 == args.len() { break }
+        let next = args[i + 1].clone()
+        match args[i] {
+            "--assets" => { a.assets = move next }
+            "--look" => { a.look = move next }
+            "--palette" => { a.palette = move next }
+            "--do" => { a.does = move next }
+            "--answer" => { a.answer = move next }
+            "--code" => { a.code = move next }
+            "--picture" => { a.picture = move next }
+            "--size" => {
+                let by = next.split("x")
+                if by.len() == 2 {
+                    a.w = (by[0].parse_u64() ?? 1180).to_f32()
+                    a.h = (by[1].parse_u64() ?? 820).to_f32()
+                }
+            }
+            _ => ()
+        }
+    }
+    a
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let a = asked()
+    provide { std.tasks.PoolTasks, ui.WindowHost } {
+        try { show(a)? } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("ask: there is no look `${a.look}` with the palette `${a.palette}` in ${a.assets}")
+                1u8
+            }
+            std.Malformed { .. } => {
+                std.sys.Stdio.eprintln("ask: a table in ${a.assets} is not text")
+                1u8
+            }
+        }
+    }
+}
+
+fn show(a: Asked) -> u8 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost } fails { std.sys.IoError, std.Malformed } {
+    let lines = if a.answer.len() > 0 { std.sys.Fs.read_text(a.answer)? } else { "" }
+    if a.code.len() > 0 {
+        std.sys.Fs.write(a.code, std.bytes.of_str(rakt.DrawnAnswer.of(lines).source()))?
+        return 0u8
+    }
+    let t = rakt.Theme.load(a.assets, a.look, a.palette, if a.dark { .Dark } else { .Light })?
+    let desk = ask.desk.Desk {}
+    if lines.len() > 0 { desk.shows(lines) }
+    if a.does.len() > 0 { desk.begins(mut t, a.does) }
+    if a.picture.len() > 0 { return if picture(a, move t, move desk) { 0u8 } else { 3u8 } }
+    rakt.run("Drop Inn", a.w, a.h, move t, move desk)
+}
+
+fn picture(a: Asked, move t: rakt.Theme, move desk: ask.desk.Desk) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(a.w, a.h, "Drop Inn", if a.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return false }
+    defer sh.close()
+    t.density = .Compact
+    t.register(mut sh)
+    let _ = t.upload(mut sh)
+    let scene = ui.Scene.new<ask.desk.Msg>(a.w, a.h)
+    scene.prefer(.Instant)
+    let app = rakt.Dressed { app: move desk, theme: move t }
+    let kind = rakt.settle(mut scene, mut sh, mut app)
+    let _ = sh.present_offscreen(mut scene, kind, false)
+    sh.screenshot(a.picture)
+}

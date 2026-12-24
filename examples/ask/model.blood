@@ -1,0 +1,105 @@
+/// A model behind the assistant. What answers is a service, `Model`, so nothing else here knows whose model it is, where it
+/// runs or what it wants for a key. There is none in this repository: write a layer of `Model` that asks yours, as docs/drawn.md
+/// shows, and open the window with `with_model`.
+namespace ask
+
+/// Why there is no answer, in words for the person who asked.
+pub struct NoAnswer { pub why: str }
+
+pub shareable service Model {
+    /// Its name, as the head of the window says it.
+    fn name() -> str
+    /// Answers the talk so far, whose last word is the person's. `guide` is the system prompt. The answer goes to `say` piece by
+    /// piece, cut anywhere; `say` returns false once nobody listens any more, and the rest need not be fetched.
+    fn answer(guide: str, talk: Vec<ask.desk.Told>, say: |str| -> bool) fails { NoAnswer }
+}
+
+/// `no` says which question it is about, so that a word of an answer that was stopped never gets into the next.
+pub enum Want {
+    Ask { no: u64, guide: str, talk: Vec<ask.desk.Told> }
+    /// What has come of it since the last time.
+    More { no: u64 }
+}
+
+pub enum Got {
+    /// The answer to `Ask`: what was said has gone to those who ask for more.
+    Asked
+    /// `over` when nothing more will come: why, or empty when all is said.
+    Heard { said: str, over: Option<str> }
+}
+
+/// A piece on its way from the hand that fetches the answer to the one that brings it to the window.
+pub struct Piece { no: u64, said: str, over: Option<str> }
+
+/// The desk, with its questions put to `Model`.
+pub struct Live { pub desk: ask.desk.Desk, no: u64 = 0 }
+
+impl rakt.LiveApp<ask.desk.Msg, Want, Got> for Live {
+    fn draw(s: Live, t: rakt.Theme, mut v: ui.View<ask.desk.Msg>) { rakt.App.draw(s.desk, t, mut v) }
+
+    fn on(mut s: Live, mut t: rakt.Theme, msg: ask.desk.Msg, mut cmds: ui.Cmds<ask.desk.Msg>, mut wants: rakt.Wants<Want>) {
+        if msg is .Heard { no, over, .. } {
+            if no != s.no { return }
+            if over is .None { wants.read("more", .More { no }) }
+        }
+        rakt.App.on(mut s.desk, mut t, msg, mut cmds)
+        if s.desk.stops {
+            s.desk.stops = false
+            s.no += 1
+            wants.forget("ask")
+            wants.forget("more")
+        }
+        if s.desk.asks {
+            s.desk.asks = false
+            s.no += 1
+            wants.read("ask", .Ask { no: s.no, guide: s.desk.guide(), talk: s.desk.told() })
+            wants.read("more", .More { no: s.no })
+        }
+    }
+
+    fn came(want: Want, got: Result<Got, str>) -> ask.desk.Msg {
+        match (want, got) {
+            (.More { no }, .Ok(.Heard { said, over })) => .Heard { no, said: said.clone(), over: over.clone() }
+            (.More { no }, .Err(why)) => .Heard { no, said: "", over: .Some(why.clone()) }
+            // It says how it went in its last piece.
+            _ => .Heard { no: 0, said: "", over: .None }
+        }
+    }
+}
+
+/// Does what was wanted, on a thread beside the window's. `pieces` is shared by all that are at work.
+pub fn work(want: Want, pieces: std.sync.Channel<Piece>) -> Result<Got, str> needs { Model, std.tasks.Tasks } {
+    match want {
+        .Ask { no, guide, talk } => {
+            let why = ""
+            Model.answer(guide, talk) { said =>
+                let _ = pieces.try_send(Piece { no, said: said.clone(), over: .None })
+                !std.tasks.scope_cancelled()
+            } catch { NoAnswer { why: said } => { why = said.clone() } }
+            let _ = pieces.try_send(Piece { no, said: "", over: .Some(why) })
+            .Ok(.Asked)
+        }
+        .More { no } => {
+            let out = ""
+            while !std.tasks.scope_cancelled() {
+                // The first is waited for; what else is there already comes along.
+                let next = pieces.recv_timeout(if out.len() == 0 { 50_000_000 } else { 0 })
+                if next is .Ok(p) {
+                    if p.no != no { continue }
+                    out.push(p.said)
+                    if p.over is .Some(_) { return .Ok(.Heard { said: move out, over: p.over.clone() }) }
+                } else if out.len() > 0 { return .Ok(.Heard { said: move out, over: .None }) }
+            }
+            .Ok(.Heard { said: move out, over: .None })
+        }
+    }
+}
+
+/// The assistant in a window, answered by the `Model` that is provided.
+pub fn with_model(width: f32, height: f32, move t: rakt.Theme, mode: ui.SurfaceMode = .Standard {}) -> u8 needs { Model, ui.WindowHost, std.sys.Fs, std.tasks.Tasks } {
+    let pieces = std.sync.Channel.new<Piece>(0)
+    let live = Live { desk: ask.desk.Desk { model: Model.name() } }
+    let out = rakt.live.run("Drop Inn", width, height, move t, move live, ask.desk.FIRST.clone(), mode) { want => work(want, pieces) }
+    pieces.release()
+    out
+}

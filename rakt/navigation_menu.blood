@@ -21,6 +21,7 @@ pub struct MenuEntry {
 /// What someone asked of the menu.
 @derive(Copy, Eq, Show)
 pub enum MenuAsk {
+    /// One past the last entry is the button at the end, with what the bar has no room for.
     Open { entry: u64 }
     Close
     /// An entry without a panel was pressed.
@@ -32,23 +33,65 @@ pub enum MenuAsk {
 /// The least width of a link in a panel.
 const MENU_CARD_LEAST: f32 = 192.0
 
-/// The menu, with the panel of the `open`th entry under it.
+/// The menu, with the panel of the `open`th entry under it. Entries that do not fit in the bar go behind one more at its
+/// end, which opens as the one after the last.
 pub fn navigation_menu<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, name: str, entries: [MenuEntry], open: Option<u64>, ask: |MenuAsk| -> Msg) {
     let list = t.part(rakt.parts.navigation.MENU_LIST)
-    v.row(key, ui.Box { h: .Hug, gap: list.gap, align: .Center }) { v =>
-        v.describe(0u8, name)
-        for i in 0..entries.len() {
+    let n = entries.len()
+    let room = (t.size_of(v.scope_id().child(key)) ?? (v.width(), 0.0)).0
+    let bar = menu_fit(mut v, t, entries, room, list.gap)
+    let here = false
+    for i in bar..n { if entries[i].current { here = true } }
+    // A stack, whose width is known when it is drawn again.
+    let whole = v.open_stack(key, ui.Box { h: .Hug })
+    v.describe(0u8, name)
+    v.row("bar", ui.Box { h: .Hug, gap: list.gap, align: .Center }) { v =>
+        for i in 0..bar {
             v.stack_ix(i, ui.Box { w: .Hug, h: .Hug }) { v =>
                 let shown = open == .Some(i) && !entries[i].disabled
                 if entries[i].links.len() > 0 {
                     menu_trigger(mut v, t, entries[i], shown, ask(if shown { .Close } else { .Open { entry: i } }))
-                    if shown { menu_panel(mut v, t, entries, i, ask) }
+                    if shown { menu_panel(mut v, t, entries, i, bar, ask) }
                 } else {
                     menu_link(mut v, t, entries[i], ask(.Go { entry: i }))
                 }
             }
         }
+        if bar < n {
+            v.stack_ix(n, ui.Box { w: .Hug, h: .Hug }) { v =>
+                let shown = open is .Some(at) && at >= bar
+                menu_trigger(mut v, t, MenuEntry { label: if bar > 0 { MENU_MORE } else { name.clone() }, current: here }, shown, ask(if shown { .Close } else { .Open { entry: n } }))
+                if shown { menu_panel(mut v, t, entries, n, bar, ask) }
+            }
+        }
     }
+    v.end(move whole)
+}
+
+const MENU_MORE: str = "More"
+
+/// How many entries stand in the bar: all of them, or as many as leave room for the button to the others.
+fn menu_fit<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], room: f32, gap: f32) -> u64 {
+    let ends: Vec<f32> = []
+    let x: f32 = 0.0
+    for e in entries {
+        x += menu_entry_width(mut v, t, e, e.links.len() > 0)
+        ends.push(x)
+        x += gap
+    }
+    if ends.len() == 0 || ends[ends.len() - 1] <= room + 0.5 { return ends.len() }
+    let left = room - gap - menu_entry_width(mut v, t, MenuEntry { label: MENU_MORE }, true)
+    let fit: u64 = 0
+    while fit < ends.len() && ends[fit] <= left { fit += 1 }
+    fit
+}
+
+fn menu_entry_width<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, e: MenuEntry, opens: bool) -> f32 {
+    let p = t.part(if opens { rakt.parts.navigation.MENU_TRIGGER } else { rakt.parts.navigation.MENU_LINK })
+    let w = tag_width(mut v, p, e.label).ceil()
+    if e.icon.len() > 0 { w += p.gap + t.part(rakt.parts.navigation.MENU_ICON).w }
+    if opens { w += p.gap + t.part(rakt.parts.navigation.MENU_CARET).w }
+    w
 }
 
 fn menu_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, e: MenuEntry) {
@@ -62,7 +105,9 @@ fn menu_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, e: MenuEntr
 }
 
 fn menu_trigger<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, e: MenuEntry, shown: bool, move msg: Msg) {
-    let skin = if e.disabled { rakt.parts.navigation.MENU_TRIGGER_HELD } else if shown { rakt.parts.navigation.MENU_OPEN_TRIGGER } else { rakt.parts.navigation.MENU_TRIGGER }
+    let skin = if e.disabled { rakt.parts.navigation.MENU_TRIGGER_HELD } else if shown { rakt.parts.navigation.MENU_OPEN_TRIGGER }
+        // The button to the entries that did not fit is marked as the open page's own would be.
+        else if e.current && e.links.len() == 0 { rakt.parts.navigation.MENU_LINK_ON } else { rakt.parts.navigation.MENU_TRIGGER }
     let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
     if e.disabled {
         let _ = move msg
@@ -94,12 +139,13 @@ fn menu_link<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, e: MenuEntry, move msg: Ms
     }
 }
 
-fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], entry: u64, ask: |MenuAsk| -> Msg) {
+/// The panel of an entry, or after the last that of the entries from the `bar`th on.
+fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], entry: u64, bar: u64, ask: |MenuAsk| -> Msg) {
     let p = t.part(rakt.parts.navigation.MENU_PANEL)
     let anchor = v.scope_id().child("entry")
-    rakt.anchored(mut v, t, "panel", anchor, rakt.AnchorSpec { gap: 6.0 }, ask(.Close)) { v, move _room =>
-        let d = rakt.open(mut v, t, "box", p, .Col, ui.Box { w: .Hug, h: .Hug }, rakt.Wear {})
-        menu_grid(mut v, t, entries, entry, ask)
+    rakt.anchored(mut v, t, "panel", anchor, rakt.AnchorSpec { gap: 6.0 }, ask(.Close)) { v, move room =>
+        let d = rakt.open(mut v, t, "box", p, .Scroll, ui.Box { w: .Hug, h: .Hug, max_h: room.max_h }, rakt.Wear {})
+        if entry < entries.len() { menu_grid(mut v, t, entries, entry, ask) } else { menu_rest(mut v, t, entries, bar, ask) }
         rakt.close(mut v, move d, p, rakt.Wear {})
     }
 }
@@ -107,7 +153,7 @@ fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [Menu
 fn menu_grid<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], entry: u64, ask: |MenuAsk| -> Msg) {
     let grid = t.part(rakt.parts.navigation.MENU_GRID)
     let n = entries[entry].links.len()
-    let pad = ui.Insets { left: grid.x + grid.pad.left, top: grid.y + grid.pad.top, right: grid.x + grid.pad.right, bottom: grid.y + grid.pad.bottom }
+    let pad = menu_grid_pad(grid)
     // Two beside each other, or one under the other where a window has no room for two.
     let abreast = if v.width() < pad.left + pad.right + grid.gap + MENU_CARD_LEAST * 2.0 + 16.0 { 1 } else { 2 }
     v.col("grid", ui.Box { w: .Hug, h: .Hug, gap: grid.gap, pad }) { v =>
@@ -119,6 +165,37 @@ fn menu_grid<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], entr
                         if i < n { menu_card(mut v, t, entries[entry].links[i], ask(.Follow { entry, link: i })) }
                     }
                 }
+            }
+        }
+    }
+}
+
+fn menu_grid_pad(grid: rakt.Part) -> ui.Insets {
+    ui.Insets { left: grid.x + grid.pad.left, top: grid.y + grid.pad.top, right: grid.x + grid.pad.right, bottom: grid.y + grid.pad.bottom }
+}
+
+/// The entries from the `first`th on, one under the other: a link as one of a panel's, a panel as its name over its links.
+fn menu_rest<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, entries: [MenuEntry], first: u64, ask: |MenuAsk| -> Msg) {
+    let grid = t.part(rakt.parts.navigation.MENU_GRID)
+    let card = t.part(rakt.parts.navigation.MENU_CARD)
+    let quiet = t.part(rakt.parts.navigation.MENU_CARD_TOLD)
+    let held = t.part(rakt.parts.navigation.MENU_TRIGGER_HELD)
+    v.col("rest", ui.Box { w: .Fixed { pt: MENU_CARD_LEAST + menu_grid_pad(grid).left + menu_grid_pad(grid).right }, h: .Hug, gap: grid.gap, pad: menu_grid_pad(grid) }) { v =>
+        for i in first..entries.len() {
+            let e = entries[i]
+            if e.disabled || e.links.len() > 0 {
+                let head = if e.disabled { rakt.Part { fg: held.fg, ..t.part(rakt.parts.navigation.MENU_CARD_TITLE).to_owned() } } else { quiet.to_owned() }
+                v.row("name$i", ui.Box { h: .Hug, pad: card.insets() }) { v =>
+                    v.describe(if e.disabled { ui.DISABLED } else { 0u8 }, e.label)
+                    rakt.text(mut v, "words", head, e.label)
+                }
+            }
+            if e.disabled { continue }
+            if e.links.len() == 0 {
+                v.stack("entry$i", ui.Box { h: .Hug }) { v => menu_card(mut v, t, MenuLink { label: e.label.clone(), icon: e.icon.clone(), current: e.current }, ask(.Go { entry: i })) }
+            }
+            for link in 0..e.links.len() {
+                v.stack("entry$i-$link", ui.Box { h: .Hug }) { v => menu_card(mut v, t, e.links[link], ask(.Follow { entry: i, link })) }
             }
         }
     }

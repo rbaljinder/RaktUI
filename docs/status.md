@@ -161,6 +161,15 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
   - What stands at the end of an alert's or a drawer's head, and a toast's cross, are on the middle of the title, however high a look
     makes them. So is a small drop zone's button, a line beside a pictogram, and a step's name beside its mark.
   - A field that must be given stands level with one that need not; mistri's star pushes it 3 points down.
+  - On a phone (a window of 640 points or less) every field of one line is as high as the selects and buttons beside it, 44 points: text,
+    number, search, date, time, phone, password, codes, chips, colours, files, and the keys and values of a list. mistri leaves fields
+    at their desk height there. The cells of a table keep theirs.
+  - The entries a navigation menu has no room for stand behind "More" at its end, or all of them behind one button with the menu's
+    name; mistri's run out of the page.
+  - On a phone these go under each other instead of being cut: a checklist's title and its count, the steps, columns, counts and
+    buttons of a CSV import, which names only the step it is at, and the model of an assistant under its name. The keys under a
+    question are left out where they do not fit, the changes of a review have no lines of a table, and the faces to answer a comment
+    with stand side by side at any width.
   - On a phone the links of a menu's panel, steps with something said about them and the arrows of a record's quick view go under each
     other, and the bar for picked things says "selected" beside its count.
 - The names along a chart's axis stand at even steps from the first; mistri always names the last, one step away or five.
@@ -168,6 +177,8 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
   one of the look's two inks that is read more easily on its cell; mistri changes to white at 58 of 100. The name of a chart's target
   keeps off the bars: at the end of its line, else at the start, else on a plate; mistri draws it under them.
 - A badge or status takes its tint from what it stands on, wherever that is.
+- A line that wraps in the code editor has its number beside its first row; mistri's numbers stand one under another and come apart from
+  their lines.
 - **Words stand in the middle.** In a button, field, chip, badge, segment or table row, capitals and figures are as far from the top
   as from the foot; CSS centres the line, and leaves a face such as Barlow up to a point low. The tick boxes and the menu buttons of
   a table's rows stand in the middle too. The comparison puts all of it back where CSS has it (`gallery --like-css`,
@@ -191,6 +202,12 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
   initials, the count on a chosen chip. By night only the count on a chosen chip, at 3.8 to 4.2, and in Mono a finished bar of a
   Gantt chart, at 3.5. The red is meant to be this red. `looks/ichor` lifts such words by itself.
 
+## Drawn answers
+
+mistri has nothing like `rakt.DrawnAnswer` ([docs/drawn.md](drawn.md)), so no picture is compared with one of its. Tests draw every example in the
+guide, feed it what is broken, endless or out of order, and build the code it writes. No real model has been asked yet: how well one
+keeps to the guide is not known, and `examples/ask` answers with what was written beforehand.
+
 ## Worth a look in mistri
 
 - `Text` with the tones info, good, warning or accent, and the secondary and subtle ranks, comes out in plain ink.
@@ -207,7 +224,7 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
 - The tabs' focus rings in a page's head are cut off in a narrow window.
 - The review queue lists a discarded item as "Changes requested" in its log.
 - An assistant beside a rail does not fill its pane: the composer stands right under the last message.
-- An empty assistant panel too short for its suggestions opens scrolled to their end.
+- An empty assistant panel too short for its suggestions opens scrolled to their end. Here it opens at its greeting.
 - `MultiSelect` ticks every option, and leaves its optional mark empty.
 - `EntityPicker` shows its "nothing found" line under full lists.
 - The colour picker's sliders have no width. The names of unavailable days are not read by the SDK.

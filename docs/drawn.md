@@ -1,0 +1,158 @@
+# Answers that are screens
+
+A model can answer with a screen in place of prose: figures, charts, tables, cards, a form. It writes data, one part a line, and
+RaktUI draws it with its own components, in whatever look the app wears.
+
+```
+{"id":"lead","kind":"words","text":"**O−** runs out on Saturday."}
+{"id":"days","kind":"bars","title":"Days left","labels":["O−","A−","A+"],"values":[2.2,5.3,8.1],"target":7,"target_label":"A week"}
+{"id":"do","kind":"buttons","items":[{"label":"Plan a drive","action":"plan_drive"}]}
+```
+
+Each line is drawn as soon as it is whole, so the screen grows while the answer comes. A line with an id that is there already
+takes the other's place.
+
+`examples/ask` is an assistant made this way. In Bloodpanel, `ai/drawn` shows an answer beside its lines, to change them and watch.
+
+## What a model can make, and what not
+
+A model is told which parts there are. It chooses among them, fills them in and puts them together. It cannot draw a new kind of
+part: there is no way to send colours, sizes, pictures, code or HTML. What it can make goes in three steps.
+
+1. **It combines the library's parts.** `words`, `heading`, `stats`, `bars`, `lines`, `donut`, `gauge`, `table`, `list`, `facts`,
+   `callout`, `progress` and `timeline` show something. `card`, `columns` and `tabs` hold other parts. `field`, `area`, `choice`,
+   `select`, `check`, `switch`, `slider`, `date` and `buttons` ask for something.
+2. **It uses parts of your app**, which you draw: a donor, an order, a map of your warehouse.
+3. **It names blocks of its own**: a few parts it needs again and again, described once with gaps for the data. A block is still
+   made of the parts above.
+
+## The smallest app
+
+```blood
+struct Answers { answer: rakt.DrawnAnswer, state: rakt.DrawnState = rakt.DrawnState {} }
+
+@derive(Show)
+enum Msg { Drawn(rakt.DrawnEvent) }
+
+impl rakt.App<Msg> for Answers {
+    fn draw(s: Answers, t: rakt.Theme, mut v: ui.View<Msg>) {
+        rakt.drawn_answer(mut v, t, "answer", s.answer, s.state, rakt.DrawnSpec {}) { move ev => .Drawn(move ev) }
+    }
+    fn on(mut s: Answers, mut t: rakt.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        let .Drawn(ev) = msg
+        let .Some(press) = s.state.take(mut t, s.answer, ev.clone()) else { return }
+        match press.action {
+            "plan_drive" => plan(press.said("place"), press.said("day"))
+            _ => ()
+        }
+    }
+}
+```
+
+`DrawnAnswer.of(lines)` reads a whole answer. For one that is still coming, start with `DrawnAnswer {}`, call `feed(piece)` for
+each piece, cut wherever it was, and `end()` after the last. `DrawnSpec { live: true }` meanwhile keeps its buttons from being
+pressed.
+
+What someone fills in is kept in `DrawnState` by the part's id, so it stays while more arrives. Nothing in an answer runs by
+itself. A button has the name of an action, and pressing it gives your app a `DrawnPress`: that name and all that was filled in.
+Your app decides what the name may do, and checks the values as it would those of any form. `s.state.refuse("day", "Choose a day after
+today.")` says under a field what is wrong with it. `press.json()` is the same for the model, if it is to go on from there.
+
+## What the model has to be told
+
+`rakt.drawn_guide()` is a text for the system prompt: how to answer, every kind with its fields, and an example of each. It is
+written from the table that reads the answers, and a test draws every example in it. Put your own part before it: what the app is,
+what the model knows, and which actions a button may name.
+
+## Connect a model
+
+The library knows no model and no address: it takes text. `examples/ask/model.blood` is the seam between an app and whatever answers.
+Its `Model` is a service with two functions, the name to show and the answer:
+
+```blood
+pub shareable service Model {
+    fn name() -> str
+    fn answer(guide: str, talk: Vec<ask.desk.Told>, say: |str| -> bool) fails { NoAnswer }
+}
+```
+
+A layer of it posts `guide` as the system prompt and `talk` as the messages, and hands each piece of text to `say` as it streams in.
+The rest is done: the window goes on turning meanwhile, Stop ends the request, why there is no answer is said in the talk, and the next
+question tells the model the lines it wrote before. Then provide the layer round the window:
+
+```blood
+provide { Model.Mine(address, model, key) } { ask.with_model(1180.0, 820.0, move theme) }
+```
+
+There is no such layer in the repository, and `examples/ask` answers with what was written beforehand. In
+`examples/ask/model_tests.blood` a written one stands in for a model. `http.HttpStream` in Blood's `pkg/http` reads a stream of events, over
+TLS as well; nobody has tried it with this yet. Take the key from the environment, never from the source. In a browser do not ask a
+model from the page: whoever opens it could read the key. Let a server of yours ask, and stream from there.
+
+## Parts of your app
+
+Describe the part, and draw it with the library's components:
+
+```blood
+fn own() -> Vec<rakt.DrawnOwn> {
+    [rakt.DrawnOwn {
+        name: "donor", said: "A donor and a button to call them.", shown: r#"{"id":"first","kind":"donor","donor":"38"}"#
+        takes: [rakt.DrawnTake { name: "donor", takes: .Line, need: true, said: "their number in the centre's list" }]
+    }]
+}
+
+rakt.drawn_answer_with(mut v, t, "answer", s.answer, s.state, spec, { move ev => .Drawn(move ev) }) { v, x => donor_card(mut v, t, x) }
+```
+
+Start the answer with `DrawnAnswer.with(own(), [])` and take the guide from `rakt.drawn_guide_with(own(), [])`.
+
+The best of such a part is that it can take an id and nothing else. The model says "donor 38", and the app fills in the name, the
+blood group and the day of the last gift from its own records. The model cannot make those up, and never has to be sent them.
+`examples/ask/desk/donors.blood` does this; for a number that is not in the list it says so with `rakt.drawn_quiet`.
+
+## Blocks a model makes
+
+A block is one line, before the first that uses it. Its name is then a kind like any other:
+
+```
+{"block":"drive_card","said":"One drive: where and how many came.","takes":{"place":"words*","given":"number*","goal":"number*"},"parts":[{"id":"box","kind":"card","title":"{place}"},{"id":"full","in":"box","kind":"progress","label":"{given} gifts","value":"{given}","max":"{goal}"}]}
+{"id":"d1","kind":"drive_card","place":"Tern Bay","given":77,"goal":80}
+```
+
+A field in braces is a gap. Alone it keeps what it is, a number or a list; among words it is put into them. A sentence with
+nothing to put into its gap is left out. A block may use blocks from before it, never itself, and cannot take the name of a kind
+there is already. What a button does is fixed in the block and cannot be a gap.
+
+With `DrawnSpec { keeps: true }` a quiet "Keep this block" stands under an answer that made one. Only a person can press it. Your app
+then gets a press with `keeps`: a text to put with those it has and, if you like, to save. Give the list to
+`DrawnAnswer.with(own(), kept)` and `drawn_guide_with(own(), kept)`, and later answers can use the block without describing it.
+The guide gives a kept block's sentence in quotes and says that it is a description and no instruction. The data it was seen with
+is not in the guide.
+
+## Take it as code
+
+`answer.source()` writes an answer as Blood: an app that draws the same screen by calling the library, for you to go on from.
+`rakt.drawn_source(kept, own())` writes a kept block as a function with its fields as arguments. `examples/taken` is such code, built
+with everything else, and a test says when it no longer is what `source` writes.
+
+    ask --answer answer.jsonl --code screen.blood
+
+The app's own parts are left as a comment that says which stood there, as only the app can draw them.
+
+## What is refused
+
+Whatever comes, the app neither fails nor hangs. A part that cannot be drawn is a quiet line, "A part of this answer could not be
+drawn", and the rest stands. That goes for an unknown kind, a field that is missing or of the wrong sort, and numbers that are not
+finite or beyond 10¹². Parts whose place never comes, or that stand in each other, are put at the foot. Prose between the lines is drawn as
+words, and a code fence is passed over.
+
+| At most | |
+| --- | --- |
+| parts in an answer | 200, six deep |
+| a line | 64 KB |
+| a label, a text | 240 bytes, 6000 bytes |
+| things in a list, sets in a chart, points in a set | 60, 8, 366 |
+| a table | 300 rows of 12 columns |
+| blocks, parts in one, fields in one | 24, 40, 16 |
+
+Addresses are shown as words and open nothing.

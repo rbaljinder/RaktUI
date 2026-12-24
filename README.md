@@ -34,7 +34,7 @@ Linux `tools/linux.sh` installs all of it on Ubuntu 24.04. Fetch what the librar
 
 **Both in a browser**, from the same source:
 
-    python3 web/build.py centre showcase
+    python3 web/build.py centre ask showcase
     python3 -m http.server --directory .artifacts/web 8765
 
 The sample app is then at <http://localhost:8765>, Bloodpanel at <http://localhost:8765/showcase.html>. They have to be served:
@@ -106,7 +106,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | --- | --- |
 | `rakt/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
 | `rakt/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
-| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `nightwatch`, one screen in the terminal look |
+| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms; `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
 | `web/` | the build for the browser |
 | `gallery/` | every component on show, and the headless renderer the comparison uses |
 | `bloodpanel/` | a showcase window for any library built on Blood's `ui`; knows nothing of RaktUI |
@@ -117,6 +117,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `tools/` | `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `pack` (an app's assets), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
+| `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |
 | `docs/porting.md` | how a component is made and measured |

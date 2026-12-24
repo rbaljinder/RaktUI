@@ -1,0 +1,105 @@
+/// The assistant with a model behind it that is none: it says what the test wrote down.
+namespace ask.model_tests
+
+/// Answers with `lines`, cut every seven bytes, and then has the trouble in `why`, if any.
+layer ask.Model.Written(lines: str, why: str): ask.Model {
+    fn name() -> str { "a model" }
+    fn answer(_guide: str, talk: Vec<ask.desk.Told>, say: |str| -> bool) fails { ask.NoAnswer } {
+        if talk.len() == 0 || !talk[talk.len() - 1].person { fail ask.NoAnswer { why: "Nobody asked." } }
+        let at: u64 = 0
+        while at < lines.len() {
+            let end = lines.floor_char_boundary(at + 7)
+            if end <= at { end = lines.len() }
+            let piece = lines[at..end].clone()
+            if !say(piece) { return }
+            at = end
+        }
+        if why.len() > 0 { fail ask.NoAnswer { why: why.clone() } }
+    }
+}
+
+const LINES: str = "{\"id\":\"lead\",\"kind\":\"words\",\"text\":\"Twelve of **O−**.\"}\n{\"id\":\"who\",\"kind\":\"donor\",\"donor\":\"38\"}\n"
+
+fn trial() -> rakt.Trial<ask.Live, ask.Want, ask.Got> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    rakt.Trial.new(ask.Live { desk: ask.desk.Desk { model: "a model" } }, rakt.Theme.load("assets", "lumen", "blood", .Light)?)
+}
+
+/// Works on all that is wanted, one after another, the way the window's loop does beside it.
+fn serve(mut x: rakt.Trial<ask.Live, ask.Want, ask.Got>, pieces: std.sync.Channel<ask.Piece>) needs { ask.Model, std.tasks.Tasks } {
+    for _ in 0..200 {
+        if x.asked.len() == 0 { return }
+        let got = ask.work(x.asked[0].want, pieces)
+        let _ = x.answer(x.asked[0].no, got)
+    }
+}
+
+fn last(x: rakt.Trial<ask.Live, ask.Want, ask.Got>) -> rakt.DrawnAnswer { x.app().desk.turns[x.app().desk.turns.len() - 1].answer.clone() }
+
+test "a model's answer is drawn as it comes, and the next question tells it what was said" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let x = trial()?
+        let pieces = std.sync.Channel.new<ask.Piece>(0)
+        x.send(ask.desk.Msg.Panel(.Start(0)))
+        assert x.asked.len() == 2
+        provide { ask.Model.Written(LINES, "") } { serve(mut x, pieces) }
+        let a = last(x)
+        assert a.whole && a.parts.len() == 2 && a.parts[1].lacks == "" && a.raw == LINES
+        x.send(ask.desk.Msg.Panel(.Start(2)))
+        let told = match x.asked[0].want { .Ask { talk, guide, .. } => talk.len() == 3 && talk[1].said == LINES && !talk[1].person && guide.contains("### donor"), _ => false }
+        assert told
+        pieces.release()
+    }
+}
+
+test "why there is no answer is said, after what did come" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let x = trial()?
+        let pieces = std.sync.Channel.new<ask.Piece>(0)
+        x.send(ask.desk.Msg.Panel(.Start(0)))
+        provide { ask.Model.Written(LINES, "The line \"broke\".") } { serve(mut x, pieces) }
+        let a = last(x)
+        assert a.parts.len() == 3 && a.parts[2].kind == .Callout && a.parts[2].thing.say("text") == "The line \"broke\"."
+        pieces.release()
+    }
+}
+
+test "nothing of an answer that was stopped gets into the next" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let x = trial()?
+        let pieces = std.sync.Channel.new<ask.Piece>(0)
+        x.send(ask.desk.Msg.Panel(.Start(0)))
+        provide { ask.Model.Written(LINES, "") } { let _ = ask.work(x.asked[0].want, pieces) }
+        let late = x.asked[1].no
+        x.send(ask.desk.Msg.Panel(.Composer(.Stop)))
+        assert !x.answer(late, .Ok(.Heard { said: LINES, over: .None }))
+        x.asked = []
+        x.send(ask.desk.Msg.Panel(.Start(2)))
+        provide { ask.Model.Written("{\"id\":\"one\",\"kind\":\"words\",\"text\":\"Good.\"}\n", "") } { serve(mut x, pieces) }
+        assert last(x).parts.len() == 1 && last(x).parts[0].id == "one"
+        pieces.release()
+    }
+}
+
+/// Asks one question and quits when its answer is there and whole, which it is only if every piece came, and in order.
+struct Once { live: ask.Live }
+
+impl rakt.LiveApp<ask.desk.Msg, ask.Want, ask.Got> for Once {
+    fn draw(s: Once, t: rakt.Theme, mut v: ui.View<ask.desk.Msg>) { rakt.LiveApp.draw(s.live, t, mut v) }
+    fn on(mut s: Once, mut t: rakt.Theme, msg: ask.desk.Msg, mut cmds: ui.Cmds<ask.desk.Msg>, mut wants: rakt.Wants<ask.Want>) {
+        rakt.LiveApp.on(mut s.live, mut t, if s.live.desk.turns.len() == 0 { ask.desk.Msg.Panel(.Start(0)) } else { msg.clone() }, mut cmds, mut wants)
+        let a = s.live.desk.turns[s.live.desk.turns.len() - 1].answer.clone()
+        if a.whole && a.raw == LINES && a.parts.len() == 2 { cmds.quit() }
+    }
+    fn came(want: ask.Want, got: Result<ask.Got, str>) -> ask.desk.Msg { rakt.LiveApp.came<ask.Live>(want, got) }
+}
+
+test "an answer comes through the threads of a real window's loop" {
+    provide { std.sys.Host, ui.WindowHost, std.tasks.PoolTasks } {
+        let t = rakt.Theme.load("assets", "lumen", "blood", .Light)?
+        let pieces = std.sync.Channel.new<ask.Piece>(0)
+        let once = Once { live: ask.Live { desk: ask.desk.Desk { model: "a model" } } }
+        let code = provide { ask.Model.Written(LINES, "") } { rakt.live.run("t", 700.0, 500.0, move t, move once, ask.desk.FIRST.clone(), ui.SurfaceMode.Headless {}) { want => ask.work(want, pieces) } }
+        assert code == 0
+        pieces.release()
+    }
+}
