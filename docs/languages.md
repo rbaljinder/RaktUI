@@ -98,8 +98,6 @@ A message may mix both ways of writing. Give a name its own gap, and it stands w
 
 ## Not there yet
 
-- What a screen reader is told when something is moved or dropped is in English, and so are the letters AM and PM in a time field and
-  what is wrong with a line of JSON.
 - Arabic words inside a page that is read from the left are drawn right, but a paragraph of several looks (`raktui.rich`) puts its
   pieces in the page's order.
 - Bloodpanel itself speaks English; only what it shows changes.

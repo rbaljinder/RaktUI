@@ -12,6 +12,9 @@ LIT = r'"((?:[^"\\]|\\.)*)"'
 SPECIAL = ["@name", "@months", "@months short", "@weekdays", "@weekdays short"]
 
 
+# Units a language may have its own signs for: "Mo".
+MAY = [", ", "B", "kB", "KB", "MB", "GB", "TB", "PB", "EB"]
+
 KEPT = ["sign_in_failure", "answer", "submit", "wizard_problem", "date_presets", "range_presets", "table_column_menu", "side_menu", "read_cells", "prepare_edits", "take", "save", "make"]
 
 
@@ -61,6 +64,22 @@ def said():
             for s in re.findall(r"=> " + LIT, m[1]):
                 if re.match(r"[A-Z]", s):
                     all.setdefault(plain(s), os.path.basename(path))
+        # What a group of the unstyled behaviours is called, with what the keys are on in it.
+        if "/behaviors/" in path:
+            for m in re.finditer(LIT, text):
+                if m[1].startswith("{name}: "):
+                    all.setdefault(plain(m[1]), os.path.basename(path))
+        # Colours and what is said round them, and why a text is no JSON.
+        if path.endswith("/color_picker.blood"):
+            for s in ["transparent", "black", "white", "gray"] + re.findall(LIT, re.search(r"let names = \[(.*?)\]", text)[1]):
+                all.setdefault(s, os.path.basename(path))
+        if path.endswith("/json_check.blood"):
+            for s in re.findall(LIT, text.replace("'\"'", "")):
+                if re.match(r"[A-Z][a-z]+ |JSON value", s) and "$" not in s:
+                    all.setdefault(plain(s), os.path.basename(path))
+        for m in re.finditer(r'for shape in \[(.*?)\]', text):
+            for s in re.findall(LIT, m[1]):
+                all.setdefault(plain(s), os.path.basename(path))
     for s in ("optional", "{share} match"):
         all.setdefault(s, "")
     return {k: v for k, v in all.items() if k not in counted and k not in APART and not re.fullmatch(r"[\W\d]*(\{\w+\}[\W\d]*)*", k) or k in ("{month} {day}", "{month} {year}", "{month} {day}, {year}", "{weekday}, {month} {day}, {year}")}, counted
@@ -81,7 +100,7 @@ def main():
     for code in sys.argv[1:]:
         have = json.load(open(f"{ROOT}/assets/words/{code}.json"))
         lacks = [k for k in list(words) + list(counted) if k not in have] + [k for k in SPECIAL if k not in have]
-        over = [k for k in have if k not in words and k not in counted and k not in SPECIAL]
+        over = [k for k in have if k not in words and k not in counted and k not in SPECIAL + MAY]
         gaps = [k for k, v in have.items() for one in (v if isinstance(v, list) else [v])
                 if k[0] != "@" and set(re.findall(r"\{(\w+)\}", one)) - set(re.findall(r"\{(\w+)\}", k))]
         forms = [k for k in counted if k in have and (not isinstance(have[k], list) or len(have[k]) != FORMS.get(code, 2))]

@@ -95,10 +95,17 @@ for (const [path, name, least] of [['looks', 'looks', 23], ['components', 'compo
   const page = await context.newPage();
   const answer = await page.goto(new URL(path, site).href);
   await page.evaluate(async () => { for (let y = 0; y < document.body.scrollHeight; y += 600) { scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); } scrollTo(0, 0); });
-  await page.waitForTimeout(2500);
-  const seen = await page.evaluate(() => { const all = [...document.images].filter(i => i.offsetParent); return { all: all.length, bad: all.filter(i => i.complete && !i.naturalWidth || !i.complete).length }; });
-  console.log(`${path}: ${answer.status()}, ${seen.all} pictures in view, ${seen.bad} missing`);
-  if (!answer.ok() || seen.bad || seen.all < least) faults.push(`${path} is not whole`);
+  // A picture is fetched as it comes near, so one still on its way is gone back to and given its time.
+  await until(60, () => page.evaluate(() => { const next = [...document.images].find(i => i.offsetParent && !i.complete); next?.scrollIntoView({ block: 'center' }); return !next; }));
+  await page.evaluate(() => scrollTo(0, 0));
+  const seen = await page.evaluate(() => {
+    const all = [...document.images].filter(i => i.offsetParent), name = i => i.currentSrc || i.src;
+    return { all: all.length, broken: all.filter(i => i.complete && !i.naturalWidth).map(name), late: all.filter(i => !i.complete).map(name) };
+  });
+  console.log(`${path}: ${answer.status()}, ${seen.all} pictures in view, ${seen.broken.length} missing, ${seen.late.length} still not there after a minute`);
+  if (!answer.ok() || seen.all < least) faults.push(`${path} is not whole`);
+  for (const one of seen.broken) faults.push(`${path}: no picture ${one}`);
+  for (const one of seen.late) faults.push(`${path}: a picture does not come, ${one}`);
   await page.screenshot({ path: `${folder}/${name}.png` });
   await page.close();
 }
