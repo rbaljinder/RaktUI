@@ -35,7 +35,7 @@ anything new. What is known to be off stands in [status](status.md).
 
 - **Windows and Linux as good as the Mac.** Windows has not been tried at all, and files are not taken there. Wayland, input methods and pointer shapes on Linux.
 - **Smaller apps on the desktop.** Only the looks, letters and parts an app uses.
-- **Data that lasts.** Pages of rows as they are scrolled to, changes made offline and sent later, and live updates.
+- **Data that lasts.** Pages of rows as they are scrolled to, changes made offline and sent later, and live updates on the desktop as in the browser.
 - **Names that stay.** Public names settle, and a change that breaks an app is written down with how to move.
 
 ## After that

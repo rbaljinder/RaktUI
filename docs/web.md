@@ -26,9 +26,26 @@ taps, and a phone's keyboard may cover the field.
     app.dress({ palette: '#2d4fd6' })
 
 `js/embed.js` does it within a page of other things: it starts when the page is idle and the app near, leaves a picture standing
-until the first frame, and for good where the app cannot run. `js/page.js` says how an app of many places keeps the address: the
-showcase's is `showcase.html#button?look=lumen&palette=teal&mode=dark`. What reads files, a database or a server runs in a worker:
-see `docs/state.md`.
+until the first frame, and for good where the app cannot run. What reads files, a database or a server runs in a worker: see
+`docs/state.md`.
+
+An app of many places keeps the page's address, and the browser's Back and Forward walk through them. Its `page_link` says where it
+stands, `page_go` takes it where an address says, and `index.html` puts the two together: Drop Inn's donors are `?app=centre#donors`.
+
+    const app = await open(canvas, { …, link: 'donors', onlink: (link, moved) => { … } })
+    app.go('stock')
+
+## With a server of its own
+
+- `app.tell('order', JSON.stringify(order))` tells the app what nobody in it asked for, as when the server sends a change. Its export
+  `page_told` gets both and makes a message of them: `Page.tell`, or `LivePage.tell` for an app that loads its data.
+- `open(canvas, { hands: answered => … })` has the page do what the app wants instead of a worker, with its own `fetch` and session. The
+  function returns what `hands` in `js/hands.js` does: `begin(no, want)`, and `stop(no)`. It answers with `answered({ no, answer })`.
+- `python3 web/build.py shop --names` puts every module and asset there once more under a name that says what is in it, such as
+  `shop.1a2b3c4d5e.wasm`, so that browsers may keep them for good. The page is told of the names:
+
+      const names = await (await fetch('names.json')).json()
+      const app = await open(canvas, { …, where: path => names[path] ?? path })
 
 Where a browser cannot run it, `open` fails with a sentence that says what is missing, and `index.html` and `showcase.html` show it.
 

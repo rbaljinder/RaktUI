@@ -2,6 +2,8 @@
 // FreeType: the same font files, measured and drawn at the same size in pixels, on the same baselines. The unit here is a
 // strip, a line of one run, where it is a glyph there; the browser puts the letters in it on quarter pixels, as they do.
 
+import { where } from './where.js'
+
 const decoder = new TextDecoder()
 
 // A text runs the way its first letter with a direction does, as in parts_linux.h. What is drawn from right to left begins with the
@@ -44,7 +46,7 @@ export function letters(strip, arrived) {
   pen.canvas.width = 512
   pen.canvas.height = 64
 
-  const fetched = (path, as) => fetch(path).then(r => { if (!r.ok) throw Error(`${path}: ${r.status}`); return r[as]() })
+  const fetched = (path, as) => fetch(where(path)).then(r => { if (!r.ok) throw Error(`${path}: ${r.status}`); return r[as]() })
   const came = () => { for (const v of voices) v.sizes.clear(); arrived() }
 
   // One font's letters: the file most text is made of, and another with the rest, fetched once a letter in it is wanted.

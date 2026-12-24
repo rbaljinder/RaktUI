@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Builds the browser version: web/build.py [app ...] [--out DIR] [--no-wasm]
+"""Builds the browser version: web/build.py [app ...] [--out DIR] [--no-wasm] [--names]
 
 Each app is the package `web.<app>`, a WebAssembly module; `centre` where none is named. What else it needs beside it is
 put there by its own `web/<app>/files.py DIR`, if it has one. Beside them go the page, its
 scripts, the looks as one table file for each mode, the words of each language, and the fonts, which a page fetches only as it draws with them.
+
+With --names every module and asset is there once more under a name that says what is in it, `centre.1a2b3c4d5e.wasm`, which a
+server may let browsers keep for good; `names.json` has that name for every path, for `where` in js/page.js.
 
 Many of `assets/fonts` differ in nothing but how high their lines are. Here each distinct one is there once, and
 `fonts/index.json` says for every name which it is and how high it stands. With fontTools and brotli installed they are WOFF2
@@ -165,11 +168,26 @@ def fonts(out, kept):
     shutil.copytree(ROOT / "assets/fonts/licenses", out / "licenses")
 
 
+def named(out):
+    """Copies the modules and assets to names with their content's hash in them, and says in names.json which is which."""
+    before = json.loads((out / "names.json").read_text()) if (out / "names.json").exists() else {}
+    for name in before.values():
+        (out / name).unlink(missing_ok=True)
+    names = {}
+    for file in sorted([*out.glob("*.wasm"), *(out / "assets").rglob("*")]):
+        if file.is_file() and "licenses" not in file.parts:
+            to = file.with_name(f"{file.stem}.{hashlib.sha256(file.read_bytes()).hexdigest()[:10]}{file.suffix}")
+            shutil.copy(file, to)
+            names[file.relative_to(out).as_posix()] = to.relative_to(out).as_posix()
+    (out / "names.json").write_text(json.dumps(names, separators=(",", ":")))
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("apps", nargs="*", default=["centre"])
     args.add_argument("--out", type=pathlib.Path, default=ROOT / ".artifacts/web")
     args.add_argument("--no-wasm", action="store_true", help="only the files around the modules")
+    args.add_argument("--names", action="store_true", help="also under names that say what is in them")
     a = args.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
 
@@ -190,6 +208,8 @@ def main():
     fonts(assets / "fonts", a.out.parent / "web-fonts")
     shutil.copy(ROOT / "assets/fonts/faces.txt", assets / "fonts")
     if a.no_wasm:
+        if a.names:
+            named(a.out)
         return
 
     env = dict(os.environ)
@@ -201,6 +221,8 @@ def main():
         more = WEB / app / "files.py"
         if more.exists():
             subprocess.run([sys.executable, str(more), str(a.out)], cwd=ROOT, check=True)
+    if a.names:
+        named(a.out)
 
 
 if __name__ == "__main__":

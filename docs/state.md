@@ -255,7 +255,8 @@ a worker runs `work` in another. `raktui.page.http` sends requests as the browse
 WebAssembly, loaded only when it is first used. It keeps the database in the site's private files, where one tab at a time can have
 it open; a browser without such files keeps it in memory, and the app is told.
 
-A request under way in the worker cannot be broken off, and one thing is done at a time.
+A request under way in the worker cannot be broken off, and one thing is done at a time. The page can do the work itself instead, and
+tell the app of changes its server sends: see "With a server of its own" in [web](web.md).
 
 `python3 web/build.py records` builds it into `.artifacts/web`, and `node web/records/check.mjs` tries it in Chromium. Its API is
 `site/functions/api/orders`: made-up orders that are never stored, so an edit is accepted and then forgotten.

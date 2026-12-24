@@ -53,8 +53,21 @@ const kept = how => page.evaluate(how => {
   document.querySelector('textarea').dispatchEvent(e)
   return e.defaultPrevented
 }, how)
-await expect('finding, printing and going back are the browser’s, the rest the app’s', 'false false false true true', async () =>
+// On a Mac Alt with an arrow goes a word on in a field, and is the app's.
+const mac = await page.evaluate(() => /Mac/.test(navigator.platform))
+await expect('finding, printing and going back are the browser’s, the rest the app’s', `false false ${mac} true true`, async () =>
   (await Promise.all([{ key: 'f', metaKey: true }, { key: 'p', metaKey: true }, { key: 'ArrowLeft', altKey: true }, { key: 'j', metaKey: true }, { key: 'ArrowLeft' }].map(kept))).join(' '))
+await page.evaluate(() => app.tell('order', 'seven'))
+await expect('the app is told what it has not asked for', true, () => page.evaluate(() => !!document.querySelector('[role=button][aria-label="Told order seven"]')))
+const hash = () => page.evaluate(() => location.hash)
+const here = words => page.evaluate(words => !!document.querySelector(`[role=button][aria-label="${words}"]`), words)
+await click('Go away')
+await expect('a step in the app is one in the address', '#away', hash)
+await page.goBack()
+await expect('and back in the browser is back in the app', true, () => here('Go away'))
+await page.goForward()
+await expect('and forward', true, () => here('Come back'))
+await page.goBack()
 await expect('the browser finds words where they are drawn', true, () => page.evaluate(() => {
   getSelection().removeAllRanges()
   if (!window.find('elsewhere')) return 'not found'
@@ -120,7 +133,6 @@ await page.keyboard.press('Enter')
 await page.keyboard.type('two')
 await expect('two lines in the text area', 'Name Mira日本; notes one\ntwo; ticks 0; found 0', label)
 // Ctrl+K is a Mac's own, to delete to the end of a line.
-const mac = await page.evaluate(() => /Mac/.test(navigator.platform))
 await page.keyboard.press(mac ? 'Meta+k' : 'Control+k')
 await page.keyboard.press('Meta+k')
 await expect(mac ? 'Meta+K' : 'Ctrl+K and Meta+K', 'Name Mira日本; notes one\ntwo; ticks 0; found 2', label)
