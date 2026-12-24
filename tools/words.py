@@ -32,7 +32,7 @@ APART = ("cell updated", "cells updated", "Copied {n}", "Undid", "Redid")
 def said():
     """The messages in the order they are met, and those of them that count."""
     all, counted = {}, dict(MADE)
-    for path in sorted(glob.glob(f"{ROOT}/rakt/**/*.blood", recursive=True)):
+    for path in sorted(glob.glob(f"{ROOT}/raktui/**/*.blood", recursive=True)):
         # An answer's own words are the model's.
         if path.endswith("_tests.blood") or "/drawn" in path or ("/core/" in path and "tongue" not in path):
             continue

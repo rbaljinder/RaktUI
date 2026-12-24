@@ -13,7 +13,7 @@ The translations were made by a model. Nobody who speaks the languages from birt
 t.ask_tongue("de", ["words/de.json"])
 ```
 
-From the next frame on everything on the screen is said in German. `rakt.run` and the page of a browser app see to it, and in a
+From the next frame on everything on the screen is said in German. `raktui.run` and the page of a browser app see to it, and in a
 browser the words are fetched first. The list names your app's own files, from its assets folder; leave it out and only the library
 changes. To start in a language, ask for it before the first frame.
 
@@ -22,9 +22,9 @@ changes. To start in a language, ask for it before the first frame.
 Write them in English where they are drawn, and have the theme say them:
 
 ```rust
-rakt.button(mut v, t, "book", t.say("Book my visit"), rakt.ButtonSpec { variant: .Primary }, .Book)
-rakt.words(mut v, t, "who", t.say_of("Booked by {name}", [("name", donor.name)]), rakt.WordsSpec {})
-rakt.words(mut v, t, "left", t.count("{n} chair free", "{n} chairs free", free), rakt.WordsSpec {})
+raktui.button(mut v, t, "book", t.say("Book my visit"), raktui.ButtonSpec { variant: .Primary }, .Book)
+raktui.words(mut v, t, "who", t.say_of("Booked by {name}", [("name", donor.name)]), raktui.WordsSpec {})
+raktui.words(mut v, t, "left", t.count("{n} chair free", "{n} chairs free", free), raktui.WordsSpec {})
 ```
 
 `words/de.json` has the rest, by the English:
@@ -84,14 +84,14 @@ where they point. You go on writing your page from left to right: `left` in a `B
 drag tells you is counted from there.
 
 Some things run one way in every language, and the library leaves them: code, the plot of a chart, the digits of a time, a
-colour's field. For one of your own, give its box the style `rakt.upright(mut v)`:
+colour's field. For one of your own, give its box the style `raktui.upright(mut v)`:
 
 ```rust
-let sides = rakt.upright(mut v)
+let sides = raktui.upright(mut v)
 v.row("plan", ui.Box { style: sides }) { v => room_plan(mut v) }
 ```
 
-An icon that points somewhere, such as `ARROW_RIGHT` or `CARET_LEFT`, is turned by `rakt.icon`; a picture is not.
+An icon that points somewhere, such as `ARROW_RIGHT` or `CARET_LEFT`, is turned by `raktui.icon`; a picture is not.
 `v.is_read_from_right()` tells you which page you are on, false inside such a box.
 
 A message may mix both ways of writing. Give a name its own gap, and it stands where the sentence wants it.
@@ -100,6 +100,6 @@ A message may mix both ways of writing. Give a name its own gap, and it stands w
 
 - What a screen reader is told when something is moved or dropped is in English, and so are the letters AM and PM in a time field and
   what is wrong with a line of JSON.
-- Arabic words inside a page that is read from the left are drawn right, but a paragraph of several looks (`rakt.rich`) puts its
+- Arabic words inside a page that is read from the left are drawn right, but a paragraph of several looks (`raktui.rich`) puts its
   pieces in the page's order.
 - Bloodpanel itself speaks English; only what it shows changes.

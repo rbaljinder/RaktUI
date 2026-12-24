@@ -1,0 +1,493 @@
+/// Lines of an invoice, a quote or a time sheet: typed in cell by cell, multiplied and summed as they are, added, taken
+/// away, and put in another order with the pointer or, from a line's handle, with the keyboard.
+namespace raktui
+
+pub struct LinesSpec {
+    /// Lines can be put in another order.
+    pub sortable: bool = true
+    /// The subtotal, what goes on it and the total, at the foot.
+    pub summary: bool = true
+    /// A last column with what each line comes to, where a count and a price make it.
+    pub amount: bool = true
+    /// `work` gives what a whole line comes to.
+    pub whole: bool = false
+    /// Under this many no line can be taken away.
+    pub least: u64 = 0
+    /// At this many no line can be added.
+    pub most: Option<u64> = .None
+    /// The tax's share of the subtotal: 0.0825 for 8.25%.
+    pub tax: f64 = 0.0
+    pub extras: Vec<LineExtra> = []
+    /// An ISO code.
+    pub currency: str = "USD"
+    /// What there is to say instead of "No line items added yet." The state is always the compact one.
+    pub empty: Option<raktui.EmptyStateSpec> = .None
+    pub read_only: bool = false
+    pub disabled: bool = false
+    /// Marked as wrong; unset, it is while its frame has a problem.
+    pub wrong: Option<bool> = .None
+    pub add_label: str = "Add line"
+    pub empty_words: str = "No line items added yet."
+    pub amount_label: str = "Amount"
+    pub subtotal_label: str = "Subtotal"
+    /// "" for the share: "Tax (8.25%)".
+    pub tax_label: str = ""
+    pub total_label: str = "Total"
+    /// The line's number goes after these.
+    pub move_label: str = "Reorder line"
+    pub remove_label: str = "Remove line"
+}
+
+/// At this width and below the cells of a line stand in as many rows as they need, and the head is gone.
+const LINES_NARROW_AT: f32 = 576.0
+
+/// The same for the whole window.
+const LINES_NARROW_WINDOW: f32 = 640.0
+
+/// mistri gives the tracks of the handle and of the button at the end in the component, and the icons' size.
+const LINES_GRIP: f32 = 28.0
+const LINES_ACTION: f32 = 34.0
+const LINES_ICON: f32 = 14.0
+
+/// The least the sums are wide, and a cell of a narrow line.
+const LINES_SUMS: f32 = 224.0
+const LINES_CELL: f32 = 96.0
+
+/// The room a browser keeps at the end of a number for its own arrows, which it shows while the number is pointed at.
+const LINES_SPIN: f32 = 15.0
+
+/// How far a currency's sign stands from its cell's edge.
+const LINES_SIGN: f32 = 8.0
+
+/// What stands in a line, from left to right.
+@derive(Copy, Eq, Show)
+enum LinePiece { Grip, Cell { column: u64 }, Amount, Remove }
+
+/// What every line of an editor shares.
+struct LinesLook { framed: bool, wrong: bool, locked: bool, narrow: bool, room: f32, pieces: Vec<LinePiece>, widths: Vec<f32>, body: ui.Id }
+
+/// The parts of a disabled editor are the plain ones' in the same order.
+fn LinesSpec.id(s: LinesSpec, id: raktui.PartId) -> raktui.PartId {
+    if s.disabled { id.plus((raktui.parts.editors.LINES_OFF_HEAD.ix - raktui.parts.editors.LINES_HEAD.ix).to_u64()) } else { id }
+}
+
+fn LinesSpec.part(s: LinesSpec, t: raktui.Theme, id: raktui.PartId) -> view raktui.Part { t.part(s.id(id)) }
+
+/// The skin of the `nth` kind of cell: text, number, money, select, and the words of an empty one.
+fn LinesSpec.cell(s: LinesSpec, framed: bool, nth: u64) -> raktui.PartId {
+    let ways = (raktui.parts.editors.CELL_READ_TEXT.ix - raktui.parts.editors.CELL_TEXT.ix).to_u64()
+    (if framed { raktui.parts.editors.FRAMED_CELL_TEXT } else { raktui.parts.editors.CELL_TEXT }).plus(nth + (if s.disabled { ways * 2 } else if s.read_only { ways } else { 0 }))
+}
+
+fn LineKind.ix(k: LineKind) -> u64 { match k { .Text | .Computed => 0, .Number => 1, .Money => 2, .Select => 3 } }
+
+fn LineColumn.ends(c: LineColumn) -> bool { c.at_end ?? (c.kind == .Number || c.kind == .Money || c.kind == .Computed) }
+
+fn LineColumn.width(c: LineColumn) -> LineTrack {
+    c.track ?? (match c.kind {
+        .Text => LineTrack { least: 160.0, share: 2.2 }
+        .Select => LineTrack { least: 130.0, share: 1.3 }
+        .Number => LineTrack { least: 84.0, share: 0.85 }
+        .Money | .Computed => LineTrack { least: 112.0, share: 1.1 }
+    })
+}
+
+fn line_pieces(columns: Vec<LineColumn>, spec: LinesSpec) -> Vec<LinePiece> {
+    let locked = spec.read_only || spec.disabled
+    let out: Vec<LinePiece> = []
+    if spec.sortable && !locked { out.push(.Grip) }
+    for i in 0..columns.len() { out.push(.Cell { column: i }) }
+    if spec.amount && !spec.whole && line_pair(columns) is .Some(_) { out.push(.Amount) }
+    if !locked { out.push(.Remove) }
+    out
+}
+
+fn line_piece_track(columns: Vec<LineColumn>, p: LinePiece) -> LineTrack {
+    match p {
+        .Grip => LineTrack { least: LINES_GRIP }
+        .Remove => LineTrack { least: LINES_ACTION }
+        .Amount => LineTrack { least: 108.0, share: 1.0 }
+        .Cell { column } => columns[column].width()
+    }
+}
+
+fn line_widths(pieces: Vec<LinePiece>, columns: Vec<LineColumn>, room: f32, gap: f32) -> Vec<f32> {
+    line_tracks([line_piece_track(columns, x) for x in pieces], room, gap)
+}
+
+/// The box of a line, and its handle, by its place among the app's lines.
+fn line_box_id(body: ui.Id, row: u64) -> ui.Id { body.child("line").index(row).child("box") }
+
+fn line_grip_id(body: ui.Id, row: u64) -> ui.Id { line_box_id(body, row).child("in").child("flow").index(0).child("grip-cell").child("grip") }
+
+/// Draws the lines in `frame`, or bare when the frame says nothing. `work` gives a line's computed columns, and what the whole
+/// of it comes to if `spec.whole` says so.
+pub fn line_items<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, frame: raktui.FieldFrame, columns: Vec<LineColumn>, items: Vec<LineItem>, state: LinesState, spec: LinesSpec,
+    work: |u64, LineAsk| -> f64, send: |move LineEvent| -> Msg,
+) {
+    let framed = editor_framed(frame)
+    let around: Option<raktui.Framed> = if framed { .Some(raktui.field_open(mut v, t, key, editor_frame(frame))) } else { .None }
+    let outer: Option<ui.Group> = if framed { .None } else { .Some(v.open_col(key, ui.Box { w: .Fill, h: .Hug })) }
+    let wrong = spec.wrong ?? (frame.problem.len() > 0)
+    let p = t.part(if spec.disabled { if wrong { raktui.parts.editors.LINES_OFF_WRONG } else { raktui.parts.editors.LINES_OFF } }
+        else if wrong { raktui.parts.editors.LINES_WRONG } else { raktui.parts.editors.LINES })
+    let wide = match t.size_of(v.scope_id().child("editor")) { .Some(s) => s.0, .None => v.width() }
+    let room = ui.nonneg_f32(wide - p.edge.left - p.edge.right)
+    let pieces = line_pieces(columns, spec)
+    let ends = spec.part(t, raktui.parts.editors.LINES_HEAD)
+    let widths = line_widths(pieces, columns, ui.nonneg_f32(room - ends.pad.left - ends.pad.right), ends.gap)
+    let narrow = room <= LINES_NARROW_AT || v.width() <= LINES_NARROW_WINDOW
+    let look = LinesLook { framed, wrong, locked: spec.read_only || spec.disabled, narrow, room, pieces, widths, body: v.scope_id().child("editor").child("in").child("rows") }
+    let d = raktui.open(mut v, t, "editor", p, .Col, ui.Box { w: .Fill, h: .Hug, pad: p.edge }, raktui.Wear { clip: true })
+    if !narrow { lines_head(mut v, t, look, columns, spec) }
+    if items.len() == 0 { lines_none(mut v, t, spec) } else { lines_rows(mut v, t, look, columns, items, state, spec, work, send) }
+    let sum = line_sums(line_amounts(columns, items, spec.whole, work), spec.extras, spec.tax)
+    let full = match spec.most { .Some(n) => items.len() >= n, .None => false }
+    lines_foot(mut v, t, look, sum, spec, full, send(.Add))
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+    if move around is .Some(f) { raktui.field_close(mut v, t, move f, editor_frame(frame)) }
+    if move outer is .Some(o) { v.end(move o) }
+}
+
+/// What each line comes to.
+fn line_amounts(columns: Vec<LineColumn>, items: Vec<LineItem>, whole: bool, work: |u64, LineAsk| -> f64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for i in 0..items.len() { out.push(line_amount(columns, items[i], whole) { ask => work(i, ask) }) }
+    out
+}
+
+fn lines_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, columns: Vec<LineColumn>, spec: LinesSpec) {
+    let p = spec.part(t, raktui.parts.editors.LINES_HEAD)
+    raktui.box(mut v, t, "head", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        for i in 0..look.pieces.len() {
+            let (said, end) = match look.pieces[i] {
+                .Cell { column } => (columns[column].label.clone(), columns[column].ends())
+                .Amount => (t.say(spec.amount_label), true)
+                .Grip | .Remove => ("", false)
+            }
+            let q = spec.part(t, if end { raktui.parts.editors.LINES_HEADING_END } else { raktui.parts.editors.LINES_HEADING })
+            v.row_ix(i, ui.Box { w: .Fixed { pt: look.widths[i] }, h: .Hug, pad: q.insets() }) { v => if said.len() > 0 { raktui.text_in(mut v, "words", q, said, .Fill, q.fg) } }
+        }
+    }
+}
+
+fn lines_none<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: LinesSpec) {
+    let p = spec.part(t, raktui.parts.editors.LINES_EMPTY)
+    v.col("none", ui.Box { w: .Fill, h: .Hug, pad: p.insets() }) { v =>
+        if spec.empty is .Some(e) { raktui.empty_state(mut v, t, "state", raktui.EmptyStateSpec { compact: true, ..e.clone() }) } else { raktui.prose(mut v, "words", p, t.say(spec.empty_words)) }
+    }
+}
+
+/// The lines, one under another. While the pointer drags one they stand where they would by themselves, for that one to be drawn
+/// over them, following it.
+fn lines_rows<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, columns: Vec<LineColumn>, items: Vec<LineItem>, state: LinesState, spec: LinesSpec,
+    work: |u64, LineAsk| -> f64, send: |move LineEvent| -> Msg,
+) {
+    let order = state.order(items.len())
+    let dragged: Option<u64> = if state.carry is .Some(c) && !c.keyed && c.row < items.len() { .Some(c.row) } else { .None }
+    let last = order[order.len() - 1]
+    let .Some(held) = dragged else {
+        // Once it is let go the lines are counted anew, and each is where it was.
+        let moves = v.style(ui.Style { transition: if state.carry is .Some(_) { .Curve(raktui.EASE_PRESS.enter) } else { .Inherit } })
+        v.col("rows", ui.Box { w: .Fill, h: .Hug }) { v =>
+            for row in order {
+                let g = v.open_stack_at("line", row, ui.Box { style: moves, w: .Fill, h: .Hug })
+                line_row(mut v, t, look, columns, items, row, row == last, state, spec, work, send)
+                v.end(move g)
+            }
+        }
+        return
+    }
+    let tall = [match t.size_of(line_box_id(look.body, i)) { .Some(s) => s.1, .None => t.part(raktui.parts.editors.LINES_ROW).h } for i in 0..items.len()]
+    let sum: f32 = 0.0
+    for h in tall { sum += h }
+    let (dx, dy) = if state.carry is .Some(c) { (c.dx, c.dy) } else { (0.0f32, 0.0f32) }
+    v.stack("rows", ui.Box { w: .Fill, h: .Fixed { pt: sum } }) { v =>
+        let y: f32 = 0.0
+        for row in order {
+            if row != held {
+                let at = v.spring("y$row", y, raktui.EASE_PRESS)
+                let g = v.open_stack_at("line", row, ui.Box { w: .Fill, h: .Fixed { pt: at + tall[row] }, pad: ui.Insets { left: 0.0, top: at, right: 0.0, bottom: 0.0 } })
+                line_row(mut v, t, look, columns, items, row, row == last, state, spec, work, send)
+                v.end(move g)
+            }
+            y += tall[row]
+        }
+        let from: f32 = 0.0
+        for i in 0..held { from += tall[i] }
+        // Up or to the left of where it was, it runs over the edge of a box that ends where it does.
+        let low = ui.nonneg_f32(from + dy + tall[held])
+        let g = v.open_col_at("line", held, ui.Box { w: .Fixed { pt: ui.nonneg_f32(look.room + dx) }, h: .Fixed { pt: low }, align: .End, justify: .End })
+        line_row(mut v, t, look, columns, items, held, held == last, state, spec, work, send)
+        v.end(move g)
+        v.key(.Escape, ui.Mods {}, send(.Return))
+    }
+}
+
+/// What a drag of line `row` asks for: its place is after every other line whose middle the pointer has passed.
+fn line_drag(ev: ui.DragEvent, t: raktui.Theme, body: ui.Id, row: u64, count: u64, state: LinesState) -> Option<LineEvent> {
+    let going = state.carry is .Some(c) && !c.keyed && c.row == row
+    match ev.kind {
+        .Start => return .None
+        .End => return if going { .Some(.Drop { to: ui.Id.none() }) } else { .None }
+        .Cancel => return if going { .Some(.Return) } else { .None }
+        .Move => ()
+    }
+    if !going && (state.carry is .Some(_) || ev.dx.abs() + ev.dy.abs() < BOARD_SLACK) { return .None }
+    let at: u64 = 0
+    for other in 0..count {
+        if other != row && t.place_of(line_box_id(body, other)) is .Some(r) && r.y + r.h / 2.0 < ev.y { at += 1 }
+    }
+    .Some(.Carry(LineCarry { row, at, dx: ev.dx, dy: ev.dy }))
+}
+
+/// What a key does on the handle of line `row`: takes it up, moves it, puts it down, or goes to another line's handle.
+fn line_grip_key(e: ui.InputEvent, body: ui.Id, row: u64, count: u64, state: LinesState) -> Option<LineEvent> {
+    let held: Option<LineCarry> = if state.carry is .Some(c) && c.keyed && c.row == row { .Some(c) } else { .None }
+    if e.kind is .Blur && held is .Some(_) { return .Some(.Return) }
+    if e.kind is .Key { key, .. } && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt {
+        let at = if held is .Some(c) { c.at } else { row }
+        let to: Option<u64> = match key {
+            .Up => .Some(if at > 0 { at - 1 } else { 0 })
+            .Down => .Some(if at + 1 < count { at + 1 } else { at })
+            .Home => .Some(0)
+            .End => .Some(count - 1)
+            _ => .None
+        }
+        if to is .Some(next) {
+            if held is .None { return .Some(.Go { to: line_grip_id(body, next) }) }
+            return .Some(.Carry(LineCarry { row, at: next, keyed: true }))
+        }
+        if key == .Space || key == .Enter {
+            if held is .None { return .Some(.Carry(LineCarry { row, at: row, keyed: true })) }
+            return .Some(.Drop { to: line_grip_id(body, at) })
+        }
+        if key == .Escape && held is .Some(_) { return .Some(.Return) }
+    }
+    .None
+}
+
+/// The state a cell is drawn in: a line that is pointed at shows the boxes of all its cells.
+fn line_cell_state<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, row: ui.Id, input: ui.Id) -> raktui.State {
+    if t.live.pose is .Some(pose) { return pose }
+    if t.live.focus == input { .Focus } else if v.hover_within(row) { .Hover } else { .Rest }
+}
+
+fn line_row<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, columns: Vec<LineColumn>, items: Vec<LineItem>, row: u64, last: bool, state: LinesState, spec: LinesSpec,
+    work: |u64, LineAsk| -> f64, send: |move LineEvent| -> Msg,
+) {
+    let carried = state.carry is .Some(c) && c.row == row
+    let keyed = state.carry is .Some(c) && c.keyed
+    let plain = spec.id(raktui.parts.editors.LINES_ROW)
+    let p = (if carried { t.part(if keyed { raktui.parts.editors.LINES_GRABBED } else { raktui.parts.editors.LINES_DRAGGED }) } else { t.part_in(plain, t.state(mut v, v.scope_id())) }).to_owned()
+    if last && !(carried && !keyed) { p.edge.bottom = 0.0 }
+    if look.narrow { p.pad = t.part(raktui.parts.editors.LINES_NARROW).pad }
+    let live = spec.sortable && !look.locked
+    // Named, a line is pointed at as a whole.
+    if live { v.on_drag { ev => if line_drag(ev, t, look.body, row, items.len(), state) is .Some(e) { .Some(send(move e)) } else { .None } } }
+    v.describe(0u8, t.say_of("Line {n}", [("n", "${row + 1}")]))
+    let whole = v.scope_id()
+    let d = raktui.open(mut v, t, "box", p, .Col, ui.Box { w: .Fixed { pt: look.room }, h: .Hug, gap: p.row_gap, pad: p.insets() }, raktui.Wear {})
+    let inner = look.room - p.insets().left - p.insets().right
+    let widths = if look.narrow { [match x { .Grip => t.part(raktui.parts.editors.LINES_HANDLE).w, .Remove => t.part(raktui.parts.editors.LINES_REMOVE).w, _ => LINES_CELL } for x in look.pieces] }
+        else if p.edge.left > 0.0 { line_widths(look.pieces, columns, inner, p.gap) } else { look.widths.clone() }
+    let flow: Vec<Vec<f32>> = if look.narrow { line_flow(widths, [x != .Grip && x != .Remove for x in look.pieces], inner, p.gap) } else { [widths.clone()] }
+    let i: u64 = 0
+    for n in 0..flow.len() {
+        let g = v.open_row_at("flow", n, ui.Box { w: .Fill, h: .Hug, gap: p.gap, align: .Center })
+        for w in flow[n] {
+            line_piece(mut v, t, look, columns, items, row, look.pieces[i], w, whole, state, spec, work, send)
+            i += 1
+        }
+        v.end(move g)
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn line_piece<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, columns: Vec<LineColumn>, items: Vec<LineItem>, row: u64, piece: LinePiece, w: f32, whole: ui.Id,
+    state: LinesState, spec: LinesSpec, work: |u64, LineAsk| -> f64, send: |move LineEvent| -> Msg,
+) {
+    match piece {
+        .Grip => line_grip(mut v, t, look, row, items.len(), w, state, spec, send)
+        .Amount => line_worked(mut v, t, "amount", line_amount(columns, items[row], false) { ask => work(row, ask) }, spec.currency, true, w, spec)
+        .Remove => {
+            let said = "${t.say(spec.remove_label)} ${row + 1}"
+            v.row("action", ui.Box { w: .Fixed { pt: w }, h: .Hug, justify: .Center }) { v =>
+                let p = t.part(raktui.parts.editors.LINES_REMOVE)
+                let b = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }
+                if items.len() <= spec.least {
+                    raktui.hold(mut v, t, "remove", raktui.parts.editors.LINES_REMOVE_HELD, b, said, raktui.Wear {}) { v, p => raktui.icon(mut v, "glyph", raktui.icons.TRASH, LINES_ICON, p.fg) }
+                } else {
+                    raktui.press(mut v, t, "remove", raktui.parts.editors.LINES_REMOVE, b, said, 0u8, raktui.Wear { gives: .Some(true) }, send(.Remove { row })) { v, p, _ =>
+                        raktui.icon(mut v, "glyph", raktui.icons.TRASH, LINES_ICON, p.fg)
+                    }
+                }
+            }
+        }
+        .Cell { column } => {
+            let c = columns[column]
+            if c.kind == .Computed {
+                line_worked(mut v, t, "worked-$column", work(row, .Column { ix: column }), if c.currency.len() > 0 { c.currency } else { spec.currency }, c.ends(), w, spec)
+                return
+            }
+            let g = v.open_row_at("cell", column, ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Center })
+            if c.kind == .Select { line_choice(mut v, t, look, c, items[row], row, column, whole, state, spec, send) }
+            else { line_typed(mut v, t, look, columns, items[row], row, column, whole, spec, send) }
+            v.end(move g)
+        }
+    }
+}
+
+/// The handle a line is dragged by, and moved from with the keyboard.
+fn line_grip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, row: u64, count: u64, w: f32, state: LinesState, spec: LinesSpec, send: |move LineEvent| -> Msg) {
+    let id = line_grip_id(look.body, row)
+    let carried = state.carry is .Some(c) && c.row == row
+    v.row("grip-cell", ui.Box { w: .Fixed { pt: w }, h: .Hug, justify: .Center }) { v =>
+        let now = t.state(mut v, v.scope_id().child("grip"))
+        let p = if carried { t.part(raktui.parts.editors.LINES_HANDLE_GRABBED) } else { t.part_in(raktui.parts.editors.LINES_HANDLE, now) }
+        let g = v.open_stack("grip", ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } })
+        // Being pressed is what lets the Tab key stop here; the press itself only brings the keyboard.
+        v.on_click(send(.Go { to: id }))
+        v.on_drag { ev => if line_drag(ev, t, look.body, row, count, state) is .Some(e) { .Some(send(move e)) } else { .None } }
+        v.grab(.Any)
+        v.describe(if carried { ui.SELECTED } else { 0u8 }, "${t.say(spec.move_label)} ${row + 1}")
+        raktui.box(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+            raktui.icon(mut v, "glyph", raktui.icons.DOTS_SIX_VERTICAL, t.part(raktui.parts.editors.LINES_HANDLE_GLYPH).w, p.fg, .Bold)
+        }
+        v.end(move g)
+        v.on_input { move e => match line_grip_key(e, look.body, row, count, state) { .Some(next) => .Send(send(move next)), .None => .Pass } }
+    }
+}
+
+fn line_worked<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, amount: f64, currency: str, end: bool, w: f32, spec: LinesSpec) {
+    let p = spec.part(t, raktui.parts.editors.LINES_COMPUTED)
+    v.row(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.h }, align: .Center, justify: if end { .End } else { .Start }, pad: p.insets() }) { v =>
+        raktui.text(mut v, "sum", p, line_money(amount, currency, t.tongue))
+    }
+}
+
+/// The first cell typed in, of the first line: the one a field with a problem marks.
+fn line_first(columns: Vec<LineColumn>, row: u64, column: u64) -> bool {
+    if row > 0 { return false }
+    for i in 0..column { if columns[i].kind != .Computed { return false } }
+    true
+}
+
+fn line_typed<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, columns: Vec<LineColumn>, item: LineItem, row: u64, column: u64, whole: ui.Id, spec: LinesSpec,
+    send: |move LineEvent| -> Msg,
+) {
+    let c = columns[column]
+    let wrong = look.framed && look.wrong && !look.locked && line_first(columns, row, column)
+    let skin = if wrong { raktui.parts.editors.FRAMED_CELL_WRONG } else { spec.cell(look.framed, c.kind.ix()) }
+    let id = v.scope_id().child("box")
+    let p = t.part_in(skin, line_cell_state(mut v, t, whole, id.child("in").child("entry").child("input")))
+    let said = item.said(column)
+    let ghost = if c.placeholder.len() > 0 { c.placeholder.clone() } else { match c.kind { .Money => "0.00", .Number => "0", _ => "" } }
+    let words = raktui.Part { fg: t.part(spec.cell(look.framed, 4)).fg, ..p.to_owned() }
+    let figures = c.kind != .Text
+    v.stack("over", ui.Box { w: .Fill, h: .Fixed { pt: p.h } }) { v =>
+        raktui.box(mut v, t, "box", p, .Stack, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, pad: ui.Insets.zero() }) { v =>
+            let pad = p.insets()
+            if figures { pad.right += LINES_SPIN }
+            let e = raktui.Entry { placeholder: ghost, disabled: spec.disabled, read_only: spec.read_only, pad: .Some(pad), keys: if figures { .Decimal } else { .Text } }
+            raktui.entry(mut v, t, "entry", c.label, if figures { t.tongue.typing(said) } else { said.clone() }, p, words, e) { move typed => send(.Type { row, column, said: if figures { t.tongue.typed(typed) } else { move typed } }) }
+            if figures && !look.locked {
+                let step = raktui.NumberSpec { min: c.min.clone(), max: c.max.clone(), step: if c.step.len() > 0 { c.step.clone() } else if c.kind == .Money { "0.01" } else { "1" } }
+                if step_number(said, 1, step) is .Some(next) { v.on_key(.Up, ui.Mods {}, send(.Type { row, column, said: next })) }
+                if step_number(said, -1, step) is .Some(next) { v.on_key(.Down, ui.Mods {}, send(.Type { row, column, said: next })) }
+            }
+        }
+        if c.kind == .Money {
+            let q = spec.part(t, raktui.parts.editors.LINES_SYMBOL)
+            v.row("sign", ui.Box { w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: LINES_SIGN, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                raktui.text(mut v, "words", q, currency_sign(if c.currency.len() > 0 { c.currency } else { spec.currency }))
+            }
+            v.decorative()
+        }
+    }
+}
+
+fn line_choice<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, c: LineColumn, item: LineItem, row: u64, column: u64, whole: ui.Id, state: LinesState, spec: LinesSpec,
+    send: |move LineEvent| -> Msg,
+) {
+    let said = item.said(column)
+    let options = [raktui.ListOption { label: o.label.clone() } for o in c.options]
+    let at = options.len()
+    for i in 0..c.options.len() {
+        if c.options[i].value == said {
+            at = i
+            break
+        }
+    }
+    // A browser shows the first of its options for a value that is none of them.
+    if at == options.len() && (said.len() > 0 || c.placeholder.len() == 0) { at = 0 }
+    let skin = spec.cell(look.framed, c.kind.ix())
+    let now = line_cell_state(mut v, t, whole, v.scope_id().child("list").child("button"))
+    let list = if state.list_row == row && state.list_column == column { state.list.clone() } else { raktui.ListState {} }
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    v.scope("list", { move picked: raktui.Picked => send(.Pick { row, column, picked: move picked }) }) { v =>
+        select_bare(mut v, t, c.label, options, at, list, skin, b, raktui.SelectSpec { placeholder: c.placeholder.clone(), disabled: look.locked }, .Some(now)) { move picked => picked }
+    }
+}
+
+/// The button that adds a line, and the sums. Without room for both beside each other the sums go under it.
+fn lines_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, look: LinesLook, sum: LineSums, spec: LinesSpec, full: bool, move add: Msg) {
+    let p = spec.part(t, raktui.parts.editors.LINES_FOOT)
+    let q = spec.part(t, raktui.parts.editors.LINES_SUM_NAME)
+    let figure = spec.part(t, raktui.parts.editors.LINES_SUM_FIGURE)
+    let gap = spec.part(t, raktui.parts.editors.LINES_SUM).gap
+    let rows: Vec<(str, str)> = [(t.say(spec.subtotal_label), line_money(sum.subtotal, spec.currency, t.tongue))]
+    for e in spec.extras { rows.push((e.label.clone(), line_money(e.amount, spec.currency, t.tongue))) }
+    if spec.tax > 0.0 { rows.push((if spec.tax_label.len() > 0 { spec.tax_label.clone() } else { t.say_of("Tax ({share})", [("share", "${t.tongue.percent(spec.tax)}")]) }, line_money(sum.tax, spec.currency, t.tongue))) }
+    let whole = line_money(sum.total, spec.currency, t.tongue)
+    let name = spec.part(t, raktui.parts.editors.LINES_TOTAL_NAME)
+    let wide = v.measure_text(t.say(spec.total_label), name.font()) + gap + v.measure_text(whole, spec.part(t, raktui.parts.editors.LINES_TOTAL_FIGURE).font())
+    for r in rows {
+        let w = v.measure_text(r.0, q.font()) + gap + v.measure_text(r.1, figure.font())
+        if w > wide { wide = w }
+    }
+    if wide < LINES_SUMS { wide = LINES_SUMS }
+    let start = v.scope_id().child("foot").child("in").child("start")
+    let used = match t.size_of(start) { .Some(s) => s.0, .None => 0.0 }
+    let under = spec.summary && used + p.gap + wide > look.room - p.pad.left - p.pad.right
+    let b = ui.Box { w: .Fill, h: .Hug, gap: if under { p.row_gap } else { p.gap }, justify: if under { .Start } else { .SpaceBetween } }
+    raktui.box(mut v, t, "foot", p, if under { .Col } else { .Row }, b) { v =>
+        let g = v.open_stack("start", ui.Box { w: .Hug, h: .Hug })
+        let button = raktui.ButtonSpec { size: .Sm, leading: raktui.icons.PLUS, icon_weight: .Bold }
+        if look.locked { let _ = move add }
+        else if full {
+            // Faded over the foot's ground, which is not the page's.
+            let _ = move add
+            let q = t.part(raktui.parts.editors.LINES_ADD_HELD)
+            raktui.hold(mut v, t, "add", raktui.parts.editors.LINES_ADD_HELD, ui.Box { w: .Hug, h: .Fixed { pt: q.h }, align: .Center, justify: .Center }, t.say(spec.add_label), raktui.Wear {}) { v, p =>
+                button_words(mut v, t, p, t.say(spec.add_label), button, t.part(raktui.parts.button.ICON_SM).w)
+            }
+        } else { raktui.button(mut v, t, "add", t.say(spec.add_label), button, move add) }
+        v.end(move g)
+        if spec.summary {
+            v.row("sums", ui.Box { w: if under { .Fill } else { .Hug }, h: .Hug, justify: .End }) { v =>
+                v.col("list", ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: spec.part(t, raktui.parts.editors.LINES_SUMMARY).row_gap }) { v =>
+                    for i in 0..rows.len() { lines_sum(mut v, t, "sum-$i", rows[i].0, rows[i].1, spec, raktui.parts.editors.LINES_SUM) }
+                    lines_sum(mut v, t, "total", t.say(spec.total_label), whole, spec, raktui.parts.editors.LINES_TOTAL)
+                }
+            }
+        }
+    }
+}
+
+/// A sum in the skin `id`, followed by those of its name and its figure.
+fn lines_sum<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, amount: str, spec: LinesSpec, id: raktui.PartId) {
+    let p = spec.part(t, id)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad: p.margin }) { v =>
+        raktui.box(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center, justify: .SpaceBetween }) { v =>
+            raktui.text(mut v, "name", spec.part(t, id.plus(1)), name)
+            raktui.text(mut v, "amount", spec.part(t, id.plus(2)), amount)
+        }
+    }
+}

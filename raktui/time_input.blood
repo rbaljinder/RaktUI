@@ -1,0 +1,273 @@
+/// A time of day typed part by part: mistri's TimeInput. The date fields stand it beside their day.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum TimeGrain { Hour, Minute, Second }
+
+pub struct TimeSpec {
+    pub size: raktui.ControlSize = .Md
+    pub grain: raktui.TimeGrain = .Minute
+    /// Twelve hours with AM and PM; without it twenty-four.
+    pub clock12: bool = true
+    pub icon: bool = true
+    pub wrong: bool = false
+    pub disabled: bool = false
+    /// Stands in a `raktui.field`, whose stylesheet gives the parts more room.
+    pub framed: bool = false
+}
+
+/// What the app keeps of a time being typed. Start with `TimeState {}`.
+@derive(Eq)
+pub struct TimeState {
+    /// Hour, minute, second and half of the day while they do not make a time yet, -1 for one still empty.
+    pub parts: Option<(i64, i64, i64, i64)> = .None
+    /// The part the keyboard is on, and the figures typed into it.
+    pub at: u64 = 0
+    pub typed: str = ""
+    /// The keyboard is here.
+    pub here: bool = false
+}
+
+/// What someone did: the state to keep, and the time as `14:30` when that changed it, "" once a part is taken out.
+pub struct TimePick { pub state: raktui.TimeState, pub value: Option<str> = .None }
+
+@derive(Copy, Eq)
+enum TimePart { Hour, Minute, Second, Half }
+
+/// A time as its parts stand, and what they can hold.
+struct Clock {
+    parts: Vec<TimePart>
+    /// By `TimePart`: hour as shown, minute, second, 0 for AM and 1 for PM; -1 for none.
+    at: Vec<i64>
+    clock12: bool
+    second: bool
+    value: str
+    state: TimeState
+}
+
+fn TimePart.ix(p: TimePart) -> u64 { match p { .Hour => 0, .Minute => 1, .Second => 2, .Half => 3 } }
+
+fn Clock.of(value: str, state: TimeState, grain: TimeGrain, clock12: bool) -> Clock {
+    let parts: Vec<TimePart> = [.Hour]
+    if grain != .Hour { parts.push(.Minute) }
+    if grain == .Second { parts.push(.Second) }
+    if clock12 { parts.push(.Half) }
+    let c = Clock { parts, at: [-1, -1, -1, -1], clock12, second: grain == .Second, value: value.clone(), state: state.clone() }
+    if clock_of(value) is .Some(s) {
+        let h = s / 3600
+        c.at = [if clock12 { if h % 12 == 0 { 12 } else { h % 12 } } else { h }, s / 60 % 60, s % 60, h / 12]
+    } else if state.parts is .Some(p) { c.at = [p.0, p.1, p.2, p.3] }
+    c
+}
+
+/// The time the parts make, once all of them are there.
+fn Clock.made(c: Clock) -> str {
+    for p in c.parts { if c.at[p.ix()] < 0 { return "" } }
+    let h = c.at[0]
+    let h = if c.clock12 { h % 12 + c.at[3] * 12 } else { h }
+    let m = if c.at[1] < 0 { 0 } else { c.at[1] }
+    if c.second { "${date_two(h)}:${date_two(m)}:${date_two(c.at[2])}" } else { "${date_two(h)}:${date_two(m)}" }
+}
+
+fn Clock.least(c: Clock, p: TimePart) -> i64 { if p == .Hour && c.clock12 { 1 } else { 0 } }
+
+fn Clock.most(c: Clock, p: TimePart) -> i64 { match p { .Hour => if c.clock12 { 12 } else { 23 }, .Half => 1, _ => 59 } }
+
+fn Clock.on(c: Clock) -> u64 { if c.state.at < c.parts.len() { c.state.at } else { 0 } }
+
+/// The answer once part `p` holds `n`, the keyboard on part `to` with `typed` in it.
+fn Clock.put(c: Clock, p: TimePart, n: i64, to: u64, typed: str) -> TimePick {
+    let next = Clock { parts: c.parts.clone(), at: c.at.clone(), clock12: c.clock12, second: c.second, value: c.value.clone(), state: c.state.clone() }
+    next.at[p.ix()] = n
+    let made = next.made()
+    TimePick {
+        state: TimeState { parts: .Some((next.at[0], next.at[1], next.at[2], next.at[3])), at: to, typed: typed.clone(), here: true }
+        value: if made == c.value { .None } else { .Some(made) }
+    }
+}
+
+fn Clock.go(c: Clock, to: u64) -> TimePick { TimePick { state: TimeState { at: to, typed: "", here: true, ..c.state.clone() } } }
+
+fn Clock.step(c: Clock, p: TimePart, by: i64) -> TimePick {
+    let (lo, hi) = (c.least(p), c.most(p))
+    let now = c.at[p.ix()]
+    let to = if now < 0 { if by > 0 { lo } else { hi } } else {
+        let n = now + by
+        if n > hi { n - (hi - lo + 1) } else if n < lo { n + (hi - lo + 1) } else { n }
+    }
+    c.put(p, to, c.on(), "")
+}
+
+fn Clock.type_in(c: Clock, text: str) -> Option<TimePick> {
+    let i = c.on()
+    let p = c.parts[i]
+    let next = if i + 1 < c.parts.len() { i + 1 } else { i }
+    if text.len() != 1 { return .None }
+    let b = text.byte(0)
+    if b == 'a' || b == 'A' || b == 'p' || b == 'P' { return if c.clock12 { .Some(c.put(.Half, if b == 'a' || b == 'A' { 0 } else { 1 }, i, "")) } else { .None } }
+    if b == ':' || b == '.' || b == ' ' || b == '-' { return if c.state.typed.len() > 0 { .Some(c.go(next)) } else { .None } }
+    if !mask_digit(b) || p == .Half { return .None }
+    let word = "${c.state.typed}$text"
+    let n = (word.parse_u64() ?? 0).to_i64()
+    if n > c.most(p) {
+        word = text.clone()
+        n = (word.parse_u64() ?? 0).to_i64()
+    }
+    // Nothing more fits after two figures, or one that no figure can follow.
+    let full = word.len() > 1 || n * 10 > c.most(p)
+    if n < c.least(p) { return .Some(TimePick { state: TimeState { typed: if full { "" } else { word }, here: true, at: i, ..c.state.clone() } }) }
+    .Some(c.put(p, n, if full { next } else { i }, if full { "" } else { word }))
+}
+
+fn Clock.key(c: Clock, e: ui.InputEvent) -> Option<TimePick> {
+    let i = c.on()
+    let p = c.parts[i]
+    if e.kind is .Key { key, repeat: _ } && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt {
+        let far: i64 = match p { .Hour => 3, .Half => 1, _ => 15 }
+        match key {
+            // Tab goes from part to part, and out at either end.
+            .Tab => return if e.mods.shift { if i > 0 { .Some(c.go(i - 1)) } else { .None } } else if i + 1 < c.parts.len() { .Some(c.go(i + 1)) } else { .None }
+            .Left => return .Some(c.go(if i > 0 { i - 1 } else { 0 }))
+            .Right => return .Some(c.go(if i + 1 < c.parts.len() { i + 1 } else { i }))
+            .Up => return .Some(c.step(p, 1))
+            .Down => return .Some(c.step(p, -1))
+            .PageUp => return .Some(c.step(p, far))
+            .PageDown => return .Some(c.step(p, 0 - far))
+            .Home => return .Some(c.put(p, c.least(p), i, ""))
+            .End => return .Some(c.put(p, c.most(p), i, ""))
+            .Delete => return .Some(c.put(p, -1, i, ""))
+            .Backspace => {
+                if c.state.typed.len() > 1 {
+                    let less = c.state.typed[0..c.state.typed.len() - 1].clone()
+                    let n = (less.parse_u64() ?? 0).to_i64()
+                    return .Some(c.put(p, n, i, less))
+                }
+                if c.at[p.ix()] >= 0 { return .Some(c.put(p, -1, i, "")) }
+                return if i > 0 { .Some(c.go(i - 1)) } else { .None }
+            }
+            _ => ()
+        }
+    }
+    c.type_in(typed_text(e))
+}
+
+/// What a part says.
+fn Clock.says(c: Clock, p: TimePart) -> str {
+    let n = c.at[p.ix()]
+    if p == .Half { return if n == 0 { "AM" } else if n == 1 { "PM" } else { "" } }
+    if n < 0 { "" } else { date_two(n) }
+}
+
+/// How a clock is dressed: its box, its parts and what stands between them.
+struct ClockSkin {
+    box: raktui.PartId
+    part: raktui.PartId
+    ghost: raktui.PartId
+    colon: raktui.PartId
+    icon: bool = true
+    wrong: bool = false
+    disabled: bool = false
+    /// In another field's box, which sees to its own height.
+    inner: bool = false
+    /// The browser's own clock: parts as wide as their words.
+    native: bool = false
+    /// The ink of everything in it, inside a box that is fainter as a whole.
+    faint: Option<ui.Color> = .None
+}
+
+/// The time in a box of its own.
+pub fn time_input<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, state: raktui.TimeState, spec: TimeSpec, send: |move raktui.TimePick| -> Msg) {
+    v.scope(key, { move p => send(move p) }) { v =>
+        let n = if spec.size.ix() == 0 { 0 } else { spec.size.ix() - 1 }
+        let skin = ClockSkin {
+            box: if spec.disabled { raktui.parts.pickers.TIME_OFF_SM.plus(n) } else if spec.wrong { raktui.parts.pickers.TIME_WRONG_SM.plus(n) } else if spec.framed { raktui.parts.pickers.TIME_FRAMED } else { raktui.parts.pickers.TIME_SM.plus(n) }
+            part: if spec.framed { raktui.parts.pickers.TIME_PART_FRAMED } else if spec.disabled { raktui.parts.pickers.TIME_PART_OFF_SM.plus(n) } else { raktui.parts.pickers.TIME_PART_SM.plus(n) }
+            ghost: raktui.parts.pickers.TIME_GHOST_SM.plus(n)
+            colon: if spec.framed { raktui.parts.pickers.TIME_COLON_FRAMED } else { raktui.parts.pickers.TIME_COLON }
+            icon: spec.icon, wrong: spec.wrong, disabled: spec.disabled
+        }
+        clock_box(mut v, t, "box", label, Clock.of(value, state, spec.grain, spec.clock12), skin)
+    }
+}
+
+/// The parts and what is between them, from the left, with their widths; a part's place, or none for what is between.
+struct ClockCell { part: Option<u64>, words: str, w: f32, x: f32 }
+
+fn clock_cells(mut v: ui.View<TimePick>, t: raktui.Theme, c: Clock, p: raktui.Part, ghost: raktui.Part, colon: raktui.Part, native: bool) -> Vec<ClockCell> {
+    let out: Vec<ClockCell> = []
+    let x: f32 = 0.0
+    for i in 0..c.parts.len() {
+        let half = c.parts[i] == .Half
+        if i > 0 {
+            let between = if half { " " } else { ":" }
+            let w = v.measure_text(between, colon.font()) + (if native { if half && c.says(.Half).len() == 0 { -1.2 } else if half { -1.5 } else { 0.0 } } else { colon.insets().left + colon.insets().right })
+            out.push(ClockCell { part: .None, words: between, w, x })
+            x += w
+        }
+        let words = c.says(c.parts[i])
+        let half_said = half && words.len() > 0
+        let words = if words.len() > 0 { words } else if native { "--" } else { "––" }
+        // Morning and afternoon as the tongue writes them beside an hour.
+        let words = if half_said { (if words == "AM" { t.say_of("{time} AM", [("time", "")]) } else { t.say_of("{time} PM", [("time", "")]) }).trim() } else { words }
+        let room = v.measure_text(words, p.font())
+        let w = if native { room + 2.0 } else if half_said { p.w.max((room + p.pad.left + p.pad.right).ceil()) } else { p.w }
+        out.push(ClockCell { part: .Some(i), words, w, x })
+        x += w
+    }
+    out
+}
+
+/// A clock's box, one stop for the keyboard: the arrows go from part to part.
+fn clock_box(mut v: ui.View<TimePick>, t: raktui.Theme, key: str, label: str, c: Clock, skin: ClockSkin) {
+    let id = v.scope_id().child(key)
+    let here = !skin.disabled && (c.state.here || t.live.focus == id)
+    let state = if skin.disabled { raktui.State.Rest } else if t.live.pose is .Some(s) { s } else if here { raktui.State.Focus } else { t.state(mut v, id) }
+    let p = t.part_in(skin.box, state)
+    let part = t.part(skin.part).to_owned()
+    if skin.faint is .Some(ink) { part.fg = ink }
+    let ghost = t.part(skin.ghost)
+    let colon = raktui.Part { size: part.size, lead: part.lead, ..t.part(if skin.native { skin.part } else { skin.colon }).to_owned() }
+    let cells = clock_cells(mut v, t, c, part, ghost, colon, skin.native)
+    let icon = t.part(raktui.parts.pickers.TIME_ICON)
+    // Small figures the browser sets half a point lower.
+    let drop: f32 = if part.line() < 19.45 && part.line() > 19.3 { 1.0 } else { 0.0 }
+    // The browser's own clock is as wide as it is measured.
+    let b = ui.Box { w: if skin.native { .Fixed { pt: p.w } } else { .Hug }, h: .Fixed { pt: if skin.inner { p.h } else { finger(mut v, t, p.h, false) } }, align: .Center }
+    let outer = v.open_stack(key, outer_box(mut v, p, b, raktui.Wear {}))
+    if !skin.disabled { v.on_click(c.go(c.on())) }
+    v.describe(if skin.disabled { ui.DISABLED } else { 0u8 }, label)
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+    if skin.icon { raktui.icon(mut v, "icon", raktui.icons.CLOCK, icon.w, if skin.faint is .Some(ink) { ink } else if skin.disabled { p.fg } else { icon.fg }) }
+    let sides = raktui.upright(mut v)
+    let row = v.open_row("parts", ui.Box { style: sides, w: .Hug, h: .Hug, align: .Center })
+    for i in 0..cells.len() {
+        let cell = cells[i]
+        if cell.part is .Some(k) {
+            let empty = c.says(c.parts[k]).len() == 0
+            let q = t.part_in(skin.part, if t.live.pose is .Some(s) && !skin.disabled { s } else if here && k == c.on() { .Focus } else { .Rest })
+            let q = if skin.faint is .Some(ink) { raktui.Part { fg: ink, ..q.to_owned() } } else { q.to_owned() }
+            let words = if empty && !skin.native { raktui.Part { size: ghost.size, fg: ghost.fg, face: ghost.face, ..q.clone() } } else { q.clone() }
+            v.stack_ix(i, ui.Box { w: .Fixed { pt: cell.w }, h: .Hug }) { v =>
+                let pad = if skin.native { ui.Insets.zero() } else { ui.Insets { left: q.pad.left, top: drop, right: q.pad.right, bottom: 0.0 } }
+                raktui.box(mut v, t, "part", q, .Row, ui.Box { w: .Fill, h: .Fixed { pt: if skin.native { q.line() } else { q.h } }, align: .Center, justify: .Center, pad }) { v => raktui.text(mut v, "t", words, cell.words) }
+            }
+        } else {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: cell.w }, h: .Hug, justify: .Center }) { v => raktui.text_in(mut v, "t", colon, cell.words, .Hug, if skin.disabled || skin.native { part.fg } else { colon.fg }) }
+        }
+    }
+    v.end(move row)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if skin.disabled { return }
+    let from = p.insets().left + (if skin.icon { icon.w + p.gap } else { 0.0 })
+    v.on_input { move e => match e.kind {
+        .Down { button, clicks: _ } if button is .Left => {
+            let at: u64 = 0
+            for cell in cells { if cell.part is .Some(k) && e.x - from >= cell.x { at = k } }
+            .Send(c.go(at))
+        }
+        // The browser goes to the first part when the keyboard comes in, and forgets a figure half typed when it leaves.
+        .Focus if !c.state.here => .Send(c.go(0))
+        .Blur => .Send(TimePick { state: TimeState { here: false, typed: "", ..c.state.clone() } })
+        _ => match c.key(e) { .Some(next) => .Send(move next), .None => .Pass }
+    } }
+}

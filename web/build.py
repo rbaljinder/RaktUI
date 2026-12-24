@@ -32,7 +32,7 @@ CUT = "2" + "".join(map(chr, sorted(CORE)))
 
 
 def areas():
-    text = (ROOT / "rakt/parts/areas.blood").read_text()
+    text = (ROOT / "raktui/parts/areas.blood").read_text()
     return [w.strip().strip('"') for w in text.split("= [", 1)[1].split("]", 1)[0].split(",") if w.strip()]
 
 

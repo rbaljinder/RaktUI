@@ -1,0 +1,704 @@
+/// A calendar of events by month, week or day: a month's days with their events in them, or the hours of a week with each
+/// event as long as it takes, to be carried to another hour or day.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum CalendarViewMode { Month, Week, Day }
+
+@derive(Eq, Show)
+pub struct CalendarEvent {
+    pub id: str
+    pub title: str
+    /// `2026-09-14`.
+    pub date: str
+    /// Minutes from midnight.
+    pub start: Option<i64> = .None
+    pub end: Option<i64> = .None
+    pub all_day: bool = false
+    pub tone: raktui.Tone = .Accent
+    pub location: str = ""
+    /// Stands where it is: it cannot be carried.
+    pub locked: bool = false
+}
+
+pub struct CalendarViewSpec {
+    /// Weeks start on Sunday.
+    pub sunday_first: bool = false
+    /// The first and the last hour of the week's and the day's grid.
+    pub from_hour: i64 = 7
+    pub to_hour: i64 = 20
+    /// What an event is carried by, in minutes.
+    pub step: i64 = 30
+    /// How many events a day of the month shows before the rest go under "more".
+    pub most: u64 = 3
+    /// How tall the hours are, all of them together.
+    pub height: f32 = 620.0
+    /// The minutes past midnight now, for the line across today; none to leave it out.
+    pub now: Option<i64> = .None
+    /// Shows the buttons that make an event.
+    pub can_create: bool = false
+    /// Where the view is narrow, a list instead of the month and the week.
+    pub agenda: bool = false
+}
+
+/// What the app keeps of a calendar.
+@derive(Eq)
+pub struct CalendarViewState {
+    pub mode: raktui.CalendarViewMode = .Month
+    /// The chosen day, `2026-09-14`; empty for today.
+    pub date: str = ""
+    /// The month in view, counted from year 0, where it is not the chosen day's.
+    pub month: Option<i64> = .None
+    /// The day whose events are all shown, counted from 1970.
+    pub more: Option<i64> = .None
+    /// The hours' events: the one the keys are on, and one being carried.
+    pub spans: raktui.SpansState = raktui.SpansState {}
+}
+
+@derive(Eq, Show)
+pub enum CalendarViewDid {
+    Nothing
+    /// An event was pressed.
+    Open { id: str }
+    /// Someone asks for a new event on `date`, at `start` minutes.
+    Create { date: str, start: i64 }
+    /// An event was put somewhere else: the event as it is now.
+    Put(raktui.CalendarEvent)
+}
+
+/// What someone did: the state to keep, what it asks of the app, and what the keyboard goes to next
+/// (`ui.Cmds.focus`).
+pub struct CalendarViewPick { pub state: raktui.CalendarViewState, pub did: raktui.CalendarViewDid = .Nothing, pub focus: Option<ui.Id> = .None }
+
+/// "9 AM", "9:30 AM"; `Tongue.clock` has it as another tongue does.
+pub fn clock_words(minutes: i64) -> str { raktui.Tongue.english().clock(minutes) }
+
+/// "Monday, Sep 14, 2026".
+fn view_day_words(t: raktui.Tongue, n: i64) -> str {
+    let (y, m, d) = date_parts(n)
+    t.day_words("{weekday}, {month} {day}, {year}", t.weekday_whole(date_weekday(n).to_u64()), t.month_short(m.to_u64()), d, y)
+}
+
+/// "Sep 14".
+fn view_short(t: raktui.Tongue, n: i64) -> str {
+    let (_, m, d) = date_parts(n)
+    t.day_words("{month} {day}", "", t.month_short(m.to_u64()), d, 0)
+}
+
+struct CalView {
+    events: Vec<CalendarEvent>
+    state: CalendarViewState
+    spec: CalendarViewSpec
+    /// The chosen day and today, counted from 1970, and the month in view.
+    at: i64
+    today: i64
+    month: i64
+}
+
+fn CalView.of(events: Vec<CalendarEvent>, today: str, state: CalendarViewState, spec: CalendarViewSpec) -> CalView {
+    let now = date_of(today) ?? 0
+    let at = date_of(state.date) ?? now
+    CalView { events: events.clone(), state: state.clone(), spec: view_spec(spec), at, today: now, month: state.month ?? date_month(at) }
+}
+
+fn view_spec(s: CalendarViewSpec) -> CalendarViewSpec { CalendarViewSpec { ..s } }
+
+/// How many days into its week `n` is.
+fn CalView.into_week(c: CalView, n: i64) -> i64 {
+    let into = date_weekday(n) - (if c.spec.sunday_first { 0 } else { 1 })
+    if into < 0 { into + 7 } else { into }
+}
+
+/// The first day drawn for the month, and how many weeks.
+fn CalView.weeks(c: CalView) -> (i64, u64) {
+    let first = month_start(c.month)
+    let from = first - c.into_week(first)
+    (from, ((month_start(c.month + 1) - from + 6) / 7).to_u64())
+}
+
+/// The days of the week or the day in view.
+fn CalView.days(c: CalView) -> Vec<i64> {
+    if c.state.mode == .Day { return [c.at] }
+    let from = c.at - c.into_week(c.at)
+    [from + i.to_i64() for i in 0..7]
+}
+
+/// The state with day `n` chosen and its month in view.
+fn CalView.to(c: CalView, n: i64) -> CalendarViewState { CalendarViewState { mode: c.state.mode, date: date_iso(n) } }
+
+fn CalView.just(c: CalView, n: i64) -> CalendarViewPick { CalendarViewPick { state: c.to(n) } }
+
+/// A month, a week or a day back or on. A month keeps the day, or its last where it is shorter.
+fn CalView.turn(c: CalView, by: i64) -> CalendarViewPick {
+    match c.state.mode {
+        .Month => {
+            let (_, _, d) = date_parts(c.at)
+            let m = c.month + by
+            let last = month_long(m)
+            c.just(month_start(m) + (if d > last { last } else { d }) - 1)
+        }
+        .Week => c.just(c.at + by * 7)
+        .Day => c.just(c.at + by)
+    }
+}
+
+fn CalView.title(c: CalView, t: raktui.Tongue) -> str {
+    match c.state.mode {
+        .Month => month_name(t, c.month)
+        .Day => view_day_words(t, c.at)
+        .Week => {
+            let days = c.days()
+            if date_month(days[0]) == date_month(days[6]) { month_name(t, date_month(days[0])) } else { "${view_short(t, days[0])} – ${view_short(t, days[6])}" }
+        }
+    }
+}
+
+/// The events of day `n`, by place in the list: those of the whole day first, then as they begin.
+fn CalView.on(c: CalView, n: i64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..c.events.len() {
+        if date_of(c.events[i].date) != .Some(n) { continue }
+        out.push(i)
+        let to = out.len() - 1
+        while to > 0 && c.earlier(i, out[to - 1]) {
+            out[to] = out[to - 1]
+            to -= 1
+        }
+        out[to] = i
+    }
+    out
+}
+
+fn CalView.earlier(c: CalView, a: u64, b: u64) -> bool {
+    let x = c.events[a]
+    let y = c.events[b]
+    if x.all_day != y.all_day { return x.all_day }
+    (x.start ?? 0) < (y.start ?? 0)
+}
+
+/// Where a key takes the keyboard from day `n`.
+fn CalView.step(c: CalView, n: i64, key: ui.KeyIn) -> i64 {
+    match key {
+        .Left => n - 1
+        .Right => n + 1
+        .Up => n - 7
+        .Down => n + 7
+        .Home => n - c.into_week(n)
+        .End => n + 6 - c.into_week(n)
+        .PageUp => date_shift(n, -1)
+        .PageDown => date_shift(n, 1)
+        _ => n
+    }
+}
+
+fn CalView.line(c: CalView) -> SpansSpec { SpansSpec { min: (c.spec.from_hour * 60).to_f64(), max: (c.spec.to_hour * 60).to_f64(), step: c.spec.step.to_f64(), down: true } }
+
+/// The timed events of the days in view as stretches inside the hours shown, each with its place in the list. One with no
+/// start stands at nine.
+fn CalView.spans(c: CalView, t: raktui.Theme) -> (Vec<SpansSpan>, Vec<u64>) {
+    let r = c.line()
+    let out: Vec<SpansSpan> = []
+    let of: Vec<u64> = []
+    let days = c.days()
+    for i in 0..c.events.len() {
+        let e = c.events[i]
+        if e.all_day { continue }
+        let .Some(day) = date_of(e.date) else { continue }
+        if day < days[0] || day > days[days.len() - 1] { continue }
+        let start = span_most(r.min, span_least(r.max - r.step, (e.start ?? 540).to_f64()))
+        let end = span_most(start + r.step, span_least(r.max, match e.end { .Some(m) => m.to_f64(), .None => start + 60.0 }))
+        let one = SpansSpan { id: e.id.hash(), name: "", track: (day - days[0]).to_u64(), start, end, fixed: e.locked }
+        let at = c.state.spans.stands(one)
+        let when = match view_times(e, at, at != one) { .Some(m) => t.say_of(", {from} to {to}", [("from", "${t.tongue.clock(m.0)}"), ("to", "${t.tongue.clock(m.1)}")]), .None => "" }
+        out.push(SpansSpan { name: "${e.title}, ${view_day_words(t.tongue, days[at.track])}$when", ..one })
+        of.push(i)
+    }
+    (out, of)
+}
+
+/// The times event `e` is labelled with: its own while it stands where it is drawn, since the drawing keeps inside the
+/// hours shown, and the drawing's once it has been carried off. One with no start has none.
+fn view_times(e: CalendarEvent, drawn: SpansSpan, moved: bool) -> Option<(i64, i64)> {
+    if moved { return .Some((drawn.start.to_i64(), drawn.end.to_i64())) }
+    let .Some(start) = e.start else { return .None }
+    .Some((start, e.end ?? start + 60))
+}
+
+/// Shows `events`, with `today` (`2026-09-16`) marked. The app keeps the state and does what `did` says.
+pub fn calendar_view<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, events: Vec<raktui.CalendarEvent>, today: str, state: raktui.CalendarViewState, spec: CalendarViewSpec,
+    send: |move raktui.CalendarViewPick| -> Msg,
+) {
+    let c = CalView.of(events, today, state, spec)
+    v.scope(key, { move p => send(move p) }) { v => view_box(mut v, t, c) }
+}
+
+fn view_box(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView) {
+    let p = t.part(raktui.parts.schedule.CAL)
+    let id = v.scope_id().child("box")
+    let wide = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let d = raktui.open(mut v, t, "box", p, .Col, ui.Box { h: .Hug }, raktui.Wear { clip: true })
+    view_head(mut v, t, c)
+    if wide > 0.0 {
+        let room = wide - p.edge.left - p.edge.right
+        if c.spec.agenda && wide < 540.0 && c.state.mode != .Day { view_agenda(mut v, t, c) }
+        else if c.state.mode == .Month { view_month(mut v, t, c, room) }
+        else { view_hours(mut v, t, c, room) }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+}
+
+/// A bar with `left` at one end and `right` at the other, one under the other where they do not both fit.
+@inline
+fn ends_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, left: |mut ui.View<Msg>| -> (), right: |mut ui.View<Msg>| -> ()) {
+    let id = v.scope_id().child(key)
+    let pad = p.insets()
+    let room = match t.size_of(id) { .Some(s) => s.0 - pad.left - pad.right, .None => 0.0 }
+    let a = t.size_of(id.child("in").child("left")) ?? (0.0, 0.0)
+    let b = t.size_of(id.child("in").child("right")) ?? (0.0, 0.0)
+    // A row too narrow squeezes its ends until they just fit.
+    let under = room > 0.0 && b.0 > 0.0 && a.0 + b.0 + p.gap > room - 0.25
+    let d = raktui.open(mut v, t, key, p, if under { .Col } else { .Row }, ui.Box { align: if under { .Start } else { .Center }, justify: if under { .Start } else { .SpaceBetween } }, raktui.Wear {})
+    v.stack("left", ui.Box { w: .Hug, h: .Hug }) { v => left(mut v) }
+    v.stack("right", ui.Box { w: .Hug, h: .Hug }) { v => right(mut v) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn view_head(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView) {
+    ends_bar(mut v, t, "head", t.part(raktui.parts.schedule.CAL_HEAD), { v =>
+        v.row("title", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.schedule.CAL_TITLES).gap }) { v =>
+            raktui.text(mut v, "words", t.part(raktui.parts.schedule.CAL_TITLE), c.title(t.tongue))
+            v.row("nav", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.schedule.CAL_NAV).gap }) { v =>
+                v.describe(0u8, t.say("Calendar navigation"))
+                let step = raktui.ButtonSpec { variant: .Outline, size: .Sm, icon_px: 13.0, icon_weight: .Bold }
+                raktui.icon_button(mut v, t, "back", t.say("Previous period"), raktui.icons.CARET_LEFT, step, c.turn(-1))
+                raktui.button(mut v, t, "today", t.say("Today"), raktui.ButtonSpec { variant: .Outline, size: .Sm }, c.just(c.today))
+                raktui.icon_button(mut v, t, "on", t.say("Next period"), raktui.icons.CARET_RIGHT, step, c.turn(1))
+            }
+        }
+    }, { v =>
+        v.row("controls", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.schedule.CAL_CONTROLS).gap }) { v =>
+            view_modes(mut v, t, c)
+            if c.spec.can_create {
+                raktui.button(mut v, t, "new", t.say("New event"), raktui.ButtonSpec { variant: .Primary, size: .Sm, leading: raktui.icons.PLUS, icon_px: 13.0, icon_weight: .Bold },
+                    CalendarViewPick { state: c.state.clone(), did: .Create { date: date_iso(c.at), start: 540 } })
+            }
+        }
+    })
+}
+
+fn view_modes(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView) {
+    let modes: [CalendarViewMode; 3] = [.Month, .Week, .Day]
+    let now: u64 = match c.state.mode { .Month => 0, .Week => 1, .Day => 2 }
+    let p = t.part(raktui.parts.schedule.CAL_MODES)
+    raktui.box(mut v, t, "modes", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        v.describe(0u8, t.say("Calendar view mode"))
+        for i in 0..3 {
+            let on = i == now
+            let skin = raktui.parts.schedule.CAL_MODE.plus(if on { 1 } else { 0 })
+            let name = match i { 0 => t.say("Month"), 1 => t.say("Week"), _ => t.say("Day") }
+            let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h } }
+            choice_hit(mut v, t, "mode$i", .Stack, b, name, ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 }), false, c.shown(modes[i]),
+                { v => choice_arrows(mut v, i, 3, .Some(now), { _ => false }, { k => c.shown(modes[k]) }) }) { v, state =>
+                let q = t.part_in(skin, state)
+                raktui.box(mut v, t, "face", q, .Row, ui.Box { w: .Hug, h: .Fill, align: .Center, justify: .Center }) { v => raktui.text(mut v, "t", q, name) }
+            }
+        }
+    }
+}
+
+fn CalView.shown(c: CalView, mode: CalendarViewMode) -> CalendarViewPick {
+    CalendarViewPick { state: CalendarViewState { mode, date: date_iso(c.at), month: c.state.month } }
+}
+
+fn CalView.open(c: CalView, e: CalendarEvent) -> CalendarViewPick {
+    CalendarViewPick { state: CalendarViewState { more: c.state.more, ..c.shown(c.state.mode).state }, did: .Open { id: e.id.clone() } }
+}
+
+// The month
+
+/// Where the `i`th of `n` equal columns of a width of `room` begins, on a half point as the browser puts its edges.
+fn view_edge(room: f32, n: u64, i: u64) -> f32 { (room * i.to_f32() / n.to_f32() * 2.0 + 0.5).floor() / 2.0 }
+
+fn view_month(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, room: f32) {
+    let strip = t.part(raktui.parts.schedule.CAL_WEEKDAYS)
+    raktui.box(mut v, t, "weekdays", strip, .Row, ui.Box { h: .Fixed { pt: strip.h } }) { v =>
+        v.decorative()
+        let p = t.part(raktui.parts.schedule.CAL_WEEKDAY)
+        for i in 0..7 {
+            v.row_ix(i, ui.Box { w: .Fixed { pt: view_edge(room, 7, i + 1) - view_edge(room, 7, i) }, h: .Hug, pad: p.insets() }) { v =>
+                raktui.text_in(mut v, "t", p, t.tongue.weekday(if c.spec.sunday_first { i } else { (i + 1) % 7 }), .Fill, p.fg)
+            }
+        }
+    }
+    let (from, weeks) = c.weeks()
+    v.col("month", ui.Box {}) { v =>
+        v.describe(0u8, c.title(t.tongue))
+        let grid = v.scope_id()
+        for w in 0..weeks {
+            let own = [c.on(from + (w * 7 + i).to_i64()) for i in 0..7]
+            let most: u64 = 0
+            for one in own {
+                let n = if one.len() > c.spec.most { c.spec.most + 1 } else { one.len() }
+                if n > most { most = n }
+            }
+            let p = t.part(if w + 1 == weeks { raktui.parts.schedule.CAL_WEEK_LAST } else { raktui.parts.schedule.CAL_WEEK })
+            let tall = view_day_height(t, most)
+            raktui.box(mut v, t, "week$w", p, .Row, ui.Box { h: .Fixed { pt: tall + p.edge.bottom } }) { v =>
+                for i in 0..7 { view_day(mut v, t, c, grid, from + (w * 7 + i).to_i64(), i, own[i], view_edge(room, 7, i + 1) - view_edge(room, 7, i), tall) }
+            }
+        }
+    }
+}
+
+/// How tall a day with `n` lines in it is, and never less than one with none.
+fn view_day_height(t: raktui.Theme, n: u64) -> f32 {
+    let p = t.part(raktui.parts.schedule.CAL_DAY)
+    let pad = p.insets()
+    let lines = n.to_f32() * t.part(raktui.parts.schedule.CAL_PILL_NEUTRAL).h + (if n > 0 { (n - 1).to_f32() } else { 0.0 }) * t.part(raktui.parts.schedule.CAL_EVENTS).row_gap
+    let h = pad.top + pad.bottom + t.part(raktui.parts.schedule.CAL_DAY_TOP).h + p.row_gap + lines
+    // The one measured is at its least.
+    if h > p.h { h } else { p.h }
+}
+
+/// The id of day `n`'s box in the month grid, for the keyboard to go to.
+fn CalView.day_id(c: CalView, grid: ui.Id, n: i64) -> ui.Id {
+    let there = CalView { events: [], state: c.to(n), spec: view_spec(c.spec), at: n, today: c.today, month: date_month(n) }
+    let (from, _) = there.weeks()
+    let i = n - from
+    grid.child("week${i / 7}").child("in").child("day${i % 7}")
+}
+
+fn view_day(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, grid: ui.Id, n: i64, col: u64, own: Vec<u64>, w: f32, h: f32) {
+    let key = "day$col"
+    let id = v.scope_id().child(key)
+    let state = t.state(mut v, id)
+    let outside = date_month(n) != c.month
+    let chosen = n == c.at
+    let skin = if chosen { raktui.parts.schedule.CAL_DAY_SELECTED } else if outside { raktui.parts.schedule.CAL_DAY_OUTSIDE } else { raktui.parts.schedule.CAL_DAY }
+    let p = t.part_in(skin, state).to_owned()
+    if col == 6 { p.edge = ui.Insets { right: 0.0, ..p.edge } }
+    v.stack(key, ui.Box.fixed(w, h)) { v =>
+        v.on_click(c.just(n))
+        v.describe((if chosen { ui.SELECTED } else { 0u8 }) | ui.SELECTABLE, view_day_words(t.tongue, n))
+        let keys: [ui.KeyIn; 8] = [.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown]
+        for k in keys {
+            let to = c.step(n, k)
+            v.on_key(k, ui.Mods {}, CalendarViewPick { state: c.to(to), focus: .Some(c.day_id(grid, to)) })
+        }
+        raktui.box(mut v, t, "cell", p, .Col, ui.Box { h: .Fill, gap: p.row_gap }) { v =>
+            let top = t.part(raktui.parts.schedule.CAL_DAY_TOP)
+            v.row("top", ui.Box { h: .Fixed { pt: top.h }, align: .Center, justify: .SpaceBetween }) { v =>
+                view_number(mut v, t, c, n, outside)
+                if c.spec.can_create { view_add(mut v, t, n, c, v.hover_within(id)) }
+            }
+            v.col("events", ui.Box { h: .Hug, gap: t.part(raktui.parts.schedule.CAL_EVENTS).row_gap }) { v =>
+                let most = if own.len() > c.spec.most { c.spec.most } else { own.len() }
+                for i in 0..most { view_pill(mut v, t, i, c, c.events[own[i]]) }
+                if own.len() > most { view_more(mut v, t, c, n, own, most) }
+            }
+        }
+    }
+}
+
+fn view_number(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, n: i64, outside: bool) {
+    let (_, _, d) = date_parts(n)
+    let p = t.part(if n == c.today { raktui.parts.schedule.CAL_NUM_TODAY } else if outside { raktui.parts.schedule.CAL_NUM_OUTSIDE } else { raktui.parts.schedule.CAL_NUM })
+    let least = t.part(raktui.parts.schedule.CAL_NUM_TODAY).h
+    raktui.box(mut v, t, "number", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: least }, min_w: least, align: .Center, justify: .Center }) { v =>
+        raktui.text(mut v, "t", p, if d == 1 { view_short(t.tongue, n) } else { "$d" })
+    }
+}
+
+/// The button that makes an event on a day: seen while the pointer is on the day, or the keyboard on the button.
+fn view_add(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, n: i64, c: CalView, near: bool) {
+    let skin = raktui.parts.schedule.CAL_ADD
+    let rest = t.part(skin)
+    choice_hit(mut v, t, "add", .Stack, ui.Box.fixed(rest.w, rest.h), t.say_of("Create event on {date}", [("date", "${date_iso(n)}")]), 0u8, false,
+        CalendarViewPick { state: c.shown(c.state.mode).state, did: .Create { date: date_iso(n), start: 540 } }, { _ => () }) { v, state =>
+        if !near && !(state is .Focus) { return }
+        let p = t.part_in(skin, state)
+        raktui.box(mut v, t, "face", p, .Row, ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => raktui.icon(mut v, "plus", raktui.icons.PLUS, 11.0, p.fg, .Bold) }
+    }
+}
+
+fn view_pill(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, i: u64, c: CalView, e: CalendarEvent) {
+    let skin = (if e.all_day { raktui.parts.schedule.CAL_PILL_ALL_NEUTRAL } else { raktui.parts.schedule.CAL_PILL_NEUTRAL }).plus(e.tone.ix())
+    let h = t.part(skin).h
+    raktui.press(mut v, t, "event$i", skin, ui.Box { h: .Fixed { pt: h }, align: .Center }, e.title, 0u8, raktui.Wear { clip: true }, c.open(e)) { v, p, _ =>
+        if !e.all_day && e.start is .Some(m) {
+            let time = t.part(raktui.parts.schedule.CAL_PILL_TIME)
+            raktui.text_in(mut v, "time", time, t.tongue.clock(m), .Hug, p.fg)
+        }
+        raktui.text_in(mut v, "title", t.part(raktui.parts.schedule.CAL_PILL_TITLE), e.title, .Fill, p.fg)
+    }
+}
+
+/// The word for the events a day has no room for, and all of them in a panel once it is pressed.
+fn view_more(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, n: i64, own: Vec<u64>, most: u64) {
+    let open = c.state.more is .Some(d) && d == n
+    let id = v.scope_id().child("more")
+    let skin = raktui.parts.schedule.CAL_MORE
+    let shut = c.shown(c.state.mode)
+    let asks = CalendarViewPick { state: CalendarViewState { more: if open { .None } else { .Some(n) }, ..c.shown(c.state.mode).state } }
+    raktui.press(mut v, t, "more", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, t.say_of("+{n} more", [("n", "${own.len() - most}")]), if open { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, asks) { v, p, _ =>
+        raktui.text(mut v, "t", p, t.say_of("+{n} more", [("n", "${own.len() - most}")]))
+    }
+    if !open { return }
+    let p = t.part(raktui.parts.schedule.CAL_POP)
+    raktui.anchored(mut v, t, "all", id, raktui.AnchorSpec { min_w: p.w, max_w: p.w }, shut) { v, move room =>
+        v.describe_dialog()
+        v.describe(0u8, view_day_words(t.tongue, n))
+        raktui.box(mut v, t, "box", p, .Scroll, ui.Box { w: .Fixed { pt: p.w }, h: .Hug, max_h: room.max_h }) { v =>
+            let head = t.part(raktui.parts.schedule.CAL_POP_HEAD)
+            v.col("head", ui.Box { pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: head.margin.bottom } }) { v => raktui.text(mut v, "t", head, view_day_words(t.tongue, n)) }
+            v.col("list", ui.Box { gap: t.part(raktui.parts.schedule.CAL_POP_LIST).row_gap }) { v =>
+                for i in 0..own.len() { view_pill(mut v, t, i, c, c.events[own[i]]) }
+            }
+        }
+    }
+}
+
+// The hours
+
+fn view_hours(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, room: f32) {
+    let days = c.days()
+    let gutter = t.part(raktui.parts.schedule.CAL_CORNER).w
+    let wide = ui.nonneg_f32(room - gutter)
+    let edges = [view_edge(wide, days.len(), i) for i in 0..days.len() + 1]
+    view_columns(mut v, t, c, days, edges)
+    let all = [c.on(d) for d in days]
+    let most: u64 = 0
+    for one in all {
+        let n: u64 = 0
+        for i in one { if c.events[i].all_day { n += 1 } }
+        if n > most { most = n }
+    }
+    if most > 0 { view_all_day(mut v, t, c, days, all, edges, most) }
+    let tallest = t.part(raktui.parts.schedule.CAL_SCROLL).h
+    v.scroll("hours", ui.Box { h: .Fixed { pt: if c.spec.height < tallest { c.spec.height } else { tallest } } }) { v =>
+        v.row("grid", ui.Box { h: .Fixed { pt: c.spec.height } }) { v =>
+            view_clock(mut v, t, c, gutter)
+            view_tracks(mut v, t, c, days, edges)
+        }
+    }
+}
+
+/// The days over the hours: a press chooses one.
+fn view_columns(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, days: Vec<i64>, edges: Vec<f32>) {
+    let strip = t.part(raktui.parts.schedule.CAL_COLS_HEAD)
+    let corner = t.part(raktui.parts.schedule.CAL_CORNER)
+    let name = t.part(raktui.parts.schedule.CAL_COL_DAY)
+    let disc = t.part(raktui.parts.schedule.CAL_COL_NUM)
+    let one = t.part(raktui.parts.schedule.CAL_COL)
+    let pad = one.insets()
+    // Where one of them has no room for its name and date side by side, that one has them under each other, and all are as tall.
+    let two: Vec<bool> = []
+    for i in 0..days.len() {
+        let said = t.tongue.weekday(date_weekday(days[i]).to_u64())
+        let w = v.measure_text(if name.upper { said.upper() } else { said.clone() }, name.font())
+        two.push(w + one.gap + disc.w > edges[i + 1] - edges[i] - pad.left - pad.right)
+    }
+    let tall = if name.line() > disc.h { name.line() } else { disc.h }
+    for w in two { if w { tall = name.line() + disc.h } }
+    let h = tall + pad.top + pad.bottom
+    raktui.box(mut v, t, "days", strip, .Row, ui.Box { h: .Fixed { pt: h + strip.edge.bottom } }) { v =>
+        raktui.box(mut v, t, "corner", corner, .Row, ui.Box.fixed(corner.w, h)) { _ => () }
+        for i in 0..days.len() {
+            let n = days[i]
+            let (_, _, d) = date_parts(n)
+            let skin = if i + 1 == days.len() { raktui.parts.schedule.CAL_COL_LAST } else { raktui.parts.schedule.CAL_COL }
+            let b = ui.Box.fixed(edges[i + 1] - edges[i], h)
+            choice_hit(mut v, t, "day$i", .Stack, b, view_day_words(t.tongue, n), if n == c.at { ui.SELECTED | ui.SELECTABLE } else { ui.SELECTABLE }, false, c.just(n), { _ => () }) { v, state =>
+                let p = t.part_in(skin, state)
+                raktui.box(mut v, t, "face", p, if two[i] { .Col } else { .Row }, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: if two[i] { 0.0 } else { p.gap } }) { v =>
+                    raktui.text(mut v, "name", name, t.tongue.weekday(date_weekday(n).to_u64()))
+                    let q = t.part(if n == c.today { raktui.parts.schedule.CAL_COL_NUM_TODAY } else { raktui.parts.schedule.CAL_COL_NUM })
+                    raktui.box(mut v, t, "date", q, .Row, ui.Box { w: .Fixed { pt: q.w }, h: .Fixed { pt: q.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "t", q, "$d") }
+                }
+            }
+        }
+    }
+}
+
+fn view_all_day(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, days: Vec<i64>, all: Vec<Vec<u64>>, edges: Vec<f32>, most: u64) {
+    let strip = t.part(raktui.parts.schedule.CAL_ALL_DAY)
+    let label = t.part(raktui.parts.schedule.CAL_ALL_DAY_LABEL)
+    let cell = t.part(raktui.parts.schedule.CAL_ALL_DAY_CELL)
+    let pad = cell.insets()
+    let h = pad.top + pad.bottom + most.to_f32() * t.part(raktui.parts.schedule.CAL_PILL_ALL_NEUTRAL).h + (most - 1).to_f32() * cell.row_gap
+    raktui.box(mut v, t, "whole", strip, .Row, ui.Box { h: .Fixed { pt: h + strip.edge.bottom } }) { v =>
+        raktui.box(mut v, t, "label", label, .Row, ui.Box { w: .Fixed { pt: label.w }, h: .Fixed { pt: h }, align: .Center, justify: .End }) { v => raktui.text(mut v, "t", label, t.say("All day")) }
+        for i in 0..days.len() {
+            let p = cell.to_owned()
+            if i + 1 == days.len() { p.edge = ui.Insets { right: 0.0, ..p.edge } }
+            raktui.box(mut v, t, "day$i", p, .Col, ui.Box.fixed(edges[i + 1] - edges[i], h)) { v =>
+                let k: u64 = 0
+                for e in all[i] {
+                    if c.events[e].all_day { view_pill(mut v, t, k, c, c.events[e]) }
+                    k += 1
+                }
+            }
+        }
+    }
+}
+
+/// The hours down the side. The first and the last stand inside the edge that would cut them in half.
+fn view_clock(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, w: f32) {
+    let p = t.part(raktui.parts.schedule.CAL_GUTTER)
+    let q = t.part(raktui.parts.schedule.CAL_HOUR)
+    let h = c.spec.height
+    let line = q.line()
+    let hours = c.spec.to_hour - c.spec.from_hour
+    raktui.box(mut v, t, "clock", p, .Stack, ui.Box.fixed(w, h)) { v =>
+        v.decorative()
+        for i in 0..(hours + 1).to_u64() {
+            let y = h * i.to_f32() / hours.to_f32()
+            let top = if i == 0 { y + 2.0 } else if i.to_i64() == hours { y - line - 2.0 } else { y - line / 2.0 }
+            let _ = v.paint_text(t.tongue.clock((c.spec.from_hour + i.to_i64()) * 60), ui.PaintText { at: ui.Rect.new(0.0, top, w - p.edge.right - 8.0, line), color: q.fg, font: ui.Font.aligned(q.size, q.face, .Right) })
+        }
+    }
+}
+
+/// The days side by side, and their events over them.
+fn view_tracks(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, days: Vec<i64>, edges: Vec<f32>) {
+    let (value, of) = c.spans(t)
+    let g = raktui.spans_group(v, t.live, "days", c.title(t.tongue), [i for i in 0..days.len()], value, c.state.spans, c.line())
+    let lanes = span_lanes([s.stretch() for s in g.spans])
+    let h = c.spec.height
+    let wide = edges[days.len()]
+    let rule = t.part(raktui.parts.schedule.CAL_TRACK)
+    let hour = t.part(raktui.parts.schedule.CAL_LINE)
+    let hours = (c.spec.to_hour - c.spec.from_hour).to_u64()
+    raktui.spans(mut v, t.live, g, ui.Box.fixed(wide, h), { move ev => c.did(move ev) }) { v =>
+        for i in 0..hours + 1 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, view_half(h * i.to_f32() / hours.to_f32()), wide, 1.0), fill: hour.bg ?? ui.Color.clear() }) }
+        for i in 1..days.len() { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edges[i] - rule.edge.right, 0.0, rule.edge.right, h), fill: rule.ink[1] ?? ui.Color.clear() }) }
+        v.row("under", ui.Box { h: .Fill }) { v => for i in 0..days.len() { raktui.spans_track(mut v, g, i, ui.Box.fixed(edges[i + 1] - edges[i], h)) { _ => () } } }
+        let r = g.range
+        for late in [false, true] {
+            for d in 0..days.len() {
+                let across = edges[d + 1] - edges[d] - (if d + 1 < days.len() { rule.edge.right } else { 0.0 })
+                for i in 0..g.spans.len() {
+                    let one = g.spans[i]
+                    // The one on its way is drawn over the rest.
+                    if one.track != d || g.stance(one.id).carried() != late { continue }
+                    let part = 1.0 / lanes[i].lanes.to_f64()
+                    let into = (across.to_f64() * span_round(lanes[i].lane.to_f64() * part * 10000.0) / 10000.0).to_f32()
+                    let w = (across.to_f64() * span_round(part * 10000.0) / 10000.0).to_f32()
+                    let top = r.share(one.start) * h.to_f64()
+                    let tall = span_round((one.end - one.start) / r.reach() * 10000.0) / 10000.0 * h.to_f64()
+                    view_event(mut v, t, g, one, c.events[of[i]], one != value[i], ui.Rect.new(edges[d] + into, top.to_f32(), w, tall.to_f32()))
+                }
+            }
+        }
+        for d in 0..days.len() {
+            if days[d] != c.today || c.spec.now is .None { continue }
+            let now = (c.spec.now ?? 0).to_f64()
+            if now < r.min || now > r.max { continue }
+            let line = t.part(raktui.parts.schedule.CAL_NOW)
+            let dot = t.part(raktui.parts.schedule.CAL_NOW_DOT)
+            let y = ((now - r.min) / r.reach() * h.to_f64()).to_f32() - 1.0
+            let to = edges[d + 1] - (if d + 1 < days.len() { rule.edge.right } else { 0.0 })
+            v.stack("now", ui.Box.fixed(wide, h)) { v =>
+                v.decorative()
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edges[d], view_half(y), to - edges[d], line.h), fill: line.bg ?? ui.Color.clear() })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(edges[d] - 4.0, view_half(y - 3.0), dot.w, dot.h), fill: dot.bg ?? ui.Color.clear(), radius: dot.h / 2.0 })
+            }
+        }
+    }
+}
+
+/// The half point nearest `x`, where the browser puts an edge.
+fn view_half(x: f32) -> f32 { (x * 2.0 + 0.5).floor() / 2.0 }
+
+fn view_event(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, g: raktui.SpansGroup, one: SpansSpan, e: CalendarEvent, moved: bool, at: ui.Rect) {
+    // The events stand off the line of their day, as wide as they were: the next one, or the next day, is run over.
+    let off = t.part(raktui.parts.schedule.CAL_SPAN_NEUTRAL).margin.left
+    let left = view_half(at.x + off)
+    let top = view_half(at.y)
+    let w = view_half(at.x + off + at.w) - left
+    let h = view_half(at.y + at.h) - top
+    v.col("at-${e.id}", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { v =>
+        raktui.spans_part(mut v, g, one.id, ui.Box.fixed(w, h)) { v, it =>
+            let p = t.part_in(raktui.parts.schedule.CAL_SPAN_NEUTRAL.plus(e.tone.ix()), t.posed(it)).to_owned()
+            if it.carried() { p.shadows = t.lift(.Pop).shadows.clone() }
+            let d = raktui.open(mut v, t, "face", p, .Stack, ui.Box { h: .Fill, pad: p.edge }, raktui.Wear { clip: true })
+            let body = t.part(raktui.parts.schedule.CAL_SPAN_BODY)
+            v.col("body", ui.Box { h: .Hug, pad: body.insets(), gap: body.row_gap }) { v =>
+                if view_times(e, one, moved) is .Some(m) { raktui.text_in(mut v, "time", t.part(raktui.parts.schedule.CAL_SPAN_TIME), "${t.tongue.clock(m.0)} – ${t.tongue.clock(m.1)}", .Fill, p.fg) }
+                raktui.text_in(mut v, "title", t.part(raktui.parts.schedule.CAL_SPAN_TITLE), e.title, .Fill, p.fg)
+                if e.location.len() > 0 && one.end - one.start >= 60.0 {
+                    let q = t.part(raktui.parts.schedule.CAL_SPAN_LOC)
+                    // As strong as the browser's 0.8 of it.
+                    let ink = chart_blend(p.fg, 0.8, p.bg ?? t.surface())
+                    v.row("place", ui.Box { h: .Hug, align: .Center, gap: q.gap, pad: ui.Insets { left: 0.0, top: q.margin.top, right: 0.0, bottom: 0.0 } }) { v =>
+                        raktui.icon(mut v, "pin", raktui.icons.MAP_PIN, 11.0, ink)
+                        let words = t.part(raktui.parts.schedule.CAL_SPAN_PLACE).to_owned()
+                        words.fg = ink
+                        raktui.prose(mut v, "t", words, e.location)
+                    }
+                }
+            }
+            raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+        }
+    }
+}
+
+fn CalView.did(c: CalView, move ev: SpansEvent) -> CalendarViewPick {
+    let s = c.state.spans.clone()
+    let did = CalendarViewDid.Nothing
+    let done = s.take(move ev)
+    for e in c.events {
+        match done {
+            .Some(.Pressed { id }) if id == e.id.hash() => { did = .Open { id: e.id.clone() } }
+            .Some(.Moved { span, .. }) if span.id == e.id.hash() => {
+                did = .Put(CalendarEvent { date: date_iso(c.days()[span.track]), start: .Some(span.start.to_i64()), end: .Some(span.end.to_i64()), ..e.clone() })
+            }
+            _ => ()
+        }
+    }
+    CalendarViewPick { state: CalendarViewState { spans: move s, ..c.shown(c.state.mode).state }, did: move did }
+}
+
+// The list
+
+fn view_agenda(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView) {
+    let (from, to) = if c.state.mode == .Month { (month_start(c.month), month_start(c.month + 1)) } else {
+        let days = c.days()
+        (days[0], days[6] + 1)
+    }
+    let list = raktui.ItemsSpec { lead: .Dot, bordered: false, dots: raktui.parts.schedule.CAL_STATE_NEUTRAL }
+    let first = true
+    let any = false
+    for e in c.events { if date_of(e.date) is .Some(n) && n >= from && n < to {
+        any = true
+        list.lead_w = std.f32.max(list.lead_w, list.dot_w(t, e.tone))
+    } }
+    if !any { raktui.items_empty(mut v, t, "agenda", t.say("No scheduled events"), "") { _ => () }; return }
+    raktui.item_list(mut v, t, "agenda", list) { v =>
+        v.describe(0u8, c.title(t.tongue))
+        for n in from..to {
+            let own = c.on(n)
+            if own.len() == 0 { continue }
+            raktui.item_group_head(mut v, t, "head$n", view_day_words(t.tongue, n), "", first)
+            first = false
+            v.col("day$n", ui.Box {}) { v =>
+                for i in 0..own.len() {
+                    let e = c.events[own[i]]
+                    raktui.item_press(mut v, t, list.at_in_group(i, own.len()), raktui.Item { title: e.title.clone(), note: view_note(t, e), tone: e.tone }, c.open(e)) { _ => () }
+                }
+            }
+        }
+    }
+}
+
+/// "9 AM – 10 AM · Plant room".
+fn view_note(t: raktui.Theme, e: CalendarEvent) -> str {
+    let when = if e.all_day { t.say("All day") } else {
+        match e.start {
+            .None => t.say("All day")
+            .Some(m) => match e.end { .Some(z) => "${t.tongue.clock(m)} – ${t.tongue.clock(z)}", .None => t.tongue.clock(m) }
+        }
+    }
+    if e.location.len() > 0 { "$when · ${e.location}" } else { when }
+}

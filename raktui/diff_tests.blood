@@ -1,0 +1,181 @@
+/// What differs between two texts: `raktui/diff.blood`, and reading code: `raktui/code_ink.blood`.
+namespace raktui.diff_tests
+
+fn shape(d: raktui.Diff) -> str {
+    let out = ""
+    for l in d.lines { out.push(match l.kind { .Same => " ", .Gone => "-", .New => "+" }) }
+    out
+}
+
+test "Diff keeps the lines both have and says which came and went" {
+    let d = raktui.Diff.of("a\nb\nc\nd", "a\nc\nx\nd")
+    assert shape(d) == " - + "
+    assert d.added == 1 && d.gone == 1
+    assert d.lines[2].old == .Some(3) && d.lines[2].new == .Some(2)
+    assert d.lines[4].old == .Some(4) && d.lines[4].new == .Some(4)
+}
+
+test "Diff of a new file, a removed one and an equal one" {
+    assert shape(raktui.Diff.of("", "a\nb")) == "++"
+    assert shape(raktui.Diff.of("a\nb", "")) == "--"
+    assert shape(raktui.Diff.of("a\nb", "a\nb")) == "  "
+}
+
+test "Diff marks the words that changed in a line, whole" {
+    let d = raktui.Diff.of("let wait = 100", "let wait = 1000")
+    assert d.lines[0].marks == [raktui.Marked { from: 11, to: 14 }]
+    assert d.lines[1].marks == [raktui.Marked { from: 11, to: 15 }]
+    // Two lines with nothing in common are not one line changed.
+    assert raktui.Diff.of("open(door)", "return 4").lines[0].marks == []
+}
+
+test "Diff.pieces folds what is far from a change, and opens it again" {
+    let was = ""
+    for i in 0..20 { was.push("line $i\n") }
+    let d = raktui.Diff.of(was, was.replace("line 10\n", "line ten\n"))
+    let folded = d.pieces(3, [], false)
+    assert folded[0] == .Fold { from: 0, count: 7 }
+    assert folded[1] == .Line { at: 7 }
+    assert folded.len() == 1 + 3 + 2 + 3 + 1
+    assert d.pieces(3, [0], false).len() == folded.len() + 6
+    let split = d.pieces(3, [], true)
+    assert split[4] == .Pair { old: .Some(10), new: .Some(11) }
+}
+
+test "code_inks reads a line" {
+    let said: Vec<str> = []
+    let line = "const wait = limit(\"4 s\", Clock) // soon"
+    for one in raktui.code_inks(line) { if one.ink != .Mark && one.ink != .Plain { said.push(line[one.from..one.to].trim()) } }
+    assert said == ["const", "limit", "\"4 s\"", "Clock", "// soon"]
+}
+
+test "code_breaks breaks at a space, and inside a word longer than the room" {
+    assert raktui.code_breaks("one two three", 8) == [(0, 8), (8, 13)]
+    assert raktui.code_breaks("abcdefghij", 4) == [(0, 4), (4, 8), (8, 10)]
+    assert raktui.code_breaks("", 8) == [(0, 0)]
+    // The second piece stands two letters in, so it has two fewer.
+    assert raktui.code_breaks("  aaaa bbbb cc", 9) == [(0, 7), (7, 14)]
+    assert raktui.code_breaks("  aaaa bbbb ccc", 9) == [(0, 7), (7, 12), (12, 15)]
+}
+
+test "an ink is moved only as far as it takes to be read" {
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    let black = ui.Color.from_rgb(0x161616, 1.0)
+    assert raktui.readable(ui.Color.from_rgb(0x0b34f4, 1.0), white, black) == ui.Color.from_rgb(0x0b34f4, 1.0)
+    assert !(raktui.readable(ui.Color.from_rgb(0xf2cf76, 1.0), white, black) == ui.Color.from_rgb(0xf2cf76, 1.0))
+}
+
+enum Msg { Diff(raktui.DiffEvent), Toggle, Prompt(raktui.PromptEvent) }
+
+struct Desk { t: raktui.Theme, kind: str, was: str, diff: raktui.DiffState = raktui.DiffState {}, open: bool = false, prompt: raktui.PromptState = raktui.PromptState {}, attached: str = "", said: str = "" }
+
+fn spec() -> raktui.PromptSpec { raktui.PromptSpec { offered: [raktui.Attachment { id: "notes", label: "notes.md", kind: .File }], arrow: true } }
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Diff(e) => { s.diff.take(e) }
+        .Toggle => { s.open = !s.open }
+        .Prompt(e) => {
+            match s.prompt.take(spec(), move e) {
+                .Some(.Attach(id)) => { s.attached = move id }
+                .Some(.Send(words)) => { s.said = move words }
+                _ => ()
+            }
+        }
+    }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    // The window stretches what stands first in it, so the height is that of what stands within.
+    v.col("page", ui.Box { w: .Fill, h: .Fill }) { v => v.stack("all", ui.Box { h: .Hug }) { v => match s.kind {
+        "call" => raktui.tool_call(mut v, t, "c", raktui.ToolCallSpec { name: "Read", said: "notes.md", open: s.open, folds: true }, .Toggle, |mut _v| {}, |mut v| raktui.code_block(mut v, t, "out", s.was, raktui.CodeBlockSpec {}))
+        "prompt" => raktui.composer_with(mut v, t, "c", spec(), s.prompt, { move e => .Prompt(move e) }, |mut _v| {})
+        _ => raktui.diff_view(mut v, t, "c", raktui.Diff.of(s.was, "${s.was}more"), s.diff, raktui.DiffSpec { split: s.kind == "split" }) { e => .Diff(e) }
+    } } }
+}
+
+fn desk(kind: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let was = ""
+    for i in 0..20 { was.push("line $i\n") }
+    Desk { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone(), was }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        a.w.invalidate()
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+        // As `raktui.run` does: what opens over the page has the keyboard.
+        if s.t.refocus(a.w) is .Some(id) { a.w.input_with(mut s, .Focus { id }, draw, on) }
+    }
+}
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(1024u64, 800.0, 700.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) {
+    a.w.input_with(mut s, .Key { key: move k }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn high(s: Desk) -> f32 { match s.t.size_of(ui.key("page").child("all")) { .Some(x) => x.1, .None => 0.0 } }
+
+test "a fold of a diff is opened with the keyboard, one line under another and side by side" {
+    provide { std.sys.Host } {
+        for kind in ["one", "split"] {
+            let s = desk(kind)?
+            let a = stand(mut s)
+            let was = high(s)
+            key(mut a, mut s, .Tab)
+            key(mut a, mut s, .Enter)
+            assert s.diff == raktui.DiffState { open: [0] }
+            assert high(s) > was + 200.0
+        }
+    }
+}
+
+test "a tool call unfolds what came of it" {
+    provide { std.sys.Host } {
+        let s = desk("call")?
+        let a = stand(mut s)
+        let was = high(s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.open && high(s) > was + 200.0
+    }
+}
+
+test "a composer with a bar of the app's own attaches what is offered" {
+    provide { std.sys.Host } {
+        let s = desk("prompt")?
+        let a = stand(mut s)
+        // The words come first, and then the button that attaches.
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.prompt.adding
+        // The first Tab goes to what closes the list, a press beside it, and the second to its first thing.
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Enter)
+        assert s.attached == "notes" && !s.prompt.adding
+    }
+}
+
+test "a long line is broken to the room the view has, not the window" {
+    provide { std.sys.Host } {
+        let s = Desk { was: "${"word ".repeat(40)}\n", ..desk("one")? }
+        let a = stand(mut s)
+        assert high(s) > 0.0 && high(s) < 700.0
+        assert high(s) > s.t.part(raktui.parts.editors.CODE_TEXT).line() * 3.0
+    }
+}

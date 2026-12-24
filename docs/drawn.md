@@ -29,16 +29,16 @@ part: there is no way to send colours, sizes, pictures, code or HTML. What it ca
 ## The smallest app
 
 ```blood
-struct Answers { answer: rakt.DrawnAnswer, state: rakt.DrawnState = rakt.DrawnState {} }
+struct Answers { answer: raktui.DrawnAnswer, state: raktui.DrawnState = raktui.DrawnState {} }
 
 @derive(Show)
-enum Msg { Drawn(rakt.DrawnEvent) }
+enum Msg { Drawn(raktui.DrawnEvent) }
 
-impl rakt.App<Msg> for Answers {
-    fn draw(s: Answers, t: rakt.Theme, mut v: ui.View<Msg>) {
-        rakt.drawn_answer(mut v, t, "answer", s.answer, s.state, rakt.DrawnSpec {}) { move ev => .Drawn(move ev) }
+impl raktui.App<Msg> for Answers {
+    fn draw(s: Answers, t: raktui.Theme, mut v: ui.View<Msg>) {
+        raktui.drawn_answer(mut v, t, "answer", s.answer, s.state, raktui.DrawnSpec {}) { move ev => .Drawn(move ev) }
     }
-    fn on(mut s: Answers, mut t: rakt.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    fn on(mut s: Answers, mut t: raktui.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
         let .Drawn(ev) = msg
         let .Some(press) = s.state.take(mut t, s.answer, ev.clone()) else { return }
         match press.action {
@@ -60,7 +60,7 @@ today.")` says under a field what is wrong with it. `press.json()` is the same f
 
 ## What the model has to be told
 
-`rakt.drawn_guide()` is a text for the system prompt: how to answer, every kind with its fields, and an example of each. It is
+`raktui.drawn_guide()` is a text for the system prompt: how to answer, every kind with its fields, and an example of each. It is
 written from the table that reads the answers, and a test draws every example in it. Put your own part before it: what the app is,
 what the model knows, and which actions a button may name.
 
@@ -107,21 +107,21 @@ model from the page: whoever opens it could read the key. Let a server of yours 
 Describe the part, and draw it with the library's components:
 
 ```blood
-fn own() -> Vec<rakt.DrawnOwn> {
-    [rakt.DrawnOwn {
+fn own() -> Vec<raktui.DrawnOwn> {
+    [raktui.DrawnOwn {
         name: "donor", said: "A donor and a button to call them.", shown: r#"{"id":"first","kind":"donor","donor":"38"}"#
-        takes: [rakt.DrawnTake { name: "donor", takes: .Line, need: true, said: "their number in the centre's list" }]
+        takes: [raktui.DrawnTake { name: "donor", takes: .Line, need: true, said: "their number in the centre's list" }]
     }]
 }
 
-rakt.drawn_answer_with(mut v, t, "answer", s.answer, s.state, spec, { move ev => .Drawn(move ev) }) { v, x => donor_card(mut v, t, x) }
+raktui.drawn_answer_with(mut v, t, "answer", s.answer, s.state, spec, { move ev => .Drawn(move ev) }) { v, x => donor_card(mut v, t, x) }
 ```
 
-Start the answer with `DrawnAnswer.with(own(), [])` and take the guide from `rakt.drawn_guide_with(own(), [])`.
+Start the answer with `DrawnAnswer.with(own(), [])` and take the guide from `raktui.drawn_guide_with(own(), [])`.
 
 The best of such a part is that it can take an id and nothing else. The model says "donor 38", and the app fills in the name, the
 blood group and the day of the last gift from its own records. The model cannot make those up, and never has to be sent them.
-`examples/ask/desk/donors.blood` does this; for a number that is not in the list it says so with `rakt.drawn_quiet`.
+`examples/ask/desk/donors.blood` does this; for a number that is not in the list it says so with `raktui.drawn_quiet`.
 
 ## Blocks a model makes
 
@@ -145,7 +145,7 @@ is not in the guide.
 ## Take it as code
 
 `answer.source()` writes an answer as Blood: an app that draws the same screen by calling the library, for you to go on from.
-`rakt.drawn_source(kept, own())` writes a kept block as a function with its fields as arguments. `examples/taken` is such code, built
+`raktui.drawn_source(kept, own())` writes a kept block as a function with its fields as arguments. `examples/taken` is such code, built
 with everything else, and a test says when it no longer is what `source` writes.
 
     ask --answer answer.jsonl --code screen.blood

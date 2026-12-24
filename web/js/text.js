@@ -9,7 +9,7 @@ const decoder = new TextDecoder()
 const TURNED = /[\p{sc=Hebr}\p{sc=Arab}\p{sc=Syrc}\p{sc=Thaa}\p{sc=Nkoo}]/u, BACK = '\u200f'
 const way = text => TURNED.test(text) && (text[0] === BACK || TURNED.test(text.match(/\p{L}/u)?.[0] ?? '')) ? BACK : ''
 const ATLAS = 2048
-// The toolkit's own faces, which rakt names only where a look names none.
+// The toolkit's own faces, which raktui names only where a look names none.
 const OWN = ['400', '500', '600', '700', '400', '300', '400']
 const MONO = 'ui-monospace, "DejaVu Sans Mono", monospace', SANS = 'system-ui, sans-serif'
 const LINEAR = Float32Array.from({ length: 256 }, (_, i) => (i / 255 <= 0.04045 ? i / 255 / 12.92 : ((i / 255 + 0.055) / 1.055) ** 2.4))

@@ -1,0 +1,363 @@
+/// A conversation with the assistant: the questions, and under each the answer with what it thought, did and proposes.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum Speaker { Person, Assistant }
+
+pub struct Message {
+    pub id: str
+    pub by: Speaker = .Assistant
+    /// Plain words, in which `code`, a mention ("@ana") and a record's code ("WO-101") are dressed as such.
+    pub said: str = ""
+    pub at: str = ""
+    /// Which of the assistant's settings answered.
+    pub model: str = ""
+    /// More words are on their way.
+    pub live: bool = false
+    pub context: Vec<raktui.Attachment> = []
+    pub thoughts: Vec<raktui.Thought> = []
+    pub steps: Vec<raktui.ToolStep> = []
+    /// Pieces of its own the answer comes with, one flag each: false while it is being made. The caller draws the ready ones.
+    pub blocks: Vec<bool> = []
+    /// What the answer rests on.
+    pub sources: Vec<str> = []
+    pub proposals: Vec<raktui.Proposal> = []
+    /// Can be asked for anew: not one that still arrives, nor one that something came of.
+    pub anew: bool = true
+}
+
+/// How much of what the assistant thought is shown.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum ThoughtsShown { Folded, Open, Hidden }
+
+pub struct ThreadSpec {
+    pub author: str = "Assistant"
+    pub thoughts: ThoughtsShown = .Folded
+    /// As wide as a page of text at most, in the middle.
+    pub paged: bool = false
+    /// In a window of its own the page's lines are higher, and the hour under a question with them.
+    apart: bool = false
+}
+
+/// `turn` is the message's number in the thread, `nth` the thing's number in the message.
+@derive(Show)
+pub enum ThreadEvent {
+    Thought { turn: u64, nth: u64, ev: raktui.ThoughtEvent }
+    Step { turn: u64, ev: raktui.StepEvent }
+    Copy { turn: u64 }
+    Again { turn: u64 }
+    Source { turn: u64, nth: u64 }
+    Proposal { turn: u64, nth: u64, act: raktui.ProposalAct }
+}
+
+@derive(Eq)
+pub enum ThreadAsk {
+    /// Copy these words: `t.clip`. The button says so for a moment.
+    Copy(str)
+    Again(str)
+    Source { id: str, nth: u64 }
+    Proposal { id: str, nth: u64, act: raktui.ProposalAct }
+}
+
+struct TurnState { id: str, thoughts: Vec<raktui.ThoughtState>, steps: raktui.StepsState }
+
+/// What is unfolded in a thread.
+pub struct ThreadState { turns: Vec<TurnState> = [] }
+
+fn ThreadState.turn(s: ThreadState, m: Message, shown: ThoughtsShown) -> TurnState {
+    for one in s.turns { if one.id == m.id { return TurnState { id: one.id.clone(), thoughts: one.thoughts.clone(), steps: one.steps.clone() } } }
+    TurnState { id: m.id.clone(), thoughts: [raktui.ThoughtState { open: shown == .Open } for _ in m.thoughts], steps: raktui.StepsState {} }
+}
+
+fn ThreadState.keep(mut s: ThreadState, move one: TurnState) {
+    for i in 0..s.turns.len() {
+        if s.turns[i].id == one.id {
+            s.turns[i] = move one
+            return
+        }
+    }
+    s.turns.push(move one)
+}
+
+pub fn ThreadState.take(mut s: ThreadState, all: Vec<Message>, spec: ThreadSpec, ev: ThreadEvent) -> Option<ThreadAsk> {
+    match ev {
+        .Thought { turn, nth, ev } => {
+            if turn >= all.len() { return .None }
+            let one = s.turn(all[turn], spec.thoughts)
+            while one.thoughts.len() <= nth { one.thoughts.push(raktui.ThoughtState { open: spec.thoughts == .Open }) }
+            one.thoughts[nth].take(ev)
+            s.keep(move one)
+            .None
+        }
+        .Step { turn, ev } => {
+            if turn >= all.len() { return .None }
+            let one = s.turn(all[turn], spec.thoughts)
+            one.steps.take(all[turn].steps, ev)
+            s.keep(move one)
+            .None
+        }
+        .Copy { turn } => {
+            if turn >= all.len() { return .None }
+            .Some(.Copy(all[turn].said.clone()))
+        }
+        .Again { turn } => if turn < all.len() { .Some(.Again(all[turn].id.clone())) } else { .None }
+        .Source { turn, nth } => if turn < all.len() { .Some(.Source { id: all[turn].id.clone(), nth }) } else { .None }
+        .Proposal { turn, nth, act } => if turn < all.len() { .Some(.Proposal { id: all[turn].id.clone(), nth, act }) } else { .None }
+    }
+}
+
+@derive(Copy, Eq, Show)
+enum BitKind { Words, Code, Name }
+
+@derive(Eq, Show)
+struct SpokenBit { said: str, kind: BitKind }
+
+fn name_byte(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' }
+
+/// Written like a record's code, but the names of standards.
+const STANDARDS: str = " AES ASCII CP CRC DES ECMA ES HTTP IEEE ISO MD PKCS RFC RSA SHA SSL TLS UCS UTC UTF "
+
+/// Where a mention that begins at `at` ends; `at` itself where none does.
+fn mention_end(said: str, at: u64) -> u64 {
+    if at > 0 && (name_byte(said.byte(at - 1)) || said.byte(at - 1) == '.' || said.byte(at - 1) == '@' || said.byte(at - 1) == '-') { return at }
+    let to = at + 1
+    while to < said.len() && name_byte(said.byte(to)) { to += 1 }
+    if to == at + 1 { return at }
+    while to + 1 < said.len() && (said.byte(to) == ':' || said.byte(to) == '.' || said.byte(to) == '-') && name_byte(said.byte(to + 1)) {
+        to += 1
+        while to < said.len() && name_byte(said.byte(to)) { to += 1 }
+    }
+    to
+}
+
+/// Where a record's code that begins at `at` ends; `at` itself where none does.
+fn record_end(said: str, at: u64) -> u64 {
+    if at > 0 && (name_byte(said.byte(at - 1)) || said.byte(at - 1) == '-') { return at }
+    let to = at
+    while to < said.len() && said.byte(to) >= 'A' && said.byte(to) <= 'Z' { to += 1 }
+    let head = to - at
+    if head < 2 || head > 5 || to >= said.len() || said.byte(to) != '-' { return at }
+    let from = to + 1
+    to = from
+    while to < said.len() && said.byte(to) >= '0' && said.byte(to) <= '9' { to += 1 }
+    if to - from < 2 || to - from > 6 || (to < said.len() && (name_byte(said.byte(to)) || said.byte(to) == '-')) { return at }
+    if STANDARDS.contains(" ${said[at..from - 1]} ") { return at }
+    to
+}
+
+/// The words with what is code and what is a name set apart.
+fn spoken(said: str) -> Vec<SpokenBit> {
+    let out: Vec<SpokenBit> = []
+    let from: u64 = 0
+    let at: u64 = 0
+    while at < said.len() {
+        let b = said.byte(at)
+        let (start, end, next, kind) = if b == '`' {
+            let to = at + 1
+            while to < said.len() && said.byte(to) != '`' { to += 1 }
+            if to < said.len() && to > at + 1 { (at + 1, to, to + 1, BitKind.Code) } else { (at, at, at, BitKind.Words) }
+        } else if b == '@' {
+            let to = mention_end(said, at)
+            (at, to, to, BitKind.Name)
+        } else if b >= 'A' && b <= 'Z' {
+            let to = record_end(said, at)
+            (at, to, to, BitKind.Name)
+        } else { (at, at, at, BitKind.Words) }
+        if next == at {
+            at += 1
+            continue
+        }
+        if at > from { out.push(SpokenBit { said: said[from..at].clone(), kind: .Words }) }
+        out.push(SpokenBit { said: said[start..end].clone(), kind })
+        at = next
+        from = next
+    }
+    if from < said.len() { out.push(SpokenBit { said: said[from..].clone(), kind: .Words }) }
+    out
+}
+
+/// The words as runs in the look of `words`. In an answer the lines are higher, so what is set apart is measured there too.
+fn spoken_runs(t: raktui.Theme, said: str, words: raktui.PartId, live: bool) -> Vec<raktui.Run> {
+    let code = raktui.parts.ai.THREAD_BODY_CODE
+    let name = if words == raktui.parts.ai.THREAD_BODY { raktui.parts.ai.THREAD_BODY_REF } else { raktui.parts.ai.THREAD_REF }
+    let out: Vec<raktui.Run> = [raktui.Run { said: b.said.clone(), part: match b.kind { .Words => words, .Code => code, .Name => name }, chip: b.kind != .Words, over: b.kind == .Code, drop: match b.kind { .Words => .None, .Code => .Some(t.part(code).y), .Name => .Some(t.part(name).y) } } for b in spoken(said)]
+    if live { out.push(raktui.Run { said: "", part: raktui.parts.ai.THREAD_CURSOR, caret: true }) }
+    out
+}
+
+/// How wide the longest line is before any is wrapped.
+fn runs_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, runs: Vec<raktui.Run>) -> f32 {
+    let most: f32 = 0.0
+    let line: f32 = 0.0
+    for r in runs {
+        let p = t.part(r.part)
+        if r.chip {
+            line += tag_width(mut v, p, r.said)
+        } else {
+            let first = true
+            for one in r.said.split("\n") {
+                if !first { line = 0.0 }
+                first = false
+                line += v.measure_text(one, p.font())
+                if line > most { most = line }
+            }
+        }
+        if line > most { most = line }
+    }
+    most
+}
+
+/// The messages one under another. `block` draws a piece of an answer's own by the message's number and its own.
+pub fn thread<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, all: Vec<Message>, state: ThreadState, spec: ThreadSpec, on: |move ThreadEvent| -> Msg,
+    block: |mut ui.View<Msg>, u64, u64| -> (),
+) {
+    thread_wide(mut v, t, key, all, state, spec, head_size(t, v.scope_id().child(key), v.width()), on, block)
+}
+
+/// The thread, `room` points wide.
+fn thread_wide<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, all: Vec<Message>, state: ThreadState, spec: ThreadSpec, room: f32, on: |move ThreadEvent| -> Msg,
+    block: |mut ui.View<Msg>, u64, u64| -> (),
+) {
+    let g = v.open_stack(key, ui.Box { h: .Hug })
+    let list = v.open_col("turns", ui.Box { h: .Hug, gap: t.part(raktui.parts.ai.THREAD_LOG).row_gap })
+    for i in 0..all.len() {
+        if all[i].by == .Person { person_turn(mut v, t, i, all[i], spec.apart, room) } else { answer_turn(mut v, t, i, all[i], state, spec, room, on, block) }
+    }
+    v.end(move list)
+    v.end(move g)
+}
+
+fn person_turn<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, m: Message, apart: bool, room: f32) {
+    let p = t.part(raktui.parts.ai.THREAD_BUBBLE)
+    let around = p.insets().left + p.insets().right
+    let runs = spoken_runs(t, m.said, raktui.parts.ai.THREAD_SAID, false)
+    let pill = t.part(raktui.parts.ai.THREAD_PILL)
+    let gap = t.part(raktui.parts.ai.THREAD_CONTEXT).gap
+    let widths: Vec<f32> = []
+    let pills: f32 = 0.0
+    for one in m.context {
+        let w = tag_width(mut v, pill, one.label) + 12.0 + pill.gap
+        pills += w + (if widths.len() > 0 { gap } else { 0.0 })
+        widths.push(w)
+    }
+    // No wider than 32rem or most of the room, and no wider than it needs.
+    let most = if room * 0.86 < 512.0 { room * 0.86 } else { 512.0 }
+    let own = runs_width(mut v, t, runs)
+    let whole = (if own > pills { own } else { pills }) + around
+    let g = v.open_col("m$i", ui.Box { h: .Hug, align: .End, gap: t.part(raktui.parts.ai.THREAD_TURN).row_gap })
+    let b = raktui.open(mut v, t, "bubble", p, .Col, ui.Box { w: .Fixed { pt: if whole > most { most } else { whole + 0.1 } }, h: .Hug }, raktui.Wear {})
+    if widths.len() > 0 {
+        let around = v.open_col("about", ui.Box { h: .Hug, pad: t.part(raktui.parts.ai.THREAD_CONTEXT).margin })
+        wrapped(mut v, "pills", widths, most - (p.insets().left + p.insets().right), Wrapped { gap, row_gap: gap }) { v, n => context_pill(mut v, t, n, m.context[n]) }
+        v.end(move around)
+    }
+    raktui.rich(mut v, t, "said", t.part(raktui.parts.ai.THREAD_SAID), runs)
+    raktui.close(mut v, move b, p, raktui.Wear {})
+    if m.at.len() > 0 { side_exact(mut v, "at", t.part(if apart { raktui.parts.ai.DOCK_TIME } else { raktui.parts.ai.THREAD_TIME }), m.at) }
+    v.end(move g)
+}
+
+fn context_pill<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, n: u64, a: raktui.Attachment) {
+    let p = t.part(raktui.parts.ai.THREAD_PILL)
+    raktui.box(mut v, t, "p$n", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        raktui.icon(mut v, "kind", a.kind.icon(), 12.0, p.fg, .Bold)
+        side_exact(mut v, "said", p, a.label)
+    }
+}
+
+fn answer_turn<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, i: u64, m: Message, state: ThreadState, spec: ThreadSpec, room: f32, on: |move ThreadEvent| -> Msg,
+    block: |mut ui.View<Msg>, u64, u64| -> (),
+) {
+    let own = state.turn(m, spec.thoughts)
+    let g = v.open_col("m$i", ui.Box { h: .Hug, gap: t.part(raktui.parts.ai.THREAD_TURN).row_gap })
+    answer_meta(mut v, t, m, spec)
+    if m.thoughts.len() > 0 && spec.thoughts != .Hidden {
+        let list = v.open_col("thoughts", ui.Box { h: .Hug, gap: t.part(raktui.parts.ai.THREAD_THOUGHTS).row_gap })
+        for n in 0..m.thoughts.len() {
+            let at = if n < own.thoughts.len() { own.thoughts[n].clone() } else { raktui.ThoughtState { open: spec.thoughts == .Open } }
+            answer_thought(mut v, t, i, n, m.thoughts[n], at, on)
+        }
+        v.end(move list)
+    }
+    if m.steps.len() > 0 { answer_steps(mut v, t, i, m, own.steps, on) }
+    raktui.rich(mut v, t, "said", t.part(raktui.parts.ai.THREAD_BODY), spoken_runs(t, m.said, raktui.parts.ai.THREAD_BODY, m.live))
+    if m.blocks.len() > 0 { answer_blocks(mut v, t, i, m, block) }
+    if m.sources.len() > 0 { answer_sources(mut v, t, i, m, room, on) }
+    if m.proposals.len() > 0 {
+        let p = t.part(raktui.parts.ai.THREAD_PROPOSALS)
+        let list = v.open_col("proposals", ui.Box { h: .Hug, gap: p.row_gap, pad: p.margin })
+        for n in 0..m.proposals.len() { proposal_drawn(mut v, t, "p$n", m.proposals[n], room, on(.Proposal { turn: i, nth: n, act: .Accept }), on(.Proposal { turn: i, nth: n, act: .Dismiss }), on(.Proposal { turn: i, nth: n, act: .Undo })) }
+        v.end(move list)
+    }
+    let words = m.said.len() > 0 || m.blocks.len() == 0
+    if words || m.anew { answer_acts(mut v, t, i, m, words, on) }
+    v.end(move g)
+}
+
+fn answer_acts<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, m: Message, words: bool, on: |move ThreadEvent| -> Msg) {
+    let acts = v.open_row("acts", ui.Box { h: .Hug, align: .Center, gap: t.part(raktui.parts.ai.THREAD_ACTIONS).gap })
+    let copied = t.clipped(m.said)
+    // An answer that is drawn has no words to copy.
+    if words { answer_act(mut v, t, "copy", if copied { raktui.icons.CHECK } else { raktui.icons.COPY }, copied, if copied { t.say("Copied") } else { t.say("Copy") }, if copied { t.say("Copied response") } else { t.say("Copy response") }, on(.Copy { turn: i })) }
+    if m.anew { answer_act(mut v, t, "again", raktui.icons.ARROW_CLOCKWISE, false, t.say("Regenerate"), t.say("Regenerate response"), on(.Again { turn: i })) }
+    v.end(move acts)
+}
+
+fn answer_thought<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, turn: u64, nth: u64, x: raktui.Thought, state: raktui.ThoughtState, on: |move ThreadEvent| -> Msg) {
+    raktui.reasoning(mut v, t, "t$nth", x, state, |ev| on(.Thought { turn, nth, ev }))
+}
+
+/// The steps speak their own events: a handler of theirs may not keep a closure around `on`.
+fn answer_steps<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, turn: u64, m: Message, state: raktui.StepsState, on: |move ThreadEvent| -> Msg) {
+    v.scope("steps", |move ev: raktui.StepEvent| -> Msg { on(.Step { turn, ev }) }) { v => raktui.tool_steps(mut v, t, "box", m.steps, state, { ev => ev }) }
+}
+
+fn answer_blocks<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, m: Message, block: |mut ui.View<Msg>, u64, u64| -> ()) {
+    let list = v.open_col("blocks", ui.Box { h: .Hug, gap: t.part(raktui.parts.ai.THREAD_BLOCKS).row_gap })
+    for n in 0..m.blocks.len() {
+        let one = v.open_stack("b$n", ui.Box { h: .Hug })
+        if m.blocks[n] { block(mut v, i, n) } else { raktui.skeleton_card(mut v, t, "bones", raktui.SkeletonCardSpec {}) }
+        v.end(move one)
+    }
+    v.end(move list)
+}
+
+fn answer_meta<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, m: Message, spec: ThreadSpec) {
+    let row = v.open_row("meta", ui.Box { h: .Hug, align: .Center, gap: t.part(raktui.parts.ai.THREAD_META).gap })
+    let disc = t.part(raktui.parts.ai.THREAD_DISC)
+    raktui.box(mut v, t, "disc", disc, .Row, ui.Box { w: .Fixed { pt: disc.w }, h: .Fixed { pt: disc.h }, align: .Center, justify: .Center }) { v => raktui.icon(mut v, "spark", raktui.icons.SPARKLE, 12.0, disc.fg, .Bold) }
+    side_exact(mut v, "author", t.part(raktui.parts.ai.THREAD_AUTHOR), spec.author)
+    if m.model.len() > 0 { tag(mut v, t, "model", t.part(raktui.parts.ai.THREAD_MODEL), m.model) }
+    if m.at.len() > 0 { side_exact(mut v, "at", t.part(raktui.parts.ai.THREAD_TIME), m.at) }
+    v.end(move row)
+}
+
+fn answer_sources<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, m: Message, room: f32, on: |move ThreadEvent| -> Msg) {
+    let p = t.part(raktui.parts.ai.THREAD_CITE)
+    let gap = t.part(raktui.parts.ai.THREAD_CITES).gap
+    let widths: Vec<f32> = [tag_width(mut v, p, one) + 11.0 + p.gap * 2.0 + 15.0 for one in m.sources]
+    wrapped(mut v, "sources", widths, room, Wrapped { gap, row_gap: gap }) { v, n => answer_source(mut v, t, n, m.sources[n], on(.Source { turn: i, nth: n })) }
+}
+
+fn answer_source<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, n: u64, said: str, move msg: Msg) {
+    let p = t.part(raktui.parts.ai.THREAD_CITE)
+    raktui.press(mut v, t, "s$n", raktui.parts.ai.THREAD_CITE, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }, said, 0u8, raktui.Wear {}, move msg) { v, x, _ =>
+        let num = t.part(raktui.parts.ai.THREAD_CITE_NUM)
+        let word = "${n + 1}"
+        let own = tag_width(mut v, num, word)
+        raktui.box(mut v, t, "n", num, .Row, ui.Box { w: .Fixed { pt: if own > 15.0 { own } else { 15.0 } }, h: .Fixed { pt: num.h }, align: .Center, justify: .Center }) { v => side_exact(mut v, "t", num, word) }
+        raktui.icon(mut v, "link", raktui.icons.LINK, 11.0, x.fg)
+        side_exact(mut v, "said", x, said)
+    }
+}
+
+fn answer_act<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, glyph: str, strong: bool, said: str, name: str, move msg: Msg) {
+    let p = t.part(raktui.parts.ai.THREAD_ACT)
+    raktui.press(mut v, t, key, raktui.parts.ai.THREAD_ACT, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }, name, 0u8, raktui.Wear {}, move msg) { v, x, _ =>
+        raktui.icon(mut v, "mark", glyph, 12.0, x.fg, if strong { .Bold } else { .Regular })
+        side_exact(mut v, "said", x, said)
+    }
+}

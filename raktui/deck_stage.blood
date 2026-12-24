@@ -1,0 +1,514 @@
+/// A deck of slides in the making: a film strip to choose and order them by, the slide itself, notes beside it that are not
+/// shown to anybody else, and the same slide over the whole window to present it, with or without the presenter's view.
+namespace raktui
+
+pub struct DeckSlide {
+    /// No two slides share one.
+    pub id: str
+    pub title: str
+}
+
+/// The shape of the slide: 16 to 9, 4 to 3, or as high as what is on it.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum DeckAspect { Wide, Classic, Free }
+
+/// What the app draws in the deck: always the slide, and the others where `DeckSpec.own_*` says so.
+@derive(Copy, Eq, Show)
+pub enum DeckPiece {
+    Slide { ix: u64 }
+    Thumb { ix: u64 }
+    Notes { ix: u64 }
+    Empty
+}
+
+/// A button of the app's own in the line over the slide.
+pub struct DeckTool { pub label: str, pub disabled: bool = false }
+
+pub struct DeckWords {
+    pub strip: str = "Slide filmstrip"
+    pub slide: str = "slide"
+    pub slides: str = "slides"
+    pub add: str = "Add slide"
+    pub actions: str = "Slide actions"
+    pub up: str = "Move up"
+    pub up_name: str = "Move slide up"
+    pub down: str = "Move down"
+    pub down_name: str = "Move slide down"
+    pub duplicate: str = "Duplicate"
+    pub delete: str = "Delete slide"
+    pub previous: str = "Previous"
+    pub next: str = "Next"
+    pub resume: str = "Resume screen"
+    pub blackout: str = "Blackout (B)"
+    pub exit_presenter: str = "Exit presenter"
+    pub presenter: str = "Presenter view"
+    pub exit_present: str = "Exit present"
+    pub present: str = "Present"
+    pub next_slide: str = "Next slide"
+    pub end: str = "End of deck"
+    pub notes_name: str = "Presenter notes"
+    pub no_notes: str = "No speaker notes for this slide."
+    pub dark: str = "Screen blacked out — press B or Escape to resume"
+    pub empty: str = "No slides yet."
+    pub notes: str = "Speaker notes"
+    pub notes_ghost: str = "Add presenter notes (not shown on the projected slide)"
+}
+
+pub struct DeckSpec {
+    /// Its name for assistive technology.
+    pub label: str = "Slide deck"
+    pub adds: bool = false
+    /// Buttons move the slide up and down.
+    pub moves: bool = false
+    /// Slides are dragged to another place in the strip.
+    pub reorders: bool = false
+    pub duplicates: bool = false
+    pub deletes: bool = false
+    /// The notes can be written: `DeckOrder.Notes` is answered.
+    pub writes: bool = false
+    /// The deck and its notes can only be read.
+    pub read_only: bool = false
+    /// The buttons that present the deck.
+    pub presents: bool = true
+    pub aspect: DeckAspect = .Wide
+    /// The notes of the slide that shows; `None` for a deck that has none.
+    pub notes: Option<raktui.Draft> = .None
+    pub tools: Vec<DeckTool> = []
+    pub own_thumbs: bool = false
+    pub own_notes: bool = false
+    pub own_empty: bool = false
+    pub words: DeckWords = DeckWords {}
+}
+
+/// Where the keyboard goes: a slide of the strip or, with an empty id, the button that adds one. With `after` it waits until
+/// the deck is another one than that.
+struct DeckGoal { id: str, after: Option<ui.Id> }
+
+pub struct DeckState {
+    /// The slide is over the whole window.
+    pub presenting: bool = false
+    /// The presenter's view is: the slide, the one after it, the notes and a clock.
+    pub presenter: bool = false
+    /// The presented slide is dark.
+    pub blackout: bool = false
+    /// How long the presenter's view has been open.
+    pub seconds: u64 = 0
+    /// The slide that is dragged, and the one it is over.
+    drag: Option<u64> = .None
+    over: Option<u64> = .None
+    goal: Option<DeckGoal> = .None
+}
+
+/// How often to send `DeckEvent.Tick`, in milliseconds.
+pub const DECK_EVERY: u64 = 1000
+
+@derive(Show)
+pub enum DeckEvent {
+    Add
+    /// Shows a slide, and with `keyed` puts the keyboard on it.
+    Show { ix: u64, keyed: bool }
+    /// The slide after the one that shows, or before it.
+    Next
+    Previous
+    Up
+    Down
+    Duplicate
+    Delete { ix: u64 }
+    Present
+    Presenter
+    Blackout
+    /// Escape: from the dark slide to the slide, from there to the deck.
+    Leave
+    /// Slide `ix` is dragged, and is over `over`, if over any.
+    Drag { ix: u64, over: Option<u64> }
+    Drop
+    LetGo
+    Notes(raktui.Draft)
+    Tool { ix: u64 }
+    /// A second went by.
+    Tick
+}
+
+/// What the app has to do.
+@derive(Eq)
+pub enum DeckOrder {
+    Add
+    Show(u64)
+    Move { ix: u64, up: bool }
+    Reorder { from: u64, to: u64 }
+    Duplicate(u64)
+    Delete(u64)
+    /// The notes of the slide that shows are now these.
+    Notes(raktui.Draft)
+    /// The app's own button was pressed.
+    Tool(u64)
+}
+
+/// The clock as minutes and seconds.
+pub fn deck_clock(seconds: u64) -> str {
+    let (m, s) = (seconds / 60, seconds % 60)
+    "${if m < 10 { "0" } else { "" }}$m:${if s < 10 { "0" } else { "" }}$s"
+}
+
+/// Takes what someone did to the deck of `slides`, of which the one at `at` shows, or none past the last.
+pub fn DeckState.take(mut s: DeckState, slides: [DeckSlide], at: u64, spec: DeckSpec, ev: DeckEvent) -> Option<DeckOrder> {
+    let shows = at < slides.len()
+    let edits = !spec.read_only
+    match ev {
+        .Add => if edits && spec.adds { return .Some(.Add) }
+        .Show { ix, keyed } => if ix < slides.len() {
+            if keyed { s.goal = .Some(DeckGoal { id: slides[ix].id.clone(), after: .None }) }
+            return .Some(.Show(ix))
+        }
+        .Next => if slides.len() > 0 { return .Some(.Show(if !shows { 0 } else if at + 1 < slides.len() { at + 1 } else { at })) }
+        .Previous => if slides.len() > 0 { return .Some(.Show(if !shows || at == 0 { 0 } else { at - 1 })) }
+        .Up => if edits && spec.moves && shows && at > 0 { return .Some(.Move { ix: at, up: true }) }
+        .Down => if edits && spec.moves && at + 1 < slides.len() { return .Some(.Move { ix: at, up: false }) }
+        .Duplicate => if edits && spec.duplicates && shows { return .Some(.Duplicate(at)) }
+        .Delete { ix } => if edits && spec.deletes && ix < slides.len() {
+            let next = if ix + 1 < slides.len() { slides[ix + 1].id.clone() } else if ix > 0 { slides[ix - 1].id.clone() } else { "" }
+            s.goal = .Some(DeckGoal { id: next, after: .Some(deck_order(slides, at)) })
+            return .Some(.Delete(ix))
+        }
+        .Present => {
+            s.presenting = !s.presenting
+            s.blackout = false
+            if s.presenting { s.presenter = false }
+        }
+        .Presenter => {
+            s.presenter = !s.presenter
+            if s.presenter {
+                s.seconds = 0
+                s.presenting = false
+                s.blackout = false
+            }
+        }
+        .Blackout => if s.presenting { s.blackout = !s.blackout }
+        .Leave => if s.blackout { s.blackout = false } else {
+            s.presenting = false
+            s.presenter = false
+        }
+        .Drag { ix, over } => if edits && spec.reorders {
+            s.drag = .Some(ix)
+            // Between two slides it is still over the last one.
+            if over is .Some(to) { s.over = .Some(to) }
+        }
+        .Drop => {
+            let (from, to) = (s.drag, s.over)
+            s.let_go()
+            if from is .Some(from) && to is .Some(to) && from != to { return .Some(.Reorder { from, to }) }
+        }
+        .LetGo => s.let_go()
+        .Notes(d) => if edits && spec.writes && shows { return .Some(.Notes(d.clone())) }
+        .Tool { ix } => return .Some(.Tool(ix))
+        .Tick => if s.presenter { s.seconds += 1 }
+    }
+    .None
+}
+
+fn DeckState.let_go(mut s: DeckState) {
+    s.drag = .None
+    s.over = .None
+}
+
+/// Which slides these are, in what order, and which shows.
+fn deck_order(slides: [DeckSlide], at: u64) -> ui.Id {
+    let out = ui.Id.root().index(at)
+    for one in slides { out = out.child(one.id) }
+    out
+}
+
+/// Where the keyboard goes now, for `cmds.focus`, if it goes anywhere: after an arrow key to the slide it chose, and once a
+/// slide is gone to the one after it, the one before, or the button that adds one. Ask after every event and whenever the
+/// slides change, with the deck's `key` in `scope`.
+pub fn deck_focus(mut s: DeckState, scope: ui.Id, key: str, slides: [DeckSlide], at: u64) -> Option<ui.Id> {
+    let .Some(goal) = s.goal else { return .None }
+    if goal.after is .Some(old) && old == deck_order(slides, at) { return .None }
+    let id = goal.id.clone()
+    s.goal = .None
+    let rail = scope.child(key).child("both").child("rail").child("in")
+    for i in 0..slides.len() { if slides[i].id == id { return .Some(deck_thumb_id(rail.child("strip"), i)) } }
+    .Some(if id.len() > 0 && at < slides.len() { deck_thumb_id(rail.child("strip"), at) } else { rail.child("head").child("add") })
+}
+
+fn deck_thumb_id(strip: ui.Id, ix: u64) -> ui.Id { strip.child("place").index(ix).child("thumb") }
+
+/// Up to this width of the window the strip stands over the slide.
+const DECK_FOLDS: f32 = 768.0
+
+/// Draws the deck. `own` draws the slide at `ix`, and the pieces `spec` says are the app's.
+pub fn deck_stage<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, slides: [DeckSlide], at: u64, s: DeckState, spec: DeckSpec, send: |move DeckEvent| -> Msg,
+    own: |mut ui.View<Msg>, move DeckPiece| -> (),
+) {
+    let p = t.part(raktui.parts.workspace.DECK)
+    if s.presenting || s.presenter {
+        let full = t.part(raktui.parts.workspace.DECK_FULL)
+        let layer = raktui.open_layer(mut v, t, key, true)
+        let ground = v.style(ui.Style { bg: full.bg })
+        let room = v.open_scroll("full", ui.Box { h: .Fill, pad: full.pad, style: ground })
+        v.describe(0u8, t.say(spec.label))
+        deck_keys(mut v, t, slides.len(), s, send)
+        let wide = v.width() - full.pad.left - full.pad.right
+        deck_desk(mut v, t, wide, slides, at, s, spec, send, own)
+        v.end(move room)
+        raktui.close_layer(mut v, move layer)
+        return
+    }
+    let all = work_room(mut v, t, key)
+    let rail = t.part(raktui.parts.workspace.RAIL).w
+    let folds = v.width() <= DECK_FOLDS
+    let whole = v.open_stack(key, ui.Box {})
+    v.describe(0u8, t.say(spec.label))
+    let both = if folds { v.open_col("both", ui.Box { gap: p.gap }) } else { v.open_row("both", ui.Box { gap: p.gap }) }
+    deck_rail(mut v, t, if folds { all } else { rail }, slides, at, s, spec, send, own)
+    deck_desk(mut v, t, if folds { all } else { ui.nonneg_f32(all - rail - p.gap) }, slides, at, s, spec, send, own)
+    v.end(move both)
+    v.end(move whole)
+}
+
+/// The keys that work anywhere in the window while the deck is presented, unless somebody is writing.
+fn deck_keys<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, count: u64, s: DeckState, send: |move DeckEvent| -> Msg) {
+    if t.live.typing != ui.Id.none() { return }
+    let bare = ui.Mods {}
+    v.key(.Right, bare, send(.Next))
+    v.key(.PageDown, bare, send(.Next))
+    v.key(.Space, bare, send(.Next))
+    v.key(.Left, bare, send(.Previous))
+    v.key(.PageUp, bare, send(.Previous))
+    v.key(.Escape, bare, send(.Leave))
+    if count > 0 {
+        v.key(.Home, bare, send(.Show { ix: 0, keyed: false }))
+        v.key(.End, bare, send(.Show { ix: count - 1, keyed: false }))
+    }
+    if s.presenting {
+        v.key(.Char { ch: 'b' }, bare, send(.Blackout))
+        v.key(.Char { ch: 'B' }, ui.Mods { shift: true }, send(.Blackout))
+    }
+}
+
+/// How many slides there are, and all of them to choose from. A title that does not fit makes them all run out of the strip.
+fn deck_rail<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, w: f32, slides: [DeckSlide], at: u64, s: DeckState, spec: DeckSpec, send: |move DeckEvent| -> Msg,
+    own: |mut ui.View<Msg>, move DeckPiece| -> (),
+) {
+    let p = t.part(raktui.parts.workspace.RAIL)
+    let edge = p.insets()
+    let wide = w - edge.left - edge.right
+    if !spec.own_thumbs { for i in 0..slides.len() { wide = work_most(wide, deck_thumb_wide(mut v, t, i, slides[i].title)) } }
+    let box = raktui.open(mut v, t, "rail", p, .Col, ui.Box { w: .Fixed { pt: w }, gap: p.row_gap }, raktui.Wear {})
+    let count = t.part(raktui.parts.workspace.RAIL_COUNT)
+    let head = v.open_row("head", ui.Box { w: .Fixed { pt: wide }, align: .Center })
+    v.col("count", ui.Box {}) { v => raktui.text(mut v, "words", count, t.count("{n} ${spec.words.slide}", "{n} ${spec.words.slides}", slides.len())) }
+    if spec.adds && !spec.read_only {
+        let skin = raktui.parts.workspace.RAIL_ADD
+        let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center }
+        raktui.press(mut v, t, "add", skin, b, t.say(spec.words.add), 0u8, raktui.Wear { gives: .Some(true) }, send(.Add)) { v, q, _ => raktui.text(mut v, "label", q, t.say(spec.words.add)) }
+    }
+    v.end(move head)
+    let strip = v.open_col("strip", ui.Box { w: .Fixed { pt: wide }, gap: t.part(raktui.parts.workspace.FILM).row_gap })
+    v.describe(0u8, t.say(spec.words.strip))
+    let from = v.scope_id()
+    for i in 0..slides.len() { deck_thumb(mut v, t, from, slides, i, i == at, s, spec, send, own) }
+    v.end(move strip)
+    raktui.close(mut v, move box, p, raktui.Wear {})
+}
+
+fn deck_thumb_wide<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, ix: u64, title: str) -> f32 {
+    let p = t.part(raktui.parts.workspace.THUMB)
+    let number = v.measure_text("${ix + 1}", t.part(raktui.parts.workspace.THUMB_NUMBER).font())
+    p.insets().left + p.insets().right + p.gap + number + v.measure_text(title, t.part(raktui.parts.workspace.THUMB_WORDS).font())
+}
+
+/// One slide of the strip. The arrows, Home and End choose another from it, Delete and Backspace take it away.
+fn deck_thumb<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, strip: ui.Id, slides: [DeckSlide], ix: u64, on: bool, s: DeckState, spec: DeckSpec, send: |move DeckEvent| -> Msg,
+    own: |mut ui.View<Msg>, move DeckPiece| -> (),
+) {
+    let skin = if on { raktui.parts.workspace.THUMB_ON } else { raktui.parts.workspace.THUMB }
+    let count = slides.len()
+    let title = slides[ix].title
+    let place = v.open_stack_at("place", ix, ui.Box {})
+    let b = ui.Box { h: if spec.own_thumbs { .Hug } else { .Fixed { pt: t.part(skin).h } }, align: .Center }
+    let id = v.scope_id().child("thumb")
+    let p = t.part_in(skin, t.state(mut v, id))
+    let stop = v.open_stack("thumb", ui.Box { h: b.h })
+    v.on_click(send(.Show { ix, keyed: false }))
+    v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "${ix + 1} $title")
+    if spec.reorders && !spec.read_only { v.on_drag { ev => if deck_drag(ev, t, strip, count, ix, s) is .Some(e) { .Some(send(move e)) } else { .None } } }
+    let box = raktui.open(mut v, t, "box", p, .Row, b, raktui.Wear {})
+    raktui.text(mut v, "number", t.part(raktui.parts.workspace.THUMB_NUMBER), "${ix + 1}")
+    if spec.own_thumbs { own(mut v, .Thumb { ix }) }
+    else { raktui.text_in(mut v, "words", t.part(raktui.parts.workspace.THUMB_WORDS), title, .Fill, p.fg) }
+    raktui.close(mut v, move box, p, raktui.Wear {})
+    v.end(move stop)
+    v.on_input { move e => if deck_thumb_key(e, ix, count, spec) is .Some(ev) { .Send(send(move ev)) } else { .Pass } }
+    if s.over == .Some(ix) && s.drag != .Some(ix) { deck_dashes(mut v, t, deck_thumb_id(strip, ix)) }
+    v.end(move place)
+}
+
+fn deck_thumb_key(e: ui.InputEvent, ix: u64, count: u64, spec: DeckSpec) -> Option<DeckEvent> {
+    let .Key { key, .. } = e.kind else { return .None }
+    match key {
+        .Down | .Right => .Some(.Show { ix: if ix + 1 < count { ix + 1 } else { ix }, keyed: true })
+        .Up | .Left => .Some(.Show { ix: if ix > 0 { ix - 1 } else { 0 }, keyed: true })
+        .Home => .Some(.Show { ix: 0, keyed: true })
+        .End => .Some(.Show { ix: count - 1, keyed: true })
+        .Delete | .Backspace if spec.deletes && !spec.read_only => .Some(.Delete { ix })
+        _ => .None
+    }
+}
+
+/// How far the pointer goes before a press on a slide is a drag.
+const DECK_SLACK: f32 = 4.0
+
+fn deck_drag(ev: ui.DragEvent, t: raktui.Theme, strip: ui.Id, count: u64, ix: u64, s: DeckState) -> Option<DeckEvent> {
+    let going = s.drag == .Some(ix)
+    match ev.kind {
+        .Start => return .None
+        .Cancel => return if going { .Some(.LetGo) } else { .None }
+        .Move | .End => ()
+    }
+    if !going && (ev.kind is .End || ev.dx.abs() + ev.dy.abs() < DECK_SLACK) { return .None }
+    let over: Option<u64> = .None
+    for i in 0..count {
+        if t.place_of(deck_thumb_id(strip, i)) is .Some(r) && ev.x >= r.x && ev.x < r.x + r.w && ev.y >= r.y && ev.y < r.y + r.h { over = .Some(i) }
+    }
+    // Let go of beside the slides, it stays where it was.
+    if ev.kind is .End { .Some(if over is .Some(_) { .Drop } else { .LetGo }) } else { .Some(.Drag { ix, over }) }
+}
+
+/// The dashes around the slide whose place the dragged one would take. They stand outside it and take no room.
+fn deck_dashes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, thumb: ui.Id) {
+    let .Some(at) = t.place_of(thumb) else { return }
+    let (w, h) = (at.w, at.h)
+    let q = t.part(raktui.parts.workspace.THUMB_DROP)
+    let out = q.ring_w
+    let r = if q.radii.tl > 0.0 { q.radii.tl + out } else { 0.0 }
+    let rim = raktui.Part { edge: ui.Insets.all(out), ink: [q.ring, q.ring, q.ring, q.ring], dashed: true, radii: ui.CornerRadii.new(r, r, r, r) }
+    v.stack("drop", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 0.0 } }) { v =>
+        // Where the screen's pixels put the slide itself.
+        let put = range_put(mut v, "dashes", on_pixel(at.x) - at.x - out, on_pixel(at.y) - at.y - out, w + out * 2.0, h + out * 2.0)
+        dashes(mut v, rim, rim.radii, .Some((w + out * 2.0, h + out * 2.0)))
+        range_putting(mut v, move put)
+    }
+    v.decorative()
+}
+
+/// The line of buttons over the slide, the slide, and the notes under it or beside it.
+fn deck_desk<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, w: f32, slides: [DeckSlide], at: u64, s: DeckState, spec: DeckSpec, send: |move DeckEvent| -> Msg,
+    own: |mut ui.View<Msg>, move DeckPiece| -> (),
+) {
+    let shows = at < slides.len()
+    let desk = v.open_col("desk", ui.Box { w: .Fixed { pt: w }, gap: t.part(raktui.parts.workspace.DESK).row_gap })
+    if shows { deck_tools(mut v, t, slides.len(), at, s, spec, send) }
+    if s.presenter && shows {
+        let p = t.part(raktui.parts.workspace.PRESENTER)
+        let folds = v.width() <= DECK_FOLDS
+        let side = if folds { w } else { work_most(256.0, (w - p.gap) / 2.5) }
+        let both = if folds { v.open_col("presenter", ui.Box { gap: p.gap }) } else { v.open_row("presenter", ui.Box { gap: p.gap }) }
+        v.describe(0u8, t.say(spec.words.presenter))
+        deck_canvas(mut v, t, if folds { w } else { w - p.gap - side }, slides, at, false, spec, own)
+        deck_aside(mut v, t, side, slides.len(), at, spec, own)
+        v.end(move both)
+    } else {
+        deck_canvas(mut v, t, w, slides, at, s.blackout, spec, own)
+        if !s.presenting && shows && (spec.notes is .Some(_) || spec.writes || spec.own_notes) { deck_notes(mut v, t, at, spec, send, own) }
+    }
+    v.end(move desk)
+}
+
+fn deck_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, count: u64, at: u64, s: DeckState, spec: DeckSpec, send: |move DeckEvent| -> Msg) {
+    let w = spec.words
+    let shown = s.presenting || s.presenter
+    let items: Vec<WorkItem<Msg>> = []
+    for i in 0..spec.tools.len() { items.push(WorkItem { label: spec.tools[i].label.clone(), disabled: spec.tools[i].disabled, msg: .Some(send(.Tool { ix: i })) }) }
+    if !shown && !spec.read_only {
+        if spec.moves {
+            items.push(WorkItem { label: t.say(w.up), name: t.say(w.up_name), disabled: at == 0, msg: .Some(send(.Up)) })
+            items.push(WorkItem { label: t.say(w.down), name: t.say(w.down_name), disabled: at + 1 >= count, msg: .Some(send(.Down)) })
+        }
+        if spec.duplicates { items.push(WorkItem { label: t.say(w.duplicate), msg: .Some(send(.Duplicate)) }) }
+        if spec.deletes { items.push(WorkItem { label: t.say(w.delete), msg: .Some(send(.Delete { ix: at })) }) }
+    }
+    if shown {
+        items.push(WorkItem { label: t.say(w.previous), disabled: at == 0, msg: .Some(send(.Previous)) })
+        items.push(WorkItem { label: t.say(w.next), disabled: at + 1 >= count, msg: .Some(send(.Next)) })
+    }
+    if s.presenter { items.push(WorkItem { label: deck_clock(s.seconds), words: .Some(raktui.parts.workspace.TIMER) }) }
+    if s.presenting { items.push(WorkItem { label: if s.blackout { t.say(w.resume) } else { t.say(w.blackout) }, on: s.blackout, msg: .Some(send(.Blackout)) }) }
+    if spec.presents {
+        items.push(WorkItem { label: if s.presenter { t.say(w.exit_presenter) } else { t.say(w.presenter) }, on: s.presenter, msg: .Some(send(.Presenter)) })
+        items.push(WorkItem { label: if s.presenting { t.say(w.exit_present) } else { t.say(w.present) }, main: true, on: s.presenting, msg: .Some(send(.Present)) })
+    }
+    let bar = WorkBar { lead: t.say_of("Slide {n} of {all}", [("n", "${at + 1}"), ("all", "${count}")]), lead_part: raktui.parts.workspace.DECK_POSITION, base: raktui.parts.workspace.DECK_PLAIN, gap: t.part(raktui.parts.workspace.DECK_TOOLS).gap }
+    v.stack("actions", ui.Box {}) { v => work_bar(mut v, t, "tools", bar, move items) }
+    v.describe(0u8, t.say(w.actions))
+}
+
+/// The slide's own ground, `w` wide and as high as the deck's shape makes it, or higher for what does not fit.
+fn deck_canvas<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, slides: [DeckSlide], at: u64, dark: bool, spec: DeckSpec, own: |mut ui.View<Msg>, move DeckPiece| -> ()) {
+    let p = t.part(raktui.parts.workspace.CANVAS)
+    let least = t.part(raktui.parts.workspace.CANVAS_LOW).h
+    let tall = match spec.aspect { .Wide => w * 9.0 / 16.0, .Classic => w * 3.0 / 4.0, .Free => 0.0 }
+    let box = raktui.open(mut v, t, "canvas", p, .Col, ui.Box { w: .Fixed { pt: w }, min_h: work_most(least, tall) }, raktui.Wear {})
+    if dark {
+        let q = t.part(raktui.parts.workspace.BLACKOUT)
+        raktui.box(mut v, t, "dark", q, .Row, ui.Box { h: .Fixed { pt: q.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "words", q, t.say(spec.words.dark)) }
+    } else if at < slides.len() { own(mut v, .Slide { ix: at }) }
+    else if spec.own_empty { own(mut v, .Empty) }
+    else { work_said(mut v, "empty", t.part(raktui.parts.workspace.DECK_NONE), t.say(spec.words.empty)) }
+    raktui.close(mut v, move box, p, raktui.Wear {})
+}
+
+/// The slide after this one, and the notes.
+fn deck_aside<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, count: u64, at: u64, spec: DeckSpec, own: |mut ui.View<Msg>, move DeckPiece| -> ()) {
+    let both = v.open_col("aside", ui.Box { w: .Fixed { pt: w }, gap: t.part(raktui.parts.workspace.PRESENTER_SIDE).row_gap })
+    let next = t.part(raktui.parts.workspace.NEXT)
+    let box = raktui.open(mut v, t, "next", next, .Col, ui.Box { gap: next.row_gap }, raktui.Wear {})
+    raktui.text(mut v, "label", t.part(raktui.parts.workspace.NEXT_LABEL), t.say(spec.words.next_slide))
+    if at + 1 < count {
+        let faint = v.style(ui.Style { opacity: 0.85 })
+        let slide = v.open_stack("slide", ui.Box { style: faint })
+        own(mut v, .Slide { ix: at + 1 })
+        v.end(move slide)
+    } else { work_said(mut v, "end", t.part(raktui.parts.workspace.NEXT_NONE), t.say(spec.words.end)) }
+    raktui.close(mut v, move box, next, raktui.Wear {})
+    let p = t.part(raktui.parts.workspace.NOTES)
+    let notes = raktui.open(mut v, t, "notes", p, .Col, ui.Box {}, raktui.Wear {})
+    if spec.own_notes { own(mut v, .Notes { ix: at }) } else {
+        let said = if spec.notes is .Some(d) { deck_run_on(d.text) } else { "" }
+        work_said(mut v, "said", t.part(raktui.parts.workspace.SPOKEN), if said.len() > 0 { said } else { t.say(spec.words.no_notes) })
+    }
+    raktui.close(mut v, move notes, p, raktui.Wear {})
+    v.end(move both)
+}
+
+/// Text as a browser runs it on: every gap, a new line too, is one space.
+fn deck_run_on(text: str) -> str {
+    let out = ""
+    for word in text.replace("\n", " ").replace("\t", " ").split(" ") {
+        if word.len() > 0 { out = if out.len() > 0 { "$out $word" } else { word.clone() } }
+    }
+    out
+}
+
+/// What has the keyboard in the notes under the slide of the deck keyed `key` in `scope`.
+pub fn deck_notes_input(scope: ui.Id, key: str) -> ui.Id { raktui.area_input(scope.child(key).child("both").child("desk").child("notes").child("in").child("area"), "text") }
+
+fn deck_notes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: u64, spec: DeckSpec, send: |move DeckEvent| -> Msg, own: |mut ui.View<Msg>, move DeckPiece| -> ()) {
+    let p = t.part(raktui.parts.workspace.NOTES)
+    let box = raktui.open(mut v, t, "notes", p, .Col, ui.Box { gap: p.row_gap }, raktui.Wear {})
+    if spec.own_notes { own(mut v, .Notes { ix: at }) } else {
+        raktui.text(mut v, "label", t.part(raktui.parts.workspace.NOTES_LABEL), t.say(spec.words.notes))
+        let area = t.part(raktui.parts.workspace.NOTES_AREA)
+        let dress = AreaSkin { box: raktui.parts.workspace.NOTES_AREA, words: area.to_owned(), ghost: t.part(raktui.parts.workspace.NOTES_GHOST).to_owned(), least: area.h }
+        let more = raktui.TextAreaSpec { placeholder: t.say(spec.words.notes_ghost), rows: 2, read_only: spec.read_only || !spec.writes }
+        let draft = match spec.notes { .Some(d) => d.clone(), .None => raktui.Draft {} }
+        v.scope("area", { move did: DeckEvent => send(move did) }) { v =>
+            let _ = area_worn(mut v, t, "text", t.say(spec.words.notes), draft, dress, more, { move d => .Notes(move d) }) { _ => .None }
+        }
+    }
+    raktui.close(mut v, move box, p, raktui.Wear {})
+}

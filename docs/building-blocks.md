@@ -1,6 +1,6 @@
 # Building your own component
 
-The library's components have a look. Its behaviours, in `rakt/behaviors/`, have none: each does the work of one kind of
+The library's components have a look. Its behaviours, in `raktui/behaviors/`, have none: each does the work of one kind of
 component, with the pointer, the keyboard and what assistive technology is told, and leaves all the drawing to you. Whatever can
 be dragged can be done with the keys.
 
@@ -22,21 +22,21 @@ a day `outside()`, one of the month beside. `it.state()` is the same as one of t
 From `examples/blocks/playlist.blood`. The rows, their colours and the gap are the app's own; `t` only lends its tokens.
 
 ```blood
-pub fn playlist<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, tracks: Vec<Track>, playing: u64, state: rakt.SortableState, send: |move rakt.SortableEvent| -> Msg) {
-    let members: Vec<rakt.Member> = [rakt.Member { id: x.id, name: x.title.clone() } for x in tracks]
-    let g = rakt.sortable_group(v, t.live, key, "Playlist", members, state, rakt.SortableSpec {})
-    rakt.sortable(mut v, t.live, g, ui.Box { h: .Hug }, { move ev => send(move ev) }) { v =>
+pub fn playlist<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, tracks: Vec<Track>, playing: u64, state: raktui.SortableState, send: |move raktui.SortableEvent| -> Msg) {
+    let members: Vec<raktui.Member> = [raktui.Member { id: x.id, name: x.title.clone() } for x in tracks]
+    let g = raktui.sortable_group(v, t.live, key, "Playlist", members, state, raktui.SortableSpec {})
+    raktui.sortable(mut v, t.live, g, ui.Box { h: .Hug }, { move ev => send(move ev) }) { v =>
         v.col("rows", ui.Box { h: .Hug, gap: 4.0 }) { v =>
             for i in 0..g.order.len() {
                 let id = g.order[i]
-                rakt.sortable_item(mut v, g, id, ui.Box { h: .Fixed { pt: ROW } }) { v, it =>
+                raktui.sortable_item(mut v, g, id, ui.Box { h: .Fixed { pt: ROW } }) { v, it =>
                     // The place it would be put down in, while the pointer has the row itself.
                     if it.carried() && g.lifted() is .Some(_) { gap(mut v, t) } else { row(mut v, t, track(tracks, id), i + 1, id == playing, it) }
                 }
             }
         }
         if g.lifted() is .Some((id, hand)) {
-            rakt.afloat(mut v, t.live, hand) { v => row(mut v, t, track(tracks, id), 0, id == playing, g.stance(id)) }
+            raktui.afloat(mut v, t.live, hand) { v => row(mut v, t, track(tracks, id), 0, id == playing, g.stance(id)) }
         }
     }
 }
@@ -46,7 +46,7 @@ The app keeps the state and does what is asked:
 
 ```blood
 .List { ev } => match s.list.take(ev.clone()) {
-    .Some(.Moved { from, to, .. }) => rakt.moved(mut s.tracks, from, to)
+    .Some(.Moved { from, to, .. }) => raktui.moved(mut s.tracks, from, to)
     .Some(.Pressed { id }) => { s.playing = id }
     .None => {}
 }
@@ -95,7 +95,7 @@ Each is drawn inside its own box, with these:
 | `rove` | `rove_item` | `g.order` |
 | `popup` | `popup` round what opens it, then `popup_panel` | |
 
-`rakt.afloat` draws what the pointer has taken up, over the page, and `rakt.moved` puts a list in its new order.
+`raktui.afloat` draws what the pointer has taken up, over the page, and `raktui.moved` puts a list in its new order.
 
 `pick` and `editable` move the keyboard between boxes: after `take`, call `t.live.aim(state.goal)`. An `editable` value that will
 not do is given back with `state.refuse()`, which leaves its field open.
@@ -104,7 +104,7 @@ not do is given back with `state.refuse()`, which leaves its field open.
 
 - Lift nothing out of `body`: `it` and `g` are for drawing now.
 - The parts find one another by where they were last drawn. A stretch of `spans` stands by its track's size, so it comes with the
-  second frame, which `rakt.run` draws at once.
+  second frame, which `raktui.run` draws at once.
 - Give an empty `transfer_list` a size, or nothing can be dropped on it.
 - A button inside a member is a stop of the Tab key like any other. `v.tab_skip()` right after it leaves it to the pointer.
 - A list that scrolls does not yet follow what is dragged past its end.

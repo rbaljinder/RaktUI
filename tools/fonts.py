@@ -334,7 +334,7 @@ def main():
     with ProcessPoolExecutor() as pool:
         for _ in pool.map(cut, todo):
             pass
-    # What there is, for a look made on the spot to be set in the nearest of (rakt/core/sketch.blood).
+    # What there is, for a look made on the spot to be set in the nearest of (raktui/core/sketch.blood).
     there = sorted(os.path.basename(p)[:-4] for p in glob.glob(f"{OUT}/*.ttf"))
     with open(f"{OUT}/faces.txt", "w") as f:
         f.write("".join(f"{name}\n" for name in there if not name.startswith("rakt-icons")))

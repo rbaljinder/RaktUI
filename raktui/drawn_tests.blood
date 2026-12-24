@@ -1,0 +1,340 @@
+/// An answer is read the same however it is cut, puts its parts where they belong, takes bad input calmly, and keeps what
+/// someone fills in while more of it comes.
+namespace raktui.drawn_tests
+
+struct Page { t: raktui.Theme, answer: raktui.DrawnAnswer, state: raktui.DrawnState = raktui.DrawnState {}, live: bool = false, press: Vec<raktui.DrawnPress> = [] }
+
+struct Stand { w: ui.Scene<raktui.DrawnEvent>, sh: ui.Window }
+
+fn draw(s: Page, mut v: ui.View<raktui.DrawnEvent>) {
+    v.stack("page", ui.Box { w: .Fixed { pt: 900.0 }, h: .Hug }) { v =>
+        raktui.drawn_answer_with(mut v, s.t, "a", s.answer, s.state, raktui.DrawnSpec { live: s.live, today: "2026-05-14" }, { move ev => ev }) { v, x => badge(mut v, s.t, x) }
+    }
+}
+
+/// The app's own part of these tests.
+fn badge(mut v: ui.View<raktui.DrawnEvent>, t: raktui.Theme, x: raktui.DrawnSpot) {
+    if x.thing.say("who") != "7" {
+        raktui.drawn_quiet(mut v, t, "unknown", "There is no ${x.thing.say("who")}.")
+        return
+    }
+    raktui.button(mut v, t, "go", "Call", raktui.ButtonSpec { disabled: x.held }, x.does("call", "Call"))
+}
+
+fn own() -> Vec<raktui.DrawnOwn> {
+    [raktui.DrawnOwn {
+        name: "badge", said: "Someone the app knows.", shown: r#"{"id":"b","kind":"badge","who":"7"}"#
+        takes: [raktui.DrawnTake { name: "who", takes: .Line, need: true, said: "their number" }, raktui.DrawnTake { name: "size", takes: .Number, said: "how large" }]
+    }]
+}
+
+fn on(mut s: Page, move ev: raktui.DrawnEvent, move cmds: ui.Cmds<raktui.DrawnEvent>) -> ui.Cmds<raktui.DrawnEvent> {
+    if s.state.take(mut s.t, s.answer, move ev) is .Some(press) { s.press.push(press.clone()) }
+    cmds
+}
+
+fn settle(mut a: Stand, mut s: Page) {
+    for _ in 0..4 {
+        a.w.invalidate()
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+    }
+}
+
+fn stand(mut s: Page) -> Stand {
+    let w = ui.Scene.open<raktui.DrawnEvent>(1024u64, 1000.0, 2400.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn page(lines: str) -> Page needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let a = raktui.DrawnAnswer.with(own(), [])
+    a.feed(lines)
+    a.end()
+    Page { t: raktui.Theme.load("assets", "lumen", "blood", .Light)?, answer: move a }
+}
+
+/// Where part `id` of the answer itself is drawn.
+fn at(id: str) -> ui.Id { ui.key("page").child("a").child("parts").child("p-$id") }
+
+fn height(s: Page, id: ui.Id) -> f32 { match s.t.size_of(id) { .Some(x) => x.1, .None => 0.0 } }
+
+fn ids(a: raktui.DrawnAnswer, of: Vec<u64>) -> str { std.text.join([a.parts[i].id.clone() for i in of], " ") }
+
+fn top(lines: str) -> str {
+    let a = raktui.DrawnAnswer.of(lines)
+    ids(a, a.top)
+}
+
+/// Words with an id, and what else is said of where they stand.
+fn some(id: str, more: str) -> str { "{\"id\":\"$id\",\"kind\":\"words\",\"text\":\"$id\"$more}\n" }
+
+test "every example a model is given draws, and the guide holds them all" {
+    provide { std.sys.Host } {
+        let guide = raktui.drawn_guide()
+        for r in raktui.drawn_rows() {
+            assert guide.contains("### ${r.name}\n") && guide.contains(r.shown)
+            let s = page(r.shown)?
+            assert s.answer.parts.len() == 1 && s.answer.lost == 0
+            assert s.answer.parts[0].kind == r.kind && s.answer.parts[0].lacks == ""
+            for f in s.answer.parts[0].thing.has { assert guide.contains(f.name) }
+            let _ = stand(mut s)
+            if !r.kind.holds() { assert height(s, at(s.answer.parts[0].id)) > 10.0 }
+        }
+    }
+}
+
+const MIXED: str = r#"{"id":"lead","kind":"words","text":"**O−** first — “für” 数"}
+{"id":"box","kind":"card","title":"Box"}
+{"id":"in","in":"box","kind":"facts","items":[{"label":"A","value":1}]}
+Plain words, and
+
+- a list
+{"id":"lead","kind":"words","text":"Changed"}
+{"id":"last","after":"lead","kind":"heading","text":"Last"}"#
+
+test "an answer is the same however it is cut" {
+    let whole = raktui.DrawnAnswer.of(MIXED)
+    assert ids(whole, whole.top) == "lead last box ~3"
+    assert ids(whole, whole.kids[1]) == "in"
+    assert whole.parts[0].thing.say("text") == "Changed"
+    for step in 1..40 {
+        let a = raktui.DrawnAnswer {}
+        let from: u64 = 0
+        while from < MIXED.len() {
+            let to = MIXED.floor_char_boundary(from + step)
+            if to <= from { to = from + 4 }
+            if to > MIXED.len() { to = MIXED.len() }
+            to = MIXED.floor_char_boundary(to)
+            a.feed(MIXED[from..to])
+            from = to
+        }
+        a.end()
+        assert a.parts == whole.parts && a.top == whole.top && a.kids == whole.kids && a.lost == 0
+    }
+}
+
+test "every whole line draws at once, and a half one waits" {
+    let a = raktui.DrawnAnswer {}
+    a.feed(r#"{"id":"a","kind":"words","text":"One"}"#)
+    assert a.is_empty()
+    a.feed("\n{\"id\":\"b\",\"ki")
+    assert ids(a, a.top) == "a"
+    a.feed("nd\":\"words\",\"text\":\"Two\"}")
+    assert ids(a, a.top) == "a"
+    a.end()
+    assert ids(a, a.top) == "a b"
+}
+
+test "an answer that is cut short does not call its half line a fault" {
+    let a = raktui.DrawnAnswer {}
+    a.feed("{\"id\":\"a\",\"kind\":\"words\",\"text\":\"One\"}\n{\"id\":\"b\",\"ki")
+    let b = a.clone()
+    a.stop()
+    b.end()
+    assert ids(a, a.top) == "a" && a.whole && a.lost == 0 && b.lost == 1
+}
+
+test "parts stand in the order they came, or after the one they name" {
+    assert top("${some("a", "")}${some("b", "")}${some("c", ",\"after\":\"a\"")}") == "a c b"
+    // Two that only name each other keep their order.
+    assert top("${some("a", ",\"after\":\"b\"")}${some("b", ",\"after\":\"a\"")}${some("c", "")}") == "c a b"
+    assert top("${some("a", ",\"after\":\"a\"")}${some("b", ",\"after\":\"none\"")}") == "a b"
+}
+
+test "a part waits for the one it is to stand in, and stands by itself if that never comes" {
+    let a = raktui.DrawnAnswer {}
+    a.feed(some("a", ",\"in\":\"box\""))
+    assert a.is_empty()
+    a.feed("{\"id\":\"box\",\"kind\":\"card\"}\n")
+    assert ids(a, a.top) == "box" && ids(a, a.kids[1]) == "a"
+    assert top(some("a", ",\"in\":\"never\"")) == "a"
+    // One in something that holds nothing stands beside it.
+    assert top("${some("a", "")}${some("b", ",\"in\":\"a\"")}") == "a b"
+}
+
+test "a ring of parts comes apart, and none stands deeper than it may" {
+    let a = raktui.DrawnAnswer.of("{\"id\":\"a\",\"kind\":\"card\",\"in\":\"b\"}\n{\"id\":\"b\",\"kind\":\"card\",\"in\":\"a\"}\n{\"id\":\"c\",\"kind\":\"card\",\"in\":\"c\"}\n")
+    let seen: u64 = a.top.len()
+    for i in 0..3 { seen += a.kids[i].len() }
+    assert seen == 3
+    let deep = "{\"id\":\"c0\",\"kind\":\"card\"}\n"
+    for i in 1..60 { deep.push("{\"id\":\"c$i\",\"kind\":\"card\",\"in\":\"c${i - 1}\"}\n") }
+    let b = raktui.DrawnAnswer.of(deep)
+    let most: u64 = 0
+    for i in 0..60 {
+        let n: u64 = 0
+        let now = i
+        // Up through whoever holds it.
+        while n < 100 {
+            let up: Option<u64> = .None
+            for k in 0..60 { if b.kids[k].contains(now) { up = .Some(k) } }
+            let .Some(k) = up else { break }
+            now = k
+            n += 1
+        }
+        if n > most { most = n }
+    }
+    assert most == raktui.DRAWN_DEEP
+}
+
+test "thousands of parts, endless lines and huge words end at the limits" {
+    let many = ""
+    for i in 0..5000 { many.push(some("p$i", "")) }
+    let a = raktui.DrawnAnswer.of(many)
+    assert a.parts.len() == raktui.DRAWN_PARTS && a.lost == 5000 - raktui.DRAWN_PARTS
+    // One line that never ends, and a whole one after it.
+    let b = raktui.DrawnAnswer {}
+    for _ in 0..400 { b.feed("{\"id\":\"x\",\"kind\":\"words\",\"text\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa") }
+    b.feed("\n${some("ok", "")}")
+    b.end()
+    assert ids(b, b.top) == "ok" && b.lost == 1
+    let long = "ä".repeat(20000)
+    let c = raktui.DrawnAnswer.of("{\"id\":\"w\",\"kind\":\"words\",\"text\":\"$long\"}\n{\"id\":\"h\",\"kind\":\"heading\",\"text\":\"$long\"}")
+    assert c.parts[0].thing.say("text").len() <= raktui.DRAWN_TEXT + 3 && c.parts[1].thing.say("text").len() <= raktui.DRAWN_WORDS + 3
+}
+
+const BAD: str = r#"{"id":"no","kind":"hologram","text":"x"}
+{"kind":"words"}
+{"id":"empty"}
+{"id":"wrong","kind":"words","text":{"a":1}}
+{"id":"far","kind":"gauge","value":1e999}
+{"id":"text","kind":"gauge","value":"many"}
+{"id":"bars","kind":"bars","labels":["a"],"values":["x",null]}
+{"id":"odd","kind":"bars","labels":["a","b","c"],"values":[1]}
+{"id":"minus","kind":"bars","labels":["a","b"],"values":[-4,-1e11],"target":-3}
+{"id":"nothing","kind":"donut","items":[{"label":"a","value":0}]}
+{"id":"below","kind":"donut","items":[{"label":"a","value":-5},{"label":"b","value":3}]}
+{"id":"flat","kind":"gauge","value":3,"min":5,"max":5}
+{"id":"rows","kind":"table","columns":["A"],"rows":[[1,2,3],[],"x",[{"text":[1]}]]}
+{"id":"slide","kind":"slider","label":"n","min":5,"max":1}
+{"id":"step","kind":"slider","label":"n","min":0,"max":1,"step":-3,"value":77}
+{"id":"date","kind":"date","label":"d","value":"2026-13-45"}
+{"id":"pick","kind":"select","label":"d","options":[],"value":"x"}
+{"id":"tabs","kind":"tabs","labels":["One","Two"]}
+{"id":"go","kind":"buttons","items":[{"label":"No action"}]}
+{"id":"zero","kind":"progress","label":"p","value":5,"max":0}
+[1,2,{"id":"inlist","kind":"words","text":"In a list"}]
+{"broken":
+}
+[[[[[[[[[[
+"half"
+```"#
+
+test "what cannot be read is a quiet line, never the end of the answer" {
+    provide { std.sys.Host } {
+        let s = page("$BAD\n${"[".repeat(3000)}\n${some("after", "")}")?
+        assert s.answer.find("after") is .Some(i) && s.answer.parts[i].lacks == ""
+        for id in ["no", "empty", "wrong", "far", "text", "bars", "slide", "go"] { assert s.answer.find(id) is .Some(i) && s.answer.parts[i].lacks.len() > 0 }
+        for id in ["odd", "minus", "rows", "step", "date", "inlist", "zero", "tabs"] { assert s.answer.find(id) is .Some(i) && s.answer.parts[i].lacks == "" }
+        assert s.answer.lost > 3
+        let a = stand(mut s)
+        assert a.w.node_count() > 40 && height(s, at("after")) > 10.0 && height(s, at("no")) > 10.0
+    }
+}
+
+test "words cannot turn the direction of what comes after them" {
+    let a = raktui.DrawnAnswer.of("{\"id\":\"a\",\"kind\":\"heading\",\"text\":\"safe\\u202Eexe.txt\\u0007 \\n end\"}")
+    assert a.parts[0].thing.say("text") == "safeexe.txt   end"
+}
+
+const FORM: str = r#"{"id":"place","kind":"field","label":"Town","required":true}
+{"id":"chairs","kind":"slider","label":"Chairs","min":2,"max":12,"value":6}
+{"id":"days","kind":"choice","label":"Days","options":["Mon","Tue","Wed"],"many":true,"value":["Tue"]}
+{"id":"tell","kind":"switch","label":"Tell them","on":true}
+{"id":"go","kind":"buttons","items":[{"label":"Plan","action":"plan","look":"primary"},{"label":"Later","action":"later"}]}"#
+
+fn does(mut s: Page, part: str, act: raktui.DrawnAct) -> Option<raktui.DrawnPress> { s.state.take(mut s.t, s.answer, raktui.DrawnEvent { part: s.answer.find(part) ?? 99, act: act.clone() }) }
+
+test "a button sends what was filled in, and a first one waits for what is needed" {
+    provide { std.sys.Host } {
+        let s = page(FORM)?
+        assert does(mut s, "go", .Press(0)) is .None
+        assert s.state.problem("place", "Needed") == "Needed"
+        // The other does not ask for it.
+        assert does(mut s, "go", .Press(1)) is .Some(x) && x.action == "later"
+        assert does(mut s, "place", .Said("Tern Bay")) is .None
+        assert s.state.problem("place", "Needed") == ""
+        let _ = does(mut s, "chairs", .Amount(8.0))
+        let _ = does(mut s, "days", .Pick(0))
+        let _ = does(mut s, "tell", .Turn)
+        let .Some(press) = does(mut s, "go", .Press(0)) else { assert false; return }
+        assert press.action == "plan" && press.said("place") == "Tern Bay" && press.said("chairs") == "8" && press.said("days") == "Mon, Tue" && press.said("tell") == "No"
+        assert press.json() == r#"{"action":"plan","part":"go","filled":{"place":"Tern Bay","chairs":8,"days":["Mon","Tue"],"tell":false}}"#
+        // What is not there, or no longer, does nothing.
+        assert does(mut s, "go", .Press(9)) is .None && does(mut s, "none", .Turn) is .None && does(mut s, "days", .Pick(40)) is .None
+    }
+}
+
+test "what was filled in stays while more comes, and the keyboard stays where it was" {
+    provide { std.sys.Host } {
+        let s = page(FORM)?
+        s.answer = raktui.DrawnAnswer {}
+        s.answer.feed("$FORM\n")
+        s.live = true
+        let a = stand(mut s)
+        // The first thing Tab comes to.
+        a.w.input_with(mut s, .Key { key: .Tab }, draw, on)
+        settle(mut a, mut s)
+        let input = a.w.focused()
+        assert !input.is_none()
+        a.w.input_with(mut s, .Key { key: .Char { ch: 84u32 } }, draw, on)
+        settle(mut a, mut s)
+        assert s.state.text(s.answer.parts[0]) == "T"
+        s.answer.feed("{\"id\":\"new\",\"kind\":\"heading\",\"text\":\"Late\"}\n{\"id\":\"place\",\"kind\":\"field\",\"label\":\"Which town\",\"after\":\"new\"}\n")
+        settle(mut a, mut s)
+        assert ids(s.answer, s.answer.top) == "chairs days tell go new place"
+        assert a.w.focused() == input
+        a.w.input_with(mut s, .Key { key: .Char { ch: 98u32 } }, draw, on)
+        settle(mut a, mut s)
+        assert s.state.text(s.answer.parts[0]) == "Tb"
+    }
+}
+
+test "the app's own part is read by the same table, and drawn by the app" {
+    provide { std.sys.Host } {
+        assert raktui.drawn_guide_with(own(), []).contains("### badge\nSomeone the app knows.\n- who* (words): their number\n- size (number): how large\n${own()[0].shown}")
+        let s = page("${own()[0].shown}\n{\"id\":\"box\",\"kind\":\"card\"}\n{\"id\":\"in\",\"in\":\"box\",\"kind\":\"badge\",\"who\":\"8\",\"size\":\"wide\"}\n{\"id\":\"less\",\"kind\":\"badge\"}\n$FORM")?
+        assert s.answer.parts[0].kind == .Own && s.answer.parts[0].own == "badge"
+        assert s.answer.parts[2].thing.figure("size") is .None && s.answer.parts[3].lacks == "it has no `who`"
+        let _ = stand(mut s)
+        assert height(s, at("b")) > 10.0 && height(s, at("less")) > 10.0
+        // It sends what is filled in elsewhere, and says which it is.
+        let .Some(ev) = s.answer.does("b", "call") else { assert false; return }
+        let .Some(press) = s.state.take(mut s.t, s.answer, move ev) else { assert false; return }
+        assert press.action == "call" && press.part == "b" && press.thing.say("who") == "7" && press.said("chairs") == "6"
+        // Written again with the same id, it takes the other's place.
+        s.answer.feed("{\"id\":\"b\",\"kind\":\"badge\",\"who\":\"9\"}\n")
+        assert s.answer.parts[0].thing.say("who") == "9"
+        // Without the app's description there is no such kind.
+        assert raktui.DrawnAnswer.of(own()[0].shown).parts[0].lacks == "there is no kind `badge`"
+        assert does(mut s, "place", .Do { action: "call", label: "" }) is .None
+    }
+}
+
+test "a part of the app's own that cannot work is refused with a word why" {
+    assert raktui.drawn_wrong(own()) == ""
+    let one = own()[0].clone()
+    one.name = "table"
+    assert raktui.drawn_wrong([one.clone()]) == "The app's own part `table` has the name of a kind there is already. Give it another."
+    assert raktui.drawn_wrong([own()[0].clone(), own()[0].clone()]) == "The app has two parts named `badge`."
+    one = own()[0].clone()
+    one.shown = "{\"id\":\"b\",\"kind\":\"badge\"}"
+    assert raktui.drawn_wrong([one.clone()]) == "The example of the app's own part `badge` does not draw: it has no `who`."
+    one.takes[0].name = "in"
+    assert raktui.drawn_wrong([one.clone()]).contains("has a field `in`")
+}
+
+test "an assistant that reads from the top stands still at the last question" {
+    let s = raktui.AssistantState {}
+    let spec = raktui.AssistantSpec { from_top: true }
+    // A little further, and then to the end: neither lets what comes after pull the page.
+    let _ = s.take(spec, [], .Scroll { act: .To { x: 0.0, y: 40.0 }, most: 300.0, now: 20.0 })
+    assert s.away && s.at.y == 40.0
+    let _ = s.take(spec, [], .Scroll { act: .To { x: 0.0, y: 300.0 }, most: 300.0, now: 40.0 })
+    assert s.away
+    s.newest()
+    assert !s.away
+}

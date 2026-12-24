@@ -5,7 +5,7 @@
     python3 tools/pack.py ../app/assets workshop parlor
     python3 tools/pack.py ../app/assets workshop --mode light
 
-All the looks together are 80 MB; one is a few. The folder is what the app hands to `rakt.Theme.load`. Files already in it
+All the looks together are 80 MB; one is a few. The folder is what the app hands to `raktui.Theme.load`. Files already in it
 stay, so a second look can be added later.
 """
 import argparse, os, shutil, sys

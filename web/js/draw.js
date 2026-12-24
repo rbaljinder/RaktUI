@@ -1,5 +1,5 @@
 // Draws a frame with WebGL 2: pkg/ui/linux/shaders.wgsl.inc in GLSL, instance for instance, for the quads, triangles,
-// pictures and strokes rakt declares, and the strips of text js/text.js rasterises. Glass, vibrancy and glow, which rakt
+// pictures and strokes raktui declares, and the strips of text js/text.js rasterises. Glass, vibrancy and glow, which raktui
 // draws nowhere, are left out. Colours are linear and premultiplied, and blend in an sRGB target as they do natively.
 
 const COMMON = `#version 300 es

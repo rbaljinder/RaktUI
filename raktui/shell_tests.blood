@@ -1,0 +1,391 @@
+/// The app's frame answers the keyboard and presses, and keeps what it should.
+namespace raktui.shell_tests
+
+enum Msg { Shell { ev: raktui.ShellEvent }, Tab { n: u64 }, Undo { ev: raktui.UndoEvent }, Split { act: raktui.SplitAct } }
+
+struct Desk {
+    t: raktui.Theme, kind: str, wide: f32 = 1000.0, state: raktui.ShellState = raktui.ShellState {}, asked: Vec<raktui.ShellAsk> = [], tab: u64 = 0,
+    undo: Vec<raktui.UndoEvent> = [], split: raktui.SplitWidth = raktui.SplitWidth {}, page: f32 = 40.0,
+    head: raktui.PageHeaderSpec = raktui.PageHeaderSpec { title: "Jobs" }, window: bool = true, name: str = "Northgate Bikes",
+}
+
+fn frame() -> raktui.ShellSpec {
+    raktui.ShellSpec {
+        window: true
+        sidebar: raktui.SidebarSpec {
+            workspaces: [raktui.Workspace { id: "north", name: "Northgate Bikes" }, raktui.Workspace { id: "south", name: "Southgate Bikes" }],
+            can_create: true, search: true,
+            items: [raktui.SideItem { id: "jobs", label: "Jobs" }, raktui.SideItem { id: "reports", label: "Reports", disabled: true }, raktui.SideItem { id: "quotes", label: "Quotes" }],
+            sections: [raktui.SideSection { id: "crew", label: "Crew", items: [raktui.SideItem { id: "people", label: "People" }] }],
+            active: "jobs"
+        }
+        trail: [raktui.Crumb { label: "Jobs" }, raktui.Crumb { label: "Marlow Street" }]
+    }
+}
+
+/// The same with the workspace called `name`.
+fn named(name: str) -> raktui.ShellSpec {
+    let f = frame()
+    f.sidebar.workspaces[0].name = name.clone()
+    f
+}
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg {
+        .Shell { ev } => { if s.state.take(frame(), move ev) is .Some(ask) { s.asked.push(ask) } }
+        .Tab { n } => s.tab = n
+        .Undo { ev } => s.undo.push(ev)
+        .Split { act } => s.split.take(act)
+    }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    match s.kind {
+        "long" => raktui.app_shell(mut v, t, "c", frame(), s.state, { move ev => Msg.Shell { ev: move ev } }) { v, part => if part == .Main {
+            v.spacer("first", .Fill, .Fixed { pt: 1500.0 })
+            v.spacer("last", .Fill, .Fixed { pt: LAST })
+        } }
+        "shell" => raktui.app_shell(mut v, t, "c", named(s.name), s.state, { move ev => Msg.Shell { ev: move ev } }) { v, which => if which == .Main { v.spacer("tall", .Fill, .Fixed { pt: s.page }) } }
+        "page" => raktui.app_shell(mut v, t, "c", raktui.ShellSpec { window: s.window, headed: true, ..frame() }, s.state, { move ev => Msg.Shell { ev: move ev } }) { v, which => match which {
+            .Head => raktui.shell_header(mut v, t, "h", s.window, s.head, { _ => Msg.Tab { n: 0 } }) { v, one => v.spacer("own", .Fixed { pt: 50.0 }, .Fixed { pt: if one == .Badge { 18.0 } else { VERBS } }) }
+            .Main => v.spacer("page", .Fill, .Fixed { pt: PAGE })
+            _ => ()
+        } }
+        "head" => raktui.page_header(mut v, t, "c", raktui.PageHeaderSpec { title: "Jobs", tabs: [raktui.Tab { label: "Open" }, raktui.Tab { label: "Old", disabled: true }, raktui.Tab { label: "Done" }], tab: s.tab }, { ev => if ev is .Tab(n) { Msg.Tab { n } } else { Msg.Tab { n: 99 } } }) { _, _ => () }
+        "undo" => raktui.undo_redo_bar(mut v, t, "c", raktui.UndoRedoSpec { can_undo: true, step: 1, total: 1, clears: true }, { ev => Msg.Undo { ev } })
+        "split" => raktui.workspace_split(mut v, t, "c", "Details", s.split, { act => Msg.Split { act } }, { _ => () }, { v => v.spacer("s", .Fill, .Fixed { pt: 40.0 }) })
+        _ => ()
+    }
+}
+
+fn desk(kind: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone() }
+}
+
+const LAST: f32 = 77.0
+const PAGE: f32 = 41.25
+const VERBS: f32 = 31.25
+
+/// Where the last thing of the "long" page stands.
+fn last_at(a: Stand) -> f32 {
+    for i in 0..a.w.slab.shown.presented.len() { if a.w.slab.shown.presented[i].h == LAST { return a.w.slab.shown.presented[i].y } }
+    -1.0
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        // What was learned of the frame, a size or the focus, is drawn by the next one, as in an app.
+        if s.t.follow(a.w) { a.w.invalidate() }
+    }
+}
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(1024u64, s.wide, 700.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) {
+    a.w.input_with(mut s, .Key { key: move k }, draw, on)
+    settle(mut a, mut s)
+}
+
+/// Walks `n` controls on and presses the one it comes to.
+fn press_nth(mut a: Stand, mut s: Desk, n: u64) {
+    for _ in 0..n { key(mut a, mut s, .Tab) }
+    key(mut a, mut s, .Enter)
+}
+
+test "the first stop is the way past the navigation" {
+    provide { std.sys.Host } {
+        let s = desk("shell")?
+        let a = stand(mut s)
+        press_nth(mut a, mut s, 1)
+        assert s.asked.len() == 1 && s.asked[0] == raktui.ShellAsk.Main
+    }
+}
+
+test "a page is asked for by its id, and one that is held back is stepped over" {
+    provide { std.sys.Host } {
+        let s = desk("shell")?
+        let a = stand(mut s)
+        // The way past, the workspace, the search, Jobs, and then Quotes.
+        press_nth(mut a, mut s, 5)
+        assert s.asked.len() == 1 && s.asked[0] == raktui.ShellAsk.Side(.Page("quotes"))
+    }
+}
+
+test "an app that fills its window scrolls a page longer than it, by the wheel and to what is asked for" {
+    provide { std.sys.Host } {
+        let s = desk("long")?
+        let a = stand(mut s)
+        assert last_at(a) > 1500.0
+        a.w.input_with(mut s, .Wheel { x: 700.0, y: 400.0, dy: 5000.0 }, draw, on)
+        settle(mut a, mut s)
+        assert last_at(a) > 0.0 && last_at(a) + LAST <= 700.0
+        s.t.show("first")
+        assert s.t.scroll(mut a.w)
+        settle(mut a, mut s)
+        assert last_at(a) > 1500.0
+    }
+}
+
+test "the workspace menu opens, walks and picks" {
+    provide { std.sys.Host } {
+        for rail in [false, true] {
+            let s = desk("shell")?
+            s.state.rail = rail
+            let a = stand(mut s)
+            press_nth(mut a, mut s, 2)
+            key(mut a, mut s, .End)
+            key(mut a, mut s, .Up)
+            key(mut a, mut s, .Enter)
+            assert s.asked.len() == 1 && s.asked[0] == raktui.ShellAsk.Side(.Workspace("south"))
+        }
+    }
+}
+
+test "a narrow window keeps the navigation in a drawer, which a choice closes" {
+    provide { std.sys.Host } {
+        let s = Desk { wide: 400.0, ..desk("shell")? }
+        let a = stand(mut s)
+        // The way past the navigation lies over the drawer's button while it has the keyboard, and lets Tab go there.
+        press_nth(mut a, mut s, 2)
+        assert s.state.drawer && !s.state.rail
+        let _ = s.state.take(frame(), raktui.ShellEvent.Side(.Item { id: "jobs" }))
+        assert !s.state.drawer
+        s.state.drawer = true
+        settle(mut a, mut s)
+        key(mut a, mut s, .Escape)
+        assert !s.state.drawer
+    }
+}
+
+test "arrows walk the tabs of a page's head past what is disabled" {
+    provide { std.sys.Host } {
+        let s = desk("head")?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Right)
+        assert s.tab == 2
+        key(mut a, mut s, .Right)
+        assert s.tab == 0
+    }
+}
+
+test "only what can be taken back has a button that answers" {
+    provide { std.sys.Host } {
+        let s = desk("undo")?
+        let a = stand(mut s)
+        press_nth(mut a, mut s, 1)
+        press_nth(mut a, mut s, 1)
+        assert s.undo.len() == 2 && s.undo[0] == raktui.UndoEvent.Undo && s.undo[1] == raktui.UndoEvent.Clear
+    }
+}
+
+test "the keys move the line of a split and stop at its ends" {
+    provide { std.sys.Host } {
+        let s = desk("split")?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Left)
+        assert s.split.width == 380.0
+        key(mut a, mut s, .End)
+        assert s.split.width == 620.0
+        key(mut a, mut s, .Left)
+        assert s.split.width == 620.0
+        key(mut a, mut s, .Home)
+        assert s.split.width == 300.0
+        key(mut a, mut s, .Delete)
+        assert s.split.width == 370.0
+    }
+}
+
+test "a drag that is let go of keeps, and one that is broken off goes back" {
+    let w = raktui.SplitWidth.new(400.0)
+    w.take(.Drag(50.0))
+    w.take(.Drag(60.0))
+    w.take(.Drop { kept: true })
+    assert w.width == 460.0
+    w.take(.Drag(-100.0))
+    assert w.width == 360.0
+    w.take(.Drop { kept: false })
+    assert w.width == 460.0
+}
+
+test "a history goes back and on, forgets what was undone, and joins what is typed" {
+    let h = raktui.History.new<str>("a")
+    h.record("ab", "Typed", 1000)
+    h.record("abc", "Typed", 1200)
+    assert h.total() == 1 && h.now() == "abc"
+    h.record("abcd", "Typed", 2000)
+    assert h.total() == 2
+    h.undo()
+    assert h.now() == "abc" && h.latest() == "Typed" && h.can_redo()
+    h.undo()
+    h.undo()
+    assert h.now() == "a" && !h.can_undo() && h.latest() == ""
+    h.redo()
+    h.record("x", "Cut", 3000)
+    assert h.total() == 2 && h.now() == "x" && !h.can_redo()
+    h.clear()
+    assert h.total() == 0 && h.now() == "x"
+}
+
+test "a history keeps so many changes and no more" {
+    let h = raktui.History.new<u64>(0, 3)
+    for i in 1..6 { h.record(i, "Step $i", i * 1000) }
+    assert h.total() == 3 && h.now() == 5
+    h.seek(0)
+    assert h.now() == 2
+}
+
+test "what a workspace remembers is read back as it was written" {
+    let p = raktui.WorkspacePreferences {}
+    p.set_width(9000.0)
+    p.set_shortcut("J")
+    p.set_shortcut("j")
+    p.density = .Compact
+    for id in ["a", "b", "c", "d", "e", "f", "g", "b"] { p.remember(id) }
+    assert p.width == 620.0 && p.shortcut == "j" && p.recent.len() == 6 && p.recent[0] == "b" && p.recent[1] == "g" && p.recent[5] == "c"
+    let q = raktui.WorkspacePreferences.read(p.write())
+    assert q.width == 620.0 && q.shortcut == "j" && q.density == .Compact && q.recent.len() == 6 && q.recent[5] == "c" && q.view == "list"
+    let r = raktui.WorkspacePreferences.read("width twelve\nshortcut 9\nnonsense\n")
+    assert r.width == 370.0 && r.shortcut == "k"
+}
+
+/// How far the page under the pointer can be scrolled.
+fn far(a: Stand) -> f32 { match a.w.scroll_range(700.0, 500.0) { .Some(s) => s.most, .None => -1.0 } }
+
+test "a page taller than the window scrolls, and one that is not fills it" {
+    provide { std.sys.Host } {
+        let s = desk("shell")?
+        let a = stand(mut s)
+        assert far(a) == 0.0
+        s.page = 1600.0
+        a.w.invalidate()
+        settle(mut a, mut s)
+        assert far(a) > 900.0
+    }
+}
+
+/// The boxes of the last frame that say `said`.
+fn saying(a: Stand, said: str) -> Vec<ui.Rect> {
+    let out: Vec<ui.Rect> = []
+    let d = a.w.slab.v.decl
+    for i in 0..a.w.slab.shown.presented.len() {
+        if i < d.len() && d.text_len[i] > 0 {
+            let from = d.text_at[i].to_u64()
+            if std.text.from_utf8_lossy(d.bytes[from..from + d.text_len[i].to_u64()]) == said { out.push(a.w.slab.shown.presented[i]) }
+        }
+    }
+    out
+}
+
+/// The innermost box of the last frame that is `h` points high.
+fn high(a: Stand, h: f32) -> ui.Rect {
+    let out = ui.Rect.zero()
+    for i in 0..a.w.slab.shown.presented.len() { if a.w.slab.shown.presented[i].h == h { out = a.w.slab.shown.presented[i] } }
+    out
+}
+
+test "a page's title, its first tab and its own words begin at one edge, and its buttons end at the other" {
+    provide { std.sys.Host } {
+        for look in ["workshop", "graphite"] {
+            let s = Desk { t: raktui.Theme.load("assets", look, "cobalt", .Light)?, kind: "page" }
+            for window in [true, false] { for wide in [1360.0f32, 1100.0, 700.0, 390.0] { for n in 0..8 {
+                s.window = window
+                s.wide = wide
+                let tabbed = n % 2 == 1
+                let marked = n / 2 % 2 == 1
+                let acted = n / 4 == 1
+                s.head = raktui.PageHeaderSpec { title: "Orders", about: "Every visit on the books.", icon: if marked { raktui.icons.BRIEFCASE } else { "" }, badged: marked, acted, tabs: if tabbed { [raktui.Tab { label: "Open" }, raktui.Tab { label: "Done" }] } else { [] } }
+                let a = stand(mut s)
+                let page = high(a, PAGE)
+                assert page.w > 100.0
+                // Under an icon and the title stands the line about the page, at the same edge.
+                let about = saying(a, "Every visit on the books.")
+                let title = saying(a, "Orders")
+                assert about.len() == 1 && title.len() == 1
+                assert (about[0].x - page.x).abs() < 0.51
+                if !marked { assert (title[0].x - page.x).abs() < 0.51 }
+                if tabbed { assert (saying(a, "Open")[0].x - page.x).abs() < 0.51 }
+                if acted {
+                    let verbs = high(a, VERBS)
+                    assert verbs.w == 50.0 && (verbs.x + verbs.w - page.x - page.w).abs() < 0.51
+                }
+            } } }
+        }
+    }
+}
+
+test "a folded rail says the name of the page the keyboard is on" {
+    provide { std.sys.Host } {
+        for rail in [true, false] {
+            let s = desk("shell")?
+            s.state.rail = rail
+            let a = stand(mut s)
+            let before = saying(a, "Quotes").len()
+            assert before == (if rail { 0 } else { 1 })
+            let named: u64 = 0
+            for _ in 0..12 {
+                key(mut a, mut s, .Tab)
+                if saying(a, "Quotes").len() > before { named += 1 }
+            }
+            // On that one, and not on those before and after it.
+            assert named == (if rail { 1 } else { 0 })
+        }
+    }
+}
+
+/// The size of the letters that say `said`.
+fn letters(a: Stand, said: str) -> f32 {
+    let d = a.w.slab.v.decl
+    for i in 0..a.w.slab.shown.presented.len() {
+        if i < d.len() && d.text_len[i] > 0 {
+            let from = d.text_at[i].to_u64()
+            if std.text.from_utf8_lossy(d.bytes[from..from + d.text_len[i].to_u64()]) == said { return d.font[i].effective_pt() }
+        }
+    }
+    0.0
+}
+
+test "a workspace's name goes down as many as two sizes before it is cut" {
+    provide { std.sys.Host } {
+        let got: Vec<(f32, f32)> = []
+        for name in ["Yard", "Bike Workers", "Northgate Bikes", "Northgate Bikes, Wheels and Everything Else"] {
+            let s = desk("shell")?
+            s.wide = 1360.0
+            s.name = name.clone()
+            let a = stand(mut s)
+            got.push((letters(a, name), saying(a, "Reports")[0].y))
+        }
+        assert got[0].0 > got[1].0 && got[1].0 > got[2].0 && got[2].0 == got[3].0
+        let plain = desk("shell")?
+        assert got[3].0 >= plain.t.text(.Base).size - 0.01
+        // Nothing under it moves.
+        for one in got { assert one.1 == got[0].1 }
+    }
+}
+
+test "a badge in the head of a page is tinted over what it stands on" {
+    provide { std.sys.Host } {
+        // Measured in mistri: the green badge of a page's head.
+        for one in [("parlor", raktui.Mode.Light, 0xe1ebe7u32), ("parlor", .Dark, 0x293039u32), ("gallery", .Light, 0xdbded5u32), ("gallery", .Dark, 0x2a3028u32), ("storefront", .Light, 0xe1e9e4u32), ("storefront", .Dark, 0x232f26u32)] {
+            let t = raktui.Theme.load("assets", one.0, "cobalt", one.1)?
+            let stage: Option<ui.Color> = match t.part(raktui.parts.shell.STAGE).bg { .Some(c) => .Some(c), .None => t.part(raktui.parts.shell.SHELL).bg }
+            assert stage is .Some(_)
+            let got = raktui.badge_skin(t, raktui.BadgeSpec { tone: .Good }, stage).bg ?? ui.Color.clear()
+            // Within a shade and a half of 255.
+            let want = ui.Color.from_rgb(one.2, 1.0)
+            for pair in [(got.r, want.r), (got.g, want.g), (got.b, want.b)] { assert (raktui.encoded(pair.0) - raktui.encoded(pair.1)).abs() < 0.006 }
+        }
+    }
+}

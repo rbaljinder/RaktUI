@@ -4,10 +4,10 @@ A window wears a look, a palette and a mode. The look decides everything but the
 shadows, spacing, how a table or a menu is drawn. The palette is the accent and what is mixed from it.
 
 ```blood
-let t = rakt.Theme.load("assets", "lumen", "cobalt", .Light)?
+let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
 ```
 
-`rakt.LOOKS` and `rakt.PALETTES` name what comes with the library. From an app's `on`, `t.ask(look, palette, mode)` changes
+`raktui.LOOKS` and `raktui.PALETTES` name what comes with the library. From an app's `on`, `t.ask(look, palette, mode)` changes
 clothes before the next frame, `t.density` how large everything is, and `t.motion = .Still` has nothing move.
 
 There are four ways to make it yours: one colour, a look from a few choices, a look written in Blood, and one part.
@@ -17,7 +17,7 @@ There are four ways to make it yours: one colour, a look from a few choices, a l
 Where a palette's name goes, a colour goes too:
 
 ```blood
-let t = rakt.Theme.load("assets", "lumen", "#2d4fd6", .Light)?
+let t = raktui.Theme.load("assets", "lumen", "#2d4fd6", .Light)?
 ```
 
 By day the accent is the colour as you wrote it. By night it is lit until it reads on a dark panel, as mistri does it. Hover and
@@ -26,7 +26,7 @@ come out of a database and be worn a moment later.
 
 What was picked by hand and not mixed, such as the later series of a chart, comes from the palette nearest to your colour. The
 library knows the difference from its tables: they hold every shade in 14 palettes, so how far a shade follows the accent can be
-read off them (`rakt/core/brand.blood`).
+read off them (`raktui/core/brand.blood`).
 
 ## A look from a few choices
 
@@ -37,15 +37,15 @@ save as `looks/mine.blood` and go on from.
 In an app the same choices are a value, so its users can be given them too:
 
 ```blood
-let look = rakt.Sketch { accent: 0x2f6f4e, paper: 0xe8c98a, tint: 0.6, round: 12.0, titles: "newsreader" }
-let worn = rakt.dress(look, "assets", "mine", .Light)?
+let look = raktui.Sketch { accent: 0x2f6f4e, paper: 0xe8c98a, tint: 0.6, round: 12.0, titles: "newsreader" }
+let worn = raktui.dress(look, "assets", "mine", .Light)?
 t.put_on(move worn)
 ```
 
-`rakt.dress` takes about 12 ms, so it can follow a slider. Words stay readable whatever the colour: `rakt.words_on` picks what is
-written on it, and `rakt.ink_on` darkens or lights it until it reads beside the paper. Letters are set in the nearest font files
+`raktui.dress` takes about 12 ms, so it can follow a slider. Words stay readable whatever the colour: `raktui.words_on` picks what is
+written on it, and `raktui.ink_on` darkens or lights it until it reads beside the paper. Letters are set in the nearest font files
 there are (`t.settle_for`) until `tools/fonts.py` has cut those of the look itself. `look.source("assets")` writes the file, and
-`look.words()` the few words for a link, which `rakt.Sketch.read` takes back.
+`look.words()` the few words for a link, which `raktui.Sketch.read` takes back.
 
 ## A look written in Blood
 
@@ -55,29 +55,29 @@ A look is a small type that says where it starts from and what differs:
 /// A quiet reading room: pale blue paper, square corners, a serif for what is a title.
 pub struct Library {}
 
-impl rakt.Look for Library {
-    fn card(x: Library) -> rakt.LookCard {
-        rakt.LookCard { id: "library", label: "Library", base: "lumen", hues: [rakt.Hue { name: "spine", like: "teal" }] }
+impl raktui.Look for Library {
+    fn card(x: Library) -> raktui.LookCard {
+        raktui.LookCard { id: "library", label: "Library", base: "lumen", hues: [raktui.Hue { name: "spine", like: "teal" }] }
     }
 
-    fn tokens(x: Library, mut d: rakt.LookTokens) {
+    fn tokens(x: Library, mut d: raktui.LookTokens) {
         if d.mode == .Light { d.ground = 0xf2f6f7 } else { d.surface = 0x1a2529 }
         if d.palette == "spine" { d.accent = if d.mode == .Light { 0x006976 } else { 0x85d6dc } }
         d.radius = 3.0
         d.radius_field = 3.0
         d.control = 32.0
-        d.weights = rakt.Weights { regular: 400.0, medium: 550.0 }
-        d.families = rakt.Families { heading: "newsreader" }
-        d.lift_card = .Some([rakt.shade(0x000000, 0.08, 1.0, 2.0)])
+        d.weights = raktui.Weights { regular: 400.0, medium: 550.0 }
+        d.families = raktui.Families { heading: "newsreader" }
+        d.lift_card = .Some([raktui.shade(0x000000, 0.08, 1.0, 2.0)])
     }
 
-    fn parts(x: Library, mut s: rakt.Dress) {
-        s.state(rakt.parts.button.FACE_GHOST_MD, .Hover) { p => p.underline = true }
+    fn parts(x: Library, mut s: raktui.Dress) {
+        s.state(raktui.parts.button.FACE_GHOST_MD, .Hover) { p => p.underline = true }
     }
 }
 ```
 
-Everything not said is the base's. The compiler checks the names, and an editor lists them: `rakt.LookTokens` holds the colours,
+Everything not said is the base's. The compiler checks the names, and an editor lists them: `raktui.LookTokens` holds the colours,
 corners, heights, spaces, sizes, weights, families and shadows a look is made of, with what each is for.
 
 **`tokens`** runs once for each palette and mode. The tokens hold what the base has there, so change what you want and leave the
@@ -85,7 +85,7 @@ rest. Every part of every component follows: a button's hover shade, the ring ro
 parts and not only in those you thought of. Your own palettes come first; `like` names the one of the base's that yours is
 nearest to, for the few colours no token says. The fifteen others work too, and so does any "#2d4fd6".
 
-**`parts`** runs after that, and changes single parts by name, those of `rakt.parts`:
+**`parts`** runs after that, and changes single parts by name, those of `raktui.parts`:
 
 | | |
 |---|---|
@@ -95,21 +95,21 @@ nearest to, for the few colours no token says. The fifteen others work too, and 
 | `s.every { p, c => ... }` | every part: a grid all of it stands on, one face for all |
 | `s.get(id)`, `s.behind(id)`, `s.tokens` | what a part is now, what it lies on, and the tokens it came from |
 
-`rakt.over(ground, ink, 0.08)` lays one colour on another, `rakt.shade` is one shadow of a list; one with no blur and a spread of
+`raktui.over(ground, ink, 0.08)` lays one colour on another, `raktui.shade` is one shadow of a list; one with no blur and a spread of
 0.5 is a hairline.
 
 **`manner`** says how things are drawn that are not boxes of so many points. Ticks can be written instead of drawn, a bar can be
 made of characters, a card's title can stand in its frame:
 
 ```blood
-    fn manner(x: Library) -> rakt.Manner {
-        rakt.Manner { cell_w: 8.0, cell_h: 18.0, check: ["[ ]", "[x]", "[-]"], meter_full: "█", meter_left: "░", title_in_line: true }
+    fn manner(x: Library) -> raktui.Manner {
+        raktui.Manner { cell_w: 8.0, cell_h: 18.0, check: ["[ ]", "[x]", "[-]"], meter_full: "█", meter_left: "░", title_in_line: true }
     }
 ```
 
 With it goes `p.rule`: a border as wide as a character cell with a `.Single`, `.Double` or `.Heavy` line through its middle, for a
 part or for one of its states. A component that can be drawn in more ways than one asks `t.manner`; to add a recipe, give
-`rakt.Manner` a field that says by default what is done now, and ask for it where the thing is drawn.
+`raktui.Manner` a field that says by default what is done now, and ask for it where the thing is drawn.
 
 ### A terminal
 
@@ -134,7 +134,7 @@ fields of a part and the recipes below. `examples/nightwatch` is a screen made f
 | `scan` | how strong the lines of the tube are over the window; half as strong in a light mode |
 
 Lines, blocks, shades and braille are drawn as shapes on the cell and not taken from a font, so they meet without a gap at any size;
-`rakt.cells` draws a row of such characters in a component of your own, `rakt.Dots` is a field to plot on, `rakt.banner` writes large.
+`raktui.cells` draws a row of such characters in a component of your own, `raktui.Dots` is a field to plot on, `raktui.banner` writes large.
 With `Theme.motion = .Still` nothing blinks, turns or comes in, and assistive technology is told the whole words from the start.
 
 ### Fire
@@ -188,7 +188,7 @@ Four looks start from interfaces many have worked in, each with a palette of its
 | `delta`, `onyx` | black and white, frames one pixel wide, large tight titles, blue for links and focus: after Vercel |
 
 What they share is in `looks/common.blood`: controls without a bevel (`flat`, `push`), one ring for everything (`ringed`), a side
-rail (`side_rail`), quiet tags (`outlined`, `tags`). A look of your own can call them too. `dials` in the look's `rakt.Manner`
+rail (`side_rail`), quiet tags (`outlined`, `tags`). A look of your own can call them too. `dials` in the look's `raktui.Manner`
 draws the way of a gauge in the colour of a bar's.
 
 ### To wear it
@@ -202,7 +202,7 @@ It takes seconds and neither a browser nor node. The look is then a folder like 
 gallery and the browser build. While you work on it you can skip the files and ask for the theme itself:
 
 ```blood
-let t = rakt.dress(looks.Library {}, "assets", "tide", .Light)?
+let t = raktui.dress(looks.Library {}, "assets", "tide", .Light)?
 ```
 
 A look can start from any that has roots, in `assets/roots`: `lumen` and `mono`. They say what each number of each part hangs on,
@@ -241,7 +241,7 @@ The first dresses mistri's real components in your theme, reads what every part 
 copies what your app ships. It is worn like any other, and its palettes are `default` and those the theme lists:
 
 ```blood
-let t = rakt.Theme.load("assets", "harbor", "default", .Light)?
+let t = raktui.Theme.load("assets", "harbor", "default", .Light)?
 ```
 
 A theme file may export several themes. To use a font the library does not have, export its files beside them:
@@ -258,11 +258,11 @@ To see your theme beside mistri's drawing of it, area by area:
 
 ## One part
 
-What a look says of a part is a plain value, `rakt.Part`. Take it, change what you like and draw with it:
+What a look says of a part is a plain value, `raktui.Part`. Take it, change what you like and draw with it:
 
 ```blood
-let card = rakt.Part { bg: .Some(ui.Color.from_rgb(0xfff4d6, 1.0)), ..t.part(rakt.parts.display.CARD).clone() }
-rakt.box(mut v, t, "note", card, .Col, ui.Box {}) { v => rakt.text(mut v, "said", card, "Back on Monday") }
+let card = raktui.Part { bg: .Some(ui.Color.from_rgb(0xfff4d6, 1.0)), ..t.part(raktui.parts.display.CARD).clone() }
+raktui.box(mut v, t, "note", card, .Col, ui.Box {}) { v => raktui.text(mut v, "said", card, "Back on Monday") }
 ```
 
 To build a component of your own, start from the behaviours, which bring the keyboard, the pointer and what a screen reader is

@@ -1,0 +1,318 @@
+/// What someone does with an answer made of parts: what they fill in, sort, open and turn to, kept by the part's id, so that it
+/// stays while more of the answer arrives. A button only says its name and what was filled in; the app decides what that does.
+namespace raktui
+
+enum DrawnKept {
+    Said(str)
+    Long(raktui.Draft)
+    /// Chosen by their words, which outlive a new list of options.
+    Chosen { these: Vec<str>, list: raktui.ListState }
+    On(bool)
+    Amount(f64)
+    Day { value: str, state: raktui.DateState }
+    Chart(raktui.ChartState)
+    Table(raktui.TableState)
+    Tab(u64)
+}
+
+struct DrawnHeld { id: str, kept: DrawnKept }
+
+/// `said` empty: it is needed and not there.
+struct DrawnWrong { id: str, said: str }
+
+pub struct DrawnState { held: Vec<DrawnHeld> = [], wrong: Vec<DrawnWrong> = [] }
+
+/// Something done with part number `part`.
+@derive(Show)
+pub struct DrawnEvent { pub part: u64, pub act: DrawnAct }
+
+@derive(Show)
+pub enum DrawnAct {
+    Said(str)
+    Long(raktui.Draft)
+    List(raktui.Picked)
+    Pick(u64)
+    Turn
+    Amount(f64)
+    Day(raktui.DatePick)
+    Chart(raktui.ChartEvent)
+    Table(raktui.TableEvent)
+    Tab(u64)
+    Press(u64)
+    /// A part of the app's own names what is to be done.
+    Do { action: str, label: str }
+    /// A person keeps the block with this number.
+    Keep(u64)
+}
+
+/// What one part was filled in with. `value` is `.Said`, `.Figure`, `.On` or, where several may be chosen, `.Many`.
+@derive(Eq)
+pub struct DrawnReply { pub id: str, pub label: str, pub value: DrawnValue }
+
+/// A button was pressed: the name of what it is for, and all that is filled in. The words come from a model, so an app looks
+/// `action` up among the things it lets an answer ask for, and checks the rest as it would any form.
+@derive(Eq)
+pub struct DrawnPress {
+    pub action: str
+    /// The words on the button, and the part it is in.
+    pub label: str
+    pub part: str
+    /// What the part says of itself, where it is one of the app's own: which donor, which drive.
+    pub thing: DrawnThing = DrawnThing {}
+    /// Which one the button is about, where it says so.
+    pub value: str = ""
+    /// Someone pressed "Keep this block": its definition, for the app to put with those it has and give to the next answers
+    /// and to `drawn_guide_with`. `label` is its name and `action` is empty. Only the library's own button says this.
+    pub keeps: str = ""
+    pub replies: Vec<DrawnReply> = []
+}
+
+/// In words, as a person would say it.
+pub fn DrawnReply.said(r: DrawnReply) -> str {
+    match r.value {
+        .Said(s) => s.clone()
+        .Figure(x) => chart_exact(x)
+        .On(b) => if b { "Yes" } else { "No" }
+        .Many(all) => std.text.join(all, ", ")
+        _ => ""
+    }
+}
+
+/// What the part `id` was filled in with, in words; empty where there is no such part.
+pub fn DrawnPress.said(p: DrawnPress, id: str) -> str {
+    for r in p.replies { if r.id == id { return r.said() } }
+    ""
+}
+
+/// The whole of it as one JSON object, to give back to the model.
+pub fn DrawnPress.json(p: DrawnPress) -> str {
+    let filled = std.json.object()
+    for r in p.replies {
+        filled.push(r.id, match r.value {
+            .Said(s) => std.json.Value.Str { value: s.clone() }
+            .Figure(x) => drawn_number(x)
+            .On(b) => std.json.Value.Bool { value: b }
+            .Many(all) => drawn_list(all)
+            _ => std.json.Value.Null
+        })
+    }
+    let out = std.json.object()
+    out.push("action", std.json.Value.Str { value: p.action.clone() })
+    out.push("part", std.json.Value.Str { value: p.part.clone() })
+    if p.value.len() > 0 { out.push("value", std.json.Value.Str { value: p.value.clone() }) }
+    out.push("filled", std.json.ObjectBuilder.finish(move filled))
+    std.json.ObjectBuilder.finish(move out).encode()
+}
+
+/// A whole number without the point a model would wonder at.
+fn drawn_number(x: f64) -> std.json.Value { if x == x.round() && x.abs() < 1.0e15 { std.json.Value.from_i64(x.to_i64()) } else { std.json.Value.from_f64(x) } }
+
+fn drawn_list(all: Vec<str>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for one in all { items.push(std.json.Value.Str { value: one.clone() }) }
+    std.json.Value.List { items: move items }
+}
+
+fn DrawnState.kept(s: DrawnState, id: str) -> Option<view DrawnKept> {
+    for i in 0..s.held.len() { if s.held[i].id == id { return .Some(s.held[i].kept) } }
+    .None
+}
+
+fn DrawnState.keep(mut s: DrawnState, id: str, move kept: DrawnKept) {
+    s.wrong.retain { w => w.id != id }
+    for i in 0..s.held.len() {
+        if s.held[i].id == id {
+            s.held[i].kept = move kept
+            return
+        }
+    }
+    s.held.push(DrawnHeld { id: id.clone(), kept: move kept })
+}
+
+/// Has the app say what is wrong with what was filled in, under the part it is wrong in.
+pub fn DrawnState.refuse(mut s: DrawnState, id: str, said: str) {
+    s.wrong.retain { w => w.id != id }
+    s.wrong.push(DrawnWrong { id: id.clone(), said: said.clone() })
+}
+
+fn DrawnState.problem(s: DrawnState, id: str, needed: str) -> str {
+    for w in s.wrong { if w.id == id { return if w.said.len() > 0 { w.said.clone() } else { needed.clone() } } }
+    ""
+}
+
+// What a part holds now: what someone did, or else what the answer says.
+
+fn DrawnState.text(s: DrawnState, p: DrawnPart) -> str { match s.kept(p.id) { .Some(.Said(x)) => x.clone(), _ => p.thing.say("value") } }
+
+fn DrawnState.draft(s: DrawnState, p: DrawnPart) -> raktui.Draft { match s.kept(p.id) { .Some(.Long(x)) => x.clone(), _ => raktui.Draft.of(p.thing.say("value")) } }
+
+fn DrawnState.on(s: DrawnState, p: DrawnPart) -> bool { match s.kept(p.id) { .Some(.On(x)) => x, _ => p.thing.on("on") } }
+
+fn DrawnState.list(s: DrawnState, p: DrawnPart) -> raktui.ListState { match s.kept(p.id) { .Some(.Chosen { list, .. }) => list.clone(), _ => raktui.ListState {} } }
+
+/// The options that are chosen, by number.
+fn DrawnState.chosen(s: DrawnState, p: DrawnPart) -> Vec<u64> {
+    let these: Vec<str> = match s.kept(p.id) { .Some(.Chosen { these, .. }) => these.clone(), _ => if p.kind == .Select { [p.thing.say("value")] } else { p.thing.many("value") } }
+    let options = p.thing.things("options")
+    let out: Vec<u64> = [i for i in 0..options.len() if these.contains(options[i].say("label"))]
+    if out.len() > 1 && !p.thing.on("many") { out.truncate(1) }
+    out
+}
+
+fn DrawnState.amount(s: DrawnState, p: DrawnPart) -> f64 {
+    let min = p.thing.figure("min") ?? 0.0
+    let max = p.thing.figure("max") ?? 100.0
+    let x = match s.kept(p.id) { .Some(.Amount(x)) => x, _ => p.thing.figure("value") ?? min }
+    if x < min { min } else if x > max { max } else { x }
+}
+
+fn DrawnState.day(s: DrawnState, p: DrawnPart) -> (str, raktui.DateState) {
+    match s.kept(p.id) { .Some(.Day { value, state }) => (value.clone(), state.clone()), _ => (p.thing.say("value"), raktui.DateState {}) }
+}
+
+fn DrawnState.chart(s: DrawnState, p: DrawnPart) -> raktui.ChartState { match s.kept(p.id) { .Some(.Chart(x)) => x, _ => raktui.ChartState {} } }
+
+fn DrawnState.tab(s: DrawnState, p: DrawnPart, many: u64) -> u64 { match s.kept(p.id) { .Some(.Tab(x)) if x < many => x, _ => 0 } }
+
+/// The table as it is sorted and paged now, its rows arranged anew: the answer may have changed them.
+fn DrawnState.table(s: DrawnState, t: raktui.Theme, p: DrawnPart) -> raktui.TableState {
+    let out: raktui.TableState = match s.kept(p.id) { .Some(.Table(x)) => x.clone(), _ => raktui.TableState {} }
+    out.stale = true
+    let rows = p.thing.rows()
+    out.arrange(t, rows.len(), drawn_table_spec(p, rows.len()), { row, col => drawn_sorts(rows, row, col) }, { _ => "" })
+    out
+}
+
+fn drawn_sorts(rows: Vec<Vec<DrawnCell>>, row: u64, col: u64) -> raktui.TableValue {
+    if row >= rows.len() || col >= rows[row].len() { return .None }
+    match rows[row][col].figure { .Some(x) => .Number(x), .None => if rows[row][col].said.len() > 0 { .Text(rows[row][col].said.clone()) } else { .None } }
+}
+
+/// Follows an event. A button that was pressed comes back for the app to act on, unless it waits for something that is needed
+/// and not there: that is then said where it is missing.
+pub fn DrawnState.take(mut s: DrawnState, mut t: raktui.Theme, a: DrawnAnswer, move ev: DrawnEvent) -> Option<DrawnPress> {
+    let DrawnEvent { part, act } = move ev
+    if act is .Keep(ix) {
+        if ix >= a.blocks.len() { return .None }
+        let name = a.blocks[ix].name.clone()
+        return match a.block(name) { .Some(text) => .Some(DrawnPress { action: "", label: name, part: "", keeps: "$text\n${a.used(name)}" }), .None => .None }
+    }
+    if part >= a.parts.len() { return .None }
+    let p = a.parts[part].clone()
+    match move act {
+        .Said(said) => s.keep(p.id, .Said(drawn_clean(said, DRAWN_TEXT, false)))
+        .Long(draft) => s.keep(p.id, .Long(move draft))
+        .List(picked) => {
+            let options = p.thing.things("options")
+            let ix = picked.pick.one(s.chosen(p).get_cloned(0))
+            let raktui.Picked { state, .. } = move picked
+            s.keep(p.id, .Chosen { these: match ix { .Some(i) if i < options.len() => [options[i].say("label")], _ => [] }, list: move state })
+        }
+        .Pick(ix) => {
+            let options = p.thing.things("options")
+            if ix >= options.len() { return .None }
+            let was = s.chosen(p)
+            let now: Vec<u64> = if !p.thing.on("many") { [ix] } else if was.contains(ix) { [w for w in was if w != ix] } else { [i for i in 0..options.len() if i == ix || was.contains(i)] }
+            s.keep(p.id, .Chosen { these: [options[i].say("label") for i in now], list: raktui.ListState {} })
+        }
+        .Turn => s.keep(p.id, .On(!s.on(p)))
+        .Amount(to) => s.keep(p.id, .Amount(to))
+        .Day(pick) => {
+            let (was, _) = s.day(p)
+            let value = pick.day(was)
+            let raktui.DatePick { state, .. } = move pick
+            s.keep(p.id, .Day { value, state: move state })
+        }
+        .Chart(ev) => {
+            let now = s.chart(p)
+            now.take(ev)
+            s.keep(p.id, .Chart(now))
+        }
+        .Table(ev) => {
+            let now = s.table(t, p)
+            let _ = now.take(drawn_table_columns(p), drawn_table_spec(p, p.thing.rows().len()), move ev)
+            t.aim(now.aimed())
+            s.keep(p.id, .Table(move now))
+        }
+        .Tab(ix) => s.keep(p.id, .Tab(ix))
+        .Keep(_) => ()
+        .Press(ix) => {
+            let all = p.thing.things("items")
+            if ix >= all.len() { return .None }
+            if all[ix].say("look") == "primary" {
+                s.wrong = []
+                for i in a.asked() { if s.missing(a.parts[i]) { s.wrong.push(DrawnWrong { id: a.parts[i].id.clone(), said: "" }) } }
+                if s.wrong.len() > 0 { return .None }
+            }
+            return .Some(DrawnPress { action: all[ix].say("action"), label: all[ix].say("label"), part: p.id.clone(), value: all[ix].say("value"), replies: s.replies(a) })
+        }
+        .Do { action, label } => if p.kind == .Own { return .Some(DrawnPress { action, label, part: p.id.clone(), thing: p.thing.clone(), replies: s.replies(a) }) }
+    }
+    .None
+}
+
+fn DrawnState.replies(s: DrawnState, a: DrawnAnswer) -> Vec<DrawnReply> { [s.reply(a.parts[i]) for i in a.asked()] }
+
+/// The parts that ask for something, in the order they are read.
+fn DrawnAnswer.asked(a: DrawnAnswer) -> Vec<u64> {
+    let out: Vec<u64> = []
+    // The last of these is the next to look at.
+    let left = a.top.clone()
+    left.reverse()
+    while left.len() > 0 {
+        let i = left[left.len() - 1]
+        left.truncate(left.len() - 1)
+        if (a.parts[i].kind.asks() || a.own_asks(i)) && a.parts[i].lacks.len() == 0 { out.push(i) }
+        for n in 0..a.kids[i].len() { left.push(a.kids[i][a.kids[i].len() - 1 - n]) }
+    }
+    out
+}
+
+fn DrawnAnswer.own_asks(a: DrawnAnswer, i: u64) -> bool {
+    if a.parts[i].kind != .Own { return false }
+    for x in a.own { if x.name == a.parts[i].own { return x.asks } }
+    false
+}
+
+fn DrawnState.missing(s: DrawnState, p: DrawnPart) -> bool {
+    if !p.thing.on("required") { return false }
+    match s.reply(p).value { .Said(x) => x.trim().len() == 0, .On(b) => !b, .Many(all) => all.len() == 0, _ => false }
+}
+
+fn DrawnState.reply(s: DrawnState, p: DrawnPart) -> DrawnReply {
+    let options = p.thing.things("options")
+    let value: DrawnValue = match p.kind {
+        .Field => {
+            let said = s.text(p)
+            let number: Option<f64> = if p.thing.say("as") == "number" { drawn_figure(std.json.Value.Str { value: said.clone() }) } else { .None }
+            match number { .Some(x) => .Figure(x), .None => .Said(move said) }
+        }
+        .Area => .Said(s.draft(p).text.clone())
+        .Choice if p.thing.on("many") => .Many([options[i].say("label") for i in s.chosen(p)])
+        .Choice | .Select => {
+            let on = s.chosen(p)
+            .Said(if on.len() > 0 { options[on[0]].say("label") } else { "" })
+        }
+        .Check | .Switch => .On(s.on(p))
+        .Slider => .Figure(s.amount(p))
+        .Date => .Said(s.day(p).0)
+        .Own => .Said(s.text(p))
+        _ => .Said("")
+    }
+    DrawnReply { id: p.id.clone(), label: p.thing.say("label"), value: move value }
+}
+
+/// What a part of the app's own sends when the app's button in it is pressed, as an event: for tests.
+pub fn DrawnAnswer.does(a: DrawnAnswer, id: str, action: str) -> Option<DrawnEvent> {
+    match a.find(id) { .Some(i) => .Some(DrawnEvent { part: i, act: .Do { action: action.clone(), label: "" } }), .None => .None }
+}
+
+/// Pressing the first button for `action`, as an event: for tests and for keys of the app's own.
+pub fn DrawnAnswer.button(a: DrawnAnswer, action: str) -> Option<DrawnEvent> {
+    for i in 0..a.parts.len() {
+        if a.parts[i].gone || a.parts[i].kind != .Buttons { continue }
+        let all = a.parts[i].thing.things("items")
+        for n in 0..all.len() { if all[n].say("action") == action { return .Some(DrawnEvent { part: i, act: .Press(n) }) } }
+    }
+    .None
+}

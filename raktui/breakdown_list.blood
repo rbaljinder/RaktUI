@@ -1,0 +1,190 @@
+/// What a sum is made of: a named meter for each part.
+namespace raktui
+
+pub struct BreakdownItem {
+    pub label: str
+    pub value: f64
+    /// The figure's own words, for a count no number can hold.
+    pub said: str = ""
+    pub note: str = ""
+    pub tone: Option<raktui.Tone> = .None
+    pub color: Option<ui.Color> = .None
+}
+
+pub struct BreakdownSpec {
+    /// What a full meter and a hundred percent stand for; unset, the largest value and the sum.
+    pub total: Option<f64> = .None
+    pub percent: bool = false
+    /// `raktui.chart_money` and `raktui.chart_percent` are two others.
+    pub format: fn(f64) -> str = raktui.exact_words()
+    pub tone: Option<raktui.Tone> = .None
+    pub width: f32 = 0.0
+    pub base: Option<ui.Color> = .None
+}
+
+/// The way a breakdown says a figure unless it is told another.
+pub fn exact_words() -> fn(f64) -> str { raktui.chart_exact }
+
+/// A row a part: its name, a meter against the largest, its figure and a note.
+pub fn breakdown_list<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, items: Vec<raktui.BreakdownItem>, spec: raktui.BreakdownSpec) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
+        v.describe(0u8, name)
+        let _ = breakdown_rows(mut v, t, items, spec, w, false, .None)
+    }
+}
+
+/// `breakdown_list` with a colour a row that others share: a key to a chart beside it. `active` is the row being read, the
+/// others standing back, and `send` is given the next.
+pub fn breakdown_pick<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, items: Vec<raktui.BreakdownItem>, active: Option<u64>, spec: raktui.BreakdownSpec, send: |Option<u64>| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let g = v.open_stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } })
+    v.describe(0u8, name)
+    let step = breakdown_rows(mut v, t, items, spec, w, true, active)
+    v.end(move g)
+    let n = items.len()
+    plot_input(mut v, n, raktui.ChartState { hover: active }, false, { _x, y =>
+        let i = std.f64.floor(y / step.to_f64())
+        if i >= 0.0 && i < n.to_f64() { .Some(i.to_u64()) } else { .None }
+    }) { e => send(match e { .Hover(i) => i, _ => active }) }
+}
+
+/// Draws the rows and gives the space from one to the next.
+fn breakdown_rows<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, items: Vec<raktui.BreakdownItem>, spec: raktui.BreakdownSpec, w: f32, keyed: bool, active: Option<u64>) -> f32 {
+    let sum: f64 = 0.0
+    let most: f64 = 0.0
+    for x in items {
+        if !std.f64.is_finite(x.value) { continue }
+        if x.value > 0.0 { sum += x.value }
+        if x.value > most { most = x.value }
+    }
+    let whole = match spec.total { .Some(x) => if x > 0.0 { x } else { 0.0 }, .None => sum }
+    let full = match spec.total { .Some(x) => if x > 0.0 { x } else { 0.0 }, .None => most }
+    let say = spec.format
+    let count = t.part(raktui.parts.charts.LIST_COUNT)
+    let pct = t.part(raktui.parts.charts.LIST_PCT)
+    let note = t.part(raktui.parts.charts.LIST_NOTE)
+    let label = t.part(raktui.parts.charts.LIST_LABEL)
+    let name = t.part(raktui.parts.charts.LIST_NAME)
+    let swatch = t.part(raktui.parts.charts.SWATCH)
+    let figure = t.part(raktui.parts.charts.LIST_FIGURE)
+    let figures: Vec<str> = []
+    let shares: Vec<str> = []
+    let base = spec.base ?? t.ground()
+    let name_w: f32 = 0.0
+    let count_w: f32 = 0.0
+    let pct_w: f32 = 0.0
+    let note_w: f32 = 0.0
+    let rows: Vec<BreakdownRow> = []
+    for i in 0..items.len() {
+        let x = items[i]
+        let over = if std.f64.is_finite(x.value) && x.value > 0.0 { x.value } else { 0.0 }
+        let share = if whole > 0.0 { std.f64.min(100.0, over / whole * 100.0) } else { 0.0 }
+        let said = if x.said.len() > 0 { x.said.clone() } else { charted(t, say, x.value) }
+        let tone = if x.tone is .Some(_) { x.tone } else { spec.tone }
+        let ink: Option<ui.Color> = if x.color is .Some(c) { .Some(c) } else if tone is .Some(it) { .Some(chart_tone(t, it)) } else if t.manner.assorted { .Some(t.series(i % 6)) } else { .None }
+        let row = BreakdownRow {
+            swatch: if x.color is .Some(_) || keyed { .Some(ink ?? chart_ink(t, i, .None)) } else { .None }
+            fill: if keyed { .Some(ink ?? chart_ink(t, i, .None)) } else { ink }
+            fill_share: if full > 0.0 { std.f64.min(1.0, over / full).to_f32() } else { 0.0 }
+            share: t.tongue.respelt(share_words(share))
+            said
+        }
+        name_w = std.f32.max(name_w, v.measure_text(x.label, name.font()) + (if row.swatch is .Some(_) { swatch.w + label.gap } else { 0.0 }))
+        if spec.percent { pct_w = std.f32.max(pct_w, std.f32.max(36.0, v.measure_text(row.share, pct.font()))) }
+        count_w = std.f32.max(count_w, v.measure_text(row.said, count.font()))
+        if x.note.len() > 0 { note_w = std.f32.max(note_w, v.measure_text(x.note, note.font())) }
+        rows.push(row)
+    }
+    // Every row's meter is as long as the next one's, so they can be compared.
+    let figure_w = count_w + (if spec.percent { figure.gap + pct_w } else { 0.0 })
+    // Under 28rem a row's name goes over its meter.
+    let narrow = w <= 448.0
+    let p = t.part(raktui.parts.charts.LIST_ROW)
+    let wide = t.part(raktui.parts.charts.LIST_ROW_WIDE)
+    let row_h = if narrow { p.pad.top + p.pad.bottom + label.h + p.row_gap + figure.h } else { wide.h }
+    let gap = t.part(raktui.parts.charts.LIST).row_gap
+    v.col("rows", ui.Box { gap }) { v =>
+        for i in 0..rows.len() {
+            let row = rows[i]
+            let dim = active is .Some(on) && on != i
+            let on = active == .Some(i)
+            let id = v.scope_id().child("r$i")
+            let ground = if on { t.part(raktui.parts.charts.LIST_ON) } else if t.state(mut v, id) == .Hover { t.part_in(raktui.parts.charts.LIST_ROW, .Hover) } else { p }
+            let g = v.open_stack("r$i", ui.Box { h: .Fixed { pt: row_h } })
+            v.describe(0u8, "${items[i].label}: ${row.said}${if spec.percent { " (${row.share})" } else { "" }}${if items[i].note.len() > 0 { ", ${items[i].note}" } else { "" }}")
+            // The ground runs a little past the names on both sides.
+            if ground.bg is .Some(bg) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0 - p.pad.left, 0.0, w + p.pad.left + p.pad.right, row_h), fill: bg, radius: p.radii.tl }) }
+            if narrow {
+                v.col("c", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: p.pad.top, bottom: p.pad.bottom }, gap: p.row_gap }) { v =>
+                    breakdown_name(mut v, t, items[i].label, row, dim, base, .Fill)
+                    v.row("bar", ui.Box { h: .Fixed { pt: figure.h }, gap: p.gap, align: .Center }) { v => breakdown_bar(mut v, t, items[i], row, spec, figure_w, note_w, dim, base) }
+                }
+            } else {
+                v.row("c", ui.Box { h: .Fixed { pt: row_h }, gap: wide.gap, align: .Center }) { v =>
+                    breakdown_name(mut v, t, items[i].label, row, dim, base, .Fixed { pt: std.f32.min(name_w, w * 0.33) })
+                    breakdown_bar(mut v, t, items[i], row, spec, figure_w, note_w, dim, base)
+                }
+            }
+            v.end(move g)
+        }
+    }
+    row_h + gap
+}
+
+struct BreakdownRow { swatch: Option<ui.Color>, fill: Option<ui.Color>, fill_share: f32, share: str, said: str }
+
+fn breakdown_name<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, said: str, row: BreakdownRow, dim: bool, base: ui.Color, w: ui.Sizing) {
+    let label = t.part(raktui.parts.charts.LIST_LABEL)
+    v.row("name", ui.Box { w, h: .Fixed { pt: label.h }, gap: label.gap, align: .Center }) { v =>
+        if row.swatch is .Some(ink) { chart_swatch(mut v, "dot", t.part(raktui.parts.charts.SWATCH), chart_dim(ink, dim, 0.52, base)) }
+        let p = t.part(raktui.parts.charts.LIST_NAME)
+        raktui.text_in(mut v, "t", p, said, .Fill, chart_dim(p.fg, dim, 0.52, base))
+    }
+}
+
+fn breakdown_meter<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, row: BreakdownRow, dim: bool, base: ui.Color) {
+    let meter = t.part(raktui.parts.charts.LIST_METER)
+    let track = t.part(raktui.parts.charts.LIST_TRACK)
+    let fill = t.part(raktui.parts.charts.LIST_FILL)
+    // A thick meter cut to a thin line, so its ends are flatter than round.
+    let st = v.style(ui.Style { bg: .Some(chart_dim(meter.bg ?? base, dim, 0.52, base)), radii: .Some(meter.radii), clip_children: true })
+    let id = v.scope_id().child("meter")
+    let g = v.open_stack("meter", ui.Box { style: st, h: .Fixed { pt: meter.h } })
+    v.decorative()
+    let w = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let half = track.h / 2.0
+    let top = (meter.h - track.h) / 2.0
+    // As thin as it is it would be all edge.
+    let ink = rim_of(t, row.fill ?? fill.bg ?? t.accent(), t.surface())
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, top, w, track.h), fill: chart_dim(track.bg ?? base, dim, 0.52, base), radius: std.f32.min(half, track.radii.tl) })
+    let share = v.spring("share", row.fill_share, raktui.EASE_PANEL)
+    if share > 0.0 && t.manner.blocks > 0.0 { block_bar(mut v, t, top, w, track.h, share, chart_dim(ink, dim, 0.52, base)) }
+    else if share > 0.0 && t.manner.fire <= 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, top, w * share, track.h), fill: chart_dim(ink, dim, 0.52, base), radius: std.f32.min(half, fill.radii.tl) }) }
+    if share > 0.0 && t.manner.fire > 0.0 { burning_bar(mut v, t, w, meter.h, share, chart_dim(ink, dim, 0.52, base), track.bg ?? base) }
+    v.end(move g)
+}
+
+/// The meter, the figure and the note, in one line.
+fn breakdown_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, item: raktui.BreakdownItem, row: BreakdownRow, spec: raktui.BreakdownSpec, figure_w: f32, note_w: f32, dim: bool, base: ui.Color) {
+    let track = t.part(raktui.parts.charts.LIST_TRACK)
+    let fill = t.part(raktui.parts.charts.LIST_FILL)
+    let figure = t.part(raktui.parts.charts.LIST_FIGURE)
+    if t.manner.meter_full.len() > 0 {
+        meter_written(mut v, t, "meter", track, raktui.Part { bg: .Some(chart_dim(row.fill ?? fill.bg ?? t.accent(), dim, 0.52, base)), ..fill.to_owned() }, .Fill, row.fill_share)
+        v.decorative()
+    } else { breakdown_meter(mut v, t, row, dim, base) }
+    v.row("figure", ui.Box { w: .Fixed { pt: figure_w }, h: .Fixed { pt: figure.h }, gap: figure.gap, justify: .End }) { v =>
+        let count = t.part(raktui.parts.charts.LIST_COUNT)
+        raktui.text_in(mut v, "n", count, row.said, .Hug, chart_dim(count.fg, dim, 0.52, base))
+        if spec.percent {
+            let p = t.part(raktui.parts.charts.LIST_PCT)
+            let inner = std.f32.max(36.0, v.measure_text(row.share, p.font()))
+            v.col("p", ui.Box { w: .Fixed { pt: inner }, pad: ui.Insets { left: 0.0, right: 0.0, top: ui.nonneg_f32(p.y), bottom: 0.0 }, align: .End }) { v => raktui.text_in(mut v, "t", p, row.share, .Hug, chart_dim(p.fg, dim, 0.52, base)) }
+        }
+    }
+    v.row("note", ui.Box { w: .Fixed { pt: note_w } }) { v =>
+        let p = t.part(raktui.parts.charts.LIST_NOTE)
+        if item.note.len() > 0 { raktui.text_in(mut v, "t", p, item.note, .Hug, chart_dim(p.fg, dim, 0.52, base)) }
+    }
+}

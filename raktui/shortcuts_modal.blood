@@ -1,0 +1,124 @@
+/// The list of an app's keyboard shortcuts, in a dialog with a field to search it.
+namespace raktui
+
+pub struct ShortcutItem {
+    /// Written as "mod+k", or "g then i" for keys that follow each other.
+    pub keys: str
+    pub description: str
+    /// Where it works; empty for everywhere.
+    pub scope: str = ""
+}
+
+pub struct ShortcutSection { pub title: str, pub note: str = "", pub shortcuts: Vec<ShortcutItem> = [] }
+
+pub struct ShortcutsSpec {
+    pub title: str = "Keyboard Shortcuts"
+    pub note: str = "Navigate, edit, and run commands without leaving the keyboard."
+    /// The key the app opens this with, named in its foot; empty for no foot. The app answers the key.
+    pub opener: str = "?"
+    pub searchable: bool = true
+}
+
+fn ShortcutItem.matches(x: ShortcutItem, query: str) -> bool {
+    raktui.fuzzy_score(x.description, query) > 0.25 || raktui.fuzzy_score(x.keys, query) > 0.3 || raktui.fuzzy_score(raktui.chord_text(x.keys), query) > 0.3
+}
+
+/// Draw it only while it is open. The app keeps `query`, the words typed in the field, and clears it on closing.
+pub fn shortcuts_modal<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, sections: Vec<ShortcutSection>, query: str, spec: ShortcutsSpec, on_close: Msg, on_query: |move str| -> Msg,
+) {
+    let skin = raktui.parts.menus.SHEET
+    let full = v.width() < NARROW
+    let d = raktui.open_modal(mut v, t, key, t.say(spec.title), skin, t.part(skin).w, full, .Scroll, .Some(on_close.clone()))
+    let all = v.open_col("all", ui.Box { w: .Fill, h: .Hug })
+    let copy = t.part(raktui.parts.menus.SHEET_COPY)
+    raktui.box(mut v, t, "head", t.part(raktui.parts.menus.SHEET_HEAD), .Col, ui.Box { w: .Fill, h: .Hug, gap: copy.row_gap }) { v =>
+        let title = t.part(raktui.parts.menus.SHEET_TITLE)
+        let row = t.part(raktui.parts.menus.SHEET_HEADING)
+        v.row("title", ui.Box { w: .Fill, h: .Fixed { pt: title.h }, gap: row.gap, align: .Start }) { v =>
+            let sign = t.part(raktui.parts.menus.SHEET_ICON)
+            v.row("sign", ui.Box { w: .Hug, h: .Fixed { pt: row.h }, align: .Center }) { v => raktui.icon(mut v, "icon", raktui.icons.KEYBOARD, sign.w, sign.fg, .Bold) }
+            raktui.text(mut v, "words", title, t.say(spec.title))
+        }
+        if spec.note.len() > 0 { raktui.prose(mut v, "note", t.part(raktui.parts.menus.SHEET_NOTE), t.say(spec.note)) }
+    }
+    let blank = query.trim().len() == 0
+    let some: Vec<u64> = []
+    for n in 0..sections.len() {
+        let hit = blank || raktui.fuzzy_score(sections[n].title, query) > 0.35
+        for x in sections[n].shortcuts { if x.matches(query) { hit = true } }
+        if hit && sections[n].shortcuts.len() > 0 { some.push(n) }
+    }
+    raktui.box(mut v, t, "body", t.part(raktui.parts.menus.SHEET_BODY), .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+        if spec.searchable { shortcuts_search(mut v, t, query, on_query) }
+        if some.len() > 0 {
+            v.col("sections", ui.Box { w: .Fill, h: .Hug, gap: t.part(raktui.parts.menus.GRID).row_gap }) { v =>
+                for n in some { shortcuts_section(mut v, t, "s$n", sections[n], query, blank || raktui.fuzzy_score(sections[n].title, query) > 0.35) }
+            }
+        } else if !blank { shortcuts_unfound(mut v, t, query) }
+    }
+    if spec.opener.len() > 0 {
+        raktui.foot(mut v, t, t.part(raktui.parts.menus.SHEET_FOOT), t.part(d.skin), .Start) { v =>
+            let tip = t.part(raktui.parts.menus.TIP)
+            v.row("tip", ui.Box { w: .Fill, h: .Hug, gap: tip.gap, align: .Center }) { v =>
+                let all = t.tongue.pieces("Press {key} anywhere to toggle this guide")
+                for i in 0..all.len() { if all[i].0 { raktui.shortcut_key(mut v, t, "key", spec.opener, .Xs) } else { raktui.text(mut v, "p$i", tip, all[i].1.trim()) } }
+            }
+            raktui.button(mut v, t, "done", t.say("Done"), raktui.ButtonSpec { size: .Sm }, on_close.clone())
+        }
+    }
+    v.end(move all)
+    raktui.close_modal(mut v, t, move d, raktui.ModalSpec { close_label: t.say("Close dialog") }, .Some(on_close.clone()))
+}
+
+fn shortcuts_search<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, query: str, on_query: |move str| -> Msg) {
+    let box = t.part(raktui.parts.menus.FILTER)
+    let input = t.part(raktui.parts.menus.FILTER_INPUT)
+    raktui.box(mut v, t, "filter", box, .Row, ui.Box { w: .Fill, h: .Fixed { pt: box.h }, align: .Center }) { v =>
+        let glass = t.part(raktui.parts.menus.FILTER_ICON)
+        raktui.icon(mut v, "glass", raktui.icons.MAGNIFYING_GLASS, glass.w, glass.fg)
+        raktui.box(mut v, t, "entry", input, .Stack, ui.Box { w: .Fill, h: .Fixed { pt: input.h }, pad: ui.Insets.zero() }) { v =>
+            command_field(mut v, t.say("Filter keyboard shortcuts"), query, t.say("Filter shortcuts by action or key…"), input, t.part(raktui.parts.menus.FILTER_GHOST), input.h, on_query)
+        }
+        if query.len() > 0 {
+            let clear = t.part(raktui.parts.menus.FILTER_CLEAR)
+            let b = ui.Box { w: .Fixed { pt: clear.w }, h: .Fixed { pt: clear.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }
+            raktui.press(mut v, t, "clear", raktui.parts.menus.FILTER_CLEAR, b, t.say("Clear filter"), 0u8, raktui.Wear {}, on_query("")) { v, p, _ =>
+                raktui.icon(mut v, "x", raktui.icons.X, t.part(raktui.parts.menus.FILTER_CROSS).w, p.fg, .Bold)
+            }
+        }
+    }
+}
+
+fn shortcuts_section<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, x: ShortcutSection, query: str, whole: bool) {
+    raktui.box(mut v, t, key, t.part(raktui.parts.menus.SECTION), .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+        v.col("head", ui.Box { w: .Fill, h: .Hug }) { v =>
+            raktui.text(mut v, "title", t.part(raktui.parts.menus.SECTION_TITLE), x.title)
+            if x.note.len() > 0 { block(mut v, t, "note", raktui.parts.menus.SECTION_NOTE, x.note) }
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Hug, gap: t.part(raktui.parts.menus.ROWS).row_gap }) { v =>
+            for n in 0..x.shortcuts.len() {
+                let item = x.shortcuts[n].clone()
+                if !whole && !item.matches(query) { continue }
+                raktui.box(mut v, t, "r$n", t.part(raktui.parts.menus.ROW), .Row, ui.Box { w: .Fill, h: .Hug, min_h: t.part(raktui.parts.menus.ROW).h, align: .Center }) { v =>
+                    v.row("copy", ui.Box { w: .Fill, h: .Hug, gap: t.part(raktui.parts.menus.ROW_COPY).gap, align: .Center }) { v =>
+                        command_words(mut v, t, t.part(raktui.parts.menus.ROW_WORDS), item.description, query, t.part(raktui.parts.menus.ROW_HIT), .Hug)
+                        if item.scope.len() > 0 {
+                            let p = t.part(raktui.parts.menus.SCOPE)
+                            raktui.box(mut v, t, "scope", p, .Row, ui.Box { w: .Hug, h: .Hug, align: .Center }) { v => raktui.text(mut v, "words", p, item.scope) }
+                        }
+                    }
+                    raktui.shortcut_key(mut v, t, "keys", item.keys)
+                }
+            }
+        }
+    }
+}
+
+fn shortcuts_unfound<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, query: str) {
+    let p = t.part(raktui.parts.menus.UNFOUND)
+    v.row("unfound", ui.Box { w: .Fill, h: .Hug, pad: p.insets(), justify: .Center }) { v =>
+        let all = t.tongue.pieces("No keyboard shortcuts match {query}.")
+        for i in 0..all.len() { if all[i].0 { raktui.text(mut v, "query", t.part(raktui.parts.menus.UNFOUND_WORD), "“$query”") } else { raktui.text(mut v, "p$i", p, all[i].1) } }
+    }
+}

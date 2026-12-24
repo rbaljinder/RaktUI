@@ -1,0 +1,507 @@
+/// The look a window wears: one of mistri's eleven looks or of those written in Blood, a palette and a mode, and what every part of
+/// every component computes to in it.
+namespace raktui
+
+/// Mistri's looks, and then those written in Blood (looks/).
+pub const LOOKS: [str; 23] = ["workshop", "lumen", "mono", "ledger", "atelier", "graphite", "gallery", "parlor", "signal", "porcelain", "storefront", "vein", "ichor", "brimstone", "plain", "meridian", "leaf", "delta", "floppy", "riso", "blueprint", "arcade", "gumdrop"]
+pub const PALETTES: [str; 15] = ["crimson", "safety", "amber", "moss", "fern", "emerald", "teal", "sky", "cobalt", "violet", "plum", "rose", "slate", "ink", "blood"]
+/// The colour each palette goes by, in the same order: for a dot beside its name.
+pub const PALETTE_COLORS: [u32; 15] = [0xce2a1d, 0xf16a1a, 0xf3a618, 0x86b828, 0x455940, 0x11a26e, 0x17a8c4, 0x296491, 0x2e5ce7, 0x7244e6, 0xa5289d, 0xca2267, 0x4c6482, 0x1b1912, 0xdc1f3a]
+
+/// The same for a palette by its name, the ones some looks have of their own among them.
+pub fn palette_color(name: str) -> u32 {
+    for i in 0..PALETTES.len() { if PALETTES[i] == name { return PALETTE_COLORS[i] } }
+    match name { "bone" => 0x3b5cf6, "brimstone" => 0xff6a1f, "bile" => 0xa6d61c, "soot" => 0x171717, "dusk" => 0x5e6ad2, "ribbon" => 0x1b74cd, "onyx" => 0x000000, "desktop" => 0x000080, "citrus" => 0xff8f3a, "blueberry" => 0x8fcbff, "bubblegum" => 0xff5cb4, "cyanotype" => 0x1c4f9c, "neon" => 0xff43cf, "strawberry" => 0xff8fc4, _ => 0x808080 }
+}
+
+/// The most palettes a look can have: the 24 of the arrays that hold a colour in each.
+const COLUMNS: u64 = 24
+
+@derive(Copy, Eq, Show)
+pub enum Mode { Light, Dark }
+
+pub fn Mode.name(m: Mode) -> str { match m { .Light => "light", .Dark => "dark" } }
+
+/// The first face slot the theme registers; the toolkit's own faces sit below it.
+pub const FACE_FIRST: u8 = 20u8
+pub const FACE_ICONS: u8 = 17u8
+pub const FACE_ICONS_BOLD: u8 = 18u8
+pub const FACE_ICONS_FILL: u8 = 19u8
+
+/// Which control the pointer and keyboard are on, and how large the boxes were in the last layout. `raktui.run` keeps it;
+/// widgets read it to draw exact hover, press and focus looks, and shapes whose size only the layout knows.
+pub struct Live {
+    pub press: ui.Id = ui.Id.none()
+    pub focus: ui.Id = ui.Id.none()
+    /// The control with the focus however it came by it. `focus` leaves out what the pointer pressed, which a browser does
+    /// not ring; what someone types in shows its caret all the same.
+    pub typing: ui.Id = ui.Id.none()
+    /// The box files are held over, if it takes them.
+    pub held: ui.Id = ui.Id.none()
+    /// What `Theme.clip` copied a moment ago, and since when.
+    clipped: str = ""
+    clipped_ns: u64 = 0
+    /// Boxes by id, from the frame before.
+    pub sizes: Map<u64, (f32, f32)>
+    /// Where the same boxes stood in the window: what popups are placed by.
+    pub places: Map<u64, (f32, f32)>
+    /// The control that had the focus last, and the one that had it under each layer that covers the page. The toolkit takes
+    /// the focus from a covered control and does not give it back.
+    pub last: ui.Id = ui.Id.none()
+    pub homes: Vec<ui.Id> = []
+    /// The control to give the focus back to, once.
+    pub home: ui.Id = ui.Id.none()
+    /// Whether the pointer gave the focus to what had it last, or nothing has had it: then it goes on without showing, until a
+    /// key is struck.
+    pub quiet: bool = true
+    /// The control to give it to when it is next drawn, whatever has it.
+    pub goal: ui.Id = ui.Id.none()
+    /// The key of what to scroll to when it is next drawn; empty for nothing.
+    pub sight: str = ""
+    /// The last thing keyed `IN_SIGHT` that was scrolled to.
+    pub sighted: ui.Id = ui.Id.none()
+    /// The focus went from a field into the list under it, and how many such lists were open.
+    pub strayed: bool = false
+    pub lists: u64 = 0
+    /// Whether the focus is over the page where it may stay: at a toast's button.
+    pub aside: bool = false
+    pub tips: raktui.Tips = raktui.Tips {}
+    pub rests: raktui.Rests = raktui.Rests {}
+    /// Where the lowest row of buttons at the end of a drawer or dialog stands, for toasts to keep clear of; no height for none.
+    pub foot: ui.Rect = ui.Rect.zero()
+    pub pulse: raktui.Pulse = raktui.Pulse {}
+    /// Where the caret of a one-line field stands in the window, for a look that draws its own.
+    pub caret: Option<ui.Rect> = .None
+    /// How many dots of the screen a point is.
+    pub dots: f32 = 2.0
+    /// The control with the focus if it is the one Tab stops at in its group: when another one is, the focus goes along.
+    pub led: ui.Id = ui.Id.none()
+    /// The boxes round the control that had the focus in the frame before, from the inside out, and those it has left since.
+    pub around: Vec<ui.Id> = []
+    pub left: Vec<ui.Id> = []
+    /// Draw this control in this state whatever the pointer does: for specimens.
+    pub pose: Option<raktui.State> = .None
+}
+
+pub fn Live.new() -> Live { Live { sizes: Map.new(), places: Map.new() } }
+
+/// How large `id` was drawn in the last layout.
+pub fn Live.size_of(l: Live, id: ui.Id) -> Option<(f32, f32)> {
+    match l.sizes.get_view(id.bits) { .Some(s) => .Some((s.0, s.1)), .None => .None }
+}
+
+/// Where `id` stood in the window in the last layout, and how large.
+pub fn Live.place_of(l: Live, id: ui.Id) -> Option<ui.Rect> {
+    let .Some((w, h)) = l.size_of(id) else { return .None }
+    match l.places.get_view(id.bits) { .Some(p) => .Some(ui.Rect.new(p.0, p.1, w, h)), .None => .None }
+}
+
+struct AreaTable {
+    /// Row of each part's rest state in `rows`, then hover, press and focus; the rest row again where a state adds nothing.
+    at: Vec<[u32; 4]>
+}
+
+pub struct Theme {
+    pub look: str
+    pub palette: str
+    pub mode: Mode
+    /// Font files to register, one per slot from `FACE_FIRST`.
+    pub faces: Vec<str> = []
+    /// Moves when the look, palette or mode does, so the window knows to register faces again.
+    pub rev: u64 = 0
+    pub live: Live
+    /// How large the whole window is drawn. An app may change it in `on`; `raktui.run` follows.
+    pub density: raktui.Density = .Comfortable
+    pub motion: raktui.Motion = .House
+    /// What the look draws in a way of its own.
+    pub manner: raktui.Manner = raktui.Manner {}
+    /// What it speaks; `Theme.speak` changes it.
+    pub tongue: raktui.Tongue = raktui.Tongue.english()
+    /// Set by `Theme.like_css`.
+    as_css: bool = false
+    assets: str
+    /// The pictures of `raktui.EMOJI` in the window, and their texels until they are.
+    emoji: Vec<ui.ImageId> = []
+    emoji_file: Vec<u8> = []
+    column: u64 = 0
+    brand: Option<Brand> = .None
+    /// The palettes of a look that is not one of `LOOKS`: its own colours first.
+    own: Vec<str> = []
+    asked: Option<(str, str, Mode)> = .None
+    /// The tongue to speak, and the files of the app's own words in it, until they are there.
+    asked_tongue: Option<(str, Vec<str>)> = .None
+    /// Addresses to open.
+    visits: Vec<str> = []
+    /// What goes on the clipboard next.
+    copied: Option<str> = .None
+    /// The dialog to open, and the files to keep.
+    choosing: Option<FilesAsked> = .None
+    saves: Vec<(str, Vec<u8>)> = []
+    areas: Vec<AreaTable> = []
+    rows: Vec<raktui.Part> = []
+    nothing: raktui.Part = raktui.Part {}
+    pictures: Vec<HeldPicture> = []
+}
+
+/// Words stand in the middle of their line in a button, a chip or a field, as CSS has them, and not in the true middle of what they are
+/// written on. For measuring against the original.
+pub fn Theme.like_css(mut t: Theme) {
+    t.as_css = true
+    for i in 0..t.rows.len() { t.rows[i].grown[3] = t.rows[i].grown[0] - t.rows[i].grown[1] }
+}
+
+/// mistri's density: how large everything is drawn, letters and spacing alike.
+@derive(Copy, Eq, Show)
+pub enum Density { Compact, Comfortable, Spacious }
+
+/// Thousandths of the size the tables give.
+pub fn Density.milli(d: Density) -> u64 { match d { .Compact => 1000, .Comfortable => 1120, .Spacious => 1240 } }
+
+/// Reads the look's tables from `assets` (the repository's `assets` folder, wherever the app ships it). `palette` is one
+/// of the look's palettes, or a colour of one's own written "#2d4fd6".
+pub fn Theme.load(assets: str, look: str, palette: str, mode: Mode) -> Theme needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let t = Theme.empty(assets)
+    t.wear(look, palette, mode)?
+    let pictures = "$assets/emoji.rgba"
+    if std.sys.Fs.exists(pictures)? { t.emoji_file = std.sys.Fs.read(pictures)? }
+    t
+}
+
+/// A theme with nothing in it yet, for a host that has no files and hands over the tables with `begin` and `area`.
+pub fn Theme.empty(assets: str) -> Theme { Theme { assets: assets.clone(), look: "", palette: "", mode: .Light, live: Live.new() } }
+
+/// The pictures of `assets/emoji.rgba`, for such a host.
+pub fn Theme.emoji_are(mut t: Theme, move rgba: Vec<u8>) { t.emoji_file = move rgba }
+
+/// Changes the look. The next frame draws in it. A look whose tables are not in `assets` fails, and the one worn stays.
+pub fn Theme.wear(mut t: Theme, look: str, palette: str, mode: Mode) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let folder = "${t.assets}/themes/$look-${mode.name()}"
+    let _ = std.sys.Fs.read_text("$folder/tokens.txt")?
+    t.begin(look, palette, mode)
+    let own = "$folder/palettes.txt"
+    if std.sys.Fs.exists(own)? { t.palettes_are(std.sys.Fs.read_text(own)?) }
+    let manner = "$folder/manner.txt"
+    if std.sys.Fs.exists(manner)? { t.manner = raktui.Manner.read(std.sys.Fs.read_text(manner)?) }
+    for name in raktui.parts.AREAS {
+        let path = "$folder/$name.txt"
+        if std.sys.Fs.exists(path)? { t.area(std.sys.Fs.read_text(path)?) } else { t.area("") }
+    }
+}
+
+/// Asks for another look from inside an app's `on`, which reads no files itself; the window changes before its next frame.
+pub fn Theme.ask(mut t: Theme, look: str, palette: str, mode: Mode) { t.asked = .Some((look.clone(), palette.clone(), mode)) }
+
+/// Asks for a web or mail address to be opened, from inside an app's `on`: in the reader's browser, or a new tab of it.
+/// Another kind of address is not opened.
+pub fn Theme.visit(mut t: Theme, address: str) { t.visits.push(address.clone()) }
+
+/// Puts `text` on the clipboard, from inside an app's `on`: what a Copy button is for.
+pub fn Theme.clip(mut t: Theme, text: str) {
+    t.copied = .Some(text.clone())
+    t.live.clipped = text.clone()
+    t.live.clipped_ns = 0
+}
+
+/// Whether `text` was copied within the last second and a half: the button that copies it says so for as long.
+pub fn Theme.clipped(t: Theme, text: str) -> bool { text.len() > 0 && t.live.clipped == text }
+
+/// What was copied last, once: for a host that has a clipboard of its own, and for tests.
+pub fn Theme.copies(mut t: Theme) -> Option<str> { std.mem.replace(mut t.copied, .None) }
+
+/// What the system's dialog is to offer.
+pub struct FilesAsked {
+    /// The box the files are for: one with `raktui.takes_files`. Those for no box come to `App.files`.
+    pub id: ui.Id
+    /// Endings without their dot; none for any.
+    pub endings: Vec<str>
+    pub many: bool
+}
+
+/// Opens the system's dialog for choosing files, from inside an app's `on`.
+pub fn Theme.choose(mut t: Theme, id: ui.Id, endings: Vec<str>, many: bool) { t.choosing = .Some(FilesAsked { id, endings: endings.clone(), many }) }
+
+/// The dialog last asked for, once: for a host that opens it itself, and for tests.
+pub fn Theme.chooses(mut t: Theme) -> Option<FilesAsked> { std.mem.replace(mut t.choosing, .None) }
+
+/// Has the reader say where `bytes` are to be kept as a file called `name`, from inside an app's `on`. A browser downloads it.
+pub fn Theme.save(mut t: Theme, name: str, bytes: Vec<u8>) { t.saves.push((name.clone(), bytes.clone())) }
+
+/// The files to keep, once: for a host that writes them itself, and for tests.
+pub fn Theme.kept(mut t: Theme) -> Vec<(str, Vec<u8>)> { std.mem.take(mut t.saves) }
+
+/// The addresses to open, once: as `chooses`.
+pub fn Theme.visited(mut t: Theme) -> Vec<str> { std.mem.take(mut t.visits) }
+
+/// Has the window `sh` do what was asked of it since the last time: open addresses and the dialog, copy, keep files. `w` is the scene in
+/// it. An app that `raktui.run` runs has no need of this.
+pub fn Theme.reach<Msg>(mut t: Theme, sh: ui.Window, mut w: ui.Scene<Msg>) needs { ui.WindowHost } {
+    for address in t.visited() { let _ = sh.open_address(address) }
+    if t.copies() is .Some(text) { let _ = sh.clipboard_write(text) }
+    for one in t.kept() { let _ = sh.save_file(one.0, one.1) }
+    if t.chooses() is .Some(ask) && sh.choose_files(ask.endings, ask.many) { w.files_for(ask.id) }
+}
+
+/// The look last asked for, once: for a host that fetches its tables itself.
+pub fn Theme.asks(mut t: Theme) -> Option<(str, str, Mode)> { std.mem.replace(mut t.asked, .None) }
+
+/// Puts on the look last asked for, if any.
+pub fn Theme.change(mut t: Theme) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let asked = t.asks()
+    if move asked is .Some(want) { t.wear(want.0, want.1, want.2)? }
+}
+
+/// Starts a look: its tables follow, one `area` call for each of `raktui.parts.AREAS`, in order.
+pub fn Theme.begin(mut t: Theme, look: str, palette: str, mode: Mode) {
+    t.look = look.clone()
+    t.palette = palette.clone()
+    t.mode = mode
+    t.areas = []
+    t.rows = []
+    t.faces = []
+    t.rev += 1
+    t.own = []
+    t.manner = raktui.Manner {}
+    // What the look does not have, such as the own palette of the one worn before, is drawn in cobalt.
+    t.column = 8
+    for i in 0..PALETTES.len() { if PALETTES[i] == palette { t.column = i } }
+    t.brand = Brand.of(look, palette, mode)
+}
+
+/// The palettes of a look of one's own, one to a line, in the order of its tables' colours. Call it after `begin`. After a
+/// name may stand the accent and the first chart colour it has here: a custom colour is measured by those.
+pub fn Theme.palettes_are(mut t: Theme, text: str) {
+    t.column = 0
+    let accents: [Option<(u32, u32)>; 24] = [.None; 24]
+    for line in text.lines() {
+        let words = line.split(" ")
+        if words.is_empty() || words[0].is_empty() { continue }
+        let at = t.own.len()
+        if words[0] == t.palette { t.column = at }
+        if words.len() == 3 && at < COLUMNS { accents[at] = .Some((hex_word(words[1]), hex_word(words[2]))) }
+        t.own.push(words[0].clone())
+    }
+    t.brand = Brand.among(accents, t.palette, t.mode)
+}
+
+/// What the look can be worn in.
+pub fn Theme.palettes(t: Theme) -> Vec<str> { if t.own.is_empty() { PALETTES.to_vec() } else { t.own.clone() } }
+
+/// The next area's table; an empty one for an area the look does not carry.
+pub fn Theme.area(mut t: Theme, move text: str) {
+    let column = t.column
+    let brand = t.brand
+    read_area(mut t, move text, column, brand)
+}
+
+pub fn Theme.face_path(t: Theme, spec: str) -> str {
+    let file = spec.replace("/", "_").replace("sys.", "sys-").replace("+", "")
+    "${t.assets}/fonts/$file.ttf"
+}
+
+/// What `id` computes to at rest.
+pub fn Theme.part(t: Theme, id: raktui.PartId) -> view raktui.Part { t.part_in(id, .Rest) }
+
+/// What `id` computes to in `state`.
+pub fn Theme.part_in(t: Theme, id: raktui.PartId, state: raktui.State) -> view raktui.Part {
+    let a = id.area.to_u64()
+    let i = id.ix.to_u64()
+    if a >= t.areas.len() || i >= t.areas[a].at.len() { return t.nothing }
+    let s: u64 = match state { .Rest => 0, .Hover => 1, .Press => 2, .Focus => 3 }
+    t.rows[t.areas[a].at[i][s].to_u64()]
+}
+
+/// The state control `id` is in. Call it before drawing the control.
+pub fn Theme.state<Msg>(t: Theme, mut v: ui.View<Msg>, id: ui.Id) -> raktui.State {
+    if t.live.pose is .Some(state) { return state }
+    if t.live.press == id { return .Press }
+    if t.live.focus == id { return .Focus }
+    if v.hover_within(id) { .Hover } else { .Rest }
+}
+
+/// How large `id` was drawn in the last layout.
+pub fn Theme.size_of(t: Theme, id: ui.Id) -> Option<(f32, f32)> { t.live.size_of(id) }
+
+/// Where `id` stood in the window in the last layout, and how large.
+pub fn Theme.place_of(t: Theme, id: ui.Id) -> Option<ui.Rect> { t.live.place_of(id) }
+
+/// A cursor over a table: integers, hex colours and dashes, separated by single spaces, one record to a line.
+struct Words { text: str, at: u64 }
+
+fn Words.peek(w: Words) -> u8 { if w.at < w.text.len() { w.text.byte(w.at) } else { '\n' } }
+
+fn Words.skip(mut w: Words) { while w.peek() == ' ' { w.at += 1 } }
+
+fn Words.int(mut w: Words) -> i64 {
+    w.skip()
+    let minus = w.peek() == '-'
+    if minus { w.at += 1 }
+    let n: i64 = 0
+    while w.peek() >= '0' && w.peek() <= '9' {
+        n = n * 10 + (w.peek() - '0').to_i64()
+        w.at += 1
+    }
+    if minus { -n } else { n }
+}
+
+/// A length, written in sixty-fourths.
+fn Words.pt(mut w: Words) -> f32 { w.int().to_f32() / 64.0 }
+
+fn Words.on(mut w: Words) -> bool { w.int() != 0 }
+
+/// Top, right, bottom, left.
+fn Words.sides(mut w: Words) -> ui.Insets {
+    let top = w.pt()
+    let right = w.pt()
+    let bottom = w.pt()
+    let left = w.pt()
+    ui.Insets { left, top, right, bottom }
+}
+
+fn Words.color(mut w: Words, colors: Vec<Option<ui.Color>>) -> Option<ui.Color> {
+    let i = w.int()
+    if i < 0 { .None } else { colors[i.to_u64()] }
+}
+
+fn hex_digit(b: u8) -> u32 {
+    if b >= '0' && b <= '9' { (b - '0').to_u32() } else { (b - 'a').to_u32() + 10 }
+}
+
+/// The `column`th colour of a `c` line, or its only one; or what the line comes to in `brand`.
+fn Words.swatch(mut w: Words, column: u64, brand: Option<Brand>) -> Option<ui.Color> {
+    let all: [u32; 24] = [0; 24]
+    let gone: [bool; 24] = [false; 24]
+    let clear = false
+    let n: u64 = 0
+    while w.peek() != '\n' && n < COLUMNS {
+        w.skip()
+        if w.peek() == '-' {
+            gone[n] = true
+            clear = true
+            w.at += 1
+        } else {
+            for _ in 0..6 {
+                all[n] = all[n] * 16 + hex_digit(w.peek())
+                w.at += 1
+            }
+        }
+        n += 1
+    }
+    if n == 1 { return if clear { .None } else { .Some(ui.Color.from_rgb(all[0], 1.0)) } }
+    let at = if brand is .Some(b) { b.near } else { column }
+    if at >= n || gone[at] { return .None }
+    let rgb = if brand is .Some(b) && !clear { b.color(all) } else { all[at] }
+    .Some(ui.Color.from_rgb(rgb, 1.0))
+}
+
+fn Words.rest(mut w: Words) -> str {
+    w.skip()
+    let from = w.at
+    while w.peek() != '\n' { w.at += 1 }
+    w.text[from..w.at].clone()
+}
+
+fn read_area(mut t: Theme, move text: str, column: u64, brand: Option<Brand>) {
+    let colors: Vec<Option<ui.Color>> = []
+    let slots: Vec<u8> = []
+    let grown: Vec<[f32; 4]> = []
+    let table = AreaTable { at: [] }
+    let w = Words { text: move text, at: 0 }
+    while w.at < w.text.len() {
+        let kind = w.peek()
+        w.at += 1
+        if kind == 'c' {
+            colors.push(w.swatch(column, brand))
+        } else if kind == 'f' {
+            let spec = w.rest()
+            grown.push(grown_of(spec))
+            slots.push(t.slot(spec))
+        } else if kind == 'a' {
+            for _ in 0..w.int().to_u64() { table.at.push([0, 0, 0, 0]) }
+        } else if kind == 'p' {
+            let ix = w.int().to_u64()
+            let state = w.int().to_u64()
+            let part = if w.on() { read_part(mut w, colors, slots, grown) } else { raktui.Part {} }
+            let row = t.rows.len().to_u32()
+            t.rows.push(move part)
+            if state == 0 { table.at[ix] = [row, row, row, row] } else { table.at[ix][state] = row }
+        }
+        while w.peek() != '\n' { w.at += 1 }
+        w.at += 1
+    }
+    t.areas.push(move table)
+}
+
+/// The cut in a face slot, as the tables name it (`onest/400/...`); empty for the toolkit's own faces.
+pub fn Theme.face_name(t: Theme, face: u8) -> view str from { t } {
+    if face < FACE_FIRST || (face - FACE_FIRST).to_u64() >= t.faces.len() { "" } else { t.faces[(face - FACE_FIRST).to_u64()] }
+}
+
+/// The face slot for a cut, taking the next free one the first time it is named.
+fn Theme.slot(mut t: Theme, spec: str) -> u8 {
+    for i in 0..t.faces.len() { if t.faces[i] == spec { return FACE_FIRST + i.to_u8() } }
+    if t.faces.len() + FACE_FIRST.to_u64() > 255 { return FACE_FIRST }
+    t.faces.push(spec.clone())
+    FACE_FIRST + (t.faces.len() - 1).to_u8()
+}
+
+fn read_part(mut w: Words, colors: Vec<Option<ui.Color>>, slots: Vec<u8>, grown: Vec<[f32; 4]>) -> raktui.Part {
+    let p = raktui.Part { present: true }
+    p.w = w.pt()
+    p.h = w.pt()
+    p.x = w.pt()
+    p.y = w.pt()
+    p.pad = w.sides()
+    p.edge = w.sides()
+    let tl = w.pt()
+    let tr = w.pt()
+    let br = w.pt()
+    let bl = w.pt()
+    p.radii = ui.CornerRadii { tl, tr, br, bl }
+    p.gap = w.pt()
+    p.row_gap = w.pt()
+    p.margin = w.sides()
+    p.shift_x = w.pt()
+    p.shift_y = w.pt()
+    p.bg = w.color(colors)
+    p.fg = w.color(colors) ?? ui.Color.clear()
+    for i in 0..4 { p.ink[i] = w.color(colors) }
+    let face = w.int()
+    p.face = if face < 0 { 0u8 } else { slots[face.to_u64()] }
+    p.size = w.pt()
+    if face >= 0 { p.grown = grown[face.to_u64()] }
+    p.lead = browser_line(p.size, w.pt())
+    p.track = w.pt()
+    let flags = w.int().to_u64()
+    p.present = (flags & 1) == 0
+    p.upper = (flags & 2) != 0
+    p.underline = (flags & 4) != 0
+    p.strike = (flags & 8) != 0
+    p.center = (flags & 16) != 0
+    p.right = (flags & 32) != 0
+    p.dashed = (flags & 64) != 0
+    p.rule = if (flags & 128) != 0 { .Single } else if (flags & 256) != 0 { .Double } else if (flags & 512) != 0 { .Heavy } else if (flags & 1024) != 0 { .Plate } else if (flags & 2048) != 0 { .Bevel }
+        else if (flags & 4096) != 0 { .Ticks } else if (flags & 8192) != 0 { .Glaze } else { .None }
+    p.ring_w = w.pt()
+    p.ring_off = w.pt()
+    p.ring = w.color(colors)
+    let from = w.color(colors)
+    let to = w.color(colors)
+    let across = w.on()
+    if from is .Some(a) && to is .Some(b) { p.gradient = .Some(ui.Gradient { from: a, to: b, vertical: !across }) }
+    let n = w.int().to_u64()
+    for _ in 0..n {
+        let color = w.color(colors) ?? ui.Color.clear()
+        let alpha = w.int().to_f32() / 1000.0
+        let x = w.pt()
+        let y = w.pt()
+        let blur = w.pt()
+        let spread = w.pt()
+        let inset = w.on()
+        p.shadows.push(raktui.Shadow { color: color.with_alpha(alpha), x, y, blur, spread, inset })
+    }
+    // Only a look written in Blood says these, at the line's end; a colour's number is one higher there, as nothing reads as 0.
+    p.halo = w.pt()
+    let cast = w.int()
+    if cast > 0 { p.cast = colors[(cast - 1).to_u64()] }
+    p
+}

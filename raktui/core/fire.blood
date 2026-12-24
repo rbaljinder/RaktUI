@@ -1,0 +1,521 @@
+/// Fire, for looks that let their charts and bars burn (`Manner.fire`). It is drawn in square pixels and worked out from the
+/// place and the time alone, so nothing is kept between two frames. What burns is as high as its value: a pale line stands
+/// there, and only thin tongues reach a few pixels over it.
+namespace raktui
+
+/// `ink` as a fire over `ground`: smoke, a dying ember, then hotter and hotter. Orange and red burn through yellow, any other
+/// fuel in lighter shades of itself, so that two of them side by side are told apart.
+pub fn flames(ink: ui.Color, ground: ui.Color) -> [ui.Color; 6] {
+    let under = hex_of(ground)
+    let c = if by_day(under) { clear(hex_of(ink)) } else { hex_of(ink) }
+    let (r, g, b) = levels(c)
+    let warm = r > 96.0 && r > g * 1.6 && r > b * 1.6
+    let gold = !warm && r > b * 1.6 && g > b * 1.4
+    let dark = if warm { raktui.over(c, 0x3c0000, 0.72) } else { raktui.over(c, if gold { 0x321400 } else { 0x060a18 }, 0.66) }
+    let deep = if warm { raktui.over(c, 0xa00c00, 0.62) } else if gold { raktui.over(c, 0x8a4a00, 0.55) } else { raktui.over(dark, c, 0.5) }
+    let hot = if warm { raktui.over(c, 0xffcc4a, 0.62) } else { raktui.over(c, 0xffffff, 0.4) }
+    let white = raktui.over(hot, 0xfffbe0, 0.66)
+    // By day there is no smoke to see, but a stain of its own colour.
+    let all = [if by_day(under) { raktui.over(under, c, 0.5) } else { raktui.over(under, dark, 0.5) }, dark, deep, c, hot, white]
+    let out: [ui.Color; 6] = [ui.Color.clear(); 6]
+    for i in 0..6 { out[i] = ui.Color.from_rgb(all[i], 1.0) }
+    out
+}
+
+fn by_day(ground: u32) -> bool {
+    let (r, g, b) = levels(ground)
+    r + g + b > 384.0
+}
+
+/// The colour as light as a fire is: what words are written in by day is too dark to burn.
+fn clear(c: u32) -> u32 {
+    let (r, g, b) = levels(c)
+    let k = 212.0 / std.f32.max(1.0, std.f32.max(r, std.f32.max(g, b)))
+    if k <= 1.0 { c } else { ((r * k).to_u32() << 16) | ((g * k).to_u32() << 8) | (b * k).to_u32() }
+}
+
+/// The line that says how high a fire of `ink` is: pale over a dark ground, scorched over a light one.
+fn mark_of(ink: ui.Color, ground: ui.Color) -> ui.Color {
+    if by_day(hex_of(ground)) { ui.Color.from_rgb(raktui.over(hex_of(ink), 0x1c0f08, 0.82), 1.0) } else { flames(ink, ground)[5] }
+}
+
+/// A number from 0 to 1 that belongs to a place.
+fn chance(x: i64, y: i64) -> f32 {
+    let h = (x * 374761393 + y * 668265263) & 4294967295
+    h = ((h ^ (h >> 13)) * 1274126177) & 4294967295
+    h = h ^ (h >> 16)
+    (h & 65535).to_f32() / 65535.0
+}
+
+/// The same, running smoothly from place to place.
+fn drift(x: f32, y: f32) -> f32 {
+    let (i, j) = (x.floor(), y.floor())
+    let (u, w) = (x - i, y - j)
+    let (u, w) = (u * u * (3.0 - 2.0 * u), w * w * (3.0 - 2.0 * w))
+    let (i, j) = (i.to_i64(), j.to_i64())
+    let a = chance(i, j) + (chance(i + 1, j) - chance(i, j)) * u
+    let b = chance(i, j + 1) + (chance(i + 1, j + 1) - chance(i, j + 1)) * u
+    a + (b - a) * w
+}
+
+/// How hot a fire is `up` pixels over its foot where it is `tall` high: 1 to 6, and 0 where the ground shows. `x` counts from
+/// the left of what is `n` pixels wide, and `bend` is how far it sways there. Streams rise, quickly at the foot and slower
+/// above; a narrow one draws together as it goes, and all part into tongues of unlike height. Up to `loft` pixels over the
+/// value some of them still lick, fainter, and pieces tear off.
+fn heat(from: f32, x: f32, n: f32, up: f32, tall: f32, bend: f32, tick: f32, loft: f32) -> u64 {
+    let u = std.f32.min(up / tall, 1.0)
+    let y = climb(up)
+    let x = x + bend
+    let at = from + x
+    let lick = (drift(at * 0.16, y * 0.025 - tick * 0.16) * 0.5 + drift(at * 0.37 + 31.0, y * 0.06 - tick * 0.33) * 0.33 + drift(at * 0.75 + 17.0, y * 0.13 - tick * 0.62) * 0.17 - 0.5) * 2.4
+    let tongue = drift(at * 0.21 + 40.0, y * 0.015 - tick * 0.11) - 0.5
+    let e = 1.16 - 0.86 * std.f32.pow(u, 0.9) + lick * (0.22 + 0.36 * u) + tongue * 0.75 * u
+    if n < 34.0 {
+        let side = (x / n * 2.0 - 1.0).abs()
+        e -= ui.nonneg_f32(side - 1.12 + 0.62 * u * u.sqrt()) * 1.6 + ui.nonneg_f32(side - 0.72) * 0.9 * std.f32.min(1.0, u * 3.0)
+    }
+    if up > tall {
+        let o = (up - tall) / loft
+        let torn = ui.nonneg_f32(drift(at * 0.14 + 5.0, y * 0.21 - tick * 0.5) - 0.52) * 1.5
+        e = std.f32.min(0.5, e * 0.62 + 0.06 + tongue * 0.55 - (0.1 + torn) * std.f32.min(1.0, o * 4.0) - 0.5 * o)
+    }
+    if e < 0.1 { 0 } else if e < 0.2 { 1 } else if e < 0.36 { 2 } else if e < 0.58 { 3 } else if e < 0.86 { 4 } else if e < 1.12 { 5 } else { 6 }
+}
+
+fn climb(up: f32) -> f32 { up * (0.55 + 0.45 * std.f32.min(1.0, up / 64.0)) }
+
+/// How far a fire bends `up` pixels over its foot.
+fn sway(from: f32, up: f32, tall: f32, tick: f32) -> f32 {
+    let y = climb(up)
+    ((drift(y * 0.035 - tick * 0.13 + from, 7.3) - 0.5) * 9.0 + (drift(y * 0.094 - tick * 0.27 + from, 19.1) - 0.5) * 4.0) * std.f32.min(1.0, up / 19.0) * (0.4 + 0.6 * std.f32.min(1.0, up / tall))
+}
+
+/// How many triangles the charts of a window may burn in: half of what its host draws of all kinds, as it leaves out the rest
+/// without a word. The browser's and the Mac's have no such end, but the time a frame takes has.
+fn most_fire() -> u64 { if std.os.target() is .Windows { 2048 } else { 8192 } }
+
+/// Whether `n` more of them can be drawn. What is small may go on to a `share` over it, so that charts never put out its fire.
+fn room_for<Msg>(v: ui.View<Msg>, n: u64, share: f32) -> bool { (v.decl.tris.len() + n).to_f32() <= most_fire().to_f32() * share }
+
+/// What a chart that finds no room leaves in its frame: all fires of the next one are drawn in larger pixels.
+const CROWDED: str = "rakt-crowded"
+
+/// Up to here pixels grow, times what the look asks for. A window with still more fires has none: they are plain bars.
+const LARGEST: f32 = 4.0
+
+/// Whether charts burn, and how large a pixel is.
+fn fire_of(t: raktui.Theme) -> Option<f32> { if t.live.pulse.out > 0 { .None } else { .Some(t.manner.fire * t.live.pulse.grown) } }
+
+/// Finds the size of pixel at which every fire of the window has room. True where the last frame had another.
+fn Pulse.fit<Msg>(mut p: Pulse, w: ui.Scene<Msg>) -> bool {
+    let (tag, full) = (ui.key(beat_key(BEATS[2])), ui.key(CROWDED))
+    let many: u64 = 0
+    let crowded = false
+    for s in w.slab.v.decl.shares {
+        if s.tag == tag { many += 1 }
+        if s.tag == full { crowded = true }
+    }
+    if p.out > 0 {
+        if many >= p.out { return false }
+        p.out = 0
+        p.grown = 1.0
+        return true
+    }
+    if crowded {
+        if p.grown >= LARGEST { p.out = many } else { p.grown *= 1.45 }
+        return true
+    }
+    // Far enough below that the next smaller size fits too.
+    if p.grown <= 1.0 || w.slab.v.decl.tris.len() * 100 > most_fire() * 40 { return false }
+    p.grown = std.f32.max(1.0, p.grown / 1.45)
+    true
+}
+
+fn texel(mut mesh: Vec<ui.engine.TriInst>, at: ui.Rect, ink: ui.Color) {
+    let (x, y) = (at.x + at.w, at.y + at.h)
+    mesh.push(ui.engine.tri_inst(at.x, at.y, x, at.y, x, y, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+    mesh.push(ui.engine.tri_inst(at.x, at.y, x, y, at.x, y, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+}
+
+/// What burns between two edges: a column of pixels each, from `x` on, `step` wide.
+struct Burning { x: f32, step: f32, top: Vec<f32>, foot: Vec<f32> }
+
+/// How many frames of its fire have gone by; one that stands still for whom nothing is to move, and in pictures.
+fn flicker<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) -> f32 {
+    let _ = beat(mut v, t, BEATS[2])
+    flicker_of(v.now_ns, t)
+}
+
+/// The same for a box that asks for its beat further in.
+fn flicker_of(now_ns: u64, t: raktui.Theme) -> f32 {
+    let n = if t.motion == .Still { 0 } else { now_ns / 1_000_000 / BEATS[2] }
+    if n == 0 { 11.0 } else { (n % 100000).to_f32() }
+}
+
+/// It as triangles. What burns is taken column by column, as flames are higher than they are wide.
+fn burn(f: Burning, inks: [ui.Color; 6], tick: f32, loft: f32) -> Vec<ui.engine.TriInst> {
+    let mesh: Vec<ui.engine.TriInst> = []
+    let n = f.top.len()
+    let most: f32 = 1.0
+    for i in 0..n { most = std.f32.max(most, (f.foot[i] - f.top[i]) / f.step) }
+    let seed = (f.x / f.step * 0.71).floor()
+    // One bend for a whole row, or its streams would tear.
+    let bends = [sway(seed, k.to_f32() + 0.5, most, tick) for k in 0..(most + loft).ceil().to_u64()]
+    for i in 0..n {
+        let tall = (f.foot[i] - f.top[i]) / f.step
+        if tall < 0.3 { continue }
+        let from: u64 = 0
+        let was: u64 = 0
+        let high = std.num.min((tall + loft).ceil().to_u64(), bends.len())
+        for k in 0..high + 1 {
+            let up = k.to_f32() + 0.5
+            let now = if k < high { heat(seed, i.to_f32() + 0.5, n.to_f32(), up, tall, bends[k], tick, loft) } else { 0 }
+            if now == was && k < high { continue }
+            if was > 0 {
+                let top = f.foot[i] - k.to_f32() * f.step
+                if loft <= 0.0 && top < f.top[i] { top = f.top[i] }
+                texel(mut mesh, ui.Rect.new(f.x + i.to_f32() * f.step, top, f.step, f.foot[i] - from.to_f32() * f.step - top), inks[was - 1])
+            }
+            from = k
+            was = now
+        }
+    }
+    if loft > 0.0 { fly(mut mesh, f, inks, tick) }
+    mesh
+}
+
+/// Sparks that leave the top of a fire, one to every dozen points and two at least.
+fn fly(mut mesh: Vec<ui.engine.TriInst>, f: Burning, inks: [ui.Color; 6], tick: f32) {
+    let n = f.top.len()
+    let many = 2 + n / 6
+    for q in 0..many {
+        let seed = q.to_i64() + (f.x * 7.0).to_i64()
+        let life = 9.0 + chance(seed, 41) * 10.0
+        let at = tick + chance(seed, 42) * life
+        let gone = (at / life).floor()
+        let u = at / life - gone
+        let i = (chance(seed, 43 + gone.to_i64()) * n.to_f32()).to_u64()
+        if i >= n || f.foot[i] - f.top[i] < f.step { continue }
+        let x = i.to_f32() + (drift(u * 4.0, seed.to_f32()) - 0.5) * 8.0
+        let y = (f.top[i] + 8.0 - u * (40.0 + 34.0 * chance(seed, 44))) / f.step
+        let heat: u64 = if u < 0.35 { 4 } else if u < 0.7 { 3 } else { 2 }
+        texel(mut mesh, ui.Rect.new(f.x + x.round() * f.step, y.round() * f.step, f.step, f.step), inks[heat])
+    }
+}
+
+/// How hot a pixel of a bar on its side is: it burns like a fuse, at the end where the value is.
+fn fuse(x: f32, up: f32, long: f32, tick: f32) -> u64 {
+    let lick = drift(x * 0.33 - tick * 0.3, up * 0.7 - tick * 0.35)
+    let near = 1.0 - ui.clamp01((long - x) / (if long > 26.0 { 26.0 } else { long + 1.0 }))
+    std.f32.clamp(1.2 + near * near * 3.6 + (lick - 0.4) * 3.4 - up * 0.25, 1.6, 6.0).to_u64()
+}
+
+/// A bar `w` wide in its track, burning up to `share` of it; a pale line stands at the value.
+fn burning_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, share: f32, ink: ui.Color, ground: ui.Color) {
+    let long = w * share
+    if long <= 0.0 { return }
+    let tick = flicker(mut v, t)
+    let rows = (h / t.manner.fire).round()
+    let step = h / (if rows < 1.0 { 1.0 } else { rows })
+    let inks = flames(ink, ground)
+    if by_day(hex_of(ground)) {
+        // Its long cool end is a clear stain, not soot.
+        let c = clear(hex_of(ink))
+        inks[0] = ui.Color.from_rgb(raktui.over(hex_of(ground), c, 0.62), 1.0)
+        inks[1] = ui.Color.from_rgb(raktui.over(hex_of(ground), c, 0.82), 1.0)
+    }
+    let n = (long / step).ceil().to_u64()
+    v.stack("fire", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.decorative()
+        let mesh: Vec<ui.engine.TriInst> = []
+        for r in 0..rows.to_u64() {
+            let from: u64 = 0
+            let was: u64 = 99
+            for i in 0..n + 1 {
+                let now = if i < n { fuse(i.to_f32(), r.to_f32(), long / step, tick) } else { 98u64 }
+                if now == was { continue }
+                if was < 7 {
+                    let x = from.to_f32() * step
+                    let to = if i.to_f32() * step > long { long } else { i.to_f32() * step }
+                    texel(mut mesh, ui.Rect.new(x, h - (r + 1).to_f32() * step, to - x, step), inks[was - 1])
+                }
+                from = i
+                was = now
+            }
+        }
+        if !room_for(v, mesh.len() + 2, 1.1) {
+            mesh.clear()
+            texel(mut mesh, ui.Rect.new(0.0, 0.0, long, h), ink)
+        }
+        texel(mut mesh, ui.Rect.new(ui.nonneg_f32(long - 2.0), 0.0, 2.0, h), mark_of(ink, ground))
+        v.tris(mesh[..])
+    }
+}
+
+/// A stretch of a ring on fire: it burns towards the end where the value is, and licks outwards.
+struct BurningRing { x: f32, y: f32, r: f32, from: f32, to: f32, width: f32 }
+
+fn burn_ring<Msg>(mut v: ui.View<Msg>, f: BurningRing, step: f32, ink: ui.Color, ground: ui.Color, tick: f32) {
+    let inks = flames(ink, ground)
+    let mesh: Vec<ui.engine.TriInst> = []
+    let half = f.width / 2.0
+    let out = f.r + half + step * 3.0
+    let n = (out / step).ceil().to_i64()
+    let turn: f32 = 6.2831855
+    for j in 0 - n..n {
+        let y = (j.to_f32() + 0.5) * step
+        let from: i64 = 0 - n
+        let was: u64 = 0
+        for i in 0 - n..n + 1 {
+            let x = (i.to_f32() + 0.5) * step
+            let r = (x * x + y * y).sqrt()
+            let now: u64 = 0
+            if i < n && r >= f.r - half && r < out {
+                let at = y.atan2(x)
+                while at < f.from { at += turn }
+                if at <= f.to {
+                    let left = (f.to - at) * f.r / step
+                    let over = (r - f.r - half) / step
+                    let lick = drift(at * f.r / step * 0.3 - tick * 0.2, r / step * 0.4 - tick * 0.35)
+                    let near = 1.0 - ui.clamp01(left / 24.0)
+                    if over <= 0.0 { now = std.f32.clamp(2.3 + near * near * 2.6 + (lick - 0.4) * 3.6, 2.0, 6.0).to_u64() }
+                    else if over < (lick - 0.45) * 7.0 { now = if over < 1.0 { 2 } else { 1 } }
+                }
+            }
+            if now == was { continue }
+            if was > 0 { texel(mut mesh, ui.Rect.new(f.x + from.to_f32() * step, f.y + j.to_f32() * step, (i - from).to_f32() * step, step), inks[was - 1]) }
+            from = i
+            was = now
+        }
+    }
+    if room_for(v, mesh.len(), 1.1) { v.tris(mesh[..]) }
+}
+
+/// What lies under a page of iron (`Manner.embers`): cracks in the ground, the light of a fire below its foot, and sparks that
+/// rise from it. `w` and `h` are the window's.
+fn ember_floor<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32) {
+    let much = t.manner.embers
+    let hot = t.accent()
+    let dark = t.mode == .Dark
+    v.stack("embers", ui.Box.fixed(0.0, 0.0)) { v =>
+        v.decorative()
+        let mesh: Vec<ui.engine.TriInst> = []
+        let wide: f32 = 48.0
+        let n = (w / wide).ceil().to_u64()
+        let deep = std.f32.min(h * 0.55, 420.0)
+        // Light that lies in low waves, as over coals.
+        for i in 0..n {
+            let (x0, x1) = (i.to_f32() * wide, (i + 1).to_f32() * wide)
+            let (a, b) = (coals(i, much), coals(i + 1, much))
+            for k in 0..6 {
+                let (u0, u1) = (k.to_f32() / 6.0, (k + 1).to_f32() / 6.0)
+                let (y0, y1) = (h - deep * u0, h - deep * u1)
+                let (s0, s1) = ((1.0 - u0) * (1.0 - u0) * (1.0 - u0), (1.0 - u1) * (1.0 - u1) * (1.0 - u1))
+                let (p, q, r, s) = (hot.with_alpha(a * s0), hot.with_alpha(b * s0), hot.with_alpha(b * s1), hot.with_alpha(a * s1))
+                mesh.push(ui.engine.tri_inst(x0, y0, x1, y0, x1, y1, p, q, r, 1.0, ui.engine.NO_CLIP, 0u32))
+                mesh.push(ui.engine.tri_inst(x0, y0, x1, y1, x0, y1, p, r, s, 1.0, ui.engine.NO_CLIP, 0u32))
+            }
+        }
+        cracks(mut mesh, w, h, hot, dark, much)
+        v.tris(mesh[..])
+        if dark {
+            let tick = flicker(mut v, t)
+            for i in 0..(w / 42.0).to_u64() { spark(mut v, i, tick, w, h, hot) }
+        }
+    }
+}
+
+fn coals(i: u64, much: f32) -> f32 { much * (0.35 + 0.65 * drift(i.to_f32() * 0.37, 3.7)) }
+
+/// Lines that wander over the ground, dark, and lit from below the nearer they are to the foot.
+fn cracks(mut mesh: Vec<ui.engine.TriInst>, w: f32, h: f32, hot: ui.Color, dark: bool, much: f32) {
+    for i in 0..(w / 150.0).ceil().to_u64() {
+        let x = (i.to_f32() + chance(i.to_i64(), 11)) * 150.0
+        let y = h + 4.0
+        let way = (chance(i.to_i64(), 12) - 0.5) * 1.6
+        let long = 10 + (chance(i.to_i64(), 13) * 26.0).to_u64()
+        for k in 0..long {
+            let turn = way + (chance(i.to_i64() * 57 + k.to_i64(), 14) - 0.5) * 2.4
+            let reach = 9.0 + chance(i.to_i64() * 31 + k.to_i64(), 15) * 22.0
+            let (x1, y1) = (x + reach * turn.sin(), y - reach * turn.cos().abs())
+            let left = 1.0 - k.to_f32() / long.to_f32()
+            let wide = 0.5 + left * 1.6
+            // They go out on the way up, where a page has its words.
+            let low = ui.clamp01((y - h * 0.5) / (h * 0.5))
+            let ink = ui.Color.from_rgb(0x000000, (if dark { 0.6 } else { 0.2 }) * low)
+            crack(mut mesh, x, y, x1, y1, wide + 0.8, ink)
+            crack(mut mesh, x, y, x1, y1, wide * 0.5, hot.with_alpha(low * low * much * 3.0))
+            // A side crack now and then.
+            if chance(i.to_i64() * 13 + k.to_i64(), 16) > 0.72 {
+                let to = if chance(k.to_i64(), 17) > 0.5 { 1.0 } else { 0.0 - 1.0 }
+                crack(mut mesh, x1, y1, x1 + to * reach * 1.3, y1 - reach * 0.5, wide * 0.6, ink)
+            }
+            x = x1
+            y = y1
+        }
+    }
+}
+
+fn crack(mut mesh: Vec<ui.engine.TriInst>, x0: f32, y0: f32, x1: f32, y1: f32, wide: f32, ink: ui.Color) {
+    let (dx, dy) = (x1 - x0, y1 - y0)
+    let long = (dx * dx + dy * dy).sqrt()
+    if !(long > 0.0) || ink.a <= 0.004 { return }
+    let (nx, ny) = (0.0 - dy / long * wide / 2.0, dx / long * wide / 2.0)
+    mesh.push(ui.engine.tri_inst(x0 - nx, y0 - ny, x1 - nx, y1 - ny, x1 + nx, y1 + ny, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+    mesh.push(ui.engine.tri_inst(x0 - nx, y0 - ny, x1 + nx, y1 + ny, x0 + nx, y0 + ny, ink, ink, ink, 1.0, ui.engine.NO_CLIP, 0u32))
+}
+
+/// A spark on its way up, dying as it goes. Each has its own pace, and starts anew somewhere else.
+fn spark<Msg>(mut v: ui.View<Msg>, i: u64, tick: f32, w: f32, h: f32, hot: ui.Color) {
+    let n = i.to_i64()
+    let life = 40.0 + chance(n, 21) * 70.0
+    let at = tick + chance(n, 22) * life
+    let gone = (at / life).floor()
+    let u = at / life - gone
+    let x = chance(n, 23 + gone.to_i64()) * w + (drift(u * 5.0, n.to_f32()) - 0.5) * 44.0
+    let y = h - u * h * (0.25 + chance(n, 24) * 0.4)
+    let size = if chance(n, 25) > 0.7 { 3.0 } else { 2.0 }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x.round(), y.round(), size, size), fill: hot.with_alpha((1.0 - u) * 0.85) })
+}
+
+/// What stands under a finger in a look whose controls are forged (`Manner.forged`).
+@derive(Copy, Eq)
+enum Metal { Molten, Cold, Smouldering }
+
+/// Paints a control's own fire on its open box, before anything stands in it, and gives the ink of its words, which are read
+/// easily at every moment. `w` and `h` are the box's.
+fn forge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, w: f32, h: f32, what: Metal, state: raktui.State) -> ui.Color {
+    let hot = v.spring("hot", if state == .Hover || state == .Press { 1.0 } else { 0.0 }, FORGE_HEAT)
+    let struck = v.spring("struck", if state == .Press { 1.0 } else { 0.0 }, FORGE_BLOW)
+    let tick = flicker_of(v.now_ns, t)
+    let bed = p.bg ?? t.surface()
+    let ember = t.accent()
+    let inks = flames(if what == .Smouldering { chart_tone(t, .Critical) } else { ember }, bed)
+    let px: f32 = 2.0
+    let e = p.edge.top
+    let (cols, rows) = (((w - e * 2.0) / px).floor().to_u64(), ((h - e * 2.0) / px).floor().to_u64())
+    let seed = (w * 3.0).floor()
+    // White hot for the moment of the blow.
+    if state == .Press && struck < 0.96 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(e, e, w - e * 2.0, h - e * 2.0), fill: inks[5] })
+        return ui.Color.from_rgb(0x1c0500, 1.0)
+    }
+    if what == .Cold {
+        // Cold iron: a seam of light opens along the foot, and a few low flames stand on it.
+        if hot > 0.01 {
+            let half = w / 2.0 * hot
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w / 2.0 - half, h - 2.0, half * 2.0, 2.0), fill: inks[4] })
+            pixels(mut v, e, h - 2.0, px, cols, 5, inks) { i, k =>
+                let off = ((i.to_f32() + 0.5) / cols.to_f32() * 2.0 - 1.0).abs()
+                if off > hot { 0 } else { std.num.min(3, heat(seed, i.to_f32(), 99.0, k.to_f32() + 0.5, 1.0 + hot * 2.5, 0.0, tick, 3.0)) }
+            }
+        }
+    } else {
+        let breath = (tick * 0.13).sin() * 0.5 + 0.5
+        let glows = if what == .Molten { 0.62 + 0.2 * breath + 0.2 * hot } else { 0.4 + 0.12 * breath + 0.2 * hot }
+        let climbs = rows.to_f32() * hot * 0.8
+        // On a hot plate they lick out over its upper edge.
+        let over: u64 = if hot > 0.4 { 11 } else { 0 }
+        let core = molten(inks[2], bed)
+        let lit: [ui.Color; 6] = [core[0], core[1], core[2], inks[3], inks[4], inks[5]]
+        pixels(mut v, e, h - e, px, cols, rows + over, lit) { i, k =>
+            if k >= rows { return std.num.min(3, heat(seed, i.to_f32(), 99.0, k.to_f32() + 0.5, rows.to_f32(), sway(seed, k.to_f32() + 0.5, rows.to_f32(), tick * 1.4), tick * 1.4, over.to_f32())) }
+            let x = (i.to_f32() + 0.5) / cols.to_f32() * 2.0 - 1.0
+            let y = (k.to_f32() + 0.5) / rows.to_f32() * 2.0 - 1.0
+            let seethes = drift(i.to_f32() * 0.16 + seed, k.to_f32() * 0.22 - tick * 0.09) - 0.5
+            let much = glows - x * x * x * x * 0.62 - y * y * 0.34 + seethes * 0.55
+            let body: u64 = if much > 0.62 { 3 } else if much > 0.4 { 2 } else if much > 0.18 { 1 } else { 0 }
+            if climbs < 1.0 { return body }
+            // Behind the words no flame is brighter than the core; under them it may be.
+            let most: u64 = if k < 4 { 6 } else { 3 }
+            let burns = std.num.min(most, heat(seed, i.to_f32(), 99.0, k.to_f32() + 0.5, climbs, sway(seed, k.to_f32() + 0.5, climbs, tick * 1.4), tick * 1.4, 4.0))
+            if burns > body { burns } else { body }
+        }
+        if hot > 0.01 {
+            let rim = inks[4].with_alpha(hot * 0.9)
+            for at in [ui.Rect.new(0.0, 0.0, w, 1.0), ui.Rect.new(0.0, h - 1.0, w, 1.0), ui.Rect.new(0.0, 1.0, 1.0, h - 2.0), ui.Rect.new(w - 1.0, 1.0, 1.0, h - 2.0)] { let _ = v.paint_rect(ui.PaintRect { at, fill: rim }) }
+        }
+        if what == .Smouldering { smoke(mut v, t, w, h, tick, 0.5 + hot * 0.5) }
+    }
+    if state == .Focus { fuse_round(mut v, w, h, inks, tick) }
+    // What the blow threw off, on its way out.
+    if state != .Press && struck > 0.02 {
+        for q in 0i64..14 {
+            let way = (chance(q, 61) - 0.5) * 2.0
+            let heat: u64 = if struck > 0.6 { 5 } else if struck > 0.3 { 4 } else { 3 }
+            let far = (1.0 - struck) * (18.0 + 26.0 * chance(q, 62))
+            let x = w * (0.5 + way * 0.5) + way * far
+            let y = h * chance(q, 63) - far * (0.3 + chance(q, 64)) + (1.0 - struck) * (1.0 - struck) * 26.0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 2.0, 2.0), fill: inks[heat] })
+        }
+    }
+    p.fg
+}
+
+/// What a slab glows in behind its words, from its rim to its core. Never brighter than what its words can be read on.
+pub fn molten(core: ui.Color, bed: ui.Color) -> [ui.Color; 3] {
+    let (from, to) = (hex_of(bed), hex_of(core))
+    let light = 0.2126 * core.r + 0.7152 * core.g + 0.0722 * core.b
+    // Pale words need a ground no lighter than this.
+    if light > MOLTEN_MOST { to = hex_of(ui.Color { r: core.r * MOLTEN_MOST / light, g: core.g * MOLTEN_MOST / light, b: core.b * MOLTEN_MOST / light, a: 1.0 }) }
+    [ui.Color.from_rgb(raktui.over(from, to, 0.35), 1.0), ui.Color.from_rgb(raktui.over(from, to, 0.68), 1.0), ui.Color.from_rgb(to, 1.0)]
+}
+
+const MOLTEN_MOST: f32 = 0.145
+
+const FORGE_HEAT: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.16, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.24, bounce: 0.0 } }
+/// The blow falls at once, and its sparks are gone in a third of a second.
+const FORGE_BLOW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.17, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.19, bounce: 0.0 } }
+
+/// Paints `cols` by `rows` pixels up from `foot`, each in the ink `at` says, counted from 1; 0 leaves what is there.
+fn pixels<Msg>(mut v: ui.View<Msg>, left: f32, foot: f32, px: f32, cols: u64, rows: u64, inks: [ui.Color; 6], at: |u64, u64| -> u64) {
+    let mesh: Vec<ui.engine.TriInst> = []
+    for k in 0..rows {
+        let from: u64 = 0
+        let was: u64 = 0
+        for i in 0..cols + 1 {
+            let now = if i < cols { at(i, k) } else { 0 }
+            if now == was { continue }
+            if was > 0 { texel(mut mesh, ui.Rect.new(left + from.to_f32() * px, foot - (k + 1).to_f32() * px, (i - from).to_f32() * px, px), inks[was - 1]) }
+            from = i
+            was = now
+        }
+    }
+    if room_for(v, mesh.len(), 1.2) { v.tris(mesh[..]) }
+}
+
+/// Wisps that rise from what smoulders, over its upper edge.
+fn smoke<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, tick: f32, much: f32) {
+    let ink = t.part(raktui.parts.tokens.INK_INK_SUBTLE).fg
+    for q in 0..(w / 9.0).to_u64() {
+        let n = q.to_i64()
+        let life = 16.0 + chance(n, 71) * 16.0
+        let at = tick + chance(n, 72) * life
+        let u = at / life - (at / life).floor()
+        let x = chance(n, 73) * w + (drift(u * 3.0, n.to_f32() * 1.7) - 0.5) * 14.0
+        let size = 2.0 + (u * 2.0).round() * 2.0
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((x / 2.0).round() * 2.0, ((h * 0.2 - u * 20.0) / 2.0).round() * 2.0, size, size), fill: ink.with_alpha(much * 0.34 * (1.0 - u) * std.f32.min(1.0, u * 5.0)) })
+    }
+}
+
+/// Where the keyboard stands: a fuse that burns round the edge, its head white and its trail going out. The line it burns
+/// along stays lit, so that the place is seen all the time.
+fn fuse_round<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, inks: [ui.Color; 6], tick: f32) {
+    let px: f32 = 2.0
+    let (x0, y0, wide, high) = (-3.0f32, -3.0f32, w + 6.0, h + 6.0)
+    let round = (wide + high) * 2.0
+    let n = (round / px).to_u64()
+    let head = tick * 4.0
+    for i in 0..n {
+        let at = i.to_f32() * px
+        let (x, y) = if at < wide { (x0 + at, y0) } else if at < wide + high { (x0 + wide - px, y0 + at - wide) } else if at < wide * 2.0 + high { (x0 + wide - (at - wide - high) - px, y0 + high - px) } else { (x0, y0 + high - (at - wide * 2.0 - high) - px) }
+        let behind = head - i.to_f32()
+        behind -= (behind / n.to_f32()).floor() * n.to_f32()
+        let ink: u64 = if behind < 3.0 { 5 } else if behind < 9.0 { 4 } else { 3 }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, px, px), fill: inks[ink] })
+        if behind < 7.0 && chance(i.to_i64(), tick.to_i64()) > 0.45 {
+            let off = 2.0 + chance(i.to_i64() + 5, tick.to_i64()) * 6.0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + (chance(i.to_i64(), tick.to_i64() + 9) - 0.5) * 8.0, y - off, px, px), fill: inks[4] })
+        }
+    }
+}

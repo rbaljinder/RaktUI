@@ -1,0 +1,288 @@
+/// Records that are elsewhere: late answers, refusals, edits taken back, and lists that are asked for a page at a time.
+namespace raktui.data_tests
+
+@derive(Eq, Show)
+struct Site { id: u64, name: str, size: f64 = 0.0 }
+
+impl raktui.Keyed for Site { fn key(s: Site) -> str { "${s.id}" } }
+
+fn started(mut ws: raktui.Wants<str>, now_ns: u64 = 1) -> raktui.Started<str> {
+    match ws.start(now_ns) { .Some(s) => s, .None => raktui.Started { no: 999, want: "nothing" } }
+}
+
+fn heard(mut ws: raktui.Wants<str>, no: u64) -> bool { ws.answer(no) is .Some(_) }
+
+fn begun(mut ws: raktui.Wants<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    while ws.start(1) is .Some(s) { out.push(s.want.clone()) }
+    out
+}
+
+test "only the newest read under a key is answered" {
+    let ws = raktui.Wants<str> {}
+    ws.read("list", "a")
+    let a = started(mut ws)
+    ws.read("list", "b")
+    let b = started(mut ws)
+    assert b.want == "b"
+    assert ws.take_stopped() == [a.no]
+    // b comes first, and a after it.
+    assert heard(mut ws, b.no)
+    assert !heard(mut ws, a.no)
+    // One that had not begun is never begun.
+    ws.read("list", "c")
+    ws.read("list", "d")
+    ws.read("other", "e")
+    assert begun(mut ws) == ["d", "e"]
+}
+
+test "a read that is held back begins when nothing newer has come" {
+    let ws = raktui.Wants<str> {}
+    ws.read("list", "os", std.time.nanos(100))
+    assert ws.start(1000) is .None
+    ws.read("list", "oslo", std.time.nanos(100))
+    assert ws.start(1090) is .None
+    assert ws.start(1189) is .None
+    assert started(mut ws, 1190).want == "oslo"
+}
+
+test "writes under one key wait their turn, and every one is answered" {
+    let ws = raktui.Wants<str> {}
+    ws.write("site 1", "first")
+    ws.write("site 1", "second")
+    ws.write("site 2", "beside")
+    let first = started(mut ws)
+    let beside = started(mut ws)
+    assert first.want == "first" && beside.want == "beside"
+    assert ws.start(1) is .None
+    assert heard(mut ws, first.no)
+    assert started(mut ws).want == "second"
+    assert heard(mut ws, beside.no)
+}
+
+test "a read that a write may have overtaken is made again" {
+    let ws = raktui.Wants<str> {}
+    ws.write("site 1", "save")
+    ws.read("list", "all")
+    let save = started(mut ws)
+    let old = started(mut ws)
+    assert heard(mut ws, save.no)
+    assert !heard(mut ws, old.no)
+    let again = started(mut ws)
+    assert again.want == "all" && heard(mut ws, again.no)
+}
+
+test "a window that closes gives up what it was reading and waits for what it was writing" {
+    let ws = raktui.Wants<str> {}
+    ws.read("list", "all")
+    ws.write("site 1", "first")
+    ws.write("site 1", "second")
+    let all = started(mut ws)
+    let first = started(mut ws)
+    assert ws.close()
+    assert ws.take_stopped() == [all.no]
+    let _ = ws.answer(first.no)
+    assert ws.close()
+    let second = started(mut ws)
+    assert second.want == "second"
+    let _ = ws.answer(second.no)
+    assert !ws.close()
+}
+
+test "what was asked of a source left behind is not heard, but still written" {
+    let ws = raktui.Wants<str> {}
+    ws.read("list", "all")
+    ws.write("site 1", "first")
+    ws.write("site 1", "second")
+    let all = started(mut ws)
+    let first = started(mut ws)
+    ws.forget_all()
+    assert ws.take_stopped() == [all.no]
+    ws.read("list", "of another")
+    assert !heard(mut ws, first.no)
+    assert started(mut ws).want == "second"
+    let other = started(mut ws)
+    assert other.want == "of another" && heard(mut ws, other.no)
+}
+
+test "a refusal leaves what there was" {
+    let r: raktui.Remote<u64> = raktui.Remote {}
+    assert r.waiting()
+    r.take(.Err("no line"))
+    assert !r.waiting() && r.value is .None && r.trouble == .Some("no line")
+    r.ask()
+    assert r.waiting()
+    r.take(.Ok(7))
+    r.ask()
+    assert r.asked && r.value == .Some(7)
+    r.take(.Err("no line"))
+    assert r.value == .Some(7) && r.trouble is .Some(_)
+}
+
+fn sites() -> Vec<Site> { [Site { id: i, name: if i % 2 == 0 { "Oslo $i" } else { "Bergen $i" }, size: (i * 7 % 10).to_f64() } for i in 0..10] }
+
+fn page(ask: raktui.PageAsk, all: Vec<Site>) -> raktui.Page<Site> {
+    ask.of(all, { s, field => if field == "size" { .Number(s.size) } else { .Text(s.name.clone()) } }) { s, said => s.name.contains(said) }
+}
+
+test "a page is answered from memory as a database would" {
+    let p = page(raktui.PageAsk { size: 3, page: 1, search: "Oslo" }, sites())
+    assert p.total == 5 && [s.id for s in p.rows] == [6, 8]
+    let sorted = page(raktui.PageAsk { size: 3, sort: "size", down: true }, sites())
+    assert [s.id for s in sorted.rows] == [7, 4, 1]
+    assert page(raktui.PageAsk { only: [raktui.PageOnly { field: "name", is: "Oslo 4" }] }, sites()).rows.len() == 1
+    assert page(raktui.PageAsk { size: 3, page: 9 }, sites()).rows.len() == 0
+}
+
+// An app whose list is elsewhere, answered by hand.
+
+enum Want { List { ask: raktui.PageAsk }, Save { site: Site } }
+
+enum Got { Listed { page: raktui.Page<Site> }, Saved { site: Site } }
+
+enum Msg {
+    Start
+    Search { said: str }
+    Table { ev: raktui.TableEvent }
+    Rename { row: u64, name: str }
+    Came { want: Want, got: Result<Got, str> }
+}
+
+struct Sites { list: raktui.RemoteTable<Site> }
+
+fn columns() -> Vec<raktui.TableColumn> { [raktui.TableColumn { label: "Name", sortable: true }, raktui.TableColumn { label: "Size", sortable: true }] }
+
+fn spec() -> raktui.TableSpec { raktui.TableSpec { page_size: 4, selectable: true } }
+
+impl raktui.LiveApp<Msg, Want, Got> for Sites {
+    fn draw(_s: Sites, _t: raktui.Theme, mut _v: ui.View<Msg>) {}
+    fn on(mut s: Sites, mut t: raktui.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>, mut wants: raktui.Wants<Want>) {
+        match msg {
+            .Start => {}
+            .Search { said } => { s.list.search = said.clone() }
+            .Table { ev } => { let _ = s.list.take(t, columns(), spec(), ev.clone()) }
+            .Rename { row, name } => {
+                let now = Site { name: name.clone(), ..s.list.row(row).to_owned() }
+                wants.write("site ${now.id}", .Save { site: now.clone() })
+                s.list.edit(move now)
+            }
+            .Came { want, got } => match got {
+                .Ok(.Listed { page }) => s.list.got(t, spec(), .Ok(page.clone()))
+                .Ok(.Saved { site }) => s.list.saved(site, .Some(site.clone()))
+                .Err(why) => match want { .List { .. } => s.list.got(t, spec(), .Err(why.clone())), .Save { site } => s.list.saved(site, .None) }
+            }
+        }
+        if s.list.due(spec()) is .Some((ask, after)) { wants.read("list", .List { ask }, after) }
+    }
+    fn came(want: Want, got: Result<Got, str>) -> Msg { .Came { want: want.clone(), got: got.clone() } }
+}
+
+fn trial() -> raktui.Trial<Sites, Want, Got> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    raktui.Trial.new(Sites { list: raktui.RemoteTable.new(["name", "size"]) }, raktui.Theme.load("assets", "workshop", "cobalt", .Light)?)
+}
+
+fn asks(w: Want) -> raktui.PageAsk { match w { .List { ask } => ask.clone(), .Save { .. } => raktui.PageAsk { page: 99 } } }
+
+/// Answers the oldest want as a source with `all` would.
+fn serve(mut x: raktui.Trial<Sites, Want, Got>, all: Vec<Site>) -> bool {
+    let no = x.asked[0].no
+    let ask = asks(x.asked[0].want)
+    x.answer(no, .Ok(Got.Listed { page: page(ask, all) }))
+}
+
+fn names(x: raktui.Trial<Sites, Want, Got>) -> Vec<str> { [x.app().list.row(i).name.clone() for i in 0..x.app().list.len()] }
+
+test "a table asks for the page it shows, once" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Start)
+        assert x.app().list.spec(spec()).loading
+        assert x.asked.len() == 1 && asks(x.asked[0].want) == raktui.PageAsk { size: 4 }
+        assert serve(mut x, sites())
+        assert !x.app().list.spec(spec()).loading && x.app().list.spec(spec()).total == 10
+        assert names(x) == ["Oslo 0", "Bergen 1", "Oslo 2", "Bergen 3"] && x.asked.len() == 0
+        x.send(Msg.Table { ev: .Page { to: 2 } })
+        assert asks(x.asked[0].want).page == 2
+        // The page before stands until the next one comes.
+        assert names(x).len() == 4
+        let _ = serve(mut x, sites())
+        assert names(x) == ["Oslo 8", "Bergen 9"]
+        // Another order starts from the first page.
+        x.send(Msg.Table { ev: .Sort { col: 1 } })
+        assert asks(x.asked[0].want) == raktui.PageAsk { size: 4, sort: "size" }
+    }
+}
+
+test "what was typed last is what is shown, whatever is answered last" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Start)
+        let _ = serve(mut x, sites())
+        x.send(Msg.Search { said: "O" })
+        x.send(Msg.Search { said: "Os" })
+        assert x.asked.len() == 0
+        x.pass(std.time.millis(200))
+        x.send(Msg.Search { said: "Bergen" })
+        x.pass(std.time.millis(200))
+        assert [asks(a.want).search.clone() for a in x.asked] == ["Os", "Bergen"]
+        let late = x.asked[0].no
+        let last = x.asked[1].no
+        assert x.answer(last, .Ok(Got.Listed { page: page(raktui.PageAsk { size: 4, search: "Bergen" }, sites()) }))
+        assert !x.answer(late, .Ok(Got.Listed { page: page(raktui.PageAsk { size: 4, search: "Os" }, sites()) }))
+        assert names(x)[0] == "Bergen 1"
+    }
+}
+
+test "an edit shows at once and goes back when it is refused" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Start)
+        let _ = serve(mut x, sites())
+        x.send(Msg.Rename { row: 1, name: "Moss" })
+        assert names(x)[1] == "Moss"
+        x.send(Msg.Rename { row: 1, name: "Moss II" })
+        assert names(x)[1] == "Moss II"
+        // The second waits for the first, which is taken; the list was asked for again and still says otherwise.
+        assert x.asked.len() == 1
+        let _ = x.answer(x.asked[0].no, .Ok(Got.Saved { site: Site { id: 1, name: "Moss" } }))
+        assert names(x)[1] == "Moss II"
+        assert x.asked.len() == 2
+        let save = if x.asked[0].want is .Save { .. } { x.asked[0].no } else { x.asked[1].no }
+        let _ = x.answer(save, .Err("No."))
+        assert names(x)[1] == "Moss"
+        assert !x.app().list.edits.waits("1")
+    }
+}
+
+test "a failed page keeps the one before and can be asked for again" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Start)
+        let _ = x.answer(x.asked[0].no, .Err("No line."))
+        assert x.app().list.spec(spec()).empty.said == "No line." && x.asked.len() == 0
+        x.both.app.app.list.refresh()
+        x.send(Msg.Start)
+        let _ = serve(mut x, sites())
+        x.send(Msg.Table { ev: .Page { to: 1 } })
+        let _ = x.answer(x.asked[0].no, .Err("No line."))
+        assert names(x)[0] == "Oslo 0" && x.app().list.page.trouble is .Some(_)
+    }
+}
+
+test "what is ticked stays with its record when the rows move" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Start)
+        let _ = serve(mut x, sites())
+        x.send(Msg.Table { ev: .Tick { row: 1, reach: false } })
+        x.send(Msg.Table { ev: .Tick { row: 0, reach: false } })
+        x.both.app.app.list.refresh()
+        x.send(Msg.Start)
+        let _ = serve(mut x, [s.clone() for s in sites() if s.id != 0])
+        assert x.app().list.table.chosen() == [0]
+        // Fewer pages than the one that is open: the last there is is asked for.
+        x.send(Msg.Table { ev: .Page { to: 2 } })
+        let _ = serve(mut x, sites()[..5].to_vec())
+        assert asks(x.asked[0].want).page == 1
+    }
+}

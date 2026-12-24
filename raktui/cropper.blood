@@ -1,0 +1,395 @@
+/// Choosing the part of a picture to keep: a box over it to move and pull, a zoom, a quarter turn and a mirror.
+namespace raktui
+
+/// The part of a picture kept, in its own pixels once turned and mirrored.
+@derive(Copy, Eq, Show)
+pub struct Crop {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    /// Quarter turns clockwise, 0 to 3.
+    pub turn: u64 = 0
+    pub flip_x: bool = false
+    pub flip_y: bool = false
+}
+
+/// What of the box is held: the whole of it, or an edge or corner.
+@derive(Copy, Eq, Show)
+pub enum CropGrip { Whole, TopLeft, Top, TopRight, Right, BottomRight, Bottom, BottomLeft, Left }
+
+const CROP_GRIPS: [CropGrip; 8] = [.TopLeft, .Top, .TopRight, .Right, .BottomRight, .Bottom, .BottomLeft, .Left]
+const CROP_GRIP_NAMES: [str; 8] = ["Top left corner", "Top edge", "Top right corner", "Right edge", "Bottom right corner", "Bottom edge", "Bottom left corner", "Left edge"]
+
+fn CropGrip.west(g: CropGrip) -> bool { g == .TopLeft || g == .Left || g == .BottomLeft }
+fn CropGrip.east(g: CropGrip) -> bool { g == .TopRight || g == .Right || g == .BottomRight }
+fn CropGrip.north(g: CropGrip) -> bool { g == .TopLeft || g == .Top || g == .TopRight }
+fn CropGrip.south(g: CropGrip) -> bool { g == .BottomLeft || g == .Bottom || g == .BottomRight }
+
+@derive(Copy)
+pub struct CropSpec {
+    /// The picture's size in pixels, as it is stored.
+    pub picture: ui.Size
+    /// Width over height the box keeps; 0 to leave it free.
+    pub aspect: f32 = 0.0
+    pub circle: bool = false
+    /// The box can be moved but not pulled larger or smaller.
+    pub pan: bool = false
+    pub min_w: f32 = 1.0
+    pub min_h: f32 = 1.0
+    pub max_zoom: f32 = 5.0
+    pub disabled: bool = false
+    pub controls: bool = true
+    /// The height the picture is shown in.
+    pub height: f32 = 288.0
+}
+
+/// What someone did to a crop, for `CropState.take`. `dx` and `dy` are in the picture's pixels.
+@derive(Copy, Show)
+pub enum CropAct {
+    Drag { grip: CropGrip, dx: f32, dy: f32 }
+    /// A drag ended; `kept` is false where it was called off.
+    Drop { kept: bool }
+    Step { grip: CropGrip, dx: f32, dy: f32 }
+    Zoom { to: f32 }
+    Turn { back: bool }
+    Flip
+}
+
+/// A crop being chosen: what the app keeps, and gives each `CropAct` to.
+@derive(Copy)
+pub struct CropState { pub crop: Crop, from: Option<Crop> = .None }
+
+/// The box a picture starts with: its middle, four fifths of what fits.
+pub fn CropSpec.first(s: CropSpec) -> CropState {
+    let full = s.largest(s.picture, s.aspect)
+    let least = s.smallest(s.picture, s.aspect)
+    let part = crop_cap(1.0, crop_floor(0.8, crop_floor(least.w / full.w, least.h / full.h)))
+    let size = ui.Size { w: full.w * part, h: full.h * part }
+    CropState { crop: crop_whole(crop_centred(Crop { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, size, s.picture.w / 2.0, s.picture.h / 2.0, s.picture)) }
+}
+
+fn crop_floor(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+fn crop_cap(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+fn crop_between(n: f32, low: f32, high: f32) -> f32 { crop_cap(crop_floor(n, low), crop_floor(low, high)) }
+
+fn crop_whole(c: Crop) -> Crop { Crop { x: c.x.round(), y: c.y.round(), w: crop_floor(1.0, c.w.round()), h: crop_floor(1.0, c.h.round()), ..c } }
+
+/// The picture's size as the crop turns it.
+fn CropSpec.shown(s: CropSpec, turn: u64) -> ui.Size { if turn % 2 == 1 { ui.Size { w: s.picture.h, h: s.picture.w } } else { s.picture } }
+
+fn CropSpec.largest(s: CropSpec, shown: ui.Size, ratio: f32) -> ui.Size {
+    if ratio <= 0.0 { return shown }
+    let w = crop_cap(shown.w, shown.h * ratio)
+    ui.Size { w, h: w / ratio }
+}
+
+fn CropSpec.smallest(s: CropSpec, shown: ui.Size, ratio: f32) -> ui.Size {
+    if ratio <= 0.0 { return ui.Size { w: crop_floor(s.min_w, shown.w / s.max_zoom), h: crop_floor(s.min_h, shown.h / s.max_zoom) } }
+    let w = crop_floor(crop_floor(s.min_w, s.min_h * ratio), s.largest(shown, ratio).w / s.max_zoom)
+    ui.Size { w, h: w / ratio }
+}
+
+fn crop_centred(c: Crop, size: ui.Size, x: f32, y: f32, shown: ui.Size) -> Crop {
+    Crop { x: crop_between(x - size.w / 2.0, 0.0, shown.w - size.w), y: crop_between(y - size.h / 2.0, 0.0, shown.h - size.h), w: size.w, h: size.h, ..c }
+}
+
+/// How far the crop magnifies: 1 when it is as large as the picture allows.
+pub fn CropSpec.zoom_of(s: CropSpec, c: Crop) -> f32 {
+    let shown = s.shown(c.turn)
+    crop_cap(shown.w / c.w, shown.h / c.h)
+}
+
+/// The crop with `grip` moved by `dx` and `dy` pixels, inside the picture and the limits.
+fn CropSpec.pulled(s: CropSpec, c: Crop, grip: CropGrip, dx: f32, dy: f32) -> Crop {
+    let shown = s.shown(c.turn)
+    if grip == .Whole { return crop_whole(Crop { x: crop_between(c.x + dx, 0.0, shown.w - c.w), y: crop_between(c.y + dy, 0.0, shown.h - c.h), ..c }) }
+    let least = s.smallest(shown, s.aspect)
+    let fixed_x = if grip.west() { c.x + c.w } else { c.x }
+    let fixed_y = if grip.north() { c.y + c.h } else { c.y }
+    let room_x = if grip.west() { fixed_x } else { shown.w - fixed_x }
+    let room_y = if grip.north() { fixed_y } else { shown.h - fixed_y }
+    let w = if grip.west() { c.w - dx } else if grip.east() { c.w + dx } else { c.w }
+    let h = if grip.north() { c.h - dy } else if grip.south() { c.h + dy } else { c.h }
+    if s.aspect > 0.0 {
+        let across = grip.west() || grip.east()
+        let down = grip.north() || grip.south()
+        // On a corner, the side pulled further leads.
+        if across && down && (w / c.w - 1.0).abs() < (h / c.h - 1.0).abs() || !across { w = h * s.aspect }
+        let mid_x = c.x + c.w / 2.0
+        let mid_y = c.y + c.h / 2.0
+        let fit_x = if across { room_x } else { 2.0 * crop_cap(mid_x, shown.w - mid_x) }
+        let fit_y = if down { room_y } else { 2.0 * crop_cap(mid_y, shown.h - mid_y) }
+        w = crop_between(w, least.w, crop_cap(fit_x, fit_y * s.aspect))
+        h = w / s.aspect
+    } else {
+        w = crop_between(w, least.w, room_x)
+        h = crop_between(h, least.h, room_y)
+    }
+    let x = if grip.west() { fixed_x - w } else if grip.east() { fixed_x } else { c.x + (c.w - w) / 2.0 }
+    let y = if grip.north() { fixed_y - h } else if grip.south() { fixed_y } else { c.y + (c.h - h) / 2.0 }
+    crop_whole(Crop { x, y, w, h, ..c })
+}
+
+/// The crop at a zoom, about its own middle.
+fn CropSpec.zoomed(s: CropSpec, c: Crop, zoom: f32) -> Crop {
+    let shown = s.shown(c.turn)
+    let ratio = if s.aspect > 0.0 { s.aspect } else { c.w / c.h }
+    let full = s.largest(shown, ratio)
+    let least = s.smallest(shown, ratio)
+    let most = crop_floor(1.0, crop_cap(full.w / least.w, full.h / least.h))
+    let next = crop_between(zoom, 1.0, most)
+    crop_whole(crop_centred(c, ui.Size { w: full.w / next, h: full.h / next }, c.x + c.w / 2.0, c.y + c.h / 2.0, shown))
+}
+
+fn CropSpec.turned(s: CropSpec, c: Crop, back: bool) -> Crop {
+    let shown = s.shown(c.turn)
+    let x = if back { c.y } else { shown.h - c.y - c.h }
+    let y = if back { shown.w - c.x - c.w } else { c.x }
+    let next = Crop { x, y, w: c.h, h: c.w, turn: (c.turn + (if back { 3 } else { 1 })) % 4, flip_x: c.flip_y, flip_y: c.flip_x }
+    if s.aspect <= 0.0 { return crop_whole(next) }
+    let now = s.shown(next.turn)
+    let full = s.largest(now, s.aspect)
+    let zoom = crop_cap(s.zoom_of(c), full.w / s.smallest(now, s.aspect).w)
+    crop_whole(crop_centred(next, ui.Size { w: full.w / zoom, h: full.h / zoom }, x + c.h / 2.0, y + c.w / 2.0, now))
+}
+
+/// Does what someone did. Gives true once a change is finished, which is when to save it.
+pub fn CropState.take(mut k: CropState, s: CropSpec, act: CropAct) -> bool {
+    match act {
+        .Drag { grip, dx, dy } => {
+            let from = k.from ?? k.crop
+            k.from = .Some(from)
+            k.crop = s.pulled(from, grip, dx, dy)
+            false
+        }
+        .Drop { kept } => {
+            let from = k.from ?? k.crop
+            k.from = .None
+            if !kept { k.crop = from }
+            kept && !(from == k.crop)
+        }
+        .Step { grip, dx, dy } => k.set(s.pulled(k.crop, grip, dx, dy))
+        .Zoom { to } => k.set(s.zoomed(k.crop, to))
+        .Turn { back } => k.set(s.turned(k.crop, back))
+        .Flip => {
+            let c = k.crop
+            k.set(Crop { x: s.shown(c.turn).w - c.x - c.w, flip_x: !c.flip_x, ..c })
+        }
+    }
+}
+
+fn CropState.set(mut k: CropState, next: Crop) -> bool {
+    if k.crop == next { return false }
+    k.crop = next
+    true
+}
+
+/// The cropper. `picture` draws the whole picture, turned and mirrored as the crop says, at the size it is given: from
+/// `ui.Window.upload_image`, `v.image("p", ui.Size { w, h }, id)`. The toolkit cannot turn an image, so an app that lets
+/// people turn one uploads the turned pixels. `on` says what each act sends.
+pub fn image_cropper<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, state: CropState, spec: CropSpec, picture: |mut ui.View<Msg>, f32, f32| -> (), on: |CropAct| -> Msg) {
+    let c = state.crop
+    raktui.box(mut v, t, key, t.part(raktui.parts.display.CROPPER), .Col, ui.Box {}) { v =>
+        let frame = t.part(raktui.parts.display.CROPPER_VIEW)
+        let around = v.open_stack("frame", ui.Box { h: .Fixed { pt: spec.height } })
+        let id = v.scope_id().child("view")
+        let edge = frame.insets()
+        let d = raktui.open(mut v, t, "view", frame, .Stack, ui.Box { h: .Fixed { pt: spec.height } }, raktui.Wear {})
+        if t.size_of(id) is .Some(size) {
+            let room = ui.Size { w: size.0 - edge.left - edge.right, h: size.1 - edge.top - edge.bottom }
+            let shown = spec.shown(c.turn)
+            let scale = crop_cap(room.w / shown.w, room.h / shown.h)
+            let at = CropPlaced { left: (room.w - shown.w * scale) / 2.0, top: (room.h - shown.h * scale) / 2.0, scale, room }
+            let r = ui.nonneg_f32(frame.radii.tl - frame.edge.top)
+            let radii: Option<ui.CornerRadii> = .Some(ui.CornerRadii.new(r, r, r, r))
+            v.stack("clip", ui.Box { style: v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()), radii }), h: .Fill }) { v =>
+                let g = v.open_col("picture", ui.Box { pad: ui.Insets { left: at.left, top: at.top, right: 0.0, bottom: 0.0 } })
+                picture(mut v, shown.w * scale, shown.h * scale)
+                v.end(move g)
+                crop_box(mut v, t, c, spec, at, on)
+            }
+        }
+        raktui.close(mut v, move d, frame, raktui.Wear {})
+        if spec.disabled {
+            // Half as strong: the ground laid over it, by the share that looks like half in the toolkit's linear light.
+            let ground = t.part(raktui.parts.display.CROPPER).bg ?? t.ground()
+            v.rect("faded", ui.Box { style: v.style(ui.Style { radii: .Some(frame.radii), bg: .Some(ground.with_alpha(if t.mode == .Dark { 0.62 } else { 0.36 })) }), w: .Fill, h: .Fill })
+            v.decorative()
+        }
+        v.end(move around)
+        if spec.controls { crop_controls(mut v, t, c, spec, on) }
+    }
+}
+
+/// A cropper with no picture yet.
+pub fn image_cropper_empty<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, alt: str = "Image to crop", height: f32 = 288.0) {
+    raktui.box(mut v, t, key, t.part(raktui.parts.display.CROPPER), .Col, ui.Box {}) { v =>
+        raktui.box(mut v, t, "view", t.part(raktui.parts.display.CROPPER_VIEW), .Col, ui.Box { h: .Fixed { pt: height } }) { _ => () }
+        v.describe(0u8, alt)
+    }
+}
+
+/// Where the picture lies in the frame, and how many points one of its pixels takes.
+@derive(Copy)
+struct CropPlaced { left: f32, top: f32, scale: f32, room: ui.Size }
+
+/// What darkens the picture outside the box. The toolkit mixes colours in linear light and a browser does not, so a black
+/// veil has to be stronger here to look as strong.
+fn crop_veil(t: raktui.Theme) -> ui.Color {
+    let p = t.part(raktui.parts.display.CROP_VEIL)
+    if p.shadows.len() == 0 { return ui.Color.clear() }
+    let dye = p.shadows[0].color
+    dye.with_alpha(1.0 - std.f32.pow(1.0 - dye.a, 2.2))
+}
+
+fn crop_box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: Crop, spec: CropSpec, at: CropPlaced, on: |CropAct| -> Msg) {
+    let x = at.left + c.x * at.scale
+    let y = at.top + c.y * at.scale
+    let w = c.w * at.scale
+    let h = c.h * at.scale
+    let veil = crop_veil(t)
+    if spec.circle {
+        v.canvas("veil", at.room) { p, _ =>
+            let far = at.room.w + at.room.h
+            p.arc(ui.canvas.Pt.new(x + w / 2.0, y + h / 2.0), w / 2.0 + far / 2.0, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: far, ink: veil })
+        }
+    } else {
+        let st = v.style(ui.Style { bg: .Some(veil) })
+        v.col("veil", ui.Box { h: .Fill }) { v =>
+            v.rect("top", ui.Box { style: st, w: .Fill, h: .Fixed { pt: y } })
+            v.row("mid", ui.Box { h: .Fixed { pt: h } }) { v =>
+                v.rect("left", ui.Box { style: st, w: .Fixed { pt: x }, h: .Fill })
+                v.spacer("hole", .Fixed { pt: w }, .Fill)
+                v.rect("right", ui.Box { style: st, w: .Fill, h: .Fill })
+            }
+            v.rect("bottom", ui.Box { style: st, w: .Fill, h: .Fill })
+        }
+    }
+    v.decorative()
+    let id = v.scope_id().child("place").child("box")
+    let live = if spec.disabled { raktui.State.Rest } else { t.state(mut v, id) }
+    let said = t.say_of("{w} by {h} pixels, at {x}, {y}", [("w", "${c.w.round().to_u64()}"), ("h", "${c.h.round().to_u64()}"), ("x", "${c.x.round().to_u64()}"), ("y", "${c.y.round().to_u64()}")])
+    v.col("place", ui.Box { pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { v =>
+        let skin = t.part_in(raktui.parts.display.CROP_BOX, live).to_owned()
+        skin.shadows = []
+        skin.bg = .None
+        if spec.circle { skin.radii = ui.CornerRadii.new(w / 2.0, w / 2.0, w / 2.0, w / 2.0) }
+        let g = v.open_stack("box", ui.Box.fixed(w, h))
+        if spec.disabled { v.describe(ui.DISABLED, t.say("Crop")) } else { crop_keys(mut v, c, spec, at, .Whole, t.say("Crop"), said, on) }
+        raktui.box(mut v, t, "line", skin, .Row, ui.Box.fixed(w, h)) { _ => () }
+        v.end(move g)
+    }
+    if spec.pan { return }
+    for i in 0..8 { crop_grip(mut v, t, i, c, spec, at, on) }
+}
+
+/// The eight handles. mistri's stand off the box by as much again as the box stands off the frame, which is a fault of
+/// its markup; these stand on the box's edge.
+fn crop_grip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, c: Crop, spec: CropSpec, at: CropPlaced, on: |CropAct| -> Msg) {
+    let grip = CROP_GRIPS[i]
+    let mx = if grip.west() { 0.0 } else if grip.east() { 1.0 } else { 0.5 }
+    let my = if grip.north() { 0.0 } else if grip.south() { 1.0 } else { 0.5 }
+    let size = t.part(raktui.parts.display.CROP_GRIP).w
+    let x = at.left + (c.x + c.w * mx) * at.scale - size / 2.0
+    let y = at.top + (c.y + c.h * my) * at.scale - size / 2.0
+    let key = "grip-$i"
+    let id = v.scope_id().child(key).child("g")
+    let live = if spec.disabled { raktui.State.Rest } else { t.state(mut v, id) }
+    let mark = t.part_in(raktui.parts.display.CROP_MARK, live).to_owned()
+    for i in 0..mark.shadows.len() { mark.shadows[i].color = crop_veil(t) }
+    // One that hangs over the frame's edge is cut to what shows of it.
+    let cut_x = crop_floor(0.0, 0.0 - x)
+    let cut_y = crop_floor(0.0, 0.0 - y)
+    v.col(key, ui.Box { pad: ui.Insets { left: crop_floor(0.0, x), top: crop_floor(0.0, y), right: 0.0, bottom: 0.0 } }) { v =>
+        let g = v.open_stack("g", ui.Box.fixed(size - cut_x, size - cut_y))
+        if spec.disabled { v.describe(ui.DISABLED, t.say(CROP_GRIP_NAMES[i])) } else { crop_keys(mut v, c, spec, at, grip, t.say(CROP_GRIP_NAMES[i]), t.say_of("{w} by {h} pixels", [("w", "${c.w.round().to_u64()}"), ("h", "${c.h.round().to_u64()}")]), on) }
+        v.col("m", ui.Box { pad: ui.Insets { left: crop_floor(0.0, (size - mark.w) / 2.0 - cut_x), top: crop_floor(0.0, (size - mark.h) / 2.0 - cut_y), right: 0.0, bottom: 0.0 } }) { v =>
+            raktui.box(mut v, t, "mark", mark, .Row, ui.Box.fixed(mark.w, mark.h)) { _ => () }
+        }
+        v.end(move g)
+    }
+}
+
+/// Dragging and the keys, for the box or a handle: arrows move it, ten times as far with Shift; plus and minus zoom; R
+/// turns the picture, with Shift the other way.
+fn crop_keys<Msg>(mut v: ui.View<Msg>, c: Crop, spec: CropSpec, at: CropPlaced, grip: CropGrip, name: str, said: str, on: |CropAct| -> Msg) {
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .None
+            .Move => .Some(on(CropAct.Drag { grip, dx: ev.dx / at.scale, dy: ev.dy / at.scale }))
+            .End => .Some(on(CropAct.Drop { kept: true }))
+            .Cancel => .Some(on(CropAct.Drop { kept: false }))
+        }
+    }
+    v.grab(.Any)
+    v.describe(0u8, "$name, $said")
+    let one = crop_floor(1.0, (1.0 / at.scale).round())
+    for i in 0..2 {
+        let far = if i == 0 { one } else { one * 10.0 }
+        let mods = ui.Mods { shift: i == 1 }
+        if grip != .Top && grip != .Bottom {
+            v.on_key(.Left, mods, on(CropAct.Step { grip, dx: 0.0 - far, dy: 0.0 }))
+            v.on_key(.Right, mods, on(CropAct.Step { grip, dx: far, dy: 0.0 }))
+        }
+        if grip != .Left && grip != .Right {
+            v.on_key(.Up, mods, on(CropAct.Step { grip, dx: 0.0, dy: 0.0 - far }))
+            v.on_key(.Down, mods, on(CropAct.Step { grip, dx: 0.0, dy: far }))
+        }
+        v.on_key(.Char { ch: '=' }, mods, on(CropAct.Zoom { to: spec.zoom_of(c) * 1.25 }))
+        v.on_key(.Char { ch: '+' }, mods, on(CropAct.Zoom { to: spec.zoom_of(c) * 1.25 }))
+        v.on_key(.Char { ch: '-' }, mods, on(CropAct.Zoom { to: spec.zoom_of(c) * 0.8 }))
+        v.on_key(.Char { ch: 'r' }, mods, on(CropAct.Turn { back: i == 1 }))
+        v.on_key(.Char { ch: 'R' }, mods, on(CropAct.Turn { back: i == 1 }))
+    }
+}
+
+fn crop_controls<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: Crop, spec: CropSpec, on: |CropAct| -> Msg) {
+    let bar = t.part(raktui.parts.display.CROP_BAR)
+    raktui.box(mut v, t, "bar", bar, .Row, ui.Box { h: .Fixed { pt: bar.h }, align: .Center }) { v =>
+        v.row("zoom", ui.Box { align: .Center, gap: t.part(raktui.parts.display.CROP_ZOOM_GROUP).gap }) { v =>
+            let mark = t.part(raktui.parts.display.CROP_ZOOM_ICON)
+            raktui.icon(mut v, "i", raktui.icons.MAGNIFYING_GLASS_PLUS, mark.w, mark.fg)
+            crop_zoom_line(mut v, t, c, spec, on)
+        }
+        v.row("acts", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.display.CROP_ACTS).gap }) { v =>
+            crop_button(mut v, t, "turn", raktui.icons.ARROW_CLOCKWISE, t.say("Rotate 90 degrees"), spec.disabled, on(CropAct.Turn { back: false }))
+            crop_button(mut v, t, "flip", raktui.icons.FLIP_HORIZONTAL, t.say("Flip horizontally"), spec.disabled, on(CropAct.Flip))
+        }
+    }
+}
+
+fn crop_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, glyph: str, name: str, held: bool, move msg: Msg) {
+    let p = t.part(if held { raktui.parts.display.CROP_BUTTON_HELD } else { raktui.parts.display.CROP_BUTTON })
+    let px = t.part(raktui.parts.display.CROP_BUTTON_ICON).w
+    let b = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }
+    if held {
+        let _ = move msg
+        raktui.hold(mut v, t, key, raktui.parts.display.CROP_BUTTON_HELD, b, name, raktui.Wear {}) { v, p => raktui.icon(mut v, "i", glyph, px, p.fg) }
+    } else {
+        raktui.press(mut v, t, key, raktui.parts.display.CROP_BUTTON, b, name, 0u8, raktui.Wear { gives: .Some(true) }, move msg) { v, p, _ => raktui.icon(mut v, "i", glyph, px, p.fg) }
+    }
+}
+
+fn crop_zoom_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: Crop, spec: CropSpec, on: |CropAct| -> Msg) {
+    let p = t.part(raktui.parts.display.CROP_ZOOM)
+    let zoom = spec.zoom_of(c)
+    let most = crop_floor(1.0, spec.max_zoom)
+    let grip = p.h
+    let state = if spec.disabled { raktui.State.Rest } else { t.state(mut v, v.scope_id().child("range").child("hit")) }
+    let w = match t.size_of(v.scope_id().child("range")) { .Some(s) => s.0 - p.margin.left - p.margin.right, .None => p.w }
+    v.stack("range", ui.Box { h: .Fixed { pt: p.h + p.margin.top + p.margin.bottom }, pad: p.margin }) { v =>
+        let step = (most - 1.0) / 100.0
+        let r = NativeRange { value: zoom, min: 1.0, max: most, step, page: step * 10.0 }
+        native_hit(mut v, t.say("Zoom"), "${(zoom * 100.0).round().to_u64()}%", r, grip, spec.disabled) { to => on(CropAct.Zoom { to }) }
+        // A browser says the control has a ground, in the dark, and draws none.
+        let ground = t.part_in(raktui.parts.display.CROP_ZOOM, state).to_owned()
+        ground.bg = .None
+        raktui.box(mut v, t, "ground", ground, .Row, ui.Box { h: .Fill }) { _ => () }
+        if t.manner.meter_full.len() > 0 {
+            let line = t.part(raktui.parts.choices.LINE)
+            return line_written(mut v, t, w, grip, 0.0, r.share(), false, line.bg ?? t.surface(), line.fg, t.part(raktui.parts.choices.HANDLE).fg)
+        }
+        native_drawn(mut v, w, grip, r.share(), native_inks(t.mode is .Dark, spec.disabled, t.accent()))
+    }
+}

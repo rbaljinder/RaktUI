@@ -1,0 +1,205 @@
+/// Values as they are read: formatted, copied, and opened out as a tree.
+namespace raktui
+
+/// "1284567.5" as "1,284,567.5". Works on the digits, so a number too long for a float keeps every one. These say it in English;
+/// `t.tongue.number`, `money`, `percent` and `date` in the tongue spoken.
+pub fn number_words(digits: str) -> str { raktui.Tongue.english().number(digits) }
+
+/// 1284.5 with "$" as "$1,284.50".
+pub fn money_words(amount: f64, sign: str) -> str { raktui.Tongue.english().money(amount, sign) }
+
+/// 0.1234 as "12.34%", with no trailing noughts.
+pub fn percent_words(share: f64) -> str { raktui.Tongue.english().percent(share) }
+
+/// 5242880 as "5.0 MB".
+pub fn bytes_words(count: f64) -> str {
+    let units = ["B", "KB", "MB", "GB", "TB", "PB", "EB"]
+    let left = if count < 0.0 { 0.0 - count } else { count }
+    let i: u64 = 0
+    while i < 6 && left >= (if i == 0 { 1024.0 } else { 1023.95 }) {
+        left = left / 1024.0
+        i += 1
+    }
+    let words = std.text.fmt_f64_fixed(left, if i == 0 { 0 } else { 1 })
+    if count < 0.0 { "-$words ${units[i]}" } else { "$words ${units[i]}" }
+}
+
+/// A calendar day as "Mar 1, 2026".
+pub fn date_words(year: u64, month: u64, day: u64) -> str { raktui.Tongue.english().date(year, month, day) }
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum ValueKind { Text, Figure, Id }
+
+/// A formatted value. An empty one draws a dash.
+pub fn value<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, said: str, kind: ValueKind) {
+    if said.len() == 0 {
+        raktui.text(mut v, key, t.part(raktui.parts.display.VALUE_EMPTY), "—")
+        return
+    }
+    raktui.text(mut v, key, value_face(t, kind), said)
+}
+
+fn value_face(t: raktui.Theme, kind: ValueKind) -> view raktui.Part {
+    t.part(match kind { .Text => raktui.parts.display.VALUE, .Figure => raktui.parts.display.VALUE_TABULAR, .Id => raktui.parts.display.VALUE_ID_TEXT })
+}
+
+/// A formatted value with a button that sends `copy`, to which the app says `t.clip(said)`. The button shows for a moment that it was
+/// copied; `copied` has it say so all the while.
+pub fn value_copyable<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, said: str, kind: ValueKind, copied: bool, move copy: Msg) {
+    v.row(key, ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.display.VALUE_ID).gap }) { v =>
+        raktui.value(mut v, t, "v", said, kind)
+        copy_mini(mut v, t, "copy", t.say("Copy value"), copied || t.clipped(said), move copy)
+    }
+}
+
+pub struct CopySpec {
+    /// Over the field; empty for none.
+    pub label: str = ""
+    /// The look's code face, for a link or a key.
+    pub mono: bool = true
+    /// The button says that it was copied, as it does by itself for a moment after `t.clip`.
+    pub copied: bool = false
+}
+
+/// A value nobody edits, with a button for copying it. A press sends `msg`, to which the app says `t.clip(said)`.
+pub fn copy_field<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, said: str, spec: CopySpec, move msg: Msg) {
+    // The field shows that its button has the focus.
+    let button = v.scope_id().child(key).child("field").child("in").child("copy")
+    let p = t.part_in(raktui.parts.display.COPY, t.state(mut v, button))
+    v.col(key, ui.Box { gap: t.part(raktui.parts.display.COPY_GROUP).row_gap }) { v =>
+        if spec.label.len() > 0 { raktui.text(mut v, "label", t.part(raktui.parts.display.COPY_LABEL), spec.label) }
+        raktui.box(mut v, t, "field", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center }) { v =>
+            let face = t.part(if spec.mono { raktui.parts.display.COPY_VALUE } else { raktui.parts.display.COPY_PLAIN })
+            raktui.text_in(mut v, "value", face, said, .Fill, face.fg)
+            let b = t.part(raktui.parts.display.COPY_BUTTON)
+            let px = t.part(raktui.parts.display.COPY_ICON).w
+            let copied = spec.copied || t.clipped(said)
+            let word = if copied { t.say("Copied") } else { t.say("Copy") }
+            raktui.press(mut v, t, "copy", raktui.parts.display.COPY_BUTTON, ui.Box { w: .Hug, h: .Fixed { pt: b.h }, align: .Center }, word, 0u8, raktui.Wear {}, move msg) { v, x, _ =>
+                raktui.icon(mut v, "i", if copied { raktui.icons.CHECK } else { raktui.icons.COPY }, px, x.fg)
+                raktui.text(mut v, "t", x, word)
+            }
+        }
+    }
+}
+
+pub struct JsonSpec {
+    /// How many levels stand open to begin with.
+    pub depth: u64 = 2
+    /// Branches someone opened or closed since, by the path `JsonAct.Flip` gave.
+    pub flipped: Vec<str> = []
+    pub copyable: bool = true
+    pub copied: bool = false
+    /// Taller than this it scrolls; 0 for no limit.
+    pub max_h: f32 = 0.0
+}
+
+@derive(Show)
+pub enum JsonAct { Flip { path: str }, Copy }
+
+/// Adds `path` to the branches flipped, or takes it out again.
+pub fn json_flip(mut flipped: Vec<str>, path: str) {
+    for i in 0..flipped.len() {
+        if flipped[i] == path {
+            let _ = try { flipped.remove(i)? } catch { std.NotFound { .. } => "" }
+            return
+        }
+    }
+    flipped.push(path.clone())
+}
+
+/// A JSON value as a tree whose branches fold.
+pub fn json_view<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, data: std.json.Value, spec: JsonSpec, on: |move JsonAct| -> Msg) {
+    let p = t.part(raktui.parts.display.JSON)
+    let d = raktui.open(mut v, t, key, p, if spec.max_h > 0.0 { .Scroll } else { .Col }, ui.Box { max_h: spec.max_h }, raktui.Wear {})
+    let sides = raktui.upright(mut v)
+    let over = v.open_stack("over", ui.Box { style: sides })
+    let lines = v.open_col("lines", ui.Box {})
+    json_node(mut v, t, "$", data, "", 0, true, spec, on)
+    v.end(move lines)
+    if spec.copyable {
+        let bar = v.open_row("bar", ui.Box { justify: .End })
+        copy_mini(mut v, t, "copy", t.say("Copy JSON"), spec.copied, on(.Copy))
+        v.end(move bar)
+    }
+    v.end(move over)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn json_open(spec: JsonSpec, path: str, depth: u64) -> bool {
+    let open = depth < spec.depth
+    for f in spec.flipped { if f == path { return !open } }
+    open
+}
+
+fn json_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, kind: raktui.PartId, said: str) {
+    raktui.text(mut v, key, t.part(kind), said)
+}
+
+fn json_name<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, name: str) {
+    if name.len() == 0 { return }
+    json_words(mut v, t, "name", raktui.parts.display.JSON_KEY, "\"$name\"")
+    json_words(mut v, t, "colon", raktui.parts.display.JSON_PUNCT, ": ")
+}
+
+fn json_node<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, path: str, data: std.json.Value, name: str, depth: u64, last: bool, spec: JsonSpec, on: |move JsonAct| -> Msg) {
+    let count = match data { .List { items } => items.len(), .Object { keys, .. } => keys.len(), _ => 0 }
+    let branch = count > 0
+    let open = branch && json_open(spec, path, depth)
+    let (a, z): (str, str) = if data is .List { .. } { ("[", "]") } else { ("{", "}") }
+    let indent = t.part(raktui.parts.display.JSON_TOGGLE)
+    let g = v.open_col("n$path", ui.Box {})
+    let line = v.open_row("line", ui.Box {})
+    if branch {
+        let b = ui.Box { w: .Fixed { pt: indent.w }, h: .Fixed { pt: t.part(raktui.parts.display.JSON_PUNCT).line() }, align: .Center, justify: .Center }
+        raktui.press(mut v, t, "fold", raktui.parts.display.JSON_TOGGLE, b, if open { t.say("Collapse") } else { t.say("Expand") }, 0u8, raktui.Wear {}, on(.Flip { path: path.clone() })) { v, p, _ =>
+            turn_caret(mut v, "i", open, t.part(raktui.parts.display.JSON_TOGGLE_ICON).w, p.fg)
+        }
+    } else {
+        v.spacer("indent", .Fixed { pt: indent.w }, .Fixed { pt: 0.0 })
+    }
+    json_name(mut v, t, name)
+    let comma = if last { "" } else { "," }
+    let punct = raktui.parts.display.JSON_PUNCT
+    match data {
+        .Null => json_words(mut v, t, "v", raktui.parts.display.JSON_NULL, "null")
+        .Bool { value } => json_words(mut v, t, "v", raktui.parts.display.JSON_BOOL, if value { "true" } else { "false" })
+        .Number { value } => json_words(mut v, t, "v", raktui.parts.display.JSON_NUM, value.text)
+        .Str { value } => json_words(mut v, t, "v", raktui.parts.display.JSON_STR, "\"$value\"")
+        .List { .. } | .Object { .. } => {
+            if !branch { json_words(mut v, t, "v", punct, "$a$z") } else { json_words(mut v, t, "v", punct, a) }
+            if branch && !open {
+                let word = if data is .List { .. } { "item" } else { "key" }
+                let s = t.part(raktui.parts.display.JSON_SUMMARY)
+                let flip = on(.Flip { path: path.clone() })
+                let many = if count == 1 { "$count $word" } else { "$count ${word}s" }
+                v.row("fold-pad", ui.Box { w: .Hug, pad: ui.Insets { left: s.margin.left, right: s.margin.right, top: 0.0, bottom: 0.0 } }) { v =>
+                    raktui.press(mut v, t, "sum", raktui.parts.display.JSON_SUMMARY, ui.Box { w: .Hug, h: .Fixed { pt: s.h }, align: .Center }, many, 0u8, raktui.Wear {}, move flip) { v, p, _ => raktui.text(mut v, "t", p, many) }
+                }
+                json_words(mut v, t, "end", punct, z)
+            }
+        }
+    }
+    if comma.len() > 0 && !open { json_words(mut v, t, "comma", punct, comma) }
+    v.end(move line)
+    let fold = if branch { raktui.open_fold(mut v, t, "fold", open) } else { Option<Unfolding>.None }
+    if move fold is .Some(all) {
+        let kids = t.part(raktui.parts.display.JSON_KIDS)
+        let off = v.open_row("kids", ui.Box { pad: ui.Insets { left: kids.margin.left, top: 0.0, right: 0.0, bottom: 0.0 } })
+        let d = raktui.open(mut v, t, "in", kids, .Col, ui.Box {}, raktui.Wear {})
+        match data {
+            .List { items } => { for i in 0..count { json_node(mut v, t, "$path.$i", items[i], "", depth + 1, i + 1 == count, spec, on) } }
+            .Object { keys, values } => { for i in 0..count { json_node(mut v, t, "$path.${keys[i]}", values[i], keys[i], depth + 1, i + 1 == count, spec, on) } }
+            _ => ()
+        }
+        raktui.close(mut v, move d, kids, raktui.Wear {})
+        v.end(move off)
+        v.row("close", ui.Box {}) { v =>
+            v.spacer("indent", .Fixed { pt: indent.w }, .Fixed { pt: 0.0 })
+            json_words(mut v, t, "z", punct, z)
+            if comma.len() > 0 { json_words(mut v, t, "comma", punct, comma) }
+        }
+        raktui.close_fold(mut v, move all)
+    }
+    v.end(move g)
+}

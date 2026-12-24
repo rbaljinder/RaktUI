@@ -1,0 +1,52 @@
+namespace raktui.sql.tests
+
+@derive(Eq, Show, sql.Table)
+@sql.Table(name: "sites")
+struct Site { id: i64, name: str, city: str, size: i64 }
+
+fn fill() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(Site.create_table_sql(.Sqlite))?
+    for n in 1..=25 {
+        let i = n.to_i64()
+        let _ = Site.insert(Site { id: i, name: if i == 7 { "100%_sure" } else { "Site $i" }, city: if i % 2 == 0 { "Oslo" } else { "Bergen" }, size: i % 3 })?
+    }
+}
+
+fn ids(p: raktui.Page<Site>) -> Vec<i64> { [r.id for r in p.rows] }
+
+test "a page is cut, counted and sorted by the database" {
+    provide { sql.sqlite.Memory } {
+        fill()?
+        let first = raktui.sql.page<Site>(raktui.PageAsk { size: 4 }, [])?
+        assert first.total == 25
+        assert ids(first) == [1, 2, 3, 4]
+        assert ids(raktui.sql.page<Site>(raktui.PageAsk { size: 10, page: 2 }, [])?) == [21, 22, 23, 24, 25]
+        // Alike in size, they keep the order of their keys.
+        assert ids(raktui.sql.page<Site>(raktui.PageAsk { size: 3, sort: "size", down: true }, [])?) == [2, 5, 8]
+        assert raktui.sql.page<Site>(raktui.PageAsk {}, [])?.rows.len() == 25
+    }
+}
+
+test "a search and a filter narrow what is counted too" {
+    provide { sql.sqlite.Memory } {
+        fill()?
+        let found = raktui.sql.page<Site>(raktui.PageAsk { size: 5, search: "site 1" }, ["name", "city"])?
+        assert found.total == 11 && found.rows.len() == 5
+        let oslo = raktui.sql.page<Site>(raktui.PageAsk { size: 5, only: [raktui.PageOnly { field: "city", is: "Oslo" }] }, [])?
+        assert oslo.total == 12
+        let own = raktui.sql.page<Site>(raktui.PageAsk { search: "site" }, ["name"], sql"size = ${0i64}")?
+        assert own.total == 8
+    }
+}
+
+test "what is typed is text and never SQL" {
+    provide { sql.sqlite.Memory } {
+        fill()?
+        assert ids(raktui.sql.page<Site>(raktui.PageAsk { search: "0%_" }, ["name"])?) == [7]
+        assert raktui.sql.page<Site>(raktui.PageAsk { search: "%" }, ["name"])?.total == 1
+        assert raktui.sql.page<Site>(raktui.PageAsk { search: "' OR 1=1 --" }, ["name"])?.total == 0
+        assert (try raktui.sql.page<Site>(raktui.PageAsk { sort: "id; DROP TABLE sites" }, [])) is .Err(sql.Error.Usage)
+        assert (try raktui.sql.page<Site>(raktui.PageAsk { sort: "secret" }, [])) is .Err(sql.Error.Usage)
+        assert raktui.sql.page<Site>(raktui.PageAsk {}, [])?.total == 25
+    }
+}

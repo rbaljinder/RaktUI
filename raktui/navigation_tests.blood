@@ -1,0 +1,148 @@
+/// The ways through an app answer presses and keys, and offer the pages and steps they should.
+namespace raktui.navigation_tests
+
+enum Msg { Go { n: u64 }, Ask { ask: raktui.MenuAsk } }
+
+struct Desk { t: raktui.Theme, kind: str, at: u64 = 0, open: Option<u64> = .None, got: Vec<u64> = [], asked: Vec<raktui.MenuAsk> = [] }
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Go { n } => s.got.push(n)
+        .Ask { ask } => {
+            s.asked.push(ask)
+            s.open = match ask { .Open { entry } => .Some(entry), _ => .None }
+        }
+    }
+    cmds
+}
+
+fn entries() -> Vec<raktui.MenuEntry> {
+    [raktui.MenuEntry { label: "Work", links: [raktui.MenuLink { label: "Jobs" }, raktui.MenuLink { label: "Quotes" }] }, raktui.MenuEntry { label: "Prices" }]
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    match s.kind {
+        "tabs" => raktui.tab_list(mut v, t, "c", "Job", [raktui.Tab { label: "Work" }, raktui.Tab { label: "Crew", disabled: true }, raktui.Tab { label: "Files" }], .Some(s.at), raktui.TabsSpec {}) { i => Msg.Go { n: i } }
+        "pages" => raktui.pagination(mut v, t, "c", "Pages", s.at, 3, raktui.PaginationSpec {}) { n => Msg.Go { n } }
+        "slides" => raktui.carousel(mut v, t, "c", "Rooms", ["One", "Two", "Three"], s.at, { i => Msg.Go { n: i } }) { v, _i => v.spacer("slide", .Fill, .Fixed { pt: 20.0 }) }
+        "menu" => raktui.navigation_menu(mut v, t, "c", "Site", entries(), s.open) { ask => Msg.Ask { ask } }
+        "crumbs" => raktui.breadcrumbs(mut v, t, "c", [raktui.Crumb { label: "Jobs" }, raktui.Crumb { label: "Quote" }], "") { i => Msg.Go { n: i } }
+        _ => ()
+    }
+}
+
+fn desk(kind: str, at: u64) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone(), at }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+    }
+}
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(256u64, 700.0, 300.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn press(mut a: Stand, mut s: Desk, id: ui.Id) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    a.w.input_with(mut s, .Down { x, y }, draw, on)
+    a.w.input_with(mut s, .Up { x, y }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn key(mut a: Stand, mut s: Desk, move k: ui.KeyIn) {
+    a.w.input_with(mut s, .Key { key: move k }, draw, on)
+    settle(mut a, mut s)
+}
+
+test "arrows walk the tabs past what is disabled" {
+    provide { std.sys.Host } {
+        let s = desk("tabs", 0)?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        key(mut a, mut s, .Right)
+        key(mut a, mut s, .End)
+        assert s.got.len() == 2 && s.got[0] == 2 && s.got[1] == 2
+    }
+}
+
+test "a page is asked for by its number, and nothing lies before the first" {
+    provide { std.sys.Host } {
+        let s = desk("pages", 1)?
+        let a = stand(mut s)
+        let row = ui.key("c").child("pages")
+        press(mut a, mut s, row.child("previous"))
+        assert s.got.len() == 0
+        press(mut a, mut s, row.child("next"))
+        press(mut a, mut s, row.index(2).child("page"))
+        assert s.got.len() == 2 && s.got[0] == 2 && s.got[1] == 3
+    }
+}
+
+test "a carousel stops at its ends" {
+    provide { std.sys.Host } {
+        let s = desk("slides", 2)?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("stage").child("next"))
+        assert s.got.len() == 0
+        press(mut a, mut s, ui.key("c").child("stage").child("previous"))
+        press(mut a, mut s, ui.key("c").child("dots").index(0).child("dot"))
+        assert s.got.len() == 2 && s.got[0] == 1 && s.got[1] == 0
+    }
+}
+
+test "a menu entry opens its panel, whose links are followed, and Escape shuts it" {
+    provide { std.sys.Host } {
+        let s = desk("menu", 0)?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("bar").index(0).child("entry"))
+        assert s.asked.len() == 1 && s.asked[0] == raktui.MenuAsk.Open { entry: 0 }
+        key(mut a, mut s, .Escape)
+        assert s.asked.len() == 2 && s.asked[1] == raktui.MenuAsk.Close
+        press(mut a, mut s, ui.key("c").child("bar").index(1).child("entry"))
+        assert s.asked.len() == 3 && s.asked[2] == raktui.MenuAsk.Go { entry: 1 }
+    }
+}
+
+test "the page that is open is not a way anywhere" {
+    provide { std.sys.Host } {
+        let s = desk("crumbs", 0)?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").index(1).child("crumb"))
+        assert s.got.len() == 0
+        press(mut a, mut s, ui.key("c").index(0).child("crumb"))
+        assert s.got.len() == 1 && s.got[0] == 0
+    }
+}
+
+fn same(a: [u64], b: [u64]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+test "the pages offered are as many wherever the page is" {
+    assert same(raktui.page_items(1, 3), [1, 2, 3])
+    assert same(raktui.page_items(5, 9), [1, 2, 3, 4, 5, 6, 7, 8, 9])
+    assert same(raktui.page_items(1, 20), [1, 2, 3, 4, 5, 6, 7, 0, 20])
+    assert same(raktui.page_items(10, 20), [1, 0, 8, 9, 10, 11, 12, 0, 20])
+    assert same(raktui.page_items(20, 20), [1, 0, 14, 15, 16, 17, 18, 19, 20])
+}
+
+test "a step stands where the one being taken puts it, or where it says" {
+    let plain = raktui.Step { label: "Site" }
+    assert raktui.step_status(plain, 0, 1) == .Done && raktui.step_status(plain, 1, 1) == .Active && raktui.step_status(plain, 2, 1) == .Upcoming
+    assert raktui.step_status(raktui.Step { label: "Site", status: .Some(.Done) }, 2, 0) == .Done
+}

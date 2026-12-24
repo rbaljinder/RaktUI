@@ -7,7 +7,7 @@
      node tools/extract.mjs --theme ../app/theme.ts         the looks that file defines, in every area, and their fonts
      node tools/extract.mjs --roots --look lumen            what its numbers hang on (tools/roots.mjs), not the numbers
 
-   Writes assets/themes/<look>-<mode>/<area>.txt and rakt/parts/<area>.blood. The format is read by rakt/core/table.blood. */
+   Writes assets/themes/<look>-<mode>/<area>.txt and raktui/parts/<area>.blood. The format is read by raktui/core/table.blood. */
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
@@ -348,12 +348,12 @@ for (const areaName of rest.length ? rest : themeFile || flags.roots ? AREAS : [
   };
   await Promise.all(Array.from({ length: Math.min(+(flags.jobs ?? 3), looks.length) }, run));
   if (themeFile || flags.roots) continue;
-  mkdirSync(`${RAKT}/rakt/parts`, { recursive: true });
-  writeFileSync(`${RAKT}/rakt/parts/${areaName === 'workspace' ? 'workspace_views' : areaName}.blood`, [
+  mkdirSync(`${RAKT}/raktui/parts`, { recursive: true });
+  writeFileSync(`${RAKT}/raktui/parts/${areaName === 'workspace' ? 'workspace_views' : areaName}.blood`, [
     `/// The parts of \`${areaName}\` the theme tables carry, by index. Written by tools/extract.mjs from`,
     `/// reference/areas/${areaName}.tsx; do not edit.`,
-    `namespace rakt.parts.${areaName}`, '',
-    ...names.map((n, i) => `pub const ${n}: rakt.PartId = rakt.PartId { area: ${ix}, ix: ${i} }`), '',
+    `namespace raktui.parts.${areaName}`, '',
+    ...names.map((n, i) => `pub const ${n}: raktui.PartId = raktui.PartId { area: ${ix}, ix: ${i} }`), '',
   ].join('\n'));
 }
 await b.close();

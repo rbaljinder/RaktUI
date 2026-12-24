@@ -1,0 +1,239 @@
+/// Views keep what is chosen, plans go step by step, and people see each other, write to each other and edit the same record.
+namespace raktui.workspace_tests
+
+fn row(id: str, status: str) -> raktui.DataRow {
+    raktui.DataRow { id: id.clone(), words: "Order $id", facets: [raktui.ViewFilter { facet: "status", value: status.clone() }] }
+}
+
+test "what is chosen stays chosen while a search hides it, and nothing is done to it" {
+    let rows = [row("a", "open"), row("b", "done")]
+    let s = raktui.DataViews {}
+    s.choose_shown(rows, ["a", "b"])
+    s.view = 2
+    s.query = "ORDER A"
+    s.active = .Some("a")
+    assert s.shown(rows) == [0u64]
+    assert s.chosen_shown(rows) == ["a"] && s.chosen(rows) == ["a", "b"]
+    assert s.active_row(rows) == .Some(0u64)
+    s.choose_shown(rows, [])
+    assert s.selected == ["b"]
+    s.active = .Some("gone")
+    assert s.active_row(rows) is .None
+}
+
+test "facets narrow together, an empty one asks for nothing, and records are told apart" {
+    let rows = [row("a", "open"), row("b", "done"), row("c", "done")]
+    let s = raktui.DataViews {}
+    s.filter("status", "done")
+    assert s.shown(rows) == [1u64, 2]
+    s.query = "c"
+    assert s.shown(rows) == [2u64]
+    s.filter("status", "")
+    s.query = ""
+    assert s.shown(rows).len() == 3
+    s.toggle("b")
+    s.toggle("a")
+    s.toggle("b")
+    assert s.selected == ["a"]
+    assert raktui.repeated_id(rows) is .None
+    assert raktui.repeated_id([row("a", ""), row("b", ""), row("a", "")]) == .Some("a")
+}
+
+fn plan_step(id: str) -> raktui.PlanStep {
+    raktui.PlanStep { id: id.clone(), title: id.clone(), why: "", changes: [raktui.PlanChange { field: "Stage", before: "A", after: "B" }] }
+}
+
+test "a plan goes on after the steps that worked, tries only the failed one again and stops when told" {
+    let s = raktui.PlanState { steps: [plan_step("a"), plan_step("b"), plan_step("c")], log: [raktui.PlanReceipt { step: "a", fate: .Applied, said: "applied" }] }
+    assert s.sound() && s.applied() == 1
+    assert s.take(.Approve) == .Some(1u64)
+    assert s.take(.Approve) is .None && s.take(.Stop) is .None
+    s.answer(false, "Conflict")
+    assert s.next() == .Some(1u64) && s.applied() == 1
+    assert s.take(.Approve) == .Some(1u64)
+    s.answer(true, "Saved")
+    assert s.next() == .Some(2u64)
+    assert s.take(.Stop) is .None
+    assert s.stopped() && s.take(.Approve) is .None
+    assert [r.fate for r in s.log] == [raktui.StepFate.Applied, .Refused, .Applied, .Declined]
+}
+
+test "a plan whose steps cannot be told apart or change nothing is not followed" {
+    assert !raktui.PlanState { steps: [plan_step("a"), plan_step("a")] }.sound()
+    assert !raktui.PlanState { steps: [raktui.PlanStep { changes: [], ..plan_step("a") }] }.sound()
+}
+
+fn failed(status: Option<u64>, code: str, said: str) -> raktui.ActionError {
+    raktui.classify_action(raktui.ActionFailure { status, code: code.clone(), said: said.clone() }, raktui.ActionWords {})
+}
+
+test "a failure is told by its status, then by its code" {
+    let wrong = failed(.Some(422u64), "", "Replacement cannot be empty.")
+    assert wrong.fault == .Validation && wrong.fault.recoverable() && !wrong.fault.retryable() && wrong.said == "Replacement cannot be empty."
+    let barred = failed(.Some(403u64), "", "Reviewer role required.")
+    assert barred.fault == .Permission && !barred.fault.recoverable()
+    let stale = failed(.Some(409u64), "STALE_REVISION", "Revision mismatch.")
+    assert stale.fault == .Conflict && stale.fault.retryable() && stale.code == "STALE_REVISION"
+    assert failed(.Some(412u64), "", "").fault == .Conflict
+    assert failed(.Some(503u64), "", "").fault == .Network
+    assert failed(.None, "revision_mismatch", "").fault == .Conflict
+    assert raktui.action_fault(raktui.ActionFailure { unreachable: true, said: "Failed to fetch" }) == .Network
+    let odd = failed(.None, "", "Unexpected failure")
+    assert odd.fault == .Unknown && !odd.fault.recoverable() && !odd.fault.retryable()
+}
+
+test "one run is out at a time, and one that was let go of says nothing any more" {
+    let a = raktui.ConfirmedAction {}
+    let first = a.begin() ?? 0
+    assert a.pending() && a.begin() is .None
+    a.reset()
+    assert a.status == .Idle
+    let second = a.begin() ?? 0
+    assert second > 0
+    let _ = a.refuse(first, raktui.ActionFailure { said: "The old one failed." })
+    assert a.pending() && a.error is .None
+    assert !a.confirm(first) && a.confirm(second) && a.status == .Confirmed
+    let third = a.begin() ?? 0
+    let _ = a.refuse(third, raktui.ActionFailure { status: .Some(422), said: "Too long." })
+    assert a.status == .Failed && a.said() == "Too long."
+}
+
+test "people who went elsewhere, went quiet or are the viewer are not there" {
+    let peer = raktui.Peer { id: "other", name: "Sky", record: "1", editing: true, seen_at: 90 }
+    let all = [peer.clone(), raktui.Peer { id: "self", ..peer.clone() }, raktui.Peer { id: "gone", seen_at: 10, ..peer.clone() }, raktui.Peer { record: "2", seen_at: 95, ..peer.clone() }]
+    assert raktui.active_peers(all, "1", "self", 100, 20).len() == 0
+    assert raktui.active_peers([peer.clone(), peer.clone()], "1", "self", 100, 20) == [peer]
+}
+
+test "the last thing meant is said last, however slowly the word before it is taken" {
+    let s = raktui.PeerVoice {}
+    assert s.mean(.Some(raktui.PeerWord { record: "a" })) == .Some(raktui.PeerWord { record: "a" })
+    assert s.mean(.Some(raktui.PeerWord { record: "a", editing: true })) is .None
+    assert s.mean(.Some(raktui.PeerWord { record: "b", editing: true })) is .None
+    assert s.answer(true) == .Some(raktui.PeerWord { record: "b", editing: true })
+    assert s.answer(false) is .None && s.offline
+    assert s.say() is .Some(_)
+    // Gone: a word that waited its turn is not said.
+    let _ = s.mean(.None)
+    assert s.answer(true) is .None && s.say() is .None
+}
+
+test "a hidden window says nothing" {
+    let s = raktui.PeerVoice { hidden: true }
+    assert s.mean(.Some(raktui.PeerWord { record: "a" })) is .None
+    s.hidden = false
+    assert s.say() == .Some(raktui.PeerWord { record: "a" })
+}
+
+test "people are called by their whole name, and not from inside a word" {
+    let names = [b.name.clone() ?? "" for b in raktui.mentions("a@Sky @Skye @Sky Ray!", ["Sky", "Sky Ray"]) if b.name is .Some(_)]
+    assert names == ["Sky Ray"]
+}
+
+fn note(id: str, parent: str) -> raktui.TalkMessage { raktui.TalkMessage { id: id.clone(), author: "Ada", time: "09:00", text: id.clone(), parent: parent.clone() } }
+
+test "an answer stands under what it answers" {
+    assert raktui.talk_order([note("1", ""), note("2", ""), note("3", "1")]) == [0u64, 2, 1]
+}
+
+fn written(text: str, at: u64) -> raktui.Draft { raktui.Draft { text: text.clone(), anchor: at, caret: at } }
+
+test "a name is picked for the @ the caret is at, and the message stays until it is taken" {
+    let names = ["Ada Lovelace", "Grace Hopper", "Alan Turing"]
+    let s = raktui.TalkState {}
+    let _ = s.take(names, .Write(written("Hello @gr please review", 9)))
+    assert s.shown(names) == [1u64]
+    let _ = s.take(names, .Pick { ix: 0 })
+    assert s.draft.text == "Hello @Grace Hopper  please review"
+    let sent = s.take(names, .Send)
+    assert sent == .Some(raktui.TalkSent { text: "Hello @Grace Hopper  please review", mentions: ["Grace Hopper"] })
+    assert s.take(names, .Send) is .None
+    s.answer(false)
+    assert s.failed && s.draft.text.len() > 0
+    assert s.take(names, .Send) is .Some(_)
+    s.answer(true)
+    assert !s.failed && s.draft.text == ""
+}
+
+test "the keyboard goes round the names, Escape shuts them and a letter brings them back" {
+    let names = ["Ada", "Alan", "Grace"]
+    let s = raktui.TalkState {}
+    let _ = s.take(names, .Write(written("@a", 2)))
+    assert s.shown(names) == [0u64, 1]
+    let _ = s.take(names, .Move { down: false })
+    assert s.lit == 1
+    let _ = s.take(names, .Move { down: true })
+    assert s.lit == 0
+    let _ = s.take(names, .Close)
+    assert s.shown(names).len() == 0
+    let _ = s.take(names, .Write(written("@al", 3)))
+    assert s.shown(names) == [1u64]
+    let _ = s.take(names, .Write(written("   ", 3)))
+    assert s.take(names, .Send) is .None
+}
+
+fn steps(s: raktui.WizardState) -> Vec<raktui.WizardStep> {
+    [
+        raktui.WizardStep { title: "Basic", fields: [raktui.WizardField { id: "title", label: "Title", required: true }] }
+        raktui.WizardStep { title: "Next", fields: [raktui.WizardField { id: "extra", label: "Extra", kind: .Lines, hidden: s.value("title") == "Hide" }] }
+    ]
+}
+
+fn record(revision: str, extra: str) -> raktui.WizardRecord {
+    raktui.WizardRecord { revision: revision.clone(), values: [raktui.WizardValue { id: "title", text: "" }, raktui.WizardValue { id: "extra", text: extra.clone() }] }
+}
+
+fn does(mut s: raktui.WizardState, now: raktui.WizardRecord, move ev: raktui.WizardEvent) -> Option<raktui.WizardOrder> {
+    let all = steps(s)
+    s.take(all, now, ev)
+}
+
+test "an edit is put onto a later revision, only where something was written" {
+    let first = record("1", "first")
+    let s = raktui.WizardState.of(first)
+    assert !s.dirty()
+    assert does(mut s, first, .Next) is .None
+    assert s.error("title") == "Required" && s.wrong(steps(s)) == .Some(0u64)
+    let _ = does(mut s, first, .Write { field: "title", text: "New title" })
+    assert s.dirty()
+    let kept = raktui.WizardState.resume(s.draft)
+    let now = record("2", "second")
+    assert kept.stale(now) && does(mut kept, now, .Next) is .None && kept.page == 0
+    let _ = does(mut kept, now, .Reapply)
+    assert !kept.stale(now)
+    let _ = does(mut kept, now, .Next)
+    assert kept.page == 1
+    let _ = does(mut kept, now, .AddLine { field: "extra" })
+    let _ = does(mut kept, now, .WriteLine { field: "extra", line: 1, text: "third" })
+    let saved = does(mut kept, now, .Next)
+    assert saved == .Some(.Save { values: [raktui.WizardValue { id: "title", text: "New title" }, raktui.WizardValue { id: "extra", text: "second\nthird" }], revision: "2" })
+    // Nothing changes while it is saved; what was written stays when it was not.
+    let _ = does(mut kept, now, .Write { field: "title", text: "Other" })
+    kept.answer("Offline")
+    assert kept.issue == "Offline" && kept.value("title") == "New title" && !kept.busy
+}
+
+test "a step with nothing to ask is left out, and so are its values" {
+    let now = record("1", "secret")
+    let s = raktui.WizardState.of(now)
+    let _ = does(mut s, now, .Write { field: "title", text: "Hide" })
+    assert raktui.wizard_pages(steps(s)).len() == 1
+    assert does(mut s, now, .Next) == .Some(.Save { values: [raktui.WizardValue { id: "title", text: "Hide" }], revision: "1" })
+}
+
+test "back out of the first step gives up, and discarding takes the record as it is" {
+    let now = record("1", "a\nb\nc")
+    let s = raktui.WizardState.of(now)
+    let _ = does(mut s, now, .DropLine { field: "extra", line: 1 })
+    assert s.value("extra") == "a\nc"
+    let _ = does(mut s, now, .Discard)
+    assert s.value("extra") == "a\nb\nc" && !s.dirty()
+    assert does(mut s, now, .Back) == .Some(.Cancel)
+}
+
+test "a value has to be one of the choices" {
+    let f = raktui.WizardField { id: "site", label: "Site", kind: .Select, choices: ["North", "South"], problem: "Closed" }
+    assert raktui.wizard_problem(f, "West") == "Choose an available option"
+    assert raktui.wizard_problem(f, "North") == "Closed"
+    assert raktui.wizard_problem(raktui.WizardField { problem: "", ..f.clone() }, "") == ""
+}

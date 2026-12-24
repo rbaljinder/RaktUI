@@ -1,0 +1,300 @@
+/// A data table is one stop for the keyboard. Inside it the arrows move from cell to cell, and what a cell holds is worked
+/// from where they stand.
+namespace raktui
+
+/// Where across a line the keys stand.
+@derive(Copy, Eq, Show)
+pub enum TableStop { Expand, Check, Cell { col: u64 }, Acts }
+
+/// Where the keys stand: on a line, or on the head when there is none.
+@derive(Copy, Eq, Show)
+pub struct TableAt { pub line: Option<TableLine> = .None, pub stop: TableStop }
+
+/// What a control in the table needs to know of it: the table's own stop, or none where every control is its own; what the
+/// pointer holds; where the control is, and whether the keys stand there.
+@derive(Copy)
+struct TableTouch { home: ui.Id = table_no_id(), held: ui.Id = table_no_id(), at: Option<TableAt> = .None, lit: bool = false, picks: bool = false, roll: TableRoll = TableRoll {} }
+
+fn TableGeo.touch(g: TableGeo, line: Option<TableLine>, stop: TableStop) -> TableTouch {
+    let at = TableAt { line, stop }
+    TableTouch { home: g.home, held: g.held, at: .Some(at), lit: g.lit == .Some(at), picks: g.check > 0.0, roll: g.roll }
+}
+
+/// How far the rows can be scrolled: from where they stand, up to the last, and the same for the columns.
+@derive(Copy)
+struct TableRoll { y: f32 = 0.0, y_most: f32 = 0.0, x: f32 = 0.0, x_most: f32 = 0.0 }
+
+/// What the wheel does, whatever of the table it is turned over. At its end it goes on to what is around the table.
+fn TableRoll.turned(r: TableRoll, e: ui.InputEvent) -> Option<TableEvent> {
+    let .Wheel { dx, dy, .. } = e.kind else { return .None }
+    let aside = e.mods.shift && dx == 0.0
+    let x = table_between(r.x + (if aside { dy } else { dx }), r.x_most) - r.x
+    let y = if aside { 0.0 } else { table_between(r.y + dy, r.y_most) - r.y }
+    if x == 0.0 && y == 0.0 { .None } else { .Some(.Scroll { dx: x, dy: y }) }
+}
+
+fn table_between(x: f32, most: f32) -> f32 { if x > most { ui.nonneg_f32(most) } else { ui.nonneg_f32(x) } }
+
+fn TableTouch.state<Msg>(h: TableTouch, t: raktui.Theme, mut v: ui.View<Msg>, id: ui.Id) -> raktui.State {
+    if t.live.pose is .Some(state) { return state }
+    if h.held == id && !id.is_none() { return .Press }
+    if h.lit { return .Focus }
+    t.state(mut v, id)
+}
+
+/// Opens a control of the table's, drawn as `p`; `raktui.close` closes it, and `table_zone` lets the pointer press it. In a grid
+/// that is all, as the keys get to it from the table; elsewhere it is a stop like any other.
+fn table_open<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, key: str, p: raktui.Part, b: ui.Box, label: str, flags: u8, move msg: Msg) -> raktui.Drawn {
+    let id = v.scope_id().child(key)
+    let outer = v.open_stack(key, outer_box(mut v, p, b, raktui.Wear {}))
+    if touch.home.is_none() { v.on_click(move msg) } else { let _ = move msg }
+    v.describe(flags, label)
+    open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+}
+
+/// Lets the pointer press what was drawn last, in a grid: a control, or all of the cell it is in.
+fn table_zone<Msg>(mut v: ui.View<Msg>, touch: TableTouch, id: ui.Id, send: |move TableEvent| -> Msg, move ev: TableEvent) {
+    if touch.home.is_none() { return }
+    v.on_input { move e => table_reply(e.kind is .Move, table_pressed(e, touch, id, ev), send) }
+    v.tab_skip()
+}
+
+/// A handler's answer. One that passes a move on loses hold of the pointer, so a move is always taken.
+fn table_reply<Msg>(moved: bool, move to: Option<TableEvent>, send: |move TableEvent| -> Msg) -> ui.Reply<Msg> {
+    match move to { .Some(ev) => .Send(send(move ev)), .None => if moved { .Take } else { .Pass } }
+}
+
+/// What the pointer does to a control: it takes hold, and `ev` follows when it lets go over it. Only what was held is let go.
+fn table_pressed(e: ui.InputEvent, h: TableTouch, id: ui.Id, ev: TableEvent) -> Option<TableEvent> {
+    match e.kind {
+        // A press on a head leaves the keys on the cell they were on.
+        .Down { button, .. } if button is .Left => .Some(.Hold { id, at: if h.at is .Some(at) && at.line is .Some(_) { h.at } else { .None }, grip: e.x, home: h.home })
+        .Up { .. } => {
+            if !table_over(e) { return .Some(.LetGo) }
+            // With Shift it is the rows that are meant, whatever of one is pressed.
+            if e.mods.shift && h.picks && h.at is .Some(at) && at.line is .Some(.Row { row }) { return .Some(.Tick { row, reach: true }) }
+            .Some(ev.clone())
+        }
+        .Cancel => .Some(.LetGo)
+        _ => h.roll.turned(e)
+    }
+}
+
+fn table_over(e: ui.InputEvent) -> bool { e.x >= 0.0 && e.y >= 0.0 && e.x <= e.rect.w && e.y <= e.rect.h }
+
+/// The stops of a line, in the order they are drawn.
+fn table_stops(g: TableGeo) -> Vec<TableStop> {
+    let out: Vec<TableStop> = []
+    if g.expand > 0.0 { out.push(.Expand) }
+    if g.check > 0.0 { out.push(.Check) }
+    for col in g.cols { out.push(.Cell { col }) }
+    if g.acts > 0.0 { out.push(.Acts) }
+    out
+}
+
+fn table_stop_ix(stops: Vec<TableStop>, stop: TableStop) -> u64 {
+    for i in 0..stops.len() { if stops[i] == stop { return i } }
+    // One that has gone gives way to the first of the columns.
+    for i in 0..stops.len() { if stops[i] is .Cell { .. } { return i } }
+    0
+}
+
+/// Where a line stands among the lines; looked for once, as a table may be very long.
+fn TableState.line_ix(s: TableState, line: TableLine) -> Option<u64> {
+    if s.near < s.lines.len() && s.lines[s.near] == line { return .Some(s.near) }
+    for i in 0..s.lines.len() { if s.lines[i] == line { return .Some(i) } }
+    .None
+}
+
+/// Where the keys stand now: where they were, if that is still there, or on the first line in sight.
+fn table_here(s: TableState, g: TableGeo) -> TableAt {
+    let stops = table_stops(g)
+    let first = table_stop_ix(stops, .Cell { col: 0 })
+    let fresh = TableAt { line: s.first_line(), stop: if stops.len() > 0 { stops[first] } else { .Cell { col: 0 } } }
+    let .Some(at) = s.at else { return fresh }
+    if stops.len() == 0 { return at }
+    let stop = stops[table_stop_ix(stops, at.stop)]
+    let .Some(line) = at.line else { return TableAt { stop } }
+    if s.line_ix(line) is .None {
+        // Its row is gone: the one in its place has them.
+        let n = s.lines.len()
+        return TableAt { line: if n == 0 { .None } else { .Some(s.lines[if s.near < n { s.near } else { n - 1 }]) }, stop }
+    }
+    TableAt { line: .Some(line), stop }
+}
+
+/// The first line that is all in sight.
+fn TableState.first_line(s: TableState) -> Option<TableLine> {
+    if s.lines.len() == 0 { return .None }
+    let i: u64 = 0
+    if s.list.len() > 0 {
+        i = s.list[0].anchor.row
+        if s.list[0].anchor.within > 0 && i + 1 < s.lines.len() { i += 1 }
+    }
+    if s.lines[i] is .Extra { row } { return .Some(.Row { row }) }
+    .Some(s.lines[i])
+}
+
+/// The line `by` lines from line `from`, one that can be stood on. None for the head.
+fn TableState.line_from(s: TableState, from: Option<TableLine>, by: i64) -> Option<TableLine> {
+    let n = s.lines.len().to_i64()
+    if n == 0 { return .None }
+    let i: i64 = match from { .Some(line) => (s.line_ix(line) ?? 0).to_i64(), .None => 0 - 1 }
+    let to = i + by
+    if to < 0 {
+        // A long step stops at the first line; a short one goes on to the head.
+        if i <= 0 { return .None }
+        to = 0
+    }
+    if to >= n { to = n - 1 }
+    if s.lines[to.to_u64()] is .Extra { row } {
+        if by > 0 && to + 1 < n { to += 1 } else { return .Some(.Row { row }) }
+    }
+    .Some(s.lines[to.to_u64()])
+}
+
+/// How many whole lines a page is.
+fn TableState.leap(s: TableState) -> i64 {
+    if s.list.len() == 0 { return 10 }
+    let at = s.list[0].shown()
+    let row = s.list[0].rows.height(at.anchor)
+    if row <= 0 { 1 } else { let n = s.list[0].view / row - 1; if n < 1 { 1 } else { n } }
+}
+
+/// How far the columns have to be scrolled for column `i` to be seen whole, or its start where it is wider than the room.
+fn TableGeo.showing(g: TableGeo, columns: Vec<TableColumn>, stop: TableStop) -> f32 {
+    let col = match stop { .Cell { col } => col, .Acts => return g.along, _ => return 0.0 }
+    let left: f32 = 0.0
+    let right = g.wide - (if g.acts > 0.0 { TABLE_ACTS } else { 0.0 })
+    let at: Option<u64> = .None
+    for i in 0..g.cols.len() {
+        match columns[g.cols[i]].pinned { .Left => { left += g.w[i] }, .Right => { right -= g.w[i] }, .No => () }
+        if g.cols[i] == col { at = .Some(i) }
+    }
+    let .Some(i) = at else { return g.along }
+    if columns[col].pinned != .No { return g.along }
+    let x = g.x[i] - g.along
+    if x < left { return g.x[i] - left }
+    let over = x + g.w[i] - right
+    if over <= 0.0 { return g.along }
+    if over > x - left { g.x[i] - left } else { g.along + over }
+}
+
+/// What a key does. The keys of a field being edited are the field's.
+fn table_key(e: ui.InputEvent, columns: Vec<TableColumn>, s: TableState, spec: TableSpec, g: TableGeo, home: ui.Id, cell: |u64, u64| -> TableCell) -> Option<TableEvent> {
+    let .Key { key, repeat } = e.kind else { return .None }
+    if s.editing is .Some(_) { return .None }
+    let at = table_here(s, g)
+    let stops = table_stops(g)
+    if stops.len() == 0 { return .None }
+    let i = table_stop_ix(stops, at.stop)
+    let far = e.mods.ctrl || e.mods.cmd
+    let head = at.line is .None
+    let reach = e.mods.shift
+    if e.mods.opt { return table_key_edge(key, columns, g, at, home) }
+    if far && e.mods.shift && head && at.stop is .Cell { col } {
+        if key == .Left { return .Some(.Move { col, by: 0 - 1 }) }
+        if key == .Right { return .Some(.Move { col, by: 1 }) }
+    }
+    match key {
+        .Up => return table_go(columns, g, home, s.line_from(at.line, 0 - 1), at.stop, reach)
+        .Down => return table_go(columns, g, home, if head { s.line_from(.None, 1) } else { s.line_from(at.line, 1) }, at.stop, reach)
+        .PageUp => return if head { .None } else { table_go(columns, g, home, s.line_from(at.line, 0 - s.leap()), at.stop, reach) }
+        .PageDown => return table_go(columns, g, home, s.line_from(at.line, s.leap()), at.stop, reach)
+        .Left => {
+            if at.line is .Some(.Group { ix }) { return if s.folded(ix) { .None } else { .Some(.Fold { group: ix }) } }
+            return if i == 0 { .None } else { table_go(columns, g, home, at.line, stops[i - 1], false) }
+        }
+        .Right => {
+            if at.line is .Some(.Group { ix }) { return if s.folded(ix) { .Some(.Fold { group: ix }) } else { .None } }
+            return if i + 1 == stops.len() { .None } else { table_go(columns, g, home, at.line, stops[i + 1], false) }
+        }
+        .Home => return table_go(columns, g, home, if far && !head { s.line_from(.None, 1) } else { at.line }, stops[0], reach && far)
+        .End => return table_go(columns, g, home, if far { s.line_from(.None, s.lines.len().to_i64()) } else { at.line }, stops[stops.len() - 1], reach && far)
+        .Space => {
+            if repeat { return .None }
+            if head { return table_worked(at, false, columns, s, spec, home, cell) }
+            return if at.line is .Some(.Row { row }) && spec.selectable { .Some(.Tick { row, reach }) } else { table_worked(at, false, columns, s, spec, home, cell) }
+        }
+        .Enter => return if repeat { .None } else { table_worked(at, true, columns, s, spec, home, cell) }
+        .F { n } if n == 2u8 => return if at.line is .Some(.Row { row }) && at.stop is .Cell { col } { table_edit(columns, row, col, home, s, cell) } else { .None }
+        .Char { ch } if far && (ch == 97u32 || ch == 65u32) => return if spec.selectable && s.all() != .On { .Some(.TickAll) } else { .None }
+        _ => .None
+    }
+}
+
+/// With Alt: the edge of the column moves, and its menu opens.
+fn table_key_edge(key: ui.KeyIn, columns: Vec<TableColumn>, g: TableGeo, at: TableAt, _home: ui.Id) -> Option<TableEvent> {
+    let .Cell { col } = at.stop else { return .None }
+    if at.line is .Some(_) { return .None }
+    let w: f32 = 0.0
+    for i in 0..g.cols.len() { if g.cols[i] == col { w = g.w[i] } }
+    match key {
+        .Left => .Some(.Width { col, to: w - TABLE_COLUMN_STEP })
+        .Right => .Some(.Width { col, to: w + TABLE_COLUMN_STEP })
+        .Backspace => .Some(.Width { col, to: 0.0 })
+        .Down => if columns[col].sortable || columns[col].hideable { .Some(.MenuOf { of: .Column { col }, ev: .OpenLit { last: false } }) } else { .None }
+        _ => .None
+    }
+}
+
+fn table_go(columns: Vec<TableColumn>, g: TableGeo, home: ui.Id, line: Option<TableLine>, stop: TableStop, reach: bool) -> Option<TableEvent> {
+    .Some(.At { at: TableAt { line, stop }, reach, along: g.showing(columns, stop), home })
+}
+
+/// What Enter, or Space where nothing is ticked, does where the keys stand.
+fn table_worked(at: TableAt, enter: bool, columns: Vec<TableColumn>, s: TableState, spec: TableSpec, home: ui.Id, cell: |u64, u64| -> TableCell) -> Option<TableEvent> {
+    match at.line {
+        .None => match at.stop {
+            .Check => .Some(.TickAll)
+            .Cell { col } => if columns[col].sortable { .Some(.Sort { col }) } else { .None }
+            _ => .None
+        }
+        .Some(.Group { ix }) => .Some(.Fold { group: ix })
+        .Some(.Extra { .. }) => .None
+        .Some(.Row { row }) => match at.stop {
+            .Expand => .Some(.Expand { row })
+            .Check => .Some(.Tick { row, reach: false })
+            .Acts => .Some(.MenuOf { of: .Row { row }, ev: .OpenLit { last: false } })
+            .Cell { col } => {
+                if columns[col].editable { return table_edit(columns, row, col, home, s, cell) }
+                if spec.pressable && enter { return .Some(.Open { row }) }
+                if spec.expandable { .Some(.Expand { row }) } else { .None }
+            }
+        }
+    }
+}
+
+/// The field a cell becomes.
+fn table_field_id(grid: ui.Id, s: TableState, row: u64, col: u64, cols: Vec<u64>) -> ui.Id {
+    let i: u64 = 0
+    for j in 0..cols.len() { if cols[j] == col { i = j } }
+    let all = grid.child("all")
+    let rows = if s.list.len() > 0 { all.child("rows") } else { all }
+    rows.child("row").index(row).child("cell").index(i).child("in").child("in").child("up").child("field").child("in").child("input")
+}
+
+fn table_words(said: TableCell) -> str {
+    match said { .Text(x) => x.clone(), .Status { said, .. } => said.clone(), .Badge { said, .. } => said.clone(), .Own { .. } => "" }
+}
+
+fn table_edit(columns: Vec<TableColumn>, row: u64, col: u64, grid: ui.Id, s: TableState, cell: |u64, u64| -> TableCell) -> Option<TableEvent> {
+    if !columns[col].editable { return .None }
+    .Some(.Edit { row, col, said: table_words(cell(row, col)), field: table_field_id(grid, s, row, col, s.shown(columns)) })
+}
+
+/// The next cell that is edited, or the one before: along the row, and then in the row under or over it.
+fn table_edit_beside(columns: Vec<TableColumn>, s: TableState, cols: Vec<u64>, row: u64, col: u64, back: bool) -> Option<(u64, u64)> {
+    let edited = [c for c in cols if columns[c].editable]
+    if edited.len() == 0 { return .None }
+    let i: u64 = 0
+    for j in 0..edited.len() { if edited[j] == col { i = j } }
+    if back && i > 0 { return .Some((row, edited[i - 1])) }
+    if !back && i + 1 < edited.len() { return .Some((row, edited[i + 1])) }
+    let ix = s.line_ix(.Row { row }) ?? return .None
+    loop {
+        if back { if ix == 0 { return .None } else { ix -= 1 } } else { ix += 1 }
+        if ix >= s.lines.len() { return .None }
+        if s.lines[ix] is .Row { row: to } { return .Some((to, if back { edited[edited.len() - 1] } else { edited[0] })) }
+    }
+}

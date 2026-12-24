@@ -1,0 +1,292 @@
+/// A searched list of commands: in a box on a page, or as the palette over it.
+namespace raktui
+
+pub struct Command {
+    pub id: str = ""
+    pub label: str = ""
+    /// Other words that find it.
+    pub keywords: Vec<str> = []
+    pub icon: str = ""
+    pub shortcut: str = ""
+    pub badge: str = ""
+    pub disabled: bool = false
+}
+
+pub struct CommandGroup { pub heading: str, pub items: Vec<Command> = [] }
+
+/// What is typed, and which of the commands it leaves is lit. The app keeps one and hands it every `CommandEvent`.
+pub struct CommandState {
+    pub query: str = ""
+    lit: u64 = 0
+    /// The list scrolls to the one lit: by the keyboard, and not where the pointer lights them.
+    follow: bool = false
+}
+
+@derive(Eq, Show)
+pub enum CommandEvent {
+    Typed { text: str }
+    Down
+    Up
+    Enter
+    /// The `nth` command shown.
+    Lit { nth: u64 }
+    Pick { nth: u64 }
+}
+
+/// How well `query` fits the command's name or another word for it: from 0, not at all, to 1.
+fn Command.fit(c: Command, query: str) -> f32 {
+    let best = raktui.fuzzy_score(c.label, query)
+    for w in c.keywords {
+        let own = raktui.fuzzy_score(w, query)
+        if own > best { best = own }
+    }
+    best
+}
+
+struct Found { group: u64, item: u64, fit: f32, group_fit: f32 }
+
+/// The commands `query` leaves, as group and place in it. What fits best is first in its group, and the group with the best of all
+/// is first; what fits alike keeps the app's order.
+fn commands_found(groups: Vec<CommandGroup>, query: str) -> Vec<(u64, u64)> {
+    let out: Vec<Found> = []
+    for g in 0..groups.len() {
+        let first = out.len()
+        let best: f32 = 0.0
+        for i in 0..groups[g].items.len() {
+            let fit = groups[g].items[i].fit(query)
+            if fit <= 0.0 { continue }
+            if fit > best { best = fit }
+            out.push(Found { group: g, item: i, fit, group_fit: 0.0 })
+        }
+        for n in first..out.len() { out[n].group_fit = best }
+    }
+    if query.trim_view().len() > 0 { out.sort_by { a, b => a.beside(b) } }
+    [(f.group, f.item) for f in out]
+}
+
+fn Found.beside(a: Found, b: Found) -> std.Ordering {
+    if a.group_fit != b.group_fit { return if a.group_fit > b.group_fit { .Less } else { .Greater } }
+    if a.group != b.group { return a.group.cmp(b.group) }
+    if a.fit != b.fit { return if a.fit > b.fit { .Less } else { .Greater } }
+    a.item.cmp(b.item)
+}
+
+/// The one lit: the one the arrows went to, or the first that can be picked.
+fn CommandState.at(s: CommandState, groups: Vec<CommandGroup>, shown: Vec<(u64, u64)>) -> u64 {
+    if s.lit < shown.len() && !groups[shown[s.lit].0].items[shown[s.lit].1].disabled { return s.lit }
+    for i in 0..shown.len() { if !groups[shown[i].0].items[shown[i].1].disabled { return i } }
+    MENU_UNLIT
+}
+
+/// Answers what happened in the list of `groups`; gives the `id` of a command that was picked.
+pub fn CommandState.take(mut s: CommandState, groups: Vec<CommandGroup>, ev: CommandEvent) -> Option<str> {
+    let shown = commands_found(groups, s.query)
+    let lit = s.at(groups, shown)
+    match ev {
+        .Typed { text } => {
+            s.query = text.clone()
+            s.lit = 0
+            s.follow = true
+        }
+        .Lit { nth } => {
+            s.lit = nth
+            s.follow = false
+        }
+        .Down | .Up => {
+            s.lit = next_command(groups, shown, lit, ev is .Up)
+            s.follow = true
+        }
+        .Enter => { return pick_command(groups, shown, lit) }
+        .Pick { nth } => { return pick_command(groups, shown, nth) }
+    }
+    .None
+}
+
+fn pick_command(groups: Vec<CommandGroup>, shown: Vec<(u64, u64)>, nth: u64) -> Option<str> {
+    if nth >= shown.len() { return .None }
+    let (g, i) = shown[nth]
+    let c = groups[g].items[i].clone()
+    if c.disabled { .None } else if c.id.len() > 0 { .Some(c.id) } else { .Some(c.label) }
+}
+
+fn next_command(groups: Vec<CommandGroup>, shown: Vec<(u64, u64)>, from: u64, back: bool) -> u64 {
+    let n = shown.len()
+    if n == 0 { return 0 }
+    let at = if from < n { from } else if back { 0 } else { n - 1 }
+    for _ in 0..n {
+        at = if back { if at == 0 { n - 1 } else { at - 1 } } else if at + 1 == n { 0 } else { at + 1 }
+        if !groups[shown[at].0].items[shown[at].1].disabled { return at }
+    }
+    from
+}
+
+pub struct CommandSpec {
+    /// Names the field and the list for assistive technology.
+    pub name: str = "Commands"
+    pub placeholder: str = "Type a command or search…"
+    /// Said when nothing matches.
+    pub empty: str = "No matching commands found."
+    /// A line under the list; empty for none. The palette's names its keys.
+    pub footer: str = ""
+    pub search_icon: bool = true
+}
+
+/// The list may be this tall before it scrolls.
+const COMMAND_LIST_MOST: f32 = 320.0
+
+/// A field with the commands it finds under it, as wide as its row.
+pub fn command_box<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, groups: Vec<CommandGroup>, state: CommandState, spec: CommandSpec, send: |move CommandEvent| -> Msg,
+) {
+    let p = t.part(raktui.parts.menus.BOX)
+    raktui.box(mut v, t, key, p, .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+        command_parts(mut v, t, groups, state, spec, t.part(raktui.parts.menus.HEAD), t.part(raktui.parts.menus.GROUP), t.part(raktui.parts.menus.NOTHING), COMMAND_LIST_MOST, send)
+        if spec.footer.len() > 0 {
+            let f = t.part(raktui.parts.menus.FOOT)
+            raktui.foot(mut v, t, f, p, .Start) { v => raktui.text(mut v, "words", f, spec.footer) }
+        }
+    }
+}
+
+/// The palette over the page, drawn only while it is open. The app opens it on its own shortcut, usually Mod+K, and
+/// closes it when a command is picked. Its field has the focus as soon as it is there.
+pub fn command_palette<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, groups: Vec<CommandGroup>, state: CommandState, spec: CommandSpec, on_close: Msg, send: |move CommandEvent| -> Msg,
+) {
+    let p = t.part(raktui.parts.menus.PALETTE)
+    let layer = raktui.open_layer(mut v, t, key, true)
+    raktui.scrim(mut v, t)
+    raktui.dismiss(mut v, on_close)
+    let win = ui.Size { w: v.width(), h: v.height() }
+    let top = if win.h * 0.14 < 96.0 { win.h * 0.14 } else { 96.0 }
+    let w = if p.w < win.w - 32.0 { p.w } else { ui.nonneg_f32(win.w - 32.0) }
+    let mid = v.open_col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } })
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, ..raktui.arriving(raktui.EASE_POPOVER, 0.0, 6.0) })
+    let frame = v.open_stack("frame", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug })
+    v.describe_dialog()
+    v.describe(0u8, t.say(spec.name))
+    let d = raktui.open(mut v, t, "box", p, .Col, ui.Box { w: .Fill, h: .Hug }, raktui.Wear {})
+    let head = t.part(raktui.parts.menus.PALETTE_HEAD)
+    let foot = t.part(raktui.parts.menus.PALETTE_FOOT)
+    let blank = t.part(raktui.parts.menus.PALETTE_NOTHING)
+    // All of it is at most as tall as the one measured.
+    command_parts(mut v, t, groups, state, spec, head, t.part(raktui.parts.menus.PALETTE_GROUP), blank, p.h - p.edge.top - p.edge.bottom - head.h - foot.h, send)
+    raktui.foot(mut v, t, foot, p, .Start) { v =>
+        if spec.footer.len() > 0 { raktui.text(mut v, "words", foot, spec.footer) } else { palette_hints(mut v, t) }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    v.end(move frame)
+    v.end(move mid)
+    raktui.close_layer(mut v, move layer)
+}
+
+fn palette_hints<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) {
+    let hint = t.part(raktui.parts.menus.HINT)
+    let cap = t.part(raktui.parts.menus.HINT_KEY)
+    let word = t.part(raktui.parts.menus.HINT_WORD)
+    v.row("hints", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.menus.HINTS).gap }) { v =>
+        for (key, does) in [("↑↓", t.say("Navigate")), ("↵", t.say("Run")), (t.say("Esc"), t.say("Close"))] {
+            v.row(does, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: hint.gap }) { v =>
+                raktui.keycap(mut v, t, "cap", cap, key)
+                raktui.text(mut v, "does", word, does)
+            }
+        }
+    }
+}
+
+fn command_parts<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, groups: Vec<CommandGroup>, state: CommandState, spec: CommandSpec, head: raktui.Part, heading: raktui.Part, blank: raktui.Part, most: f32, send: |move CommandEvent| -> Msg,
+) {
+    let shown = commands_found(groups, state.query)
+    let lit = state.at(groups, shown)
+    raktui.box(mut v, t, "head", head, .Row, ui.Box { w: .Fill, h: .Fixed { pt: head.h }, align: .Center }) { v =>
+        if spec.search_icon {
+            let glass = t.part(raktui.parts.menus.SEARCH)
+            raktui.icon(mut v, "glass", raktui.icons.MAGNIFYING_GLASS, glass.w, glass.fg)
+        }
+        let input = t.part(raktui.parts.menus.INPUT)
+        v.stack("field", ui.Box { w: .Fill, h: .Fixed { pt: input.h } }) { v =>
+            command_field(mut v, t.say(spec.name), state.query, t.say(spec.placeholder), input, t.part(raktui.parts.menus.GHOST), input.h) { move text => send(.Typed { text }) }
+            v.on_key(.Down, ui.Mods {}, send(.Down))
+            v.on_key(.Up, ui.Mods {}, send(.Up))
+            v.on_key(.Enter, ui.Mods {}, send(.Enter))
+        }
+    }
+    let list = t.part(raktui.parts.menus.LIST)
+    let box = raktui.open(mut v, t, "list", list, .Scroll, ui.Box { w: .Fill, h: .Hug, max_h: most }, raktui.Wear {})
+    let nth: u64 = 0
+    while nth < shown.len() {
+        let first = nth
+        let g = shown[nth].0
+        while nth < shown.len() && shown[nth].0 == g { nth += 1 }
+        raktui.box(mut v, t, "g$g", heading, .Row, ui.Box { w: .Fill, h: .Hug }) { v => raktui.text(mut v, "label", heading, groups[g].heading) }
+        for i in first..nth { command_row(mut v, t, groups[g].items[shown[i].1], i, i == lit, i == lit && state.follow, state.query, send) }
+    }
+    raktui.close(mut v, move box, list, raktui.Wear {})
+    if shown.len() == 0 { v.row("none", ui.Box { w: .Fill, h: .Hug, pad: blank.insets(), justify: .Center }) { v => raktui.text(mut v, "words", blank, t.say(spec.empty)) } }
+}
+
+fn command_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: Command, nth: u64, lit: bool, sought: bool, query: str, send: |move CommandEvent| -> Msg) {
+    let p = t.part(if c.disabled { raktui.parts.menus.OPTION_HELD } else if lit { raktui.parts.menus.OPTION_LIT } else { raktui.parts.menus.OPTION })
+    let key = "o$nth"
+    let id = v.scope_id().child(key)
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }
+    let outer = v.open_stack(key, outer_box(mut v, p, b, raktui.Wear {}))
+    if !c.disabled { v.on_click(send(.Pick { nth })) }
+    v.describe((if lit { ui.SELECTED } else { 0u8 }) | (if c.disabled { ui.DISABLED } else { 0u8 }), c.label)
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+    if c.icon.len() > 0 {
+        let box = t.part(if c.disabled { raktui.parts.menus.OPTION_ICON_HELD } else if lit { raktui.parts.menus.OPTION_ICON_LIT } else { raktui.parts.menus.OPTION_ICON })
+        v.row("icon", ui.Box { w: .Fixed { pt: box.w }, h: .Fixed { pt: box.h }, align: .Center, justify: .Center }) { v =>
+            raktui.icon(mut v, "glyph", c.icon, t.part(raktui.parts.menus.OPTION_GLYPH).w, box.fg)
+        }
+    }
+    command_words(mut v, t, p, c.label, query, t.part(if lit { raktui.parts.menus.HIT_LIT } else { raktui.parts.menus.HIT }), .Fill)
+    if c.badge.len() > 0 {
+        let tag = t.part(if lit { raktui.parts.menus.BADGE_LIT } else { raktui.parts.menus.BADGE })
+        raktui.box(mut v, t, "badge", tag, .Row, ui.Box { w: .Hug, h: .Fixed { pt: tag.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "words", tag, c.badge) }
+    }
+    if c.shortcut.len() > 0 {
+        let keys = t.part(if lit { raktui.parts.menus.OPTION_KEYS_LIT } else { raktui.parts.menus.OPTION_KEYS })
+        raktui.text(mut v, "keys", keys, chord_said(t, c.shortcut))
+        v.decorative()
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if sought { v.scope(key, { move m => m }) { v => v.rect(raktui.IN_SIGHT, ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } }) } }
+    if !c.disabled && !lit { v.on_input { move e => if e.kind is .Move { .Send(send(.Lit { nth })) } else { .Pass } } }
+}
+
+/// A label with what the query matched marked in it.
+fn command_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, label: str, query: str, mark: raktui.Part, w: ui.Sizing) {
+    let hits = raktui.match_hits(label, query)
+    if hits.len() == 0 || !mark.present {
+        raktui.text_in(mut v, "label", p, label, w, p.fg)
+        return
+    }
+    let against = words_against(v, label)
+    let sides = if against { raktui.upright(mut v) } else { ui.StyleId.none() }
+    v.row("label", ui.Box { style: sides, w, h: .Hug, align: .Center, justify: if against { .End } else { .Start } }) { v =>
+        let from: u64 = 0
+        for n in 0..hits.len() {
+            let h = hits[n]
+            if h.start > from { raktui.text(mut v, "plain$n", p, label[from..h.start]) }
+            raktui.box(mut v, t, "hit$n", mark, .Row, ui.Box { w: .Hug, h: .Fixed { pt: mark.h }, align: .Center }) { v => raktui.text(mut v, "words", mark, label[h.start..h.end]) }
+            from = h.end
+        }
+        if from < label.len() { raktui.text(mut v, "rest", p, label[from..]) }
+    }
+}
+
+/// The toolkit's field over its placeholder, filling a box `tall`.
+fn command_field<Msg>(mut v: ui.View<Msg>, label: str, value: str, placeholder: str, words: raktui.Part, ghost: raktui.Part, tall: f32, send: |move str| -> Msg) {
+    let pad = words.insets()
+    // Whole points: a fraction would be snapped to the screen and move the words.
+    pad.top = ((tall - words.line()) / 2.0).floor()
+    pad.bottom = pad.top
+    if value.len() == 0 {
+        field_still(mut v, "ghost", pad, ghost, placeholder)
+        v.decorative()
+    }
+    raktui.typed(mut v, label, value, words, pad, false, send)
+    v.keyboard(.Search)
+}

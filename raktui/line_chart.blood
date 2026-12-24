@@ -1,0 +1,295 @@
+/// Figures over a run of labels, as lines or as the areas under them.
+namespace raktui
+
+/// Lines through the figures of each series. `send` says what a pointer, a key or a press of the legend sends; hand it to
+/// `ChartState.take` and draw the chart with what comes of it.
+pub fn line_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, labels: Vec<str>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.ChartSpec, send: |raktui.ChartEvent| -> Msg) {
+    run_chart(mut v, t, key, name, labels, series, state, spec, false, send)
+}
+
+/// `line_chart` with the ground under each line shaded. `spec.stacked` stands each on the one before.
+pub fn area_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, labels: Vec<str>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.ChartSpec, send: |raktui.ChartEvent| -> Msg) {
+    run_chart(mut v, t, key, name, labels, series, state, spec, true, send)
+}
+
+fn run_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, labels: Vec<str>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.ChartSpec, area: bool, send: |raktui.ChartEvent| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let h = spec.height
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
+        v.col("c", ui.Box { gap: t.part(raktui.parts.charts.CHART).row_gap }) { v =>
+            if spec.legend && series.len() > 1 { chart_legend(mut v, t, w, [s.label.clone() for s in series], series_inks(t, series), state, send) }
+            let run = run_layout(t, labels, series, state, spec, w.to_f64(), h.to_f64(), area, 16.0)
+            let id = v.scope_id().child("plot")
+            let now = chart_moving(mut v, t, id, series, state, run.plot.y.ends(), run.plot.ends_right(), area && spec.stacked)
+            let cross = chart_cross(mut v, state.hover, run.xs)
+            let marks = run_marks(t, run, labels, now, state, spec, area, cross)
+            let sides = raktui.upright(mut v)
+            let plot = v.open_stack("plot", ui.Box { style: sides, ..ui.Box.fixed(w, h) })
+            v.describe(0u8, chart_said(t, name, labels, series, state, spec))
+            paint_chart(mut v, t, "marks", w, h, marks)
+            plot_ring(mut v, t, id, w, h)
+            if state.hover is .Some(i) && i < labels.len() { series_tip(mut v, t, w, cross, i, labels[i], series, state, spec, area && spec.stacked) }
+            v.end(move plot)
+            let n = labels.len()
+            let left = run.plot.left
+            let wide = run.plot.wide
+            plot_input(mut v, n, state, spec.range, { x, _y => .Some(nearest_point(x, n, left, wide)) }) { e => send(e) }
+        }
+    }
+}
+
+fn series_inks(t: raktui.Theme, series: Vec<raktui.ChartSeries>) -> Vec<ui.Color> {
+    let out: Vec<ui.Color> = []
+    for i in 0..series.len() { out.push(chart_ink(t, i, series[i].color)) }
+    out
+}
+
+struct RunLayout { plot: ChartPlot, xs: Vec<f64>, left_words: Vec<str>, right_words: Vec<str>, left: bool }
+
+fn run_layout(t: raktui.Theme, labels: Vec<str>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.ChartSpec, w: f64, h: f64, area: bool, end: f64) -> RunLayout {
+    let n = labels.len()
+    let two = !(area && spec.stacked)
+    let shown: Vec<u64> = []
+    let at_left: Vec<u64> = []
+    let at_right: Vec<u64> = []
+    for k in 0..series.len() {
+        if !state.shows(k) { continue }
+        shown.push(k)
+        if two && series[k].right { at_right.push(k) } else { at_left.push(k) }
+    }
+    let none = n == 0 || shown.len() == 0
+    let y = if none { NiceScale { min: 0.0, max: 10.0, step: 5.0, levels: [0.0, 5.0, 10.0] } } else {
+        let of = if at_left.len() > 0 { at_left } else { shown }
+        let e = with_references(if area && spec.stacked { stack_extent(series, of, n) } else { series_extent(series, of) }, spec.references, false)
+        value_scale(e.0, e.1, 4)
+    }
+    let right: Option<NiceScale> = if at_right.len() > 0 && n > 0 {
+        let e = series_extent(series, at_right)
+        .Some(value_scale(e.0, e.1, 4))
+    } else { .None }
+    axes_layout(t, labels, spec, w, h, end, move y, move right, at_left.len() > 0 || at_right.len() == 0)
+}
+
+/// The plot between its axes' labels, each as wide as it needs, and its points end to end.
+fn axes_layout(t: raktui.Theme, labels: Vec<str>, spec: raktui.ChartSpec, w: f64, h: f64, end: f64, move y: NiceScale, move right: Option<NiceScale>, left: bool) -> RunLayout {
+    let gutter = value_gutter(y.levels, { x => spec.left_say(t, x) }, w)
+    let far = match right { .Some(s) => value_gutter(s.levels, { x => spec.right_say(t, x) }, w), .None => Gutter { pad: end, words: [] } }
+    let wide = room_left(w, gutter.pad + far.pad)
+    let tall = plot_tall(t, h, y)
+    let xs: Vec<f64> = []
+    for i in 0..labels.len() { xs.push(point_along(i, labels.len(), gutter.pad, wide)) }
+    RunLayout { plot: ChartPlot { w, h, left: gutter.pad, wide, tall, y: move y, right: move right }, xs, left_words: gutter.words, right_words: far.words, left }
+}
+
+fn run_marks(t: raktui.Theme, run: RunLayout, labels: Vec<str>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.ChartSpec, area: bool, cross: f64) -> Vec<ChartMark> {
+    let out: Vec<ChartMark> = []
+    let p = run.plot
+    let base = spec.base ?? t.ground()
+    let n = labels.len()
+    value_axis(mut out, t, p, run.left_words, run.right_words, spec, true, run.left)
+    for r in spec.references {
+        if r.upright {
+            let i = std.f64.round(r.value)
+            if i < 0.0 || i >= n.to_f64() { continue }
+            let x = run.xs[i.to_u64()]
+            reference_line(mut out, t, r, ChartPt { x, y: CHART_TOP }, ChartPt { x, y: p.foot() })
+        } else {
+            let y = p.at(r.value)
+            reference_rule(mut out, t, r, ChartPt { x: p.left, y }, ChartPt { x: p.left + p.wide, y })
+        }
+    }
+    if state.brush is .Some(b) {
+        let lo = if b.0 < b.1 { b.0 } else { b.1 }
+        let hi = if b.0 < b.1 { b.1 } else { b.0 }
+        if hi > lo && hi < n { brush_marks(mut out, t, run.xs[lo], run.xs[hi], p.foot(), base) }
+    }
+    for m in pick_axis_labels(labels, run.xs, p.left - 8.0, p.left + p.wide + 8.0) { label_mark(mut out, t, labels[m.index], run.xs[m.index], p.h - 6.0, m.anchor) }
+    let up: Vec<f64> = [0.0 for _ in 0..n]
+    let down: Vec<f64> = [0.0 for _ in 0..n]
+    let strokes: Vec<ChartMark> = []
+    let weight = t.part(raktui.parts.charts.STROKE).edge.top
+    let shade = t.part(raktui.parts.charts.AREA)
+    let dots = spec.dots && t.part(raktui.parts.charts.DOT).present
+    let live: Vec<ChartMark> = []
+    let shades: Vec<Shade> = []
+    for k in 0..series.len() {
+        if !state.shows(k) { continue }
+        let ink = chart_ink(t, k, series[k].color)
+        let right = !(area && spec.stacked) && series[k].right
+        let i: u64 = 0
+        while i < n {
+            if series[k].at(i) is .None {
+                i += 1
+                continue
+            }
+            // A run ends where a reading is missing.
+            let top: Vec<ChartPt> = []
+            let foot: Vec<ChartPt> = []
+            while i < n {
+                let .Some(x) = series[k].at(i) else { break }
+                let from: f64 = 0.0
+                if area && spec.stacked {
+                    from = if x >= 0.0 { up[i] } else { down[i] }
+                    if x >= 0.0 { up[i] = from + x } else { down[i] = from + x }
+                }
+                top.push(ChartPt { x: run.xs[i], y: if right { p.at_right(from + x) } else { p.at(from + x) } })
+                foot.push(ChartPt { x: run.xs[i], y: if right { p.at_right(from) } else { p.at(from) } })
+                if state.hover == .Some(i) {
+                    let at = top[top.len() - 1]
+                    live.push(chart_disc(at.x, at.y, 6.0, chart_veil(ink, 0.18, base)))
+                    chart_dot(mut live, at.x, at.y, 3.5, rim_of(t, ink, t.surface()), t.surface(), 1.75)
+                }
+                i += 1
+            }
+            if top.len() == 1 {
+                if !spec.dots { chart_dot(mut strokes, top[0].x, top[0].y, 3.5, rim_of(t, ink, t.surface()), t.surface(), 1.75) }
+            } else {
+                if t.manner.fire > 0.0 && (area || series.len() == 1) {
+                    out.push(burning(shade_mark(top, foot, spec, ink, base, .None)))
+                } else if area && shade.present {
+                    let mark = shade_mark(top, foot, spec, ink, base, if shade.bg is .Some(_) { .Some(ink) } else { .None })
+                    if mark is .Area { top: over, foot: under, veil } { shades.push(Shade { top: over.clone(), foot: under.clone(), veil }) }
+                    out.push(move mark)
+                }
+                stroke_through(mut strokes, top, spec.smooth, weight, if t.manner.fire > 0.0 && (area || series.len() == 1) { mark_of(ink, base) } else { rim_of(t, ink, t.surface()) })
+            }
+            if dots { for at in top { chart_dot(mut strokes, at.x, at.y, 2.5, t.surface(), rim_of(t, ink, t.surface()), 1.75) } }
+        }
+    }
+    let dashes = grid_through(out, shades)
+    for m in move dashes { out.push(move m) }
+    let named: Vec<ChartMark> = []
+    for r in spec.references { if !r.upright { run_reference_words(mut named, t, r, p, strokes, base) } }
+    for m in move strokes { out.push(move m) }
+    for m in move named { out.push(move m) }
+    if state.hover is .Some(i) && i < n {
+        let x = cross
+        out.push(ChartMark.Line { a: ChartPt { x, y: CHART_TOP }, b: ChartPt { x, y: p.foot() }, width: 1.0, ink: t.line_strong(), dash: 3.0, gap: 3.0, round: false })
+        for m in move live { out.push(move m) }
+    }
+    out
+}
+
+/// What a line across stands for, where none of the `strokes` runs through it: over the line, as near its end as there is room,
+/// else under it, and only where there is none at all over its end on a plate.
+fn run_reference_words(mut out: Vec<ChartMark>, t: raktui.Theme, r: ChartReference, p: ChartPlot, strokes: Vec<ChartMark>, ground: ui.Color) {
+    if r.label.len() == 0 { return }
+    let w = chart_len(r.label).to_f64() * AXIS_CHAR
+    let (left, right) = (p.left + 4.0, p.left + p.wide - 4.0)
+    let (over, under) = (p.at(r.value) - 4.0, p.at(r.value) + 12.0)
+    for y in [over, under] {
+        if y - 10.0 < 0.0 || y + 3.0 > p.foot() { continue }
+        let end = right
+        while end - w >= left {
+            if !stroke_under(strokes, end - w, end, y) { return axis_words(mut out, t, r.label.clone(), end, y, .End) }
+            end -= 6.0
+        }
+    }
+    axis_words(mut out, t, r.label.clone(), right, over, .End, .Some(ground))
+}
+
+/// Whether a line of the chart runs where words from `x0` to `x1` would stand, their baseline at `y`.
+fn stroke_under(marks: Vec<ChartMark>, x0: f64, x1: f64, y: f64) -> bool {
+    for m in marks {
+        let (a, c, d, b) = match m {
+            .Line { a, b, .. } => (a, a, b, b)
+            .Curve { a, c, d, b, .. } => (a, c, d, b)
+            _ => continue
+        }
+        for i in 0..17 {
+            let u = i.to_f64() / 16.0
+            let v = 1.0 - u
+            let (k0, k1, k2, k3) = (v * v * v, 3.0 * v * v * u, 3.0 * v * u * u, u * u * u)
+            let x = a.x * k0 + c.x * k1 + d.x * k2 + b.x * k3
+            let at = a.y * k0 + c.y * k1 + d.y * k2 + b.y * k3
+            if x > x0 - 3.0 && x < x1 + 3.0 && at > y - 12.0 && at < y + 5.0 { return true }
+        }
+    }
+    false
+}
+
+fn label_mark(mut out: Vec<ChartMark>, t: raktui.Theme, said: str, x: f64, y: f64, anchor: AxisAnchor) {
+    axis_words(mut out, t, said.clone(), x, y, match anchor { .Start => .Start, .Middle => .Middle, .End => .End })
+}
+
+fn brush_marks(mut out: Vec<ChartMark>, t: raktui.Theme, x0: f64, x1: f64, foot: f64, base: ui.Color) {
+    let ink = chart_veil(t.accent(), 0.14, base)
+    let a = ChartPt { x: x0, y: CHART_TOP }
+    let b = ChartPt { x: x1, y: CHART_TOP }
+    let c = ChartPt { x: x1, y: foot }
+    let d = ChartPt { x: x0, y: foot }
+    out.push(ChartMark.Tri { a, b, c, ink })
+    out.push(ChartMark.Tri { a, b: c, c: d, ink })
+    let edge = chart_veil(t.accent(), 0.45, base)
+    for s in [(a, b), (b, c), (c, d), (d, a)] { out.push(chart_line(s.0, s.1, 1.0, edge)) }
+}
+
+/// A ground under a line that has been drawn.
+struct Shade { top: Vec<ChartPt>, foot: Vec<ChartPt>, veil: Veil }
+
+/// Whether the point is on the ground.
+fn Shade.holds(s: Shade, x: f64, y: f64) -> bool {
+    let n = s.top.len()
+    if n < 2 || x < s.top[0].x || x > s.top[n - 1].x { return false }
+    let lo: u64 = 0
+    let hi = n - 1
+    while hi - lo > 1 {
+        let mid = (lo + hi) / 2
+        if s.top[mid].x <= x { lo = mid } else { hi = mid }
+    }
+    let wide = s.top[hi].x - s.top[lo].x
+    let u = if wide > 0.0 { (x - s.top[lo].x) / wide } else { 0.0 }
+    let a = s.top[lo].y + (s.top[hi].y - s.top[lo].y) * u
+    let b = s.foot[lo].y + (s.foot[hi].y - s.foot[lo].y) * u
+    y > std.f64.min(a, b) && y < std.f64.max(a, b)
+}
+
+/// The dashes of the lines across that lie under a ground, again in the colour the grounds give them: a veil mixed for the page
+/// hides them more than a browser's does.
+fn grid_through(marks: Vec<ChartMark>, shades: Vec<Shade>) -> Vec<ChartMark> {
+    let out: Vec<ChartMark> = []
+    for m in marks {
+        let .Line { a, b, width, ink, dash, gap, round } = m else { continue }
+        if dash <= 0.0 || a.y != b.y { continue }
+        let step = (dash + gap).to_f64()
+        let count = std.f64.ceil((b.x - a.x) / step).to_u64()
+        let from: u64 = 0
+        let last: u64 = 0
+        for i in 0..count + 1 {
+            let under: u64 = 0
+            if i < count { for k in 0..shades.len() { if k < 63 && shades[k].holds(a.x + i.to_f64() * step + dash.to_f64() / 2.0, a.y) { under = under | (1 << k) } } }
+            if under == last { continue }
+            if last > 0 {
+                let seen = ink
+                for k in 0..shades.len() { if k < 63 && (last & (1 << k)) > 0 { seen = chart_blend(shades[k].veil.ink, shades[k].veil.strength(a.y), seen) } }
+                out.push(ChartMark.Line { a: ChartPt { x: a.x + from.to_f64() * step, y: a.y }, b: ChartPt { x: std.f64.min(b.x, a.x + (i - 1).to_f64() * step + dash.to_f64()), y: a.y }, width, ink: seen, dash, gap, round })
+            }
+            from = i
+            last = under
+        }
+    }
+    out
+}
+
+/// The ground under a line, fading from the highest point of the shape to its lowest, or in a look that has one a `wash` all over.
+fn shade_mark(top: Vec<ChartPt>, foot: Vec<ChartPt>, spec: raktui.ChartSpec, ink: ui.Color, base: ui.Color, wash: Option<ui.Color>) -> ChartMark {
+    let over = curve_points(top, spec.smooth)
+    let under = if spec.stacked { curve_points(foot, spec.smooth) } else { [ChartPt { x: q.x, y: foot[0].y } for q in over] }
+    let y0 = over[0].y
+    let y1 = y0
+    for i in 0..over.len() * 2 {
+        let q = if i < over.len() { over[i] } else { under[i - over.len()] }
+        if q.y < y0 { y0 = q.y }
+        if q.y > y1 { y1 = q.y }
+    }
+    if wash is .Some(flat) { return ChartMark.Area { top: over, foot: under, veil: Veil { ink: flat, base, a0: 0.14, a1: 0.14, y0, y1 } } }
+    ChartMark.Area { top: over, foot: under, veil: Veil { ink, base, a0: if spec.stacked { 0.34 } else { 0.24 }, a1: if spec.stacked { 0.08 } else { 0.01 }, y0, y1 } }
+}
+
+/// The ground under a line, on fire. The line itself says how high it is.
+fn burning(m: ChartMark) -> ChartMark {
+    match m {
+        .Area { top, foot, veil } => ChartMark.Fire { top: top.clone(), foot: foot.clone(), ink: veil.ink, base: veil.base, line: false, loft: true }
+        _ => m.clone()
+    }
+}

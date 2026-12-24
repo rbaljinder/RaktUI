@@ -64,7 +64,8 @@ for one. Then:
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
 
 To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. There is no version of RaktUI yet, so `package.blood` names a
-commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. `rakt` and `ui` both come from here,
+commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. The package was called `rakt` once: an
+app from then writes `raktui` in its place, in `package.blood` too. `raktui` and `ui` both come from here,
 because `pkg/ui` is Blood's toolkit with changes RaktUI needs, and `allow_ffi` lets them run native code, which is how the toolkit
 opens a window.
 
@@ -77,14 +78,14 @@ namespace counter
 struct Counter { count: u64 }
 enum Msg { More }
 
-impl rakt.App<Msg> for Counter {
-    fn draw(s: Counter, t: rakt.Theme, mut v: ui.View<Msg>) {
+impl raktui.App<Msg> for Counter {
+    fn draw(s: Counter, t: raktui.Theme, mut v: ui.View<Msg>) {
         let ground = v.style(ui.Style { bg: .Some(t.ground()) })
         v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
-            rakt.button(mut v, t, "more", "Pressed ${s.count} times", rakt.ButtonSpec { variant: .Primary }, .More)
+            raktui.button(mut v, t, "more", "Pressed ${s.count} times", raktui.ButtonSpec { variant: .Primary }, .More)
         }
     }
-    fn on(mut s: Counter, mut _t: rakt.Theme, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.count += 1 }
+    fn on(mut s: Counter, mut _t: raktui.Theme, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.count += 1 }
 }
 
 pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
@@ -92,8 +93,8 @@ pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed 
 }
 
 fn show() -> u8 needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, std.Malformed } {
-    let t = rakt.Theme.load("assets", "workshop", "cobalt", .Light)?
-    rakt.run("Counter", 480.0, 320.0, move t, Counter { count: 0 })
+    let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+    raktui.run("Counter", 480.0, 320.0, move t, Counter { count: 0 })
 }
 ```
 
@@ -104,8 +105,8 @@ anew, and `t.density` makes everything in it larger or smaller.
 
 | | |
 | --- | --- |
-| `rakt/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
-| `rakt/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
+| `raktui/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
+| `raktui/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
 | `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key; `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
 | `web/` | the build for the browser |
 | `gallery/` | every component on show, and the headless renderer the comparison uses |

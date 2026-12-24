@@ -1,0 +1,480 @@
+/// Masks, stepping and the edits the fields send back.
+namespace raktui.fields_tests
+
+enum Msg { Said { text: str }, Drafted(raktui.Draft), Tagged(raktui.Tokens), Secret(raktui.SecretEdit), Filed(raktui.FileEdit) }
+
+struct Desk {
+    t: raktui.Theme
+    kind: str
+    off: bool = false
+    text: str = ""
+    draft: raktui.Draft
+    tags: raktui.Tokens
+    shown: bool = false
+    sent: u64 = 0
+    removed: u64 = 0
+    /// The box files were asked for, and those that came.
+    box: ui.Id = ui.Id.none()
+    files: Vec<raktui.FileRow> = []
+}
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    s.sent += 1
+    match msg {
+        .Said { text } => { s.text = text.clone() }
+        .Drafted(d) => { s.draft = d.clone() }
+        .Tagged(x) => { s.tags = x.clone() }
+        .Secret(e) => match e {
+            .Text(words) => { s.text = words.clone() }
+            .Show(yes) => { s.shown = yes }
+            .Copy => ()
+        }
+        .Filed(e) => match e {
+            .Browse(id) => { s.box = id }
+            .Add(more) => { s.files = more.clone() }
+            .Remove(at) => { s.removed = at + 1 }
+        }
+    }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    let frame = raktui.FieldFrame { label: "Name" }
+    match s.kind {
+        "text" => raktui.text_field(mut v, t, "c", frame, s.text, raktui.TextFieldSpec { disabled: s.off }) { move text => Msg.Said { text } }
+        "phone" => raktui.masked_field(mut v, t, "c", frame, .Phone, s.text, raktui.TextFieldSpec {}) { move text => Msg.Said { text } }
+        "input" => raktui.input(mut v, t, "c", "Name", s.text, raktui.InputSpec { clearable: true, disabled: s.off }) { move text => Msg.Said { text } }
+        "number" => raktui.number_input(mut v, t, "c", "Seats", s.text, raktui.NumberSpec { max: "30", disabled: s.off }) { move text => Msg.Said { text } }
+        "password" => raktui.password_input(mut v, t, "c", "Password", s.text, raktui.PasswordSpec { shown: s.shown, disabled: s.off }) { move e => Msg.Secret(move e) }
+        "code" => raktui.otp_input(mut v, t, "c", "Code", s.text, raktui.OtpSpec { disabled: s.off }) { move text => Msg.Said { text } }
+        "tags" => v.col("two", ui.Box { w: .Fill, h: .Hug }) { v =>
+            raktui.token_input(mut v, t, "c", "Tags", s.tags, raktui.TokenSpec { disabled: s.off }) { move x => Msg.Tagged(move x) }
+            raktui.input(mut v, t, "next", "Next", "", raktui.InputSpec {}) { move text => Msg.Said { text } }
+        }
+        "area" => raktui.area(mut v, t, "c", "Notes", s.draft, false, raktui.TextAreaSpec { disabled: s.off }) { move d => Msg.Drafted(move d) }
+        "drop" => raktui.file_dropzone(mut v, t, "c", "Files", [raktui.FileRow { name: "a.csv", bytes: 10 }], raktui.DropSpec { disabled: s.off }) { move e => Msg.Filed(move e) }
+        "file" => raktui.file_field(mut v, t, "c", frame, [], raktui.FileFieldSpec { disabled: s.off }) { move e => Msg.Filed(move e) }
+        _ => ()
+    }
+}
+
+fn desk(kind: str, text: str, off: bool = false) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    Desk { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, kind: kind.clone(), off, text: text.clone(), draft: raktui.Draft.of(text), tags: raktui.Tokens {} }
+}
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn stand(mut s: Desk) -> Stand {
+    let w = ui.Scene.open<Msg>(256u64, 400.0, 300.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    let a = Stand { w: move w, sh: move sh }
+    settle(mut a, mut s)
+    a
+}
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+    }
+}
+
+fn press(mut a: Stand, mut s: Desk, id: ui.Id) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    a.w.input_with(mut s, .Down { x, y }, draw, on)
+    a.w.input_with(mut s, .Up { x, y }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn key(mut a: Stand, mut s: Desk, k: ui.KeyIn) {
+    a.w.input_with(mut s, .Key { key: k }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn say(mut a: Stand, mut s: Desk, text: str) {
+    a.w.input_with(mut s, .Commit { text: text.clone() }, draw, on)
+    settle(mut a, mut s)
+}
+
+fn entry() -> ui.Id { ui.key("two").child("c").child("in").child("entry").child("input") }
+
+test "masks write and read back what they keep" {
+    assert raktui.Mask.Phone.show("6786786781") == "678-678-6781"
+    assert raktui.Mask.Phone.read("(678) 678-6781") == "6786786781"
+    assert raktui.Mask.Date.show("0314") == "03/14"
+    assert raktui.Mask.Ssn.show("123456789") == "123-45-6789"
+    let money = raktui.Mask.Money { symbol: "$" }
+    assert money.show("1250.5") == "$1,250.50"
+    assert money.show("-5") == "-$5"
+    assert money.show("") == ""
+    assert money.read("$1,250.50") == "1250.50"
+    assert money.read("abc") == ""
+    assert raktui.grouped("1234567") == "1,234,567"
+}
+
+test "deleting a separator deletes the digit before it" {
+    assert raktui.Mask.Phone.edit("6786", "678-") == "678"
+    assert raktui.Mask.Phone.edit("678678", "678678") == "67678"
+}
+
+test "only a real day is a day" {
+    assert raktui.iso_day("02/29/2028") == "2028-02-29"
+    assert raktui.iso_day("02/29/2027") == ""
+    assert raktui.iso_day("13/01/2027") == ""
+    assert raktui.iso_day("0314") == ""
+}
+
+test "an edit among dots reaches the text under them" {
+    assert raktui.dots("héllo") == "•••••"
+    assert raktui.undot("secret", "•••••", 15) == "secre"
+    assert raktui.undot("secret", "••••••s", 19) == "secrets"
+    assert raktui.undot("secret", "", 0) == ""
+    assert raktui.undot("secret", "x", 1) == "x"
+    assert raktui.undot("secret", "•••••", 6) == "seret"
+    assert raktui.undot("secret", "••x••••", 7) == "sexcret"
+    // Taking a deletion back brings dots that nothing stands for.
+    assert raktui.undot("secre", "••••••", 18) == "secre"
+}
+
+fn at(value: str, times: i64, spec: raktui.NumberSpec) -> str { raktui.step_number(value, times, spec) ?? "none" }
+
+test "numbers step exactly and stop at their bounds" {
+    assert at("0.1", 2, raktui.NumberSpec { step: "0.1" }) == "0.3"
+    assert at("", 1, raktui.NumberSpec {}) == "1"
+    assert at("9", 5, raktui.NumberSpec { max: "10" }) == "10"
+    assert at("1", -5, raktui.NumberSpec { min: "-2" }) == "-2"
+    assert at("0.05", -1, raktui.NumberSpec { step: "0.1" }) == "-0.05"
+    assert at("lots", 1, raktui.NumberSpec {}) == "none"
+    assert at("99999999999999999", 10, raktui.NumberSpec { step: "0.000001" }) == "none"
+}
+
+test "strength goes up with length and kinds" {
+    assert raktui.password_strength("") == 0
+    assert raktui.password_strength("abc") == 1
+    assert raktui.password_strength("Abcdefghijk1!") == 4
+}
+
+test "file sizes read as mistri writes them" {
+    assert raktui.file_size(70) == "70 bytes"
+    assert raktui.file_size(18432) == "18 kB"
+    assert raktui.file_size(1500) == "1.5 kB"
+    assert raktui.file_size(5000000) == "5 MB"
+    assert raktui.file_size(999999) == "1 MB"
+}
+
+fn words(text: str, room: f32) -> str {
+    let out = ""
+    let lines = raktui.wrap(text, room) { move run => run.len().to_f32() }
+    for line in lines { out.push("${text[line.from..line.to]}|") }
+    out
+}
+
+test "text wraps after spaces, at newlines, and inside a word too long for the line" {
+    assert words("one two three", 7.0) == "one two |three|"
+    assert words("a\n\nb", 9.0) == "a||b|"
+    assert words("abcdefgh", 3.0) == "abc|def|gh|"
+    assert words("", 9.0) == "|"
+}
+
+test "a line ends inside a word where a browser would end it" {
+    assert words("deals?stage=won", 8.0) == "deals?|stage=wo|n|"
+    assert words("well-known f(x)[1]", 8.0) == "well-|known |f(x)[1]|"
+    assert words("x -5 a/b/c", 3.0) == "x |-5 |a/b|/c|"
+}
+
+test "typing sends the whole text, and a disabled field takes none" {
+    provide { std.sys.Host } {
+        for off in [false, true] {
+            let s = desk("text", "Ann", off)?
+            let a = stand(mut s)
+            press(mut a, mut s, ui.key("c").child("control").child("box").child("in").child("entry").child("input"))
+            key(mut a, mut s, .End)
+            say(mut a, mut s, "a")
+            assert s.text == (if off { "Ann" } else { "Anna" })
+        }
+    }
+}
+
+test "a mask keeps the digits" {
+    provide { std.sys.Host } {
+        let s = desk("phone", "678")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("control").child("box").child("in").child("entry").child("input"))
+        key(mut a, mut s, .End)
+        say(mut a, mut s, "9x")
+        assert s.text == "6789"
+    }
+}
+
+test "the cross empties the box" {
+    provide { std.sys.Host } {
+        let s = desk("input", "Ann")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("in").child("clear"))
+        assert s.text == "" && s.sent == 1
+    }
+}
+
+test "arrows and buttons step a number, and it stops at its end" {
+    provide { std.sys.Host } {
+        let s = desk("number", "28")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("box").child("in").child("steppers").child("in").child("more"))
+        assert s.text == "29"
+        press(mut a, mut s, ui.key("c").child("box").child("in").child("entry").child("input"))
+        key(mut a, mut s, .Up)
+        key(mut a, mut s, .Up)
+        assert s.text == "30"
+        key(mut a, mut s, .Down)
+        assert s.text == "29"
+    }
+}
+
+test "a code takes figures only, and no more than it has boxes" {
+    provide { std.sys.Host } {
+        let s = desk("code", "")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("input"))
+        say(mut a, mut s, "48-29 17003")
+        assert s.text == "482917"
+    }
+}
+
+test "words become tags on Enter and at a comma, and Backspace takes the last" {
+    provide { std.sys.Host } {
+        let s = desk("tags", "")?
+        let a = stand(mut s)
+        press(mut a, mut s, entry())
+        say(mut a, mut s, "Freight")
+        key(mut a, mut s, .Enter)
+        assert s.tags.tags.len() == 1 && s.tags.draft == ""
+        say(mut a, mut s, "Cold chain, Dry")
+        assert s.tags.tags.len() == 3 && s.tags.tags[2] == "Dry"
+        key(mut a, mut s, .Backspace)
+        assert s.tags.tags.len() == 2
+    }
+}
+
+test "a form takes the tag still being typed" {
+    let x = raktui.Tokens { tags: ["Freight"], draft: " Cold chain " }.commit()
+    assert x.tags.len() == 2 && x.tags[1] == "Cold chain" && x.draft == ""
+}
+
+test "a text area types, breaks lines, walks them and deletes" {
+    provide { std.sys.Host } {
+        let s = desk("area", "one")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("in").child("input"))
+        assert s.draft.caret == 3
+        key(mut a, mut s, .Enter)
+        say(mut a, mut s, "tw")
+        assert s.draft.text == "one\ntw"
+        key(mut a, mut s, .Up)
+        assert s.draft.caret == 2
+        key(mut a, mut s, .Backspace)
+        assert s.draft.text == "oe\ntw"
+        key(mut a, mut s, .Down)
+        key(mut a, mut s, .Home)
+        key(mut a, mut s, .Backspace)
+        assert s.draft.text == "oetw"
+    }
+}
+
+test "a disabled text area and dropzone say nothing" {
+    provide { std.sys.Host } {
+        let s = desk("area", "one", true)?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("in").child("input"))
+        say(mut a, mut s, "x")
+        assert s.sent == 0
+        let s = desk("drop", "", true)?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("zone"))
+        assert s.sent == 0
+    }
+}
+
+test "a press on the dropzone asks for files once" {
+    provide { std.sys.Host } {
+        let s = desk("drop", "")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("zone"))
+        assert s.sent == 1 && s.removed == 0
+    }
+}
+
+fn middle(a: Stand, id: ui.Id) -> (f32, f32) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    (r.x + r.w / 2.0, r.y + r.h / 2.0)
+}
+
+/// Drops `files` at `x`, `y`, as `ui.engine.files_input` does for a window's.
+fn drop_at(mut a: Stand, mut s: Desk, x: f32, y: f32, files: Vec<ui.GivenFile>) {
+    let _ = a.w.hold_files(x, y)
+    let id = a.w.files_over()
+    a.w.unhold_files()
+    let _ = a.w.input_with(mut s, .Files { id, files: files.clone() }, draw, on)
+    settle(mut a, mut s)
+}
+
+const PLAN: Vec<ui.GivenFile> = [ui.GivenFile { path: "/home/ana/Room plan.PDF", size: 2048 }]
+
+test "files held over a drop area light it, and are its own once dropped" {
+    provide { std.sys.Host } {
+        for (kind, id) in [("drop", ui.key("c").child("zone")), ("file", ui.key("c").child("control").child("takes"))] {
+            let s = desk(kind, "")?
+            let a = stand(mut s)
+            let (x, y) = middle(a, id)
+            assert a.w.hold_files(x, y)
+            settle(mut a, mut s)
+            assert s.t.live.held == id
+            assert !a.w.hold_files(-1.0, -1.0)
+            settle(mut a, mut s)
+            assert s.t.live.held.is_none()
+            drop_at(mut a, mut s, x, y, PLAN)
+            assert s.sent == 1 && s.files.len() == 1
+            assert s.files[0].name == "Room plan.PDF" && s.files[0].bytes == 2048 && s.files[0].at == "/home/ana/Room plan.PDF"
+            assert a.w.loose_files().len() == 0
+        }
+    }
+}
+
+test "a press names the box the files are for, and files for no box are kept for the app" {
+    provide { std.sys.Host } {
+        let s = desk("drop", "")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("zone"))
+        assert s.box == ui.key("c").child("zone")
+        let _ = a.w.input_with(mut s, .Files { id: s.box, files: PLAN.clone() }, draw, on)
+        assert s.files.len() == 1
+        s.files = []
+        drop_at(mut a, mut s, 399.0, 299.0, PLAN)
+        assert s.files.len() == 0 && a.w.loose_files().len() == 1 && a.w.loose_files().len() == 0
+        // One that is switched off takes none.
+        let s = desk("drop", "", true)?
+        let a = stand(mut s)
+        let (x, y) = middle(a, ui.key("c").child("zone"))
+        drop_at(mut a, mut s, x, y, PLAN)
+        assert s.sent == 0 && a.w.loose_files().len() == 1
+    }
+}
+
+test "file rules take what fits and say what does not" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let r = raktui.FileRules { accept: "image/*, .pdf,text/plain", max_size: 1000, max_files: 2 }
+        assert r.fits("Hall.JPG") && r.fits("plan.pdf") && r.fits("a.txt") && !r.fits("a.zip") && !r.fits("pdf")
+        assert raktui.FileRules {}.fits("anything")
+        let files: Vec<raktui.FileRow> = []
+        let one = raktui.FileRow { name: "a.pdf", bytes: 10, at: "/a.pdf" }
+        assert r.take(mut t, mut files, .Add([one.clone(), one.clone()])) == "" && files.len() == 1
+        assert r.take(mut t, mut files, .Add([raktui.FileRow { name: "b.zip", bytes: 1 }])) == "b.zip cannot be used here, only pictures, .pdf and plain text."
+        assert r.take(mut t, mut files, .Add([raktui.FileRow { name: "b.pdf", bytes: 2000 }])) == "b.pdf is 2 kB, more than 1 kB."
+        assert r.take(mut t, mut files, .Add([raktui.FileRow { name: "b.pdf", bytes: 1 }, raktui.FileRow { name: "c.pdf", bytes: 1 }])) == "No more than 2 files."
+        assert files.len() == 2
+        assert r.take(mut t, mut files, .Remove(0)) == "" && files.len() == 1 && files[0].name == "b.pdf"
+        // One at a time: the next takes its place.
+        let single = raktui.FileRules { max_files: 1 }
+        let _ = single.take(mut t, mut files, .Add([one.clone()]))
+        assert files.len() == 1 && files[0].name == "a.pdf"
+        let _ = single.take(mut t, mut files, .Browse(ui.key("x")))
+        assert t.chooses() is .Some(ask) && ask.id == ui.key("x") && !ask.many
+        assert t.chooses() is .None
+    }
+}
+
+test "a masked box keeps the caret where the edit was, and takes the edit back" {
+    provide { std.sys.Host } {
+        assert raktui.mask_caret("6786", 4, "678-6") == 5
+        assert raktui.mask_caret("1.5", 3, "$1.50") == 4
+        assert raktui.mask_caret("12.", 3, "$12.") == 4
+        assert raktui.mask_caret("5$2,500", 1, "$52,500") == 2
+        assert raktui.mask_caret("678|6", 3, "676") == 2
+        assert raktui.mask_caret("-", 1, "-") == 1 && raktui.mask_caret("", 0, "") == 0
+        let s = desk("phone", "6786781")?
+        let a = stand(mut s)
+        let box = ui.key("c").child("control").child("box").child("in").child("entry").child("input")
+        press(mut a, mut s, box)
+        key(mut a, mut s, .Home)
+        key(mut a, mut s, .Right)
+        say(mut a, mut s, "1")
+        say(mut a, mut s, "2")
+        assert s.text == "612786781"
+        say(mut a, mut s, "3")
+        // Past the first group, over its dash.
+        assert s.text == "6123786781"
+        a.w.input_with(mut s, .Key { key: .Char { ch: 'z' }, mods: ui.Mods { cmd: true } }, draw, on)
+        settle(mut a, mut s)
+        assert s.text == "6786781"
+    }
+}
+
+test "deleting inside a hidden password takes that letter" {
+    provide { std.sys.Host } {
+        let s = desk("password", "secret")?
+        let a = stand(mut s)
+        press(mut a, mut s, ui.key("c").child("box").child("in").child("entry").child("input"))
+        key(mut a, mut s, .End)
+        key(mut a, mut s, .Left)
+        key(mut a, mut s, .Left)
+        key(mut a, mut s, .Backspace)
+        assert s.text == "secet"
+        say(mut a, mut s, "k")
+        say(mut a, mut s, "m")
+        assert s.text == "seckmet"
+    }
+}
+
+test "words half typed become a tag as the box is left" {
+    provide { std.sys.Host } {
+        let s = desk("tags", "")?
+        let a = stand(mut s)
+        press(mut a, mut s, entry())
+        say(mut a, mut s, "blue")
+        assert s.tags.tags.len() == 0
+        key(mut a, mut s, .Tab)
+        assert s.tags.tags.len() == 1 && s.tags.tags[0] == "blue" && s.tags.draft == ""
+    }
+}
+
+test "a look that draws the caret is told where it stands" {
+    provide { std.sys.Host } {
+        for text in ["", "ab"] {
+            let s = desk("input", text)?
+            s.t.manner.block_caret = true
+            let a = stand(mut s)
+            assert s.t.live.caret is .None
+            press(mut a, mut s, ui.key("c"))
+            let at = s.t.live.caret ?? ui.Rect.zero()
+            let box = a.w.rect_of(ui.key("c")) ?? ui.Rect.zero()
+            assert at.h > 0.0 && at.x > box.x && at.x < box.x + box.w && at.y >= box.y && at.y + at.h <= box.y + box.h
+            key(mut a, mut s, .End)
+            let after = s.t.live.caret ?? ui.Rect.zero()
+            if text.len() == 0 { assert after.x == at.x }
+            say(mut a, mut s, "c")
+            assert (s.t.live.caret ?? ui.Rect.zero()).x > after.x
+        }
+    }
+}
+
+test "what was copied is said for a second and a half" {
+    provide { std.sys.Host } {
+        let s = desk("text", "")?
+        let a = stand(mut s)
+        s.t.clip("tea")
+        assert s.t.copies() == .Some("tea") && s.t.copies() is .None
+        assert s.t.clipped("tea") && !s.t.clipped("cake") && !s.t.clipped("")
+        assert s.t.waits()
+        settle(mut a, mut s)
+        for (ms, there) in [(1400u64, true), (1700u64, false)] {
+            a.w.input_with(mut s, .Tick { now_ns: ms * 1_000_000 }, draw, on)
+            settle(mut a, mut s)
+            assert s.t.clipped("tea") == there
+        }
+        assert !s.t.waits()
+    }
+}
