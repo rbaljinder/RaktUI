@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,96 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -30,6 +30,9 @@
 +  new tab in a browser. Only `http`, `https` and `mailto`, so that no text from elsewhere starts a program.
 +- **A label puts the caret in its field.** `View.labels_next` marks a label (`labels.blood`); a press on it, where nothing else takes the
 +  press, gives the keyboard to the first control after it, as a browser's `<label>` does.
++- **A control can say what it is, and a link where it leads** (`roles.blood`). `View.stands_as` makes it a tab, a menu's entry or the list
++  of them, `View.leads_to` a link with its address, which goes to the host in the eight bytes of `A11yNode` that were spare
++  (`lead_at`, `lead_len`). Each host names them in its own way; until now all of it was a button.
 +- **Files come in, and go out.** A box marked with `View.takes_files` is handed what is dropped on it as `InputKind.Files`, and
 +  `Scene.files_over` says while files are held over it; `Window.choose_files` opens the system's dialog and `Window.save_file` asks
 +  where to put one. The host brings an `EV_FILES`. On a Mac these are AppKit's panels and dragging; on Linux drops come by XDND or
@@ -96,7 +99,65 @@
 +checks on GitHub compile the macOS part; nobody has compiled the Windows one.
 --- a/pkg/ui/a11y.blood
 +++ b/pkg/ui/a11y.blood
-@@ -328,7 +328,7 @@
+@@ -26,6 +26,14 @@
+     Switch
+     Dialog
+     Embed
++    /// These five are named by `View.stands_as` and `View.leads_to` (RaktUI).
++    Link
++    Tab
++    @std.Name(text: "tab list")
++    TabList
++    Menu
++    @std.Name(text: "menu item")
++    MenuItem
+ }
+ 
+ /// Wire discriminant of `Role` matching `UI_A11Y_ROLE_*` in `ui_host_abi.h`.
+@@ -44,6 +52,11 @@
+         ui.engine.Role.Switch => 9u8
+         ui.engine.Role.Dialog => 10u8
+         ui.engine.Role.Embed => 11u8
++        ui.engine.Role.Link => 12u8
++        ui.engine.Role.Tab => 13u8
++        ui.engine.Role.TabList => 14u8
++        ui.engine.Role.Menu => 15u8
++        ui.engine.Role.MenuItem => 16u8
+     }
+ }
+ 
+@@ -65,8 +78,9 @@
+     set_size: u32
+     role: u8
+     flags: u8
+-    reserved: u16
+-    pad: u32
++    /// Where a link leads, in the same bytes as the label (RaktUI).
++    lead_len: u16
++    lead_at: u32
+ }
+ 
+ @budget(max_heap_allocs: 0)
+@@ -103,6 +117,9 @@
+     value_len: u32
+     value: u64
+     flags: u8
++    lead_at: u32
++    lead_len: u32
++    lead: u64
+     pos_in_set: u64
+     set_size: u64
+     bounds: ui.Rect
+@@ -110,7 +127,7 @@
+ 
+ @budget(max_heap_allocs: 0)
+ priv fn same_sem(a: ui.engine.Sem, b: ui.engine.Sem) -> bool {
+-    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags
++    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags && a.lead == b.lead
+         && a.pos_in_set == b.pos_in_set && a.set_size == b.set_size && a.bounds == b.bounds
+ }
+ 
+@@ -328,7 +345,7 @@
      for ov in overlays {
          let k = ov.at
          if (i >= k && i < ov.end) || (i < k && k < i_end) { continue }
@@ -105,6 +166,99 @@
          if ui.engine.clip_to(ov.cover, test_area) == test_area { return true }
      }
      false
+@@ -724,6 +741,8 @@
+         let flags: u8 = 0u8
+         let vat: u32 = 0u32
+         let vlen: u32 = 0u32
++        let stands: Option<ui.engine.Role> = .None
++        let leads = (0u32, 0u32)
+         m = loop (q: u64 = m) {
+             if q < decl.marks.len() && decl.marks[q].node.to_u64() == i {
+                 let mk = decl.marks[q]
+@@ -735,6 +754,8 @@
+                 is_dialog = is_dialog || mk.is_dialog
+                 if mk.field_label is .Some(_) { field_label = mk.field_label }
+                 flags = flags | mk.flags
++                if mk.role is .Some(_) { stands = mk.role }
++                if mk.leads is .Some(to) { leads = to }
+                 if mk.value_len > 0u32 {
+                     vat = mk.value_at
+                     vlen = mk.value_len
+@@ -815,6 +836,7 @@
+             let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
+             let (lat, llen) = if label_len == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, label_at, label_len) }
+             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
++            let (ltat, ltlen) = if leads.1 == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, leads.0, leads.1) }
+             let pos: u64 = if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
+             let of: u64 = if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
+             let id = decl.id[i]
+@@ -823,7 +845,7 @@
+             a.curr.nodes.push(ui.engine.Sem {
+                 id
+                 parent: sem_parent
+-                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
++                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { stands ?? value }
+                 label_at: lat
+                 label_len: llen
+                 label: if llen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, label_at, llen) }
+@@ -831,6 +853,9 @@
+                 value_len: vcopied
+                 value: if vcopied == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, vat, vcopied) }
+                 flags
++                lead_at: ltat
++                lead_len: ltlen
++                lead: if ltlen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, leads.0, ltlen) }
+                 pos_in_set: pos
+                 set_size: of
+                 bounds: ui.Rect { x: r.x - o.x, y: r.y - o.y, w: r.w, h: r.h }
+@@ -855,6 +880,9 @@
+             if !offscreen_row(decl, shown, a.curr, s) { seal(mut a.curr); return vis }
+             let (lat, llen) = put_text(mut a.curr, a.was.bytes, s.label_at, s.label_len)
+             let (vat, vlen) = put_text(mut a.curr, a.was.bytes, s.value_at, s.value_len)
++            let (ltat, ltlen) = put_text(mut a.curr, a.was.bytes, s.lead_at, s.lead_len)
++            s.lead_at = ltat
++            s.lead_len = ltlen
+             s.label_at = lat
+             s.label_len = llen
+             s.value_at = vat
+@@ -937,6 +965,7 @@
+             | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
+             | (if mark.draggable { 32u64 } else { 0u64 })
+             | (if mark.input_handler { 64u64 } else { 0u64 })
++            | (if mark.role is .Some(role) { (role.raw().to_u64() + 1u64) << 16u64 } else { 0u64 })
+         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
+         h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
+         if mark.field_label is .Some((lat, llen)) {
+@@ -945,6 +974,7 @@
+                 h = (h ^ text_hash(decl.bytes, lat, llen)).wrapping_mul(std.hash.FNV_PRIME)
+             }
+         }
++        if mark.leads is .Some((at, len)) { h = (h ^ text_hash(decl.bytes, at, len)).wrapping_mul(std.hash.FNV_PRIME) }
+         if mark.value_len != 0 {
+             h = (h ^ text_hash(decl.bytes, mark.value_at, mark.value_len)).wrapping_mul(std.hash.FNV_PRIME)
+         }
+@@ -999,8 +1029,8 @@
+         set_size: clamp_u32(s.set_size)
+         role: s.role.raw()
+         flags: s.flags
+-        reserved: 0u16
+-        pad: 0u32
++        lead_len: s.lead_len.to_u16()
++        lead_at: s.lead_at
+     }
+ }
+ 
+@@ -1027,8 +1057,9 @@
+         let s = src_nodes[k]
+         let (lat, llen) = pack_bytes(mut bytes, src_bytes, s.label_at, s.label_len)
+         let (vat, vlen) = pack_bytes(mut bytes, src_bytes, s.value_at, s.value_len)
++        let (ltat, ltlen) = pack_bytes(mut bytes, src_bytes, s.lead_at, s.lead_len)
+         let node = s.to_abi(lat, vat)
+-        nodes.push(ui.engine.A11yNode { label_len: llen, value_len: vlen, ..node })
++        nodes.push(ui.engine.A11yNode { label_len: llen, value_len: vlen, lead_at: ltat, lead_len: ltlen.to_u16(), ..node })
+     }
+ }
+ 
 --- a/pkg/ui/canvas.blood
 +++ b/pkg/ui/canvas.blood
 @@ -201,6 +201,8 @@
@@ -159,6 +313,17 @@
  pub fn TextField.selected(f: TextField) -> str {
      f.value[f.selection.start()..f.selection.end()].clone()
  }
+--- a/pkg/ui/field/host.blood
++++ b/pkg/ui/field/host.blood
+@@ -115,7 +115,7 @@
+         id, parent: 0, x: r.x, y: r.y, w: r.w, h: r.h,
+         label_at: at.to_u32(), label_len: label.len.to_u32(), value_at: (at + label.len).to_u32(),
+         value_len: f.value.len.to_u32(), pos_in_set: 0, set_size: 0,
+-        role: ui.engine.Role.TextField.raw(), flags: 0, reserved: 0, pad: 0,
++        role: ui.engine.Role.TextField.raw(), flags: 0, lead_len: 0, lead_at: 0,
+     })
+     if focused { sh.a11y_focus = id; sh.a11y_focus_changed = true }
+     sh.a11y_dirty = true
 --- a/pkg/ui/field/layout.blood
 +++ b/pkg/ui/field/layout.blood
 @@ -56,6 +56,35 @@
@@ -720,6 +885,19 @@
                  let single_line = (tr.align & ui.engine.RUN_TRIM_CAP) != 0u8 || r.h <= size_pt * 2.2
                  let align_base: u8 = tr.align & ALIGN_MASK
                  let hscroll_input = c.w > 0.0 && r.w > c.w + 4.0
+--- a/pkg/ui/ios/BloodViewController.m
++++ b/pkg/ui/ios/BloodViewController.m
+@@ -29,8 +29,8 @@
+ 
+ static UIAccessibilityTraits a11yTraitsForNode(const UiA11yNode *node) {
+     UIAccessibilityTraits traits = UIAccessibilityTraitStaticText;
+-    if (node->role == UI_A11Y_ROLE_BUTTON || node->role == UI_A11Y_ROLE_SWITCH) {
+-        traits = UIAccessibilityTraitButton;
++    if (UI_A11Y_PRESSED_AS_BUTTON(node->role) || node->role == UI_A11Y_ROLE_SWITCH) {
++        traits = node->role == UI_A11Y_ROLE_LINK ? UIAccessibilityTraitLink : UIAccessibilityTraitButton;
+         if (node->role == UI_A11Y_ROLE_SWITCH) {
+             if (@available(iOS 17.0, *)) {
+                 traits |= UIAccessibilityTraitToggleButton;
 --- a/pkg/ui/labels.blood
 +++ b/pkg/ui/labels.blood
 @@ -0,0 +1,57 @@
@@ -780,6 +958,20 @@
 +    }
 +    false
 +}
+--- a/pkg/ui/linux/a11y_linux.c
++++ b/pkg/ui/linux/a11y_linux.c
+@@ -60,6 +60,11 @@
+         case UI_A11Y_ROLE_SWITCH:      return "check box";
+         case UI_A11Y_ROLE_DIALOG:      return "dialog";
+         case UI_A11Y_ROLE_EMBED:       return "embedded";
++        case UI_A11Y_ROLE_LINK:        return "link";
++        case UI_A11Y_ROLE_TAB:         return "page tab";
++        case UI_A11Y_ROLE_TAB_LIST:    return "page tab list";
++        case UI_A11Y_ROLE_MENU:        return "menu";
++        case UI_A11Y_ROLE_MENU_ITEM:   return "menu item";
+         default:                       return "panel";
+     }
+ }
 --- a/pkg/ui/linux/files_linux.c
 +++ b/pkg/ui/linux/files_linux.c
 @@ -0,0 +1,261 @@
@@ -2429,6 +2621,71 @@
      x11_clip_release(s);
      free(s->x11_syms);
      s->x11_syms = NULL;
+--- a/pkg/ui/mac/a11y_mac.m
++++ b/pkg/ui/mac/a11y_mac.m
+@@ -39,6 +39,11 @@
+         case UI_A11Y_ROLE_SWITCH:      return NSAccessibilityCheckBoxRole;
+         case UI_A11Y_ROLE_DIALOG:      return NSAccessibilityGroupRole;
+         case UI_A11Y_ROLE_EMBED:       return NSAccessibilityGroupRole;
++        case UI_A11Y_ROLE_LINK:        return NSAccessibilityLinkRole;
++        case UI_A11Y_ROLE_TAB:         return NSAccessibilityRadioButtonRole;
++        case UI_A11Y_ROLE_TAB_LIST:    return NSAccessibilityTabGroupRole;
++        case UI_A11Y_ROLE_MENU:        return NSAccessibilityMenuRole;
++        case UI_A11Y_ROLE_MENU_ITEM:   return NSAccessibilityMenuItemRole;
+         default:                       return NSAccessibilityGroupRole;
+     }
+ }
+@@ -128,6 +133,9 @@
+ - (NSAccessibilitySubrole)accessibilitySubrole {
+     if (self.roleRaw == UI_A11Y_ROLE_LIST_ITEM) return NSAccessibilityTableRowSubrole;
+     if (self.roleRaw == UI_A11Y_ROLE_DIALOG) return NSAccessibilityDialogSubrole;
++    if (self.roleRaw == UI_A11Y_ROLE_TAB) {
++        if (@available(macOS 10.13, *)) return NSAccessibilityTabButtonSubrole;
++    }
+     return nil;
+ }
+ 
+@@ -145,7 +153,7 @@
+ // labelText/valueText pairs are exposed only once.
+ - (NSString *)accessibilityLabel {
+     if (self.labelText.length == 0) return nil;
+-    if (self.roleRaw == UI_A11Y_ROLE_BUTTON) return nil;
++    if (UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw)) return nil;
+     // A switch speaks its label through accessibilityTitle and its state through the @0/@1 value.
+     if (self.roleRaw == UI_A11Y_ROLE_SWITCH) return nil;
+     if ((self.roleRaw == UI_A11Y_ROLE_LABEL || self.roleRaw == UI_A11Y_ROLE_HEADING) &&
+@@ -157,7 +165,9 @@
+ }
+ 
+ - (NSString *)accessibilityTitle {
+-    if ((self.roleRaw == UI_A11Y_ROLE_BUTTON || self.roleRaw == UI_A11Y_ROLE_SWITCH) &&
++    // A tab's value is whether it is open, so what it is described with is its name.
++    if (self.roleRaw == UI_A11Y_ROLE_TAB && self.labelText.length == 0 && self.valueText.length > 0) return self.valueText;
++    if ((UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) || self.roleRaw == UI_A11Y_ROLE_SWITCH) &&
+         self.labelText.length > 0) {
+         return self.labelText;
+     }
+@@ -171,8 +181,10 @@
+         if ([self.valueText isEqualToString:@"mixed"]) return @2;
+         return @0;
+     }
++    // So is a tab's: whether it is the open one.
++    if (self.roleRaw == UI_A11Y_ROLE_TAB) return (self.flagsRaw & (UI_A11Y_FLAG_CHECKED | UI_A11Y_FLAG_SELECTED)) != 0u ? @1 : @0;
+     if (self.valueText.length > 0) {
+-        if (self.roleRaw == UI_A11Y_ROLE_BUTTON && [self.valueText isEqualToString:self.labelText]) {
++        if (UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) && [self.valueText isEqualToString:self.labelText]) {
+             return (self.flagsRaw & UI_A11Y_FLAG_CHECKED) != 0u ? @1 : nil;
+         }
+         return self.valueText;
+@@ -645,7 +657,7 @@
+                     bool label_diff = ![el.labelText isEqualToString:next_label];
+                     bool value_diff = ![el.valueText isEqualToString:next_value];
+                     bool checked_diff = ((el.flagsRaw ^ n->flags) & UI_A11Y_FLAG_CHECKED) != 0u;
+-                    if ((n->role == UI_A11Y_ROLE_BUTTON || n->role == UI_A11Y_ROLE_SWITCH) && label_diff) {
++                    if ((UI_A11Y_PRESSED_AS_BUTTON(n->role) || n->role == UI_A11Y_ROLE_SWITCH) && label_diff) {
+                         if (!title_changed_els) title_changed_els = [NSMutableArray array];
+                         [title_changed_els addObject:el];
+                     }
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
 @@ -926,7 +926,7 @@
@@ -3049,6 +3306,34 @@
              ]
              ld_flags: ["-L/usr/local/lib", "-Wl,-rpath,/usr/local/lib"]
          }
+--- a/pkg/ui/roles.blood
++++ b/pkg/ui/roles.blood
+@@ -0,0 +1,25 @@
++/// What a control is to a screen reader, where it is more than a button, and where a link leads (RaktUI).
++namespace ui
++
++/// Says what the box just opened, or else the one just closed, is: `.Tab` in a `.TabList`, `.MenuItem` in a `.Menu`.
++pub fn View.stands_as<Msg>(mut v: ui.View<Msg>, role: ui.engine.Role) {
++    ui.mark_control(mut v, ui.engine.Mark { node: 0u32, role: .Some(role), flags: 0u8, value_at: 0u32, value_len: 0u32 })
++}
++
++/// Says that the control just drawn is a link and leads to `address`. In a browser it is a real one there: the address shows while the
++/// pointer rests on it, and it opens in a new tab as links do. A plain press stays the app's to answer.
++pub fn View.leads_to<Msg>(mut v: ui.View<Msg>, address: str) {
++    let len = address.len()
++    if len == 0 || len > MOST_ADDRESS { return }
++    let at = v.decl.bytes.len().to_u32()
++    std.buf.push_str(mut v.decl.bytes.items, address)
++    ui.mark_control(mut v, ui.engine.Mark { node: 0u32, role: .Some(.Link), leads: .Some((at, len.to_u32())), flags: 0u8, value_at: 0u32, value_len: 0u32 })
++}
++
++/// As many bytes as `A11yNode.lead_len` can count.
++const MOST_ADDRESS: u64 = 65535
++
++namespace ui.engine
++
++/// Whether it is pressed as a button is: a button, a link, a tab or a menu's entry.
++pub fn Role.pressed(r: Role) -> bool { r is .Button | .Link | .Tab | .MenuItem }
 --- a/pkg/ui/routing/authority.blood
 +++ b/pkg/ui/routing/authority.blood
 @@ -532,7 +532,7 @@
@@ -4453,8 +4738,44 @@
  // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
  // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
  // commit came from OS key auto-repeat; the two flags are never combined.
+@@ -124,6 +131,13 @@
+ #define UI_A11Y_ROLE_SWITCH      9u
+ #define UI_A11Y_ROLE_DIALOG      10u
+ #define UI_A11Y_ROLE_EMBED       11u
++// RaktUI: named by View.stands_as and View.leads_to. All but the lists of them are pressed as a button is.
++#define UI_A11Y_ROLE_LINK        12u
++#define UI_A11Y_ROLE_TAB         13u
++#define UI_A11Y_ROLE_TAB_LIST    14u
++#define UI_A11Y_ROLE_MENU        15u
++#define UI_A11Y_ROLE_MENU_ITEM   16u
++#define UI_A11Y_PRESSED_AS_BUTTON(role) ((role) == UI_A11Y_ROLE_BUTTON || (role) == UI_A11Y_ROLE_LINK || (role) == UI_A11Y_ROLE_TAB || (role) == UI_A11Y_ROLE_MENU_ITEM)
+ // UiA11yNode.flags bits matching pkg/ui/a11y.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY.
+ #define UI_A11Y_FLAG_CHECKED  1u
+ #define UI_A11Y_FLAG_EXPANDED 2u
 --- a/pkg/ui/ui_host_abi_gen.h
 +++ b/pkg/ui/ui_host_abi_gen.h
+@@ -58,8 +58,8 @@
+     uint32_t set_size;
+     uint8_t role;
+     uint8_t flags;
+-    uint16_t reserved;
+-    uint32_t pad;
++    uint16_t lead_len;
++    uint32_t lead_at;
+ } A11yNode;
+ _Static_assert(sizeof(A11yNode) == 64, "A11yNode: size");
+ _Static_assert(_Alignof(A11yNode) == 8, "A11yNode: align");
+@@ -77,8 +77,8 @@
+ _Static_assert(offsetof(A11yNode, set_size) == 52, "A11yNode.set_size: offset");
+ _Static_assert(offsetof(A11yNode, role) == 56, "A11yNode.role: offset");
+ _Static_assert(offsetof(A11yNode, flags) == 57, "A11yNode.flags: offset");
+-_Static_assert(offsetof(A11yNode, reserved) == 58, "A11yNode.reserved: offset");
+-_Static_assert(offsetof(A11yNode, pad) == 60, "A11yNode.pad: offset");
++_Static_assert(offsetof(A11yNode, lead_len) == 58, "A11yNode.lead_len: offset");
++_Static_assert(offsetof(A11yNode, lead_at) == 60, "A11yNode.lead_at: offset");
+ 
+ typedef struct ImeCursor {
+     float x;
 @@ -136,6 +136,11 @@
  extern uint64_t blood_ui_field_offsets(uint64_t host, const uint8_t *text_ptr, uint64_t text_len, float size_pt, uint64_t face, const uint64_t *bytes_ptr, uint64_t bytes_len, float *out_ptr, uint64_t out_len);
  extern uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out_ptr, uint64_t out_len);
@@ -4691,7 +5012,7 @@
  /// The identity of the last declaration, for linking its paint-only affordances.
  @budget(max_heap_allocs: 0)
  pub fn View.last_id<Msg>(v: ui.View<Msg>) -> ui.Id {
-@@ -2715,6 +2786,21 @@
+@@ -2715,6 +2786,24 @@
      decorative: bool = false
      draggable: bool = false
      input_handler: bool = false
@@ -4710,10 +5031,13 @@
 +    files: bool = false
 +    /// It is the label of the control after it: what `View.labels_next` marked (RaktUI).
 +    labels: bool = false
++    /// What it is to a screen reader, and where it leads: `View.stands_as`, `View.leads_to` (RaktUI).
++    role: Option<ui.engine.Role> = .None
++    leads: Option<(u32, u32)> = .None
      flags: u8
      value_at: u32
      value_len: u32
-@@ -2732,6 +2818,44 @@
+@@ -2732,6 +2821,44 @@
      })
      v.edit_gen = v.edit_gen.wrapping_add(1u64)
  }
@@ -4926,6 +5250,48 @@
          sm = (uint16_t)(rounded < 1 ? 1 : rounded);
      }
      float pt = (float)sm / 16.0f;
+--- a/pkg/ui/win/uia_win.c
++++ b/pkg/ui/win/uia_win.c
+@@ -47,6 +47,11 @@
+ #define UI_UIA_SizeOfSetPropertyId              30153
+ #define UI_UIA_EditControlTypeId                50004
+ #define UI_UIA_ButtonControlTypeId              50000
++#define UI_UIA_HyperlinkControlTypeId           50005
++#define UI_UIA_MenuControlTypeId                50009
++#define UI_UIA_MenuItemControlTypeId            50011
++#define UI_UIA_TabControlTypeId                 50018
++#define UI_UIA_TabItemControlTypeId             50019
+ #define UI_UIA_CheckBoxControlTypeId            50002
+ #define UI_UIA_ListItemControlTypeId            50007
+ #define UI_UIA_ListControlTypeId                50008
+@@ -372,6 +377,11 @@
+         case UI_A11Y_ROLE_SWITCH:      return UI_UIA_CheckBoxControlTypeId;
+         case UI_A11Y_ROLE_DIALOG:      return UI_UIA_WindowControlTypeId;
+         case UI_A11Y_ROLE_EMBED:       return UI_UIA_PaneControlTypeId;
++        case UI_A11Y_ROLE_LINK:        return UI_UIA_HyperlinkControlTypeId;
++        case UI_A11Y_ROLE_TAB:         return UI_UIA_TabItemControlTypeId;
++        case UI_A11Y_ROLE_TAB_LIST:    return UI_UIA_TabControlTypeId;
++        case UI_A11Y_ROLE_MENU:        return UI_UIA_MenuControlTypeId;
++        case UI_A11Y_ROLE_MENU_ITEM:   return UI_UIA_MenuItemControlTypeId;
+         default:                       return UI_UIA_PaneControlTypeId;
+     }
+ }
+@@ -379,13 +389,13 @@
+ // Switches expose IToggleProvider and keep IInvokeProvider so callers that only dispatch
+ // InvokePattern (without a TogglePattern fallback) continue to activate them.
+ static bool role_is_invokable(uint8_t role) {
+-    return role == UI_A11Y_ROLE_BUTTON
++    return UI_A11Y_PRESSED_AS_BUTTON(role)
+         || role == UI_A11Y_ROLE_LIST_ITEM
+         || role == UI_A11Y_ROLE_SWITCH;
+ }
+ 
+ static bool role_is_focusable(uint8_t role) {
+-    return role == UI_A11Y_ROLE_BUTTON
++    return UI_A11Y_PRESSED_AS_BUTTON(role)
+         || role == UI_A11Y_ROLE_TEXT_FIELD
+         || role == UI_A11Y_ROLE_SWITCH
+         || role == UI_A11Y_ROLE_LIST_ITEM
 --- a/pkg/ui/window/core.blood
 +++ b/pkg/ui/window/core.blood
 @@ -154,6 +154,8 @@

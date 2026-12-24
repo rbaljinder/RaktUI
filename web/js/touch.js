@@ -8,8 +8,9 @@ const GLIDE = 400, REST = 0.03
 
 // `press(kind, x, y, right)` is one of 'move', 'down', 'up'; `under(x, y)` says what is there; `flick(x, y, dx, dy)` scrolls
 // that, and is false at its end, when `past(dx, dy)` may have it; `turn()` has the app answer now; `tapped()` comes after a tap,
-// still within its event, the only time a browser lets a page bring up the keyboard.
-export function touches(canvas, { press, drop, under, flick, past, turn, tapped }) {
+// still within its event, the only time a browser lets a page bring up the keyboard. `on(kind, then, how)` listens over the canvas, and
+// `left(e)` is whether a press there is the browser's own.
+export function touches(canvas, on, left, { press, drop, under, flick, past, turn, tapped }) {
   let g = null, glide = 0
   const at = e => { const box = canvas.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top] }
   const leave = () => press('move', -1, -1)
@@ -140,12 +141,12 @@ export function touches(canvas, { press, drop, under, flick, past, turn, tapped 
   }
 
   const finger = then => e => { if (e.pointerType === 'touch') then(e) }
-  canvas.addEventListener('pointerdown', finger(begin))
-  canvas.addEventListener('pointermove', finger(move))
-  canvas.addEventListener('pointerup', finger(end))
-  canvas.addEventListener('pointercancel', finger(cancel))
+  on('pointerdown', finger(begin))
+  on('pointermove', finger(move))
+  on('pointerup', finger(end))
+  on('pointercancel', finger(cancel))
   // Nothing after a touch is a mouse's: no hover, no click, no focus taken from the field.
-  canvas.addEventListener('touchend', e => { if (e.cancelable) e.preventDefault() }, { passive: false })
-  canvas.addEventListener('contextmenu', e => e.preventDefault())
+  on('touchend', e => { if (e.cancelable) e.preventDefault() }, { passive: false })
+  on('contextmenu', e => { if (!left(e)) e.preventDefault() })
   return { get busy() { return !!g || !!glide }, cancel }
 }

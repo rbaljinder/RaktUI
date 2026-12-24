@@ -72,7 +72,7 @@ await expect('the browser finds words where they are drawn', true, () => page.ev
   getSelection().removeAllRanges()
   if (!window.find('elsewhere')) return 'not found'
   const word = getSelection().getRangeAt(0).getBoundingClientRect()
-  const at = [...document.querySelectorAll('[role=button]')].find(e => e.getAttribute('aria-label') === 'A page elsewhere').getBoundingClientRect()
+  const at = document.querySelector('a[aria-label="A page elsewhere"]').getBoundingClientRect()
   getSelection().removeAllRanges()
   return word.left > at.left + at.width * 0.25 && word.right < at.right && word.top >= at.top && word.bottom <= at.bottom
 }))
@@ -150,6 +150,19 @@ await page.context().route('https://example.com/**', route => route.fulfill({ bo
 await click('A page elsewhere')
 await expect('a link opens in a tab of its own', 'https://example.com/there', async () => opened.map(other => other.url()).join())
 await page.bringToFront()
+// The browser opens it by itself, and the app hears nothing of it.
+await page.keyboard.down(mac ? 'Meta' : 'Control')
+await page.mouse.click(...await box('A page elsewhere'))
+await page.keyboard.up(mac ? 'Meta' : 'Control')
+await expect('a press with the key for another tab opens one', 'https://example.com/there', async () => opened.splice(1).map(other => other.url()).join())
+await page.bringToFront()
+await page.mouse.click(...await box('A page elsewhere'), { button: 'middle' })
+await expect('the wheel opens a link in another tab', 'https://example.com/there', async () => opened.slice(1).map(other => other.url()).join())
+await page.bringToFront()
+await expect('the right button has the browser’s menu for a link, and none beside it', 'false true', () => page.evaluate(() => {
+  const asks = e => { const ask = new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }); e.dispatchEvent(ask); return ask.defaultPrevented }
+  return `${asks(document.querySelector('a[aria-label="A page elsewhere"]'))} ${asks(document.querySelector('canvas'))}`
+}))
 
 await click('Another look')
 await expect('the app asks for a look', 'lumen #2d4fd6 true', () => page.evaluate(() => `${app.worn.look} ${app.worn.palette} ${app.worn.dark}`))

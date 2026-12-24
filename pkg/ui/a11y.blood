@@ -26,6 +26,14 @@ pub enum Role {
     Switch
     Dialog
     Embed
+    /// These five are named by `View.stands_as` and `View.leads_to` (RaktUI).
+    Link
+    Tab
+    @std.Name(text: "tab list")
+    TabList
+    Menu
+    @std.Name(text: "menu item")
+    MenuItem
 }
 
 /// Wire discriminant of `Role` matching `UI_A11Y_ROLE_*` in `ui_host_abi.h`.
@@ -44,6 +52,11 @@ pub fn Role.raw(r: ui.engine.Role) -> u8 {
         ui.engine.Role.Switch => 9u8
         ui.engine.Role.Dialog => 10u8
         ui.engine.Role.Embed => 11u8
+        ui.engine.Role.Link => 12u8
+        ui.engine.Role.Tab => 13u8
+        ui.engine.Role.TabList => 14u8
+        ui.engine.Role.Menu => 15u8
+        ui.engine.Role.MenuItem => 16u8
     }
 }
 
@@ -65,8 +78,9 @@ pub struct A11yNode {
     set_size: u32
     role: u8
     flags: u8
-    reserved: u16
-    pad: u32
+    /// Where a link leads, in the same bytes as the label (RaktUI).
+    lead_len: u16
+    lead_at: u32
 }
 
 @budget(max_heap_allocs: 0)
@@ -103,6 +117,9 @@ pub struct Sem {
     value_len: u32
     value: u64
     flags: u8
+    lead_at: u32
+    lead_len: u32
+    lead: u64
     pos_in_set: u64
     set_size: u64
     bounds: ui.Rect
@@ -110,7 +127,7 @@ pub struct Sem {
 
 @budget(max_heap_allocs: 0)
 priv fn same_sem(a: ui.engine.Sem, b: ui.engine.Sem) -> bool {
-    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags
+    a.parent == b.parent && a.role == b.role && a.label == b.label && a.value == b.value && a.flags == b.flags && a.lead == b.lead
         && a.pos_in_set == b.pos_in_set && a.set_size == b.set_size && a.bounds == b.bounds
 }
 
@@ -724,6 +741,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
         let flags: u8 = 0u8
         let vat: u32 = 0u32
         let vlen: u32 = 0u32
+        let stands: Option<ui.engine.Role> = .None
+        let leads = (0u32, 0u32)
         m = loop (q: u64 = m) {
             if q < decl.marks.len() && decl.marks[q].node.to_u64() == i {
                 let mk = decl.marks[q]
@@ -735,6 +754,8 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 is_dialog = is_dialog || mk.is_dialog
                 if mk.field_label is .Some(_) { field_label = mk.field_label }
                 flags = flags | mk.flags
+                if mk.role is .Some(_) { stands = mk.role }
+                if mk.leads is .Some(to) { leads = to }
                 if mk.value_len > 0u32 {
                     vat = mk.value_at
                     vlen = mk.value_len
@@ -815,6 +836,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             let (label_at, label_len) = field_label ?? (decl.text_at[i], raw_llen)
             let (lat, llen) = if label_len == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, label_at, label_len) }
             let (vstart, vcopied) = if vlen == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, vat, vlen) }
+            let (ltat, ltlen) = if leads.1 == 0u32 { (0u32, 0u32) } else { put_text(mut a.curr, decl.bytes, leads.0, leads.1) }
             let pos: u64 = if seat is ui.engine.Seat.Row { pos, of: _ } { pos } else { 0 }
             let of: u64 = if seat is ui.engine.Seat.Row { pos: _, of } { of } else { 0 }
             let id = decl.id[i]
@@ -823,7 +845,7 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             a.curr.nodes.push(ui.engine.Sem {
                 id
                 parent: sem_parent
-                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { value }
+                role: if field_label is .Some(_) { ui.engine.Role.TextField } else if is_switch { ui.engine.Role.Switch } else if is_dialog { ui.engine.Role.Dialog } else { stands ?? value }
                 label_at: lat
                 label_len: llen
                 label: if llen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, label_at, llen) }
@@ -831,6 +853,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
                 value_len: vcopied
                 value: if vcopied == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, vat, vcopied) }
                 flags
+                lead_at: ltat
+                lead_len: ltlen
+                lead: if ltlen == 0u32 { std.hash.FNV_BASIS } else { text_hash(decl.bytes, leads.0, ltlen) }
                 pos_in_set: pos
                 set_size: of
                 bounds: ui.Rect { x: r.x - o.x, y: r.y - o.y, w: r.w, h: r.h }
@@ -855,6 +880,9 @@ priv fn build(decl: ui.engine.Decl, shown: ui.engine.Shown, voice: ui.Id, mut a:
             if !offscreen_row(decl, shown, a.curr, s) { seal(mut a.curr); return vis }
             let (lat, llen) = put_text(mut a.curr, a.was.bytes, s.label_at, s.label_len)
             let (vat, vlen) = put_text(mut a.curr, a.was.bytes, s.value_at, s.value_len)
+            let (ltat, ltlen) = put_text(mut a.curr, a.was.bytes, s.lead_at, s.lead_len)
+            s.lead_at = ltat
+            s.lead_len = ltlen
             s.label_at = lat
             s.label_len = llen
             s.value_at = vat
@@ -937,6 +965,7 @@ fn mark_signature(decl: Decl) -> u64 {
             | (if mark.field_label is .Some(_) { 16u64 } else { 0u64 })
             | (if mark.draggable { 32u64 } else { 0u64 })
             | (if mark.input_handler { 64u64 } else { 0u64 })
+            | (if mark.role is .Some(role) { (role.raw().to_u64() + 1u64) << 16u64 } else { 0u64 })
         h = (h ^ mark.node.to_u64()).wrapping_mul(std.hash.FNV_PRIME)
         h = (h ^ ((mark.flags.to_u64() << 8u64) | bits)).wrapping_mul(std.hash.FNV_PRIME)
         if mark.field_label is .Some((lat, llen)) {
@@ -945,6 +974,7 @@ fn mark_signature(decl: Decl) -> u64 {
                 h = (h ^ text_hash(decl.bytes, lat, llen)).wrapping_mul(std.hash.FNV_PRIME)
             }
         }
+        if mark.leads is .Some((at, len)) { h = (h ^ text_hash(decl.bytes, at, len)).wrapping_mul(std.hash.FNV_PRIME) }
         if mark.value_len != 0 {
             h = (h ^ text_hash(decl.bytes, mark.value_at, mark.value_len)).wrapping_mul(std.hash.FNV_PRIME)
         }
@@ -999,8 +1029,8 @@ pub fn Sem.to_abi(s: ui.engine.Sem, label_at: u32, value_at: u32) -> ui.engine.A
         set_size: clamp_u32(s.set_size)
         role: s.role.raw()
         flags: s.flags
-        reserved: 0u16
-        pad: 0u32
+        lead_len: s.lead_len.to_u16()
+        lead_at: s.lead_at
     }
 }
 
@@ -1027,8 +1057,9 @@ priv fn pack_slice(src_nodes: Vec<ui.engine.Sem>, src_bytes: Vec<u8>, mut nodes:
         let s = src_nodes[k]
         let (lat, llen) = pack_bytes(mut bytes, src_bytes, s.label_at, s.label_len)
         let (vat, vlen) = pack_bytes(mut bytes, src_bytes, s.value_at, s.value_len)
+        let (ltat, ltlen) = pack_bytes(mut bytes, src_bytes, s.lead_at, s.lead_len)
         let node = s.to_abi(lat, vat)
-        nodes.push(ui.engine.A11yNode { label_len: llen, value_len: vlen, ..node })
+        nodes.push(ui.engine.A11yNode { label_len: llen, value_len: vlen, lead_at: ltat, lead_len: ltlen.to_u16(), ..node })
     }
 }
 

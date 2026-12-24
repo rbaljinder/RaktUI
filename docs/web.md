@@ -39,6 +39,9 @@ stands, `page_go` takes it where an address says, and `index.html` puts the two 
 
 - `app.tell('order', JSON.stringify(order))` tells the app what nobody in it asked for, as when the server sends a change. Its export
   `page_told` gets both and makes a message of them: `Page.tell`, or `LivePage.tell` for an app that loads its data.
+- A `SideItem`, a `Crumb`, a `MenuLink` and a `MenuEntry` take an `address`, such as `#donors`. In the browser each is then a real link: its
+  address shows under the pointer, the wheel or Ctrl opens it in a new tab, and the right button brings the browser's menu for it. A plain
+  press stays the app's. `v.leads_to(address)` does the same for the control you just drew yourself.
 - `open(canvas, { hands: answered => … })` has the page do what the app wants instead of a worker, with its own `fetch` and session. The
   function returns what `hands` in `js/hands.js` does: `begin(no, want)`, and `stop(no)`. It answers with `answered({ no, answer })`.
 - `python3 web/build.py shop --names` puts every module and asset there once more under a name that says what is in it, such as

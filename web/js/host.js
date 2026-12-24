@@ -4,7 +4,7 @@
 
 import { painter } from './draw.js'
 import { letters } from './text.js'
-import { reader } from './reader.js'
+import { reader, theirs } from './reader.js'
 import { touches } from './touch.js'
 
 const decoder = new TextDecoder(), encoder = new TextEncoder()
@@ -98,7 +98,12 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     set_theme: () => 1n,
     set_min_size: () => 1n,
     set_logical_size(handle, w, h) { const win = of(handle); if (win !== main) { win.w = Number(w); win.h = Number(h) } },
-    set_cursor(handle, kind) { if (of(handle) === main) canvas.style.cursor = CURSORS[kind] ?? 'default'; return 1n },
+    set_cursor(handle, kind) {
+      if (of(handle) !== main) return 1n
+      canvas.style.cursor = CURSORS[kind] ?? 'default'
+      if (tree) tree.style.cursor = canvas.style.cursor
+      return 1n
+    },
     set_overlay_hits: () => 1n,
     post_event(_, kind, mods, a, b) { push(Number(kind), Number(mods), Number(a), Number(b)); return 1n },
     poll: (_, wait, at, cap) => poll(at, cap),
@@ -330,8 +335,14 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     tree = reader(into, field, (id, what) => push(EV.action, what, Number(id & 0xffffffffn), Number(id >> 32n)))
     let composing = false, held = null, leaving = false
     const place = (x, y) => [sixteenths(x / main.ui), sixteenths(y / main.ui)]
-    const board = () => canvas.style.touchAction = embedded && document.activeElement !== field ? 'pan-y pinch-zoom' : 'pinch-zoom'
-    fingers = touches(canvas, {
+    const board = () => canvas.style.touchAction = tree.style.touchAction = embedded && document.activeElement !== field ? 'pan-y pinch-zoom' : 'pinch-zoom'
+    // The links of the hidden tree lie over the canvas, and what happens on them happens on it.
+    const link = e => e.target?.closest?.('a[data-id]'), ours = e => e.target === canvas || (into.contains(e.target) && !!link(e))
+    const on = (kind, then, how) => into.addEventListener(kind, e => { if (ours(e)) then(e) }, how)
+    // A press on a link that the browser is to answer: for another tab, or the menu of links where the app has none of its own.
+    const left = e => link(e) && (theirs(e) || (e.button === 2 && !app.finger?.(...inside(e).map(at => at / main.ui))?.menus))
+    const inside = e => { const box = canvas.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top] }
+    fingers = touches(canvas, on, left, {
       press(kind, x, y, right) {
         if (kind === 'down') pressed = [x, y]
         push(EV[kind], right ? RIGHT : 0, ...place(x, y))
@@ -352,33 +363,37 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       turn: () => app.turn?.(),
       tapped: type,
     })
-    canvas.addEventListener('mousedown', e => e.preventDefault())
-    canvas.addEventListener('pointerdown', e => {
-      if (e.pointerType === 'touch' || e.button > 2) return
+    on('mousedown', e => { if (!left(e)) e.preventDefault() })
+    on('pointerdown', e => {
+      if (e.pointerType === 'touch' || e.button > 2 || left(e)) return
       e.preventDefault()
       phone = false
       field.focus({ preventScroll: true })
-      pressed = [e.offsetX, e.offsetY]
+      // Finding in the page takes the caret out of a field that keeps the focus, and Safari then has nowhere to put an ñ.
+      if (!composing) field.setSelectionRange(field.value.length, field.value.length)
+      pressed = inside(e)
       push(EV.move, mods(e), ...point(e))
       if (held !== null) return
       held = e.pointerId
       canvas.setPointerCapture(e.pointerId)
       push(EV.down, mods(e) | [0, MIDDLE, RIGHT][e.button], ...point(e))
     })
-    canvas.addEventListener('pointermove', e => {
+    on('pointermove', e => {
       if (e.pointerType === 'touch') return
       // One place a frame is enough: the last.
       if (queue.at(-1)?.[0] === EV.move) queue.pop()
       push(EV.move, mods(e), ...point(e))
     })
-    canvas.addEventListener('pointerup', e => {
+    on('pointerup', e => {
       if (e.pointerId !== held) return
       held = null
       push(EV.up, mods(e) | [0, MIDDLE, RIGHT][e.button], ...point(e))
     })
-    canvas.addEventListener('pointercancel', e => { if (e.pointerId === held) { held = null; push(EV.blur) } })
-    canvas.addEventListener('pointerleave', e => { if (held === null && e.pointerType !== 'touch') push(EV.move, 0, -16, -16) })
-    canvas.addEventListener('wheel', e => {
+    on('pointercancel', e => { if (e.pointerId === held) { held = null; push(EV.blur) } })
+    into.addEventListener('pointerout', e => {
+      if (ours(e) && !(e.relatedTarget && ours({ target: e.relatedTarget })) && held === null && e.pointerType !== 'touch') push(EV.move, 0, -16, -16)
+    })
+    on('wheel', e => {
       if (e.ctrlKey || (embedded && document.activeElement !== field)) return
       e.preventDefault()
       const by = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? cssH : 1
@@ -424,7 +439,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     addEventListener('dragover', e => {
       if (!carries(e)) return
       e.preventDefault()
-      const at = e.target === canvas ? point(e) : [-16, -16]
+      const at = ours(e) ? point(e) : [-16, -16]
       if (at.join() !== over) push(EV.files, FILES.over, ...at)
       over = at.join()
       e.dataTransfer.dropEffect = welcome ? 'copy' : 'none'
@@ -440,7 +455,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       e.preventDefault()
       over = ''
       welcome = false
-      bring(FILES.dropped, e.dataTransfer.files, e.target === canvas ? point(e) : [-16, -16])
+      bring(FILES.dropped, e.dataTransfer.files, ours(e) ? point(e) : [-16, -16])
     })
     field.addEventListener('paste', e => {
       e.preventDefault()

@@ -27,6 +27,9 @@ upstream.
   new tab in a browser. Only `http`, `https` and `mailto`, so that no text from elsewhere starts a program.
 - **A label puts the caret in its field.** `View.labels_next` marks a label (`labels.blood`); a press on it, where nothing else takes the
   press, gives the keyboard to the first control after it, as a browser's `<label>` does.
+- **A control can say what it is, and a link where it leads** (`roles.blood`). `View.stands_as` makes it a tab, a menu's entry or the list
+  of them, `View.leads_to` a link with its address, which goes to the host in the eight bytes of `A11yNode` that were spare
+  (`lead_at`, `lead_len`). Each host names them in its own way; until now all of it was a button.
 - **Files come in, and go out.** A box marked with `View.takes_files` is handed what is dropped on it as `InputKind.Files`, and
   `Scene.files_over` says while files are held over it; `Window.choose_files` opens the system's dialog and `Window.save_file` asks
   where to put one. The host brings an `EV_FILES`. On a Mac these are AppKit's panels and dragging; on Linux drops come by XDND or

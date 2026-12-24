@@ -131,6 +131,13 @@
 #define UI_A11Y_ROLE_SWITCH      9u
 #define UI_A11Y_ROLE_DIALOG      10u
 #define UI_A11Y_ROLE_EMBED       11u
+// RaktUI: named by View.stands_as and View.leads_to. All but the lists of them are pressed as a button is.
+#define UI_A11Y_ROLE_LINK        12u
+#define UI_A11Y_ROLE_TAB         13u
+#define UI_A11Y_ROLE_TAB_LIST    14u
+#define UI_A11Y_ROLE_MENU        15u
+#define UI_A11Y_ROLE_MENU_ITEM   16u
+#define UI_A11Y_PRESSED_AS_BUTTON(role) ((role) == UI_A11Y_ROLE_BUTTON || (role) == UI_A11Y_ROLE_LINK || (role) == UI_A11Y_ROLE_TAB || (role) == UI_A11Y_ROLE_MENU_ITEM)
 // UiA11yNode.flags bits matching pkg/ui/a11y.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY.
 #define UI_A11Y_FLAG_CHECKED  1u
 #define UI_A11Y_FLAG_EXPANDED 2u

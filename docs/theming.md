@@ -271,7 +271,8 @@ raktui.box(mut v, t, "note", card, .Col, ui.Box {}) { v => raktui.text(mut v, "s
 ```
 
 To build a component of your own, start from the behaviours, which bring the keyboard, the pointer and what a screen reader is
-told, and draw it as you like.
+told, and draw it as you like. What is more than a button says so: `v.stands_as(.Tab)`, `.TabList`, `.Menu` or `.MenuItem` after it is drawn, and
+`v.leads_to(address)` for a link.
 
 ## What does not carry over
 
