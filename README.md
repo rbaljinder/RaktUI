@@ -49,7 +49,7 @@ From this folder, one command starts an app beside it:
 
     python3 tools/start.py ../my-app
 
-It names the app after its folder, has it take RaktUI from GitHub at the commit you have here, and puts in the look it wears, 7 MB
+It names the app after its folder, has it take RaktUI from GitHub at the commit you have here, and puts in the look it wears, 9 MB
 for one. Then:
 
     cd ../my-app
@@ -61,8 +61,10 @@ for one. Then:
 | `--from counter` | a window, a button and a number; what you get without `--from` |
 | `--from list` | a list with undo, kept in a file, with tests that need no window |
 | `--from form` | a form worked by keyboard that says what is wrong with it |
+| `--from figures` | a chart, a table and an answer as it comes from a model |
 | `--from window` | a chart, a table and an answer in a window the app opens itself, on [Blood's own toolkit](docs/toolkit.md) |
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
+| `--inside` | the look inside the program, which then runs from anywhere with nothing beside it: see [what an app ships](docs/theming.md#what-an-app-ships) |
 
 To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. There is no version of RaktUI yet, so `package.blood` names a
 commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
@@ -108,7 +110,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | --- | --- |
 | `raktui/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
 | `raktui/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
-| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key; `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
+| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `figures`, a chart, a table and an answer from a model; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key; `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
 | `web/` | the build for the browser |
 | `gallery/` | every component on show, and the headless renderer the comparison uses |
 | `bloodpanel/` | a showcase window for any library built on Blood's `ui`; knows nothing of RaktUI |

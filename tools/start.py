@@ -5,9 +5,11 @@
     python3 tools/start.py ../my-app --from list           a list with undo, kept in a file
     python3 tools/start.py ../my-app --from form           a form that says what is wrong with it
     python3 tools/start.py ../my-app --from window         a window of the app's own, on Blood's own toolkit: docs/toolkit.md
+    python3 tools/start.py ../my-app --from figures        a chart, a table and an answer from a model
     python3 tools/start.py ../my-app --look ichor --dark
+    python3 tools/start.py ../my-app --inside              the look in the program itself, which then needs nothing beside it
 
-It copies one of `examples/`, names it after the folder, and gathers the look it wears. The app gets RaktUI from GitHub, at the
+It copies one of `examples/`, names it after the folder, and gathers the look it wears, in a folder `assets` or in `carried.blood`. The app gets RaktUI from GitHub, at the
 commit this folder is at or the one `--at` names, so it can go anywhere.
 """
 import argparse, pathlib, re, subprocess, sys
@@ -22,7 +24,7 @@ RAKTUI = {
 }
 # The same for an app on Blood's own toolkit.
 PLAIN = {"raktui": ("plain/raktui", "allow_ffi: true")}
-FROM = ("counter", "list", "form", "window")
+FROM = ("counter", "list", "form", "figures", "window")
 LIVE = '    grants: [Grant { via: ["raktui.live", "raktui"], caps: [.Fs], allow_ffi: true }]\n'
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 
@@ -56,6 +58,7 @@ def main():
     ask.add_argument("--look", choices=LOOKS, default="workshop", metavar="LOOK", help=", ".join(LOOKS))
     ask.add_argument("--palette", help="one of the look's, or a colour such as '#2d4fd6'")
     ask.add_argument("--dark", action="store_true")
+    ask.add_argument("--inside", action="store_true", help="the look inside the program, and no folder of assets")
     ask.add_argument("--at", metavar="COMMIT", help="another commit of RaktUI than this folder's")
     want = ask.parse_args()
 
@@ -84,9 +87,17 @@ def main():
             text = re.sub(r"^///.*\n", "", text).replace(f'"{want.example}', f'"{name}')
         text = re.sub(rf"^namespace {want.example}\b", f"namespace {name}", text, flags=re.M)
         text = text.replace('"assets", "workshop", "cobalt", .Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}')
+        if want.inside:
+            # It is laid out in the reader's cache folder, and the environment says where that is.
+            text = text.replace('raktui.Theme.load("assets", ', f"raktui.Theme.load({name}.carried.folder()?, ")
+            text = re.sub(r"(fn (?:main|show)\(\) -> u8 needs \{ )(?=std\.sys\.Fs)", r"\1std.sys.Env, ", text)
+            if file.name == "package.blood":
+                text = re.sub(r"^    caps: \[(?!\.Env)", "    caps: [.Env, ", text, flags=re.M)
         (to / file.name).write_text(text)
     (to / ".gitignore").write_text(f"/.blood/\n/{name}\n")
-    subprocess.run([sys.executable, str(ROOT / "tools/pack.py"), str(to / "assets"), want.look], check=True, stdout=subprocess.DEVNULL)
+    gather = ["carry.py", str(to), want.look] if want.inside else ["pack.py", str(to / "assets"), want.look]
+    if subprocess.run([sys.executable, str(ROOT / "tools" / gather[0]), *gather[1:]], stdout=subprocess.DEVNULL).returncode:
+        sys.exit(1)
 
     try:
         locked = subprocess.run(["blood", "pkg", "lock"], cwd=to).returncode == 0

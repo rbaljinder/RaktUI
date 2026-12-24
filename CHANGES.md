@@ -4,7 +4,20 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `1b5610bd`
+## Next, after `dd8d7a31`
+
+**New**
+
+- A look can be inside the program, which then needs no folder beside it: `python3 tools/carry.py ../app workshop` writes it into the app's
+  source, and `raktui.unpack` lays it out where letters can be opened from. `tools/start.py --inside` starts an app like that, and
+  `--from figures` one with a chart, a table and a drawn answer.
+
+**Looks different**
+
+- `tools/pack.py` gathers the letters of Polish, Turkish, Russian and their like too. An app's `assets` folder from before lacks them, and draws
+  those letters in the system's face: run it once more, over the same folder.
+
+## `dd8d7a31`, 24 December 2026, after `1b5610bd`
 
 **Write instead**
 

@@ -218,6 +218,38 @@ and were measured in a browser once; `node tools/extract.mjs --roots --look parl
 area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood`,
 `looks/ichor.blood`, `looks/brimstone.blood` and the four above are whole looks made this way.
 
+## What an app ships
+
+A look is a folder of tables and letters, and there are two ways to give an app one.
+
+**Beside the program.** `python3 tools/pack.py ../app/assets workshop` gathers the look into a folder, about 9 MB, and `Theme.load` is told
+where that is. Several looks can lie in it, to choose from while the app runs.
+
+**Inside the program.** `python3 tools/carry.py ../app workshop` writes the look down as `carried.blood`, a file of the app's own source, and
+the app says
+
+```blood
+let t = raktui.Theme.load(app.carried.folder()?, "workshop", "cobalt", .Light)?
+```
+
+with the app's name for `app` and `caps: [.Env, .Fs]` in its package. The program then runs from anywhere with nothing beside it, and draws
+the same to the pixel. Blood's toolkit opens letters from files, so `folder` lays them out once, in the reader's cache folder: `~/.cache/raktui`
+on Linux and `~/Library/Caches/raktui` on a Mac. That takes a moment the first time, and 0.04 s at every start after it.
+
+| inside the program | |
+| --- | --- |
+| Workshop, light and dark, every palette | 0.8 MB, 1.1 in the program |
+| Workshop in light only, `--mode light` | 0.7 MB |
+| Ichor, which is set in one family | 0.4 MB |
+| Lumen, the largest | 1.0 MB |
+| with the letters of Polish, Turkish, Russian and their like, `--more` | up to 0.4 MB more |
+| RaktUI's own words in other languages, `--words de,fr` | 0.01 MB each |
+| for a look of the app's own with `raktui.dress`, `lumen --base` | 1.2 MB |
+
+A program with a chart, a table and a drawn answer comes to 4.6 MB with its look, as `python3 tools/start.py ../my-app --from figures --inside`
+starts one. Only what an app draws is in it, so there is no smaller RaktUI to choose. What Blood fetches of RaktUI for an app is its
+source, 3 MB, and none of the assets.
+
 ## A theme file of mistri's
 
 If you have one already, it works as it is:

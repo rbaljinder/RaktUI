@@ -5,7 +5,7 @@
     python3 tools/pack.py ../app/assets workshop parlor
     python3 tools/pack.py ../app/assets workshop --mode light
 
-All the looks together are 80 MB; one is a few. The folder is what the app hands to `raktui.Theme.load`. Files already in it
+All the looks together are 160 MB; one is a few. To have one inside the program instead: tools/carry.py. The folder is what the app hands to `raktui.Theme.load`. Files already in it
 stay, so a second look can be added later.
 """
 import argparse, os, shutil, sys
@@ -21,6 +21,17 @@ def faces(folder):
         with open(f"{folder}/{name}") as table:
             out.update(face(line[2:].strip()) for line in table if line.startswith("f "))
     return out
+
+
+def more(faces):
+    """The files with the rest of their letters, those of Polish, Turkish, Russian and their like: a host looks for them in `fonts/more`."""
+    out = set()
+    for name in faces:
+        parts = name[:-4].split("_")
+        if len(parts) == 6:
+            forms = "alt" if parts[0] == "inter" and "cv11" in parts[2] else "-"
+            out.add(f"more/{parts[0]}_{parts[1]}_{forms}_{parts[5]}.ttf")
+    return {name for name in out if os.path.exists(f"{ASSETS}/fonts/{name}")}
 
 
 def face(spec):
@@ -39,7 +50,8 @@ def main():
             folder = f"{ASSETS}/themes/{look}-{mode}"
             shutil.copytree(folder, f"{want.to}/themes/{look}-{mode}", dirs_exist_ok=True)
             fonts |= faces(folder)
-    os.makedirs(f"{want.to}/fonts", exist_ok=True)
+    fonts |= more(fonts)
+    os.makedirs(f"{want.to}/fonts/more", exist_ok=True)
     missing = [name for name in sorted(fonts) if not os.path.exists(f"{ASSETS}/fonts/{name}")]
     if missing:
         sys.exit(f"not cut yet, run tools/fonts.py: {', '.join(missing[:5])}")
@@ -51,4 +63,5 @@ def main():
     print(f"{want.to}: {len(fonts)} faces, {size / 1e6:.1f} MB")
 
 
-main()
+if __name__ == "__main__":
+    main()
