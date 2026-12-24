@@ -1,11 +1,14 @@
-// Opens the site as a visitor does and presses its two buttons: `node tools/live.mjs [address] [folder for pictures]`.
-// It fails where a page has an error, an app does not draw, or an app does not answer a click. Needs Playwright with Chromium.
+// Opens the site as a visitor does and presses its two buttons: `node tools/live.mjs [address] [folder for pictures] [chromium, firefox or webkit]`.
+// It fails where a page has an error, an app does not draw, or an app does not answer a click. Needs Playwright with that browser.
+// WebKit is what Safari is made of.
 import { createRequire } from 'node:module';
 import { mkdirSync } from 'node:fs';
-const { chromium } = createRequire((process.env.NODE_PATH ?? process.cwd() + '/node_modules') + '/')('playwright');
-const [site = 'https://raktui.dev', folder = '.artifacts/live'] = process.argv.slice(2);
+const browsers = createRequire((process.env.NODE_PATH ?? process.cwd() + '/node_modules') + '/')('playwright');
+const [site = 'https://raktui.dev', folder = '.artifacts/live', kind = 'chromium'] = process.argv.slice(2);
 mkdirSync(folder, { recursive: true });
-const browser = await chromium.launch(), faults = [];
+// Firefox keeps WebGL to graphics cards it knows, and a test machine has none.
+const browser = await browsers[kind].launch(kind === 'firefox' ? { firefoxUserPrefs: { 'webgl.force-enabled': true } } : {}), faults = [];
+console.log(`${kind} ${browser.version()}`);
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const scale = await context.newPage();
 // How many colours a picture has, and which share of its dots differ from another's.
@@ -27,6 +30,7 @@ const until = async (seconds, done) => {
 const visit = async (button, name, click) => {
   const page = await context.newPage(), began = Date.now();
   page.on('pageerror', e => faults.push(`${name}: ${e.message}`));
+  page.on('console', m => { if (m.type() === 'error') console.log(`${name} says: ${m.text().slice(0, 300)}`); });
   page.on('response', r => { if (r.status() >= 400) faults.push(`${name}: ${r.status()} ${r.url()}`); });
   await page.goto(site);
   await page.getByRole('link', { name: button }).first().click();
@@ -35,7 +39,7 @@ const visit = async (button, name, click) => {
   let first;
   const drawn = await until(60, async () => (await look(first = await shot())).colours > 500);
   const took = ((Date.now() - began) / 1000).toFixed(1);
-  if (!drawn) faults.push(`${name}: nothing is drawn after a minute`);
+  if (!drawn) faults.push(`${name}: nothing is drawn after a minute. The page says: ${(await page.innerText('body')).slice(0, 300)}`);
   await page.waitForTimeout(1500);
   first = await page.screenshot({ path: `${folder}/${name}-1.png` });
   await page.mouse.click(...click);
@@ -57,8 +61,9 @@ if (!picture.ok) faults.push('the picture of the card is not there');
 // The sample of a look of one's own is a film: it has to arrive, and to move once it is on the screen.
 const fire = front.locator('#fire');
 await fire.scrollIntoViewIfNeeded();
-await front.waitForFunction(() => document.getElementById('fire').currentTime > 0.3, null, { timeout: 20000 });
-console.log(`the film of Brimstone runs: ${await fire.evaluate(f => `${f.videoWidth}x${f.videoHeight}, ${f.duration.toFixed(1)} s`)}`);
+const runs = await front.waitForFunction(() => document.getElementById('fire').currentTime > 0.3, null, { timeout: 20000 }).catch(() => null);
+if (!runs) faults.push(`the film of Brimstone stands still: ${await fire.evaluate(f => f.error?.message || `state ${f.readyState}, ${f.currentSrc}`)}`);
+else console.log(`the film of Brimstone runs: ${await fire.evaluate(f => `${f.videoWidth}x${f.videoHeight}, ${f.duration.toFixed(1)} s`)}`);
 
 const looks = front.locator('#looks button');
 await looks.first().waitFor();
