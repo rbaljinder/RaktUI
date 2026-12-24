@@ -166,8 +166,26 @@ The app's own parts are left as a comment that says which stood there, as only t
   `decimals` is how many there always are.
 - `from_zero: false` in `lines` lets the axis begin near the lowest value. Its foot is broken then, so that nobody takes it for zero. Bars and
   filled lines always begin at zero, because their length is what is read.
+- `times` in `lines` stands in place of `labels` for readings that don't come evenly: `["2026-03-02T09:30:00Z", …]`, one for each value, or in
+  each of the `series` its own. Every point stands where its time is, and the axis is ruled at round times by the clock the times are
+  written with. `at` in `marks` is a time then, too.
 
 In your own code these are `raktui.chart_moments`, and `unit`, `decimals` and `from_zero` in `raktui.ChartSpec`.
+
+## Charts over time
+
+```blood
+let fridge = raktui.ChartSeries { label: "Top shelf", values: read.degrees, times: read.times }   // milliseconds since 1970
+let spec = raktui.ChartSpec { unit: "°C", zone: raktui.ChartZone { ahead: 60 }, references: raktui.time_moments(t, happened) }
+raktui.line_chart(mut v, t, "fridge", "Temperature in fridge 2", [], [fridge], s.chart, spec) { e => .Chart(e) }
+```
+
+- `area_chart` takes `times` as well. Series may have different ones. `raktui.times_of` reads written times.
+- Where readings come evenly and some are missing, the line is left open there, or dashed with `bridged: true`. Where they come as they
+  will, `apart` says from how many milliseconds on something is missing.
+- The pointer and the keys go from reading to reading. `e.times(series)` gives the times a range was drawn between, or the one pressed.
+- `raktui.zone_of(written)` finds the clock times were written with. For a zone by name, load it with Blood's `time` package and give its
+  differences as `changes`.
 
 ## Tell the model what was wrong
 

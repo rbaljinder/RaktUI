@@ -1,0 +1,129 @@
+/// Charts over real time: reading times, where readings stand, round times along the axis, and what is missing.
+namespace raktui.chart_time_tests
+
+fn at(iso: str) -> i64 { match raktui.time_of(iso) { .Some(x) => x.0, .None => -1 } }
+
+fn names(times: Vec<str>, wide: f64, zone: raktui.ChartZone = raktui.ChartZone {}) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+    std.text.join([m.words.clone() for m in raktui.time_marks(t, raktui.times_of(times), zone, 40.0, wide, 32.0, 48.0 + wide)], " | ")
+}
+
+test "a time is read with its clock, and what is no time is not" {
+    assert at("1970-01-02T00:00:00Z") == 86400000
+    assert at("2026-03-02T09:30:00Z") == 1772443800000
+    assert at("2026-03-02 09:30") == 1772443800000
+    assert at("2026-03-02") == 1772409600000
+    assert at("2026-03-02T10:30:00.250+01:00") == 1772443800250
+    assert raktui.time_of("2026-03-02T04:00:00-05:30") == .Some((1772443800000, -330))
+    assert raktui.time_of("2026-03-02T09:30+0100") == .Some((1772440200000, 60))
+    for bad in ["", "09:30", "2026-02-30", "2026-03-02T24:61", "2026-03-02T09:30:00 CET", "2026-03-02x09:30", "2026-03-02T09:30:00+1:00", "Mon"] { assert raktui.time_of(bad) is .None }
+}
+
+test "the axis has round times, and the date where a day begins" {
+    provide { std.sys.Host } {
+        assert names(["2026-03-02T09:02:00Z", "2026-03-02T09:33:00Z"], 600.0)? == "9:05 AM | 9:10 AM | 9:15 AM | 9:20 AM | 9:25 AM | 9:30 AM"
+        assert names(["2026-03-02T21:10:00Z", "2026-03-03T03:20:00Z"], 600.0)? == "10 PM | 11 PM | Mar 3 | 1 AM | 2 AM | 3 AM"
+        assert names(["2026-03-02T21:10:00Z", "2026-03-07T03:20:00Z"], 600.0)? == "Mar 3 | 12 PM | Mar 4 | 12 PM | Mar 5 | 12 PM | Mar 6 | 12 PM | Mar 7"
+        assert names(["2025-11-12", "2026-04-20"], 300.0)? == "Dec | 2026 | Feb | Mar | Apr"
+        assert names(["2016-06-01", "2026-04-20"], 600.0)? == "2017 | 2018 | 2019 | 2020 | 2021 | 2022 | 2023 | 2024 | 2025 | 2026"
+        // No room for two of them: the ends say it.
+        assert names(["2026-03-02T09:02:10Z", "2026-03-02T09:02:11Z"], 300.0)? == "9:02:10 AM | 9:02:11 AM" || names(["2026-03-02T09:02:10Z", "2026-03-02T09:02:11Z"], 300.0)? == "Mar 2, 9:02:10 AM | Mar 2, 9:02:11 AM"
+        assert names(["2026-03-02T09:02:00Z"], 300.0)? == "Mar 2, 9:02 AM"
+        assert names([], 300.0)? == ""
+    }
+}
+
+test "the clock on the wall decides what is round, also where it is put forward" {
+    provide { std.sys.Host } {
+        assert names(["2026-03-02T18:10:00Z", "2026-03-02T21:10:00Z"], 260.0, raktui.ChartZone { ahead: 330 })? == "Mar 3 | 1 AM | 2 AM"
+        // On 29 March 2026 the clocks in Oslo went from 2 to 3 at 01:00 UTC.
+        let written: Vec<str> = ["2026-03-29T00:30:00+01:00", "2026-03-29T01:30:00+01:00", "2026-03-29T03:30:00+02:00", "2026-03-29T05:30:00+02:00"]
+        let zone = raktui.zone_of(written)
+        assert zone.changes.len() == 2
+        assert names(written, 400.0, zone)? == "1 AM | 3 AM | 4 AM | 5 AM"
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        assert raktui.time_words(t, at("2026-03-29T01:30:00Z"), zone) == "Mar 29, 3:30 AM"
+    }
+}
+
+fn series(label: str, times: Vec<str>, values: [f64]) -> raktui.ChartSeries { raktui.ChartSeries { label: label.clone(), times: raktui.times_of(times), values: raktui.chart_values(values) } }
+
+test "readings stand where their time is, in series with times of their own" {
+    let a = series("A", ["2026-03-02T09:00:00Z", "2026-03-02T09:10:00Z", "2026-03-02T10:00:00Z"], [1.0, 2.0, 3.0])
+    let b = series("B", ["2026-03-02T09:30:00Z", "2026-03-02T09:10:00Z"], [5.0, 4.0])
+    let run = raktui.time_run([a.clone(), b.clone()], raktui.ChartSpec {}, false)
+    assert run.times.len() == 4
+    assert raktui.time_places(run.times, 10.0, 600.0) == [10.0, 110.0, 310.0, 610.0]
+    assert run.series[0].values == [.Some(1.0), .Some(2.0), .None, .Some(3.0)]
+    // Out of order is put in order.
+    assert run.series[1].values == [.None, .Some(4.0), .Some(5.0), .None]
+    assert run.series[0].skips(2) && !run.series[0].skips(3)
+    // The pointer and the keys pass the times only a series that was put away has.
+    let on = raktui.times_on(run, raktui.ChartState { hidden: 2 })
+    assert on == [true, true, false, true]
+    assert raktui.nearest_place(320.0, [10.0, 110.0, 310.0, 610.0], on) == .Some(1)
+    assert raktui.time_on(2, .Some(1), on) == .Some(3) && raktui.time_on(2, .Some(3), on) == .Some(1)
+    assert raktui.ChartEvent.Range { from: 1, to: 3 }.times([a.clone(), b.clone()]) == .Some((at("2026-03-02T09:10:00Z"), at("2026-03-02T10:00:00Z")))
+    // One that stands on another is as high between its readings as the line there.
+    let stacked = raktui.time_run([a, b], raktui.ChartSpec {}, true)
+    assert stacked.series[0].values[2] == .Some(2.4)
+}
+
+test "a stretch without readings is left open where they come evenly, and where the app says how long" {
+    let every = ["2026-03-02T09:${raktui.date_two(i * 5)}:00Z" for i in 0i64..6]
+    every.push("2026-03-02T10:20:00Z")
+    every.push("2026-03-02T10:25:00Z")
+    let s = series("A", every, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])
+    let run = raktui.time_run([s], raktui.ChartSpec {}, false)
+    assert run.series[0].fresh(6) && !run.series[0].fresh(5) && !run.series[0].fresh(7)
+    let wild = series("A", ["2026-03-02T09:00:00Z", "2026-03-02T09:01:00Z", "2026-03-02T09:20:00Z", "2026-03-02T09:22:00Z", "2026-03-02T10:30:00Z", "2026-03-02T11:00:00Z"], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0])
+    let free = raktui.time_run([wild.clone()], raktui.ChartSpec {}, false)
+    for i in 0..6 { assert !free.series[0].fresh(i) }
+    let told = raktui.time_run([wild], raktui.ChartSpec { apart: 3600000 }, false)
+    assert told.series[0].fresh(4) && !told.series[0].fresh(5)
+}
+
+test "a moment stands at its time, between two readings, and none beyond them" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let s = series("A", ["2026-03-02T09:00:00Z", "2026-03-02T09:10:00Z", "2026-03-02T09:30:00Z"], [1.0, 2.0, 3.0])
+        let marks = raktui.time_moments(t, [raktui.ChartMoment { at: "2026-03-02T09:15:00Z", label: "Version 41" }, raktui.ChartMoment { at: "2026-03-02T11:00:00Z", label: "Later" }, raktui.ChartMoment { at: "noon", label: "No time" }], [raktui.ChartReference { value: 2.5, label: "Target" }])
+        assert marks.len() == 3
+        let run = raktui.time_run([s], raktui.ChartSpec { references: marks }, false)
+        assert run.references.len() == 2 && run.references[0].value == 2.5 && run.references[1].value == 1.25
+    }
+}
+
+test "many readings are told by their ends, lowest and highest" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let s = raktui.ChartSeries { label: "Fridge", values: [] }
+        for i in 0i64..100 {
+            s.times.push(at("2026-03-02T09:00:00Z") + i * 60000)
+            s.values.push(.Some(if i == 40 { 9.0 } else if i == 70 { 1.0 } else { 4.0 }))
+        }
+        let run = raktui.time_run([s], raktui.ChartSpec { unit: "°C" }, false)
+        let said = raktui.time_told(t, "Temperature", run, raktui.ChartState {}, raktui.ChartSpec { unit: "°C" }).replace("\u{a0}", " ").replace("\u{202f}", " ")
+        assert said == "Temperature. Fridge. Mar 2, 9 AM: 4 °C. Mar 2, 10:39 AM: 4 °C. Lowest, Mar 2, 10:10 AM: 1 °C. Highest, Mar 2, 9:40 AM: 9 °C"
+    }
+}
+
+test "an answer draws lines over time, says what is wrong with its times, and is written as code" {
+    let a = raktui.DrawnAnswer.of(r#"{"id":"p95","kind":"lines","times":["2026-03-02T09:30:00+01:00","2026-03-02T09:34:00+01:00","2026-03-02T10:20:00+01:00"],"values":[180,610,640],"marks":[{"at":"2026-03-02T09:40:00+01:00","label":"Version 41"}]}
+{"id":"two","kind":"lines","series":[{"label":"A","values":[1,2],"times":["2026-03-02","2026-03-04"]},{"label":"B","values":[3],"times":["2026-03-03"]}]}"#)
+    assert a.problems().len() == 0
+    let code = a.source()
+    // Long lines are broken where they are too long.
+    let whole = std.text.join([word.clone() for word in code.split_whitespace()], "")
+    assert whole.contains("\"Chart\",[],[raktui.ChartSeries") && whole.contains("raktui.time_moments(t,") && whole.contains("zone:raktui.zone_of([")
+    let b = raktui.DrawnAnswer.of(r#"{"id":"a","kind":"lines","times":["2026-03-02T09:30:00Z","soon"],"values":[1,2]}
+{"id":"b","kind":"lines","times":["2026-03-02T09:30:00Z"],"values":[1,2],"marks":[{"at":"noon","label":"Lunch"}]}
+{"id":"c","kind":"lines","values":[1,2]}"#)
+    let said = ""
+    for p in b.problems() { said.push("${p.id} ${p.said}\n") }
+    assert said == r#"a It has the time `soon`, which cannot be read: write times such as 2026-03-02T09:30:00Z.
+b It has 1 `times` and 2 `values`: give the time each value was read at.
+b Its mark `Lunch` is at `noon`, which is no time: write one such as 2026-03-02T09:30:00Z.
+c It has neither `labels` nor `times`: write a list of words, such as ["Mon","Tue"] as `labels`, or when each value was read as `times`.
+"#
+}

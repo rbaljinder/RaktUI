@@ -4,7 +4,17 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `7d9cfb8b`
+## Next, after `ac074315`
+
+**New**
+
+- `line_chart` and `area_chart` draw over real time: give each `ChartSeries` its `times` and leave `labels` empty. The axis has round times
+  by the clock in `ChartSpec.zone`, the line is left open where readings are missing (`apart`, `bridged`), and `ChartEvent.times` gives back
+  the times that were picked. `time_moments`, `times_of`, `time_of`, `zone_of`, `chart_times` and `time_words` go with it.
+- `ChartSpec.bridged` also dashes a line over a label without a value.
+- Drawn answers: `times` in `lines`, for the whole chart or for each of its series.
+
+## `ac074315`, 24 December 2026, after `7d9cfb8b`
 
 **Look at this in your app**
 
