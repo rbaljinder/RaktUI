@@ -9,6 +9,15 @@ mkdirSync(folder, { recursive: true });
 // Firefox keeps WebGL to graphics cards it knows, and a test machine has none.
 const browser = await browsers[kind].launch(kind === 'firefox' ? { firefoxUserPrefs: { 'webgl.force-enabled': true } } : {}), faults = [];
 console.log(`${kind} ${browser.version()}`);
+const graphics = await browser.newPage();
+console.log('WebGL 2:', await graphics.evaluate(() => {
+  const canvas = document.createElement('canvas');
+  let why = '';
+  canvas.addEventListener('webglcontextcreationerror', e => { why = e.statusMessage; });
+  const gl = canvas.getContext('webgl2');
+  return gl ? gl.getParameter(gl.RENDERER) : `none, ${why}`;
+}));
+await graphics.close();
 const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
 const scale = await context.newPage();
 // How many colours a picture has, and which share of its dots differ from another's.
