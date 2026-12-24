@@ -149,10 +149,13 @@ async function phone(device) {
     }, [type, ...last = at[0] ?? last])
   // `steps` moves of a frame each, the finger down for `rest` milliseconds first and as long again before it lifts.
   async function drag([x, y], [dx, dy], { rest = 0, steps = 8, linger = 0 } = {}) {
-    await touch('touchStart', [x, y])
+    const to = i => touch('touchMove', [x + dx * i / steps, y + dy * i / steps])
+    // One that does not rest is on its way with the touch itself: a busy machine would have it lie there until it holds.
+    const off = rest ? 0 : Math.min(steps, Math.ceil(9 * steps / Math.max(Math.hypot(dx, dy), 1)))
+    await Promise.all([touch('touchStart', [x, y]), ...Array.from({ length: off }, (_, i) => to(i + 1))])
     await page.waitForTimeout(rest)
-    for (let i = 1; i <= steps; i++) {
-      await touch('touchMove', [x + dx * i / steps, y + dy * i / steps])
+    for (let i = off + 1; i <= steps; i++) {
+      await to(i)
       await page.waitForTimeout(16)
     }
     await page.waitForTimeout(linger)
