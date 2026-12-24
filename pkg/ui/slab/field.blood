@@ -41,7 +41,10 @@ priv fn field_cluster_pos(bytes: [u8], at: u32, len: u32, upto: u32) -> (u64, u6
 @budget(max_heap_allocs: 0)
 priv fn field_cluster_x(bytes: [u8], at: u32, len: u32, upto: u32, width: f32, scroll: f32) -> f32 {
     let (prefix, total) = field_cluster_pos(bytes, at, len, upto)
-    if total == 0u64 { 0.0 } else { (prefix.to_f64() / total.to_f64()).to_f32() * width - scroll }
+    if total == 0u64 { return 0.0 }
+    let x = (prefix.to_f64() / total.to_f64()).to_f32() * width
+    let from = at.to_u64()
+    (if runs_back(bytes[from..from + field_span_avail(bytes, at, len).to_u64()]) { width - x } else { x }) - scroll
 }
 
 @budget(max_heap_allocs: 0)
@@ -869,8 +872,16 @@ fn place_field_focus<Msg>(mut w: ui.Scene<Msg>, id: ui.Id) -> bool {
 @budget(max_heap_allocs: 0)
 priv fn field_hit_clusters(bytes: [u8], span: (u32, u32), local_x: f32, width: f32) -> u32 {
     let avail = field_span_avail(bytes, span.0, span.1).to_u64()
-    if avail == 0u64 || local_x <= 0.0 { return 0u32 }
     let base = span.0.to_u64()
+    if avail > 0u64 && runs_back(bytes[base..base + avail]) { return field_hit_ahead(bytes, span, width - local_x, width) }
+    field_hit_ahead(bytes, span, local_x, width)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn field_hit_ahead(bytes: [u8], span: (u32, u32), local_x: f32, width: f32) -> u32 {
+    let avail = field_span_avail(bytes, span.0, span.1).to_u64()
+    let base = span.0.to_u64()
+    if avail == 0u64 || local_x <= 0.0 { return 0u32 }
     let limit = base + avail
     let total = field_cluster_pos(bytes, span.0, span.1, span.1).1
     if total == 0u64 || !(width > 0.0) { return 0u32 }
@@ -977,11 +988,34 @@ fn active_sel_bounds(eph: ui.engine.Ephemera, field: ui.Id, avail: u32) -> Optio
     if a == h { .None } else if a < h { .Some((a, h)) } else { .Some((h, a)) }
 }
 
+/// RaktUI: whether a line runs from right to left, by its first letter that has a direction.
+@budget(max_heap_allocs: 0)
+fn runs_back(text: [u8]) -> bool {
+    let at: u64 = 0u64
+    while at < text.len() {
+        let (c, step) = ui.utf8_scalar(text, at, text.len())
+        if step == 0u64 { return false }
+        let kind = ui.bidi_class(c)
+        if kind == ui.tokens.BIDI_L { return false }
+        if kind == ui.tokens.BIDI_R || kind == ui.tokens.BIDI_AL { return true }
+        at += step
+    }
+    false
+}
+
+/// RaktUI: a field's letters measured by the host, with the font it draws them in; nothing without one.
+layer DrawnSpan(font: ui.Font): ui.SpanWidth needs { ui.engine.HostTextOps } {
+    fn width(text: Vec<u8>, lo: u64, hi: u64) -> f32 {
+        if hi <= lo || hi > text.len() { return 0.0 }
+        match ui.engine.HostTextOps.line(font, text, lo.to_u32(), (hi - lo).to_u32()) { .Some(m) => ui.nonneg_f32(m.w), .None => 0.0 }
+    }
+}
+
 /// Moves the focused field's caret one `unit` left or right through the shared `ui.edit_step`
 /// core; `shift` extends the selection from its anchor, and a plain grapheme step first
 /// collapses a selection to its edge.
 @budget(max_heap_allocs: 0)
-fn step_caret_key<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, go_right: bool, shift: bool) -> ui.engine.FrameKind {
+fn step_caret_key<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, to_right: bool, shift: bool) -> ui.engine.FrameKind {
     let .Some(value) = w.eph.caret else { return ui.engine.FrameKind.Idle }
     // A moving `View.spring` asks for a rebuild every frame but changes no text.
     let stale = w.pending is .Rebuild { cause } && !(cause is .Motion)
@@ -991,6 +1025,8 @@ fn step_caret_key<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, go_right: bool,
     let bytes: [u8] = if w.staged { w.draft.decl.bytes.view_of() } else { w.slab.v.decl.bytes.view_of() }
     let avail = field_span_avail(bytes, span.0, span.1)
     let caret = field_clamp_u32(value.at, avail)
+    // RaktUI: in words that run from right to left the text goes on to the left.
+    let go_right = to_right != (!(unit is .Line) && runs_back(bytes[span.0.to_u64()..span.0.to_u64() + avail.to_u64()]))
     let next = ui.edit_step(bytes, span.0.to_u64(), avail.to_u64(), caret.to_u64(), go_right, unit).to_u32()
     if shift {
         let anchor: u32 = match w.eph.selection {

@@ -154,7 +154,43 @@
  }
 --- a/pkg/ui/field/layout.blood
 +++ b/pkg/ui/field/layout.blood
-@@ -142,7 +142,7 @@
+@@ -56,6 +56,35 @@
+     }
+ }
+ 
++/// RaktUI: the same for a field whose text the frame measures, as `SpanWidth` does, and which has no layout of its own.
++fn FieldLine.measure(mut line: FieldLine, text: str, font: FieldFont, epoch: u64) needs { ui.SpanWidth } {
++    // Which fonts were there: a page fetches them while it runs.
++    line.host = epoch
++    line.font = font
++    line.dirty = false
++    line.scroll = 0.0
++    line.ordered = true
++    line.width = 0.0
++    line.bytes.clear()
++    line.bytes.push(0)
++    let at: u64 = 0
++    while at < text.len {
++        at = text.next_grapheme(at)
++        line.bytes.push(at)
++    }
++    let owned = std.bytes.of_str(text)
++    if ui.bidi_offsets(owned, line.bytes, mut line.x) != line.bytes.len() {
++        line.bytes.clear()
++        line.x.clear()
++        line.dirty = true
++        return
++    }
++    for x in line.x {
++        if x < line.width { line.ordered = false }
++        if x > line.width { line.width = x }
++    }
++}
++
+ @budget(max_heap_allocs: 0)
+ fn FieldLine.offset(line: FieldLine, byte: u64) -> f32 {
+     let lo: u64 = 0
+@@ -142,7 +171,7 @@
      let lo = ui.edit_utf16(f.value, 0, f.value.len, s.start())
      let hi = if s.empty() { lo } else { ui.edit_utf16(f.value, 0, f.value.len, s.end()) }
      ui.ImeCursor { x: viewport.x + f.caret_x(), y: viewport.y, w: 1.5, h: viewport.h,
@@ -398,6 +434,15 @@
              // RUN_TRIM_CAP is single-line non-field text only: multiline editors keep wrapping, and
              // single-line fields keep advance-width centering so caret/selection/IME stay aligned.
              let trim_bit: u8 = if !has_field && !is_ml_field && !was_field && shown.style[i].text_trim is ui.TextTrim.Cap { ui.engine.RUN_TRIM_CAP } else { 0u8 }
+@@ -1318,7 +1328,7 @@
+                 while slide < decl.slides.len() && decl.slides[slide].node.to_u64() < i { slide += 1 }
+                 if slide < decl.slides.len() && decl.slides[slide].node.to_u64() == i {
+                     let t = decl.slides[slide]
+-                    run = run.shifted(t.dx, t.dy, 0.0)
++                    run = run.shifted(if shown.turns_at(i) { 0.0 - t.dx } else { t.dx }, t.dy, 0.0)
+                     run.fade_y = t.fade_y
+                     slide += 1
+                 }
 @@ -1363,7 +1373,7 @@
              if cur.row < i { encode_rows(decl, shown, theme, gctx, cur.row, i, mut cur.slide, mut cur.field_slide, mut bands, mut fb) }
              let at = shown.presented[i]
@@ -473,17 +518,52 @@
 -    if bands.tris_mixed { stable_partition_tris_base_first(mut fb.tris) }
 -    if bands.strokes_mixed { stable_partition_strokes_base_first(mut fb.strokes) }
  }
+--- a/pkg/ui/gpu/paint_rect.blood
++++ b/pkg/ui/gpu/paint_rect.blood
+@@ -67,6 +67,8 @@
+     if !(box.w > 0.0 && box.h > 0.0 && alpha > 0.0 && alpha <= 1.0) { return }
+     if !ui.paint_bounds_ok(box) || !ui.paint_bounds_ok(s.clip[i]) { return }
+     let rect = p.at.offset(box.x + p.pin_x.offset(box.w - p.at.w), box.y + p.pin_y.offset(box.h - p.at.h))
++    // RaktUI: on a page read from the right a mark is on the other side of its box. A field's own marks were made there.
++    if !own_clip && s.turns_at(i) { rect = ui.Rect { x: box.x * 2.0 + box.w - rect.x - rect.w, ..rect } }
+     let base_r = s.clip_radii_at(i)
+     let (clip, clip_r) = if own_clip {
+         ui.engine.clip_rounded_to(s.clip[i], base_r, box, resolve_corner_radii(s.style[i], box))
 --- a/pkg/ui/gpu/paint_text.blood
 +++ b/pkg/ui/gpu/paint_text.blood
-@@ -131,7 +131,7 @@
+@@ -124,22 +124,27 @@
+         let py = ui.pin_from_code((it.flags >> 2u8) & 3u8)
+         let local = ui.Rect.new(it.x, it.y, it.w, it.h)
+         let run_tr = local.offset(box.x + px.offset(box.w - it.w), box.y + py.offset(box.h - it.h))
++        // RaktUI: on a page read from the right words stand on the other side of their box, and at the other side of theirs.
++        let turns = shown.turns_at(i)
++        if turns { run_tr = ui.Rect { x: box.x * 2.0 + box.w - run_tr.x - run_tr.w, ..run_tr } }
++        let shift_x = if turns { 0.0 - it.shift_x } else { it.shift_x }
++        let side = if turns && (it.align & 3u8) != 1u8 { 2u8 - (it.align & 3u8) } else { it.align & 3u8 }
+         if !ui.paint_bounds_ok(run_tr) { continue }
+-        let shifted_tr = ui.Rect.new(run_tr.x + it.shift_x, run_tr.y + it.shift_y, run_tr.w, run_tr.h)
++        let shifted_tr = ui.Rect.new(run_tr.x + shift_x, run_tr.y + it.shift_y, run_tr.w, run_tr.h)
+         if !ui.paint_bounds_ok(shifted_tr) { continue }
+         let pad = 16.0 * (it.size_pt / 13.0)
          if !touches_clip(shifted_tr, run_clip, pad) { continue }
  
          fb.glyph_layers |= if overlay { 2u8 } else { 1u8 }
 -        let pol_bit: u8 = if it.ink_lin < bg_lin { ui.engine.RUN_ON_LIGHT } else { ui.engine.RUN_ON_DARK }
 +        let pol_bit: u8 = ui.engine.run_ground(it.ink_lin, bg_lin)
          let trim_bit: u8 = if (it.flags & PT_FLAG_TRIM_CAP) != 0u8 { ui.engine.RUN_TRIM_CAP } else { 0u8 }
-         let align: u8 = (it.align & 3u8) | trim_bit | pol_bit | overlay_bit
+-        let align: u8 = (it.align & 3u8) | trim_bit | pol_bit | overlay_bit
++        let align: u8 = side | trim_bit | pol_bit | overlay_bit
          let run = ui.engine.text_run(
+             run_tr, run_clip, it.byte_off, it.byte_len, it.size_pt, it.face, align,
+             it.rgb[0u64], it.rgb[1u64], it.rgb[2u64], a_u8,
+         )
+-        if it.shift_x != 0.0 || it.shift_y != 0.0 {
+-            run = run.shifted(it.shift_x, it.shift_y, 0.0)
++        if shift_x != 0.0 || it.shift_y != 0.0 {
++            run = run.shifted(shift_x, it.shift_y, 0.0)
+         }
+         if it.fade_y != 0.0 { run.fade_y = it.fade_y }
+         let run_band: u32 = if shifted_tr.w > 0.0 && shifted_tr.h > 0.0 {
 --- a/pkg/ui/host/abi.blood
 +++ b/pkg/ui/host/abi.blood
 @@ -203,19 +203,20 @@
@@ -899,7 +979,7 @@
 +}
 --- a/pkg/ui/linux/parts_linux.h
 +++ b/pkg/ui/linux/parts_linux.h
-@@ -0,0 +1,343 @@
+@@ -0,0 +1,345 @@
 +// RaktUI: a text cut into the parts HarfBuzz can shape, each of one script, one direction and one font that has its letters.
 +// text_linux.c draws by them and wgpu_linux.c measures by them, so a text is as wide as it is drawn.
 +//
@@ -977,6 +1057,8 @@
 +    if (c == ',' || c == '.' || c == ':' || c == '/' || c == 0x00A0u || c == 0x060Cu || c == 0x202Fu) return BIDI_CS;
 +    if (c == '#' || c == '%' || c == 0x00B0u || c == 0x066Au || cat == HB_UNICODE_GENERAL_CATEGORY_CURRENCY_SYMBOL) return BIDI_ET;
 +    if (c == 0x200Eu) return BIDI_L;
++    // The stretch between Arabic letters, which every script that joins shares.
++    if (c == 0x0640u) return BIDI_AL;
 +    if (c == 0x200Fu) return BIDI_R;
 +    switch (cat) {
 +        case HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK:
@@ -1734,7 +1816,7 @@
      uint32_t lines = 0;
      uint32_t p0 = 0;
      while (p0 <= len) {
-@@ -491,14 +631,22 @@
+@@ -491,14 +631,32 @@
              uint32_t i = start, brk = UINT32_MAX;
              while (i < n) {
                  float a = t->shaped[i].adv;
@@ -1755,11 +1837,21 @@
              uint32_t end = i, next = i;
              if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1; }
 -            emit_range(t, em, f, fb, start, end, box_x, base);
-+            emit_range(t, em, f, fb, s + p0, start, end, box_x, base);
++            /* RaktUI: lines stand at the side, or in the middle, that the run asks for; a space at their end takes no room there. */
++            float ox = box_x;
++            uint8_t al = tr->align & 0x03u;
++            if (al == 1u || al == 2u) {
++                float lw = 0.0f;
++                uint32_t last = end;
++                while (last > start && s[p0 + t->shaped[last - 1u].cluster] == ' ') last--;
++                for (uint32_t k = start; k < last; k++) lw += t->shaped[k].adv;
++                if (lw < box_w) ox += (box_w - lw) * (al == 1u ? 0.5f : 1.0f);
++            }
++            emit_range(t, em, f, fb, s + p0, start, end, ox, base);
              lines++;
              base += pitch;
              start = next;
-@@ -552,8 +700,10 @@
+@@ -552,8 +710,10 @@
          bool banded = (tr->align & (UI_RUN_BANDED | UI_RUN_CLIP_INDEX)) == (UI_RUN_BANDED | UI_RUN_CLIP_INDEX);
          ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
          bool has_ref = false;
@@ -1772,7 +1864,7 @@
          if (clip_indexed) {
              uint32_t ref_ix = 0u;
              memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
-@@ -579,6 +729,7 @@
+@@ -579,6 +739,7 @@
          if (!isfinite(cx) || !isfinite(cy) || !(cw > 0.5f) || !(ch > 0.5f)) continue;
          // Every text run requires a clip slot; fail closed (drop) when the clip table is full.
          if (!clips || !clip_count || *clip_count >= clip_cap) continue;
@@ -1780,7 +1872,7 @@
          SizedFont *fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
          SizedFont *f = get_font(t, tr->face, tr->size_milli);
          if (!f) continue;
-@@ -602,7 +753,7 @@
+@@ -602,7 +763,7 @@
                  .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
              };
          }
@@ -1789,7 +1881,7 @@
          em.clip_ix = clip_ix | (pol << 30);
          float a = (float)tr->rgba[3] / 255.0f;
          em.color = (blood_f16x4){
-@@ -613,7 +764,7 @@
+@@ -613,7 +774,7 @@
          if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
          if (fb == f) fb = NULL;
          const uint8_t *s = text_bytes + tr->byte_off;
@@ -1798,7 +1890,7 @@
          if ((tr->align & UI_RUN_TRIM_CAP) == 0u && tr->rect[3] > size_pt * 2.2f) emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
          else emit_line(t, &em, f, fb, s, tr->byte_len, tr);
      }
-@@ -636,8 +787,8 @@
+@@ -636,8 +797,8 @@
  // Matches ui.engine.size_pt_to_milli in pkg/ui/gpu/abi.blood for finite sizes; invalid/non-finite sizes return 0.
  static uint16_t ft_size_milli(float size_pt) {
      if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
@@ -2263,7 +2355,7 @@
          bool ok = true;
          bool trim_cap = (tr->align & UI_RUN_TRIM_CAP) != 0u;
          if (!trim_cap && tr->rect[3] > size_pt * 2.2f) {
-@@ -3488,7 +3488,7 @@
+@@ -3488,16 +3488,19 @@
                  // height) with no paragraph spacing. CoreText's natural line height rounds up,
                  // which would drop trailing lines from an N-line box.
                  CGFloat line_h = CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font);
@@ -2271,8 +2363,22 @@
 +                if (!(line_h > 0.0) || !isfinite(line_h)) line_h = (CGFloat)tr->size_milli / 64.0;
                  CGFloat line_mult = 1.0;
                  CGFloat para_space = 0.0;
-                 CTParagraphStyleSetting psettings[4] = {
-@@ -4189,7 +4189,7 @@
+-                CTParagraphStyleSetting psettings[4] = {
++                // RaktUI: the run's own side is set below, so a line of either direction begins at the left here.
++                CTTextAlignment para_side = kCTTextAlignmentLeft;
++                CTParagraphStyleSetting psettings[5] = {
++                    { kCTParagraphStyleSpecifierAlignment, sizeof(CTTextAlignment), &para_side },
+                     { kCTParagraphStyleSpecifierLineHeightMultiple, sizeof(CGFloat), &line_mult },
+                     { kCTParagraphStyleSpecifierParagraphSpacing, sizeof(CGFloat), &para_space },
+                     { kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &line_h },
+                     { kCTParagraphStyleSpecifierMaximumLineHeight, sizeof(CGFloat), &line_h },
+                 };
+-                CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 4);
++                CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 5);
+                 const void *mkeys[2] = { kCTFontAttributeName, kCTParagraphStyleAttributeName };
+                 const void *mvals[2] = { font, pstyle };
+                 CFDictionaryRef attrs = pstyle ? CFDictionaryCreate(NULL, mkeys, mvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+@@ -4189,7 +4192,7 @@
  #if TARGET_OS_IOS
          UIImageSymbolWeight weights[] = { UIImageSymbolWeightRegular, UIImageSymbolWeightMedium,
                                           UIImageSymbolWeightSemibold, UIImageSymbolWeightBold };
@@ -2281,7 +2387,7 @@
          UIImageSymbolConfiguration *cfg = [UIImageSymbolConfiguration configurationWithPointSize:pt
              weight:weights[MIN(weight & 7u, 3u)]];
          if (weight & UI_ICON_MULTICOLOR) {
-@@ -4203,7 +4203,7 @@
+@@ -4203,7 +4206,7 @@
              if (!base) return NULL;
              bool multicolor = (weight & UI_ICON_MULTICOLOR) != 0u;
              uint8_t bw = weight & 7u;
@@ -2751,7 +2857,15 @@
 +}
 --- a/pkg/ui/motion/morph.blood
 +++ b/pkg/ui/motion/morph.blood
-@@ -129,6 +129,7 @@
+@@ -76,6 +76,7 @@
+     let id = d.id[i]
+     let key = ui.handoff.StyleKey { window, id: id.bits, owner_gen: d.owner_gen[i] }
+     let r = drawn.presented[i]
++    if drawn.turned > 0.0 && i < drawn.turns.len() { r = if drawn.turns[i] == TURNS { turned_rect(r, drawn.turned) } else { ui.Rect { x: r.x - drawn.turns[i], ..r } } }
+     let x = t.at(id, .X, now)
+     let y = t.at(id, .Y, now)
+     let before = inherited(t, eph, d, i, last)
+@@ -129,6 +130,7 @@
      t.items.clear()
      for slot in mut t.keyed.slots { slot = NO_SLOT }
      t.handoffs.clear()
@@ -2832,7 +2946,16 @@
      /// The live incarnation `focus` was last confirmed against, so a retired
 --- a/pkg/ui/routing/projection.blood
 +++ b/pkg/ui/routing/projection.blood
-@@ -413,13 +413,18 @@
+@@ -357,6 +357,8 @@
+     let hover_ix: u64 = std.u64.MAX
+     let press_ix: u64 = std.u64.MAX
+     let any_hover_fx = false
++    // RaktUI: the width of a page to be turned over once all of it stands.
++    let wide: f32 = if decl.leftward && n > 0u64 { laid.target[0].w } else { 0.0 }
+     for i in 0..n {
+         let id = decl.id[i]
+         let l = laid.target[i]
+@@ -413,18 +415,33 @@
                  }
              }
          }
@@ -2852,7 +2975,22 @@
          if motion.stretching {
              r.w = ui.nonneg_f32(l.w + motion.at(id, .OffsetW, t_ns).x)
              r.h = ui.nonneg_f32(l.h + motion.at(id, .OffsetH, t_ns).x)
-@@ -433,6 +438,7 @@
+         }
+         shown.presented.push(r)
++        if wide > 0.0 {
++            let turn = if p_node == ui.NO_NODE { TURNS } else { shown.turns[p_node.to_u64()] }
++            if turn == TURNS && decl.styles[decl.style[i].to_u64()].keep_sides {
++                // What is in this box moves along with it; so what cuts it off is taken along too.
++                turn = wide - r.x * 2.0 - r.w
++                p_clip = moved_clip(turned_clip(p_clip, wide), 0.0 - turn)
++                p_clip_radii = turned_radii(p_clip_radii)
++            }
++            shown.turns.push(turn)
++        }
+         shown.clip.push(p_clip)
+         shown.clip_radii.push(p_clip_radii)
+         push_style_reserved(decl, i, mut shown.style)
+@@ -433,6 +450,7 @@
          let snap_fade = shown.style[i].transition is .Snap
          let inherit_ov = false
          let next_fade = if snap_fade { false } else { cur_fade }
@@ -2860,7 +2998,7 @@
          // Resolve the layer once, in tree order. Only a declared overlay
          // owns a backdrop or frosts the content underneath it.
          if p_node != ui.NO_NODE {
-@@ -442,10 +448,11 @@
+@@ -442,10 +460,11 @@
              }
              if !snap_fade && (cur_fade || shown.style[p_ix].fade_exit) {
                  next_fade = !decl.snaps_children(p_ix)
@@ -2873,7 +3011,7 @@
              let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
              if tracked {
                  op = motion.opacity(id, op, t_ns).x
-@@ -453,11 +460,15 @@
+@@ -453,11 +472,15 @@
              }
              if has_pad { st[0u64].pad = decl.pad[i] }
              if motion.styling { motion.surface_at(id, mut st[0u64], t_ns) }
@@ -2890,7 +3028,7 @@
          }
          let inh = shown.style[i].inherit_hover
          let has_hop = shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_)
-@@ -486,6 +497,7 @@
+@@ -486,10 +509,20 @@
          }
      }
      shown.has_hover_effects = any_hover_fx
@@ -2898,7 +3036,31 @@
      for s in decl.shares { shown.tags.push(s) }
      ui.engine.hand_off(decl, motion, t_ns, mut shown)
      ui.engine.keep_ghosts(decl, prev, mut motion, animate, t_ns, mut shown)
-@@ -643,6 +655,65 @@
+     motion.morph.pending = false
++    if wide > 0.0 {
++        for i in 0..n {
++            if shown.turns[i] == TURNS && shown.style[i].text_align is .None && decl.kind[i] is .Text | .Button {
++                shown.style[i].text_align = .Some(decl.font[i].align)
++            }
++        }
++        shown.turned = wide
++        shown.turn(false)
++    }
+     paint_live(decl, t_ns, mut shown)
+     collect_surfaces(decl, mut shown)
+     resolve_tris(decl, mut shown)
+@@ -536,6 +569,10 @@
+         for i in rec.from.to_u64()..rec.to.to_u64() {
+             let moved = if rec.drifts { ui.canvas.drifted(decl.strokes[i], decl.drift[i], t_ns) } else { decl.strokes[i] }
+             let local = decl.canvas_clip[i]
++            if shown.turns_at(node) {
++                moved = turned_stroke(moved, at.w)
++                local = turned_clip(local, at.w)
++            }
+             let no_local = is_no_clip(local)
+             let (eff, eff_r) = if no_local {
+                 (clip, clip_r)
+@@ -643,6 +680,65 @@
          || (decl.has_routes && (decl.msg[i] is .Some(_) || is_draggable_node(decl, i) || is_input_handler_node(decl, i))))
  }
  
@@ -2964,7 +3126,7 @@
  /// Point hits already stop at backdrops. Remove buttons hidden entirely behind
  /// one as well, so Tab, direct activation and host targets see the same scene.
  /// Partly visible buttons remain usable. No extra pass without an overlay.
-@@ -761,6 +832,7 @@
+@@ -761,6 +857,7 @@
          if paint && quad { out.quads.push(ui.engine.Quad { at, clip, state: shown.state[i], alpha }) }
          if paint && run { out.runs.push(ui.engine.Run { at, clip, text_at: decl.text_at[i], text_len: decl.text_len[i], alpha }) }
      }
@@ -2972,7 +3134,7 @@
      if has_backdrop { remove_covered(mut out.hits) }
  }
  
-@@ -797,7 +869,7 @@
+@@ -797,7 +894,7 @@
  priv fn button_covered(d: Decl, s: Shown, i: u64, at: ui.Rect) -> bool {
      if !d.has_overlay { return false }
      for k in 0..d.len() {
@@ -3001,9 +3163,196 @@
      }
      top
  }
+--- a/pkg/ui/routing/sides.blood
++++ b/pkg/ui/routing/sides.blood
+@@ -0,0 +1,172 @@
++/// RaktUI: pages of languages read from the right. A view is declared and laid out as if read from the left, and so are its
++/// messages sent; `commit` turns the finished frame over about the middle of the window just before it is drawn, and what the
++/// pointer did is turned back on its way in. Whoever writes a component writes it once.
++namespace ui
++
++/// Whether this window's page is read from the right. To be said each time the view is drawn, before what is in it.
++pub fn View.read_from_right<Msg>(mut v: ui.View<Msg>, on: bool) { v.decl.leftward = on }
++
++/// Whether what is declared here is: not on such a page, in a box that keeps its sides (`Style.keep_sides`).
++pub fn View.is_read_from_right<Msg>(v: ui.View<Msg>) -> bool {
++    if !v.decl.leftward { return false }
++    for node in v.open { if v.decl.styles[v.decl.style[node.to_u64()].to_u64()].keep_sides { return false } }
++    true
++}
++
++/// `x` in the window, as the view that is laid out from the left knows it.
++@budget(max_heap_allocs: 0)
++pub fn Scene.plain_x<Msg>(w: ui.Scene<Msg>, x: f32) -> f32 {
++    if w.slab.shown.turned > 0.0 { w.slab.shown.turned - x } else { x }
++}
++
++/// Where row `i` of the frame shown was laid out, movement and scrolling included, before the page was turned over.
++@budget(max_heap_allocs: 0)
++pub fn Scene.plain_place<Msg>(w: ui.Scene<Msg>, i: u64) -> ui.Rect {
++    let s = w.slab.shown
++    let r = s.presented[i]
++    if !(s.turned > 0.0) || i >= s.turns.len() { return r }
++    let by = s.turns[i]
++    if by == ui.engine.TURNS { ui.engine.turned_rect(r, s.turned) } else { ui.Rect { x: r.x - by, ..r } }
++}
++
++namespace ui.engine
++
++/// What `Shown.turns` holds of a row that is turned over by itself. A row that keeps its sides moves along with the first box
++/// round it that does, and `turns` holds how far.
++const TURNS: f32 = std.f32.INFINITY
++
++@inline(always)
++@budget(max_heap_allocs: 0)
++fn turned_rect(r: ui.Rect, wide: f32) -> ui.Rect { ui.Rect { x: wide - r.x - r.w, y: r.y, w: r.w, h: r.h } }
++
++@inline(always)
++@budget(max_heap_allocs: 0)
++fn turned_clip(c: ui.Rect, wide: f32) -> ui.Rect { if c.w > 0.0 { turned_rect(c, wide) } else { c } }
++
++@inline(always)
++@budget(max_heap_allocs: 0)
++fn moved_clip(c: ui.Rect, by: f32) -> ui.Rect { if c.w > 0.0 { ui.Rect { x: c.x + by, y: c.y, w: c.w, h: c.h } } else { c } }
++
++/// Corners in the order top left, top right, bottom right, bottom left.
++@inline(always)
++@budget(max_heap_allocs: 0)
++fn turned_radii(r: [f32; 4]) -> [f32; 4] { [r[1], r[0], r[3], r[2]] }
++
++@budget(max_heap_allocs: 0)
++fn turned_align(a: ui.TextAlign) -> ui.TextAlign { match a { .Left => .Right, .Right => .Left, .Center => .Center } }
++
++@budget(max_heap_allocs: 0)
++fn turned_style(st: ui.Style) -> ui.Style {
++    ui.Style {
++        pad: ui.Insets { left: st.pad.right, right: st.pad.left, ..st.pad }
++        radii: match st.radii { .Some(r) => .Some(ui.CornerRadii { tl: r.tr, tr: r.tl, br: r.bl, bl: r.br }), .None => .None }
++        text_align: match st.text_align { .Some(a) => .Some(turned_align(a)), .None => .None }
++        ..st
++    }
++}
++
++/// Whether what is drawn inside row `i` is turned over as well.
++@inline(always)
++@budget(max_heap_allocs: 0)
++fn Shown.turns_at(s: Shown, i: u64) -> bool { s.turned > 0.0 && i < s.turns.len() && s.turns[i] == TURNS }
++
++/// Turns the frame over, or `back` again to how it was laid out. Nothing where it is read from the left.
++@budget(max_heap_allocs: 0)
++fn Shown.turn(mut s: Shown, back: bool) {
++    let wide = s.turned
++    if !(wide > 0.0) { return }
++    for i in 0..s.turns.len() {
++        let by = s.turns[i]
++        if by == TURNS {
++            s.presented[i] = turned_rect(s.presented[i], wide)
++            s.clip[i] = turned_clip(s.clip[i], wide)
++            s.clip_radii[i] = turned_radii(s.clip_radii[i])
++            s.style[i] = turned_style(s.style[i])
++        } else {
++            let d = if back { 0.0 - by } else { by }
++            s.presented[i].x += d
++            s.clip[i] = moved_clip(s.clip[i], d)
++        }
++    }
++}
++
++/// A stroke in a box `w` wide, turned over in it.
++@budget(max_heap_allocs: 0)
++fn turned_stroke(st: ui.engine.StrokeInst, w: f32) -> ui.engine.StrokeInst {
++    let c = std.simd.f32x4.to_array(st.ctrl)
++    let e = std.simd.f32x4.to_array(st.end_w)
++    if std.simd.u32x4.to_array(st.meta)[3] == ui.engine.STROKE_ARC {
++        // Of an arc these are its middle and the angles it runs between, and its end holds how wide it is.
++        return ui.engine.StrokeInst { ctrl: std.simd.f32x4.from_array([w - c[0], c[1], std.f32.PI - c[2], std.f32.PI - c[3]]), ..st }
++    }
++    ui.engine.StrokeInst {
++        ctrl: std.simd.f32x4.from_array([w - c[0], c[1], w - c[2], c[3]])
++        end_w: std.simd.f32x4.from_array([w - e[0], e[1], e[2], e[3]])
++        ..st
++    }
++}
++
++/// The same for a triangle.
++@budget(max_heap_allocs: 0)
++fn turned_tri(t: ui.engine.TriInst, w: f32) -> ui.engine.TriInst {
++    let a = std.simd.f32x2.to_array(t.a)
++    let b = std.simd.f32x2.to_array(t.b)
++    let c = std.simd.f32x2.to_array(t.c)
++    ui.engine.TriInst {
++        a: std.simd.f32x2.from_array([w - a[0], a[1]])
++        b: std.simd.f32x2.from_array([w - b[0], b[1]])
++        c: std.simd.f32x2.from_array([w - c[0], c[1]])
++        ..t
++    }
++}
++
++/// How the row of `key` was turned: `TURNS`, how far it moved, or nothing where the page is read from the left.
++@budget(max_heap_allocs: 0)
++fn turn_of(s: Shown, d: Decl, key: u64) -> Option<f32> {
++    if !(s.turned > 0.0) { return .None }
++    let .Some(node) = d.find(ui.Id { bits: key }) else { return .Some(TURNS) }
++    let i = node.to_u64()
++    if i < s.turns.len() { .Some(s.turns[i]) } else { .Some(TURNS) }
++}
++
++/// A drag as it would be on the page as it was laid out.
++@budget(max_heap_allocs: 0)
++fn plain_drag(s: Shown, d: Decl, req: DragRequest) -> DragRequest {
++    let .Some(by) = turn_of(s, d, req.key) else { return req }
++    let e = req.event
++    let event = if by == TURNS {
++        ui.DragEvent { x: s.turned - e.x, start_x: s.turned - e.start_x, dx: 0.0 - e.dx, rect: turned_rect(e.rect, s.turned), ..e }
++    } else {
++        ui.DragEvent { x: e.x - by, start_x: e.start_x - by, rect: ui.Rect { x: e.rect.x - by, ..e.rect }, ..e }
++    }
++    DragRequest { key: req.key, event }
++}
++
++/// The same for what a node with `View.on_input` is told.
++fn plain_event(s: Shown, d: Decl, key: u64, move e: ui.InputEvent) -> ui.InputEvent {
++    let .Some(by) = turn_of(s, d, key) else { return move e }
++    if by != TURNS { return ui.InputEvent { rect: ui.Rect { x: e.rect.x - by, ..e.rect }, ..move e } }
++    let placed = e.kind is .Down { .. } | .Move | .Up { .. } | .Cancel | .Leave | .Wheel { .. }
++    let x = if placed { e.rect.w - e.x } else { e.x }
++    let rect = turned_rect(e.rect, s.turned)
++    if e.kind is .Wheel { dx, dy, precise } { return ui.InputEvent { kind: .Wheel { dx: 0.0 - dx, dy, precise }, x, rect, ..move e } }
++    ui.InputEvent { x, rect, ..move e }
++}
++
++namespace ui
++
++/// The left and right keys trade places on a page read from the right, except in text, whose caret goes where the key points.
++@budget(max_heap_allocs: 0)
++fn Scene.plain_key<Msg>(w: ui.Scene<Msg>, ev: ui.Input) -> Option<ui.Input> {
++    if !(w.slab.shown.turned > 0.0) { return .None }
++    let ui.Input.Key { key, mods } = ev else { return .None }
++    let other: ui.KeyIn = match key { .Left => .Right, .Right => .Left, _ => return .None }
++    if mods.cmd || mods.opt || mods.ctrl { return .None }
++    let focus = w.eph.focus
++    if !focus.is_none() {
++        if ui.engine.turn_of(w.slab.shown, w.slab.v.decl, focus.bits) is .Some(by) && by != ui.engine.TURNS { return .None }
++        for f in w.slab.v.fields { if f.id == focus { return .None } }
++        for m in w.slab.v.decl.marks { if m.caret { return .None } }
++    }
++    .Some(ui.Input.Key { key: other, mods })
++}
 --- a/pkg/ui/slab/field.blood
 +++ b/pkg/ui/slab/field.blood
-@@ -218,6 +218,13 @@
+@@ -41,7 +41,10 @@
+ @budget(max_heap_allocs: 0)
+ priv fn field_cluster_x(bytes: [u8], at: u32, len: u32, upto: u32, width: f32, scroll: f32) -> f32 {
+     let (prefix, total) = field_cluster_pos(bytes, at, len, upto)
+-    if total == 0u64 { 0.0 } else { (prefix.to_f64() / total.to_f64()).to_f32() * width - scroll }
++    if total == 0u64 { return 0.0 }
++    let x = (prefix.to_f64() / total.to_f64()).to_f32() * width
++    let from = at.to_u64()
++    (if runs_back(bytes[from..from + field_span_avail(bytes, at, len).to_u64()]) { width - x } else { x }) - scroll
+ }
+ 
+ @budget(max_heap_allocs: 0)
+@@ -218,6 +221,13 @@
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
      shown.ime_cursor = ui.ImeCursor.inactive()
@@ -3017,7 +3366,7 @@
      if fields.len == 0 { return }
      let selection_color = ui.Color.srgb(88u8, 132u8, 255u8, 0.32)
      for f in fields {
-@@ -335,6 +342,7 @@
+@@ -335,6 +345,7 @@
              let u16_lo = ui.edit_utf16(bytes, text_at.to_u64(), lo.to_u64(), lo.to_u64())
              let u16_hi = if lo == hi { u16_lo } else { ui.edit_utf16(bytes, text_at.to_u64(), hi.to_u64(), hi.to_u64()) }
              shown.ime_cursor = ui.ImeCursor.at(ui.Rect.new(at.x + cx, at.y + oy, 1.5, h), u16_lo, u16_hi)
@@ -3025,7 +3374,7 @@
              continue
          }
          let line_w = field_line_width(decl, laid, f, stops)
-@@ -373,6 +381,7 @@
+@@ -373,6 +384,7 @@
          let u16_lo = ui.edit_utf16(bytes, text_at.to_u64(), sel_lo.to_u64(), sel_lo.to_u64())
          let u16_hi = if sel_lo == sel_hi { u16_lo } else { ui.edit_utf16(bytes, text_at.to_u64(), sel_hi.to_u64(), sel_hi.to_u64()) }
          shown.ime_cursor = ui.ImeCursor.at(ui.Rect.new(at.x + cx, at.y + oy, 1.5, h), u16_lo, u16_hi)
@@ -3033,7 +3382,7 @@
      }
  }
  
-@@ -727,7 +736,10 @@
+@@ -727,7 +739,10 @@
      let mods = ui.engine.mac_mods(ev.mods)
      if !mods.cmd || mods.opt || mods.ctrl || mods.shift { return }
      if ui.bound_key_slot(w, ui.engine.mac_key(raw), mods) is .Some(_) { return }
@@ -3045,7 +3394,7 @@
      let ch = if raw >= 65 && raw <= 90 { raw + 32 } else { raw }
      if ch == 118 {
          w.clipboard_dirty = false
-@@ -736,7 +748,7 @@
+@@ -736,7 +751,7 @@
              .None => { w.clipboard = ""; w.host_clip = .Rejected }
          }
      } else if ch == 99 || ch == 120 {
@@ -3054,6 +3403,69 @@
      }
  }
  
+@@ -857,8 +872,16 @@
+ @budget(max_heap_allocs: 0)
+ priv fn field_hit_clusters(bytes: [u8], span: (u32, u32), local_x: f32, width: f32) -> u32 {
+     let avail = field_span_avail(bytes, span.0, span.1).to_u64()
+-    if avail == 0u64 || local_x <= 0.0 { return 0u32 }
+     let base = span.0.to_u64()
++    if avail > 0u64 && runs_back(bytes[base..base + avail]) { return field_hit_ahead(bytes, span, width - local_x, width) }
++    field_hit_ahead(bytes, span, local_x, width)
++}
++
++@budget(max_heap_allocs: 0)
++priv fn field_hit_ahead(bytes: [u8], span: (u32, u32), local_x: f32, width: f32) -> u32 {
++    let avail = field_span_avail(bytes, span.0, span.1).to_u64()
++    let base = span.0.to_u64()
++    if avail == 0u64 || local_x <= 0.0 { return 0u32 }
+     let limit = base + avail
+     let total = field_cluster_pos(bytes, span.0, span.1, span.1).1
+     if total == 0u64 || !(width > 0.0) { return 0u32 }
+@@ -965,11 +988,34 @@
+     if a == h { .None } else if a < h { .Some((a, h)) } else { .Some((h, a)) }
+ }
+ 
++/// RaktUI: whether a line runs from right to left, by its first letter that has a direction.
++@budget(max_heap_allocs: 0)
++fn runs_back(text: [u8]) -> bool {
++    let at: u64 = 0u64
++    while at < text.len() {
++        let (c, step) = ui.utf8_scalar(text, at, text.len())
++        if step == 0u64 { return false }
++        let kind = ui.bidi_class(c)
++        if kind == ui.tokens.BIDI_L { return false }
++        if kind == ui.tokens.BIDI_R || kind == ui.tokens.BIDI_AL { return true }
++        at += step
++    }
++    false
++}
++
++/// RaktUI: a field's letters measured by the host, with the font it draws them in; nothing without one.
++layer DrawnSpan(font: ui.Font): ui.SpanWidth needs { ui.engine.HostTextOps } {
++    fn width(text: Vec<u8>, lo: u64, hi: u64) -> f32 {
++        if hi <= lo || hi > text.len() { return 0.0 }
++        match ui.engine.HostTextOps.line(font, text, lo.to_u32(), (hi - lo).to_u32()) { .Some(m) => ui.nonneg_f32(m.w), .None => 0.0 }
++    }
++}
++
+ /// Moves the focused field's caret one `unit` left or right through the shared `ui.edit_step`
+ /// core; `shift` extends the selection from its anchor, and a plain grapheme step first
+ /// collapses a selection to its edge.
+ @budget(max_heap_allocs: 0)
+-fn step_caret_key<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, go_right: bool, shift: bool) -> ui.engine.FrameKind {
++fn step_caret_key<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, to_right: bool, shift: bool) -> ui.engine.FrameKind {
+     let .Some(value) = w.eph.caret else { return ui.engine.FrameKind.Idle }
+     // A moving `View.spring` asks for a rebuild every frame but changes no text.
+     let stale = w.pending is .Rebuild { cause } && !(cause is .Motion)
+@@ -979,6 +1025,8 @@
+     let bytes: [u8] = if w.staged { w.draft.decl.bytes.view_of() } else { w.slab.v.decl.bytes.view_of() }
+     let avail = field_span_avail(bytes, span.0, span.1)
+     let caret = field_clamp_u32(value.at, avail)
++    // RaktUI: in words that run from right to left the text goes on to the left.
++    let go_right = to_right != (!(unit is .Line) && runs_back(bytes[span.0.to_u64()..span.0.to_u64() + avail.to_u64()]))
+     let next = ui.edit_step(bytes, span.0.to_u64(), avail.to_u64(), caret.to_u64(), go_right, unit).to_u32()
+     if shift {
+         let anchor: u32 = match w.eph.selection {
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
 @@ -36,12 +36,13 @@
@@ -3186,7 +3598,23 @@
                      }
                  }
              }
-@@ -1105,7 +1118,7 @@
+@@ -964,6 +977,7 @@
+         shown.alpha.push(alpha)
+         shown.state.push(0u8)
+         shown.style.push(prev.style[j])
++        if shown.turns.len() > 0u64 { shown.turns.push(if j < prev.turns.len() { prev.turns[j] } else { TURNS }) }
+         if track_payload {
+             shown.ghost_payload.push(copy_ghost_payload(prev, dst, src_text, src_icon, use_preedit, fslide, mut shown))
+         }
+@@ -981,6 +995,7 @@
+             shown.alpha[victim] = alpha
+             shown.state[victim] = 0u8
+             shown.style[victim] = prev.style[j]
++            if victim < shown.turns.len() { shown.turns[victim] = if j < prev.turns.len() { prev.turns[j] } else { TURNS } }
+             if track_payload {
+                 shown.ghost_payload[victim - live_now] = copy_ghost_payload(prev, victim.to_u32(), src_text, src_icon, use_preedit, fslide, mut shown)
+             }
+@@ -1105,7 +1120,7 @@
              // Skip empty text leaves (without active preedit) and empty/prewarm icon leaves.
              if (k is .Text && src_text == ui.NO_NODE && !use_preedit) || (k is .Icon && src_icon == ui.NO_NODE) { continue }
              if !has_tag(decl.shares, tag_of(prev.tags, j)) {
@@ -3207,7 +3635,12 @@
      /// Presentation-only opacity window over the resolved presence opacity.
      opacity_window: ui.OpacityWindow = ui.OpacityWindow {}
      /// Local transition override, resolved via `ui.motion.Curve.resolve` (`Reduced` keeps fade and scroll lanes animated and snaps geometry; `Instant` snaps all). `.Inherit` uses the property default, `.Snap` lands immediately (and suppresses the node's own exit ghost), and `.Curve(spring)` uses an explicit spring and opts into FLIP/style motion; that exit curve applies to the node itself and is not inherited into descendant `Style.transition`.
-@@ -409,6 +412,12 @@
+@@ -406,9 +409,17 @@
+     fade_exit: bool = false
+     /// Place direct children at their new positions on the same frame and skip child exit ghosts.
+     snap_children: bool = false
++    /// RaktUI: on a page read from the right, what is in this box stays in the order it was laid out in: a chart, code.
++    keep_sides: bool = false
      /// Draw keyboard focus around this shape instead of the larger action box.
      focus_for: ui.Id = ui.NO_KEY
      enter_dy: f32 = 0.0
@@ -3220,7 +3653,24 @@
      vibrancy: bool = false
      /// Clips descendants, local group marks, canvas strokes, and attached triangles to the
      /// presented bounds inset inward by `nonneg_f32(border_w)` with concentric radii.
-@@ -1238,6 +1247,10 @@
+@@ -895,6 +906,8 @@
+     tris: Vec<ui.engine.TriAt> = []
+     keys: Vec<ui.engine.KeyBind>
+     has_routes: bool = false
++    /// RaktUI: the page is read from the right.
++    leftward: bool = false
+     /// Conservative latch: `true` once any `Style` with `overlay == true` is interned since `clear`.
+     /// Private-tail truncation never clears it; `Decl.clear` resets it to `false`.
+     has_overlay: bool = false
+@@ -1070,6 +1083,7 @@
+     d.tris.clear()
+     d.keys.clear()
+     d.has_routes = false
++    d.leftward = false
+     d.has_overlay = false
+     d.sprung.clear()
+     d.owner_gen.clear()
+@@ -1238,6 +1252,14 @@
      ghost_texts_from: u32 = 0u32
      ghost_icons_from: u32 = 0u32
      ghost_bytes_from: u32 = 0u32
@@ -3228,10 +3678,14 @@
 +    /// there; otherwise empty, and all is painted in one pass.
 +    passes: Vec<u8> = []
 +    last_pass: u8 = 0u8
++    /// RaktUI: how wide the window is whose page has been turned over to be read from the right, 0 where it has not.
++    turned: f32 = 0.0
++    /// How each row is turned; see `ui.engine.TURNS`. Empty where the page is read from the left.
++    turns: Vec<f32> = []
      fade_texts_cap: u64 = 0u64
      fade_icons_cap: u64 = 0u64
      fade_bytes_cap: u64 = 0u64
-@@ -1261,6 +1274,24 @@
+@@ -1261,6 +1283,24 @@
      ghost_cap: u64
  }
  
@@ -3256,20 +3710,23 @@
  pub fn Shown.new(cap: u64) -> ui.engine.Shown {
      let rows_cap: u64 = cap * 2u64
      ui.engine.Shown {
-@@ -1273,6 +1304,7 @@
+@@ -1273,6 +1313,8 @@
          alpha: Vec.with_capacity<f32>(rows_cap)
          state: Vec.with_capacity<u8>(rows_cap)
          style: Vec.with_capacity<ui.Style>(rows_cap)
 +        passes: Vec.with_capacity<u8>(rows_cap)
++        turns: Vec.with_capacity<f32>(rows_cap)
          tags: Vec.with_capacity<ui.engine.Share>(sub_cap(cap, 16u64, cap))
          clips: Vec.with_capacity<ui.Rect>(sub_cap(cap, 64u64, cap))
          clip_slot_radii: Vec.with_capacity<[f32; 4]>(sub_cap(cap, 64u64, cap))
-@@ -1315,6 +1347,8 @@
+@@ -1315,6 +1357,10 @@
      s.fade_icons.clear()
      s.fade_bytes.clear()
      s.ghost_payload.clear()
 +    s.passes.clear()
 +    s.last_pass = 0u8
++    s.turned = 0.0
++    s.turns.clear()
      s.ghost_texts_from = 0u32
      s.ghost_icons_from = 0u32
      s.ghost_bytes_from = 0u32
@@ -3293,6 +3750,24 @@
      host_clip: HostClip = .Local
      /// True iff the most recent painted step changed any `View.surface` placement; cleared on `Idle`.
      surfaces_dirty: bool = false
+@@ -781,7 +785,7 @@
+ /// Starts a scratch drag request draw without advancing or disturbing the live memo book.
+ fn begin_drag_request<Msg>(mut w: Scene<Msg>, req: ui.engine.DragRequest) {
+     begin_probe_draw(mut w)
+-    w.draft.drag_request = .Some(req)
++    w.draft.drag_request = .Some(ui.engine.plain_drag(w.slab.shown, w.slab.v.decl, req))
+ }
+ 
+ /// Finishes a scratch drag probe draw and returns `(reply, consumed, unconsumed_key)`.
+@@ -810,7 +814,7 @@
+ /// Starts a scratch `View.on_input` probe draw without advancing or disturbing the live memo book.
+ fn begin_input_request<Msg>(mut w: Scene<Msg>, key: u64, move event: ui.InputEvent) {
+     begin_probe_draw(mut w)
+-    w.draft.input_request = .Some(ui.engine.InputRequest { key, event: move event })
++    w.draft.input_request = .Some(ui.engine.InputRequest { key, event: ui.engine.plain_event(w.slab.shown, w.slab.v.decl, key, move event) })
+ }
+ 
+ /// Finishes a scratch `View.on_input` probe draw and returns `(reply_msg, reply_kind)`.
 @@ -826,6 +830,10 @@
      w.draft.drag_request = .None
      let reply = move w.draft.reply
@@ -3304,7 +3779,25 @@
      w.draft.disarm_simple_fields()
      w.slab.v.take_simple_fields(mut w.draft)
      w.slab.v.clear_simple_field_rollback()
-@@ -1444,11 +1452,8 @@
+@@ -1216,6 +1224,7 @@
+     }
+     w.surfaces_dirty = false
+     if paint {
++        if w.slab.v.fields.len() > 0u64 { w.slab.v.measure_fields() }
+         let projects_paint = S.projects_paint()
+         let quiescent_same_pose = hover_only
+             && can_reuse_shown_pose(w, kind, build, layout, flushed_deferred_selection, did_fullscreen)
+@@ -1254,7 +1263,9 @@
+             }
+             w.slab.swap_shown()
+             w.prev_pose_gen = old_shown_gen
++            w.slab.prev.turn(true)
+             ui.engine.commit(w.slab.v.decl, w.slab.laid, w.eph, w.slab.prev, mut w.motion, kind, w.now_ns, mut w.slab.shown)
++            w.slab.prev.turn(false)
+             w.surfaces_dirty = ui.engine.surfaces_differ(w.slab.prev.surfaces.view_of(), w.slab.shown.surfaces.view_of())
+             let focus_before = w.eph.focus
+             let vis_before = w.slab.shown.focus_visible
+@@ -1444,11 +1455,8 @@
              clear_pending_focus(mut w)
              if key.is_none() {
                  if focus_button(mut w.eph, ui.Id.none()) { w.pending = w.pending.join(.Paint) }
@@ -3318,7 +3811,7 @@
              } else {
                  let moved = focus_button(mut w.eph, ui.Id.none())
                  if w.authority.right(key.bits) is .Some(r) && r.enabled
-@@ -1854,6 +1859,7 @@
+@@ -1854,6 +1862,7 @@
          ui.Input.Voice { id } => ui.Input.Voice { id }
          ui.Input.Resize { width, height } => ui.Input.Resize { width, height }
          ui.Input.Tick { now_ns } => ui.Input.Tick { now_ns }
@@ -3326,7 +3819,7 @@
      }
  }
  
-@@ -1874,7 +1880,7 @@
+@@ -1874,7 +1883,7 @@
      ui.InputEvent { kind: move kind, x: 0.0, y: 0.0, rect, mods, time_ns }
  }
  
@@ -3335,7 +3828,7 @@
      let id = w.eph.focus
      if id.is_none() || w.routing.displayed.is_occluded(id) { return .None }
      if w.control(id) is .Some(p) {
-@@ -2309,6 +2315,8 @@
+@@ -2309,6 +2318,8 @@
                      let meta = d.input_meta
                      let kind: ui.InputKind = if meta.from_text && meta.text_scalar != 0u32 {
                          ui.InputKind.Text { text: std.text.from_scalar(meta.text_scalar) }
@@ -3344,7 +3837,19 @@
                      } else {
                          ui.InputKind.Key { key, repeat: meta.repeat }
                      }
-@@ -2439,6 +2447,16 @@
+@@ -2424,6 +2435,11 @@
+ }
+ 
+ fn InputDriver.begin_input_with_meta<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64, meta: InputMeta) -> (InputDriver, Pump<Msg>) {
++    if w.plain_key(ev) is .Some(other) { return begin_plain_input(mut w, other, serial, meta) }
++    begin_plain_input(mut w, ev, serial, meta)
++}
++
++fn begin_plain_input<Msg: std.Clone>(mut w: ui.Scene<Msg>, ev: ui.Input, serial: u64, meta: InputMeta) -> (InputDriver, Pump<Msg>) {
+     w.input_stashed = .None
+     w.input_pending_msg.clear()
+     w.input_pending_grip = .None
+@@ -2439,6 +2455,16 @@
      let has_any = w.has_input_handlers() || w.eph.input_grip is .Some(_) || w.eph.input_hover is .Some(_)
          || w.eph.input_focused is .Some(_) || !(w.routing.displayed.inputs.is_empty())
          || w.routing.displayed.focused_input is .Some(_)
@@ -3361,7 +3866,7 @@
      if !has_any {
          if ev is ui.Input.Down { .. } | ui.Input.Cancel {
              w.eph.input_clicks.reset()
-@@ -3410,24 +3428,109 @@
+@@ -3410,24 +3436,109 @@
      drv.edited()
  }
  
@@ -3444,8 +3949,7 @@
 +    if moved {
 +        w.scroll_moved = true
 +        w.pending = w.pending.join(.Paint)
-     }
--    first
++    }
 +    moved
 +}
 +
@@ -3466,7 +3970,8 @@
 +    if moved {
 +        w.scroll_moved = true
 +        w.pending = w.pending.join(.Paint)
-+    }
+     }
+-    first
 +    moved
 +}
 +
@@ -3487,7 +3992,7 @@
  }
  
  /// Initial pose for an `Effect.Animate` track that has no prior motion track yet: reads the
-@@ -3573,9 +3676,7 @@
+@@ -3573,9 +3684,7 @@
          ui.KeyIn.Tab => {
              clear_pending_focus(mut w)
              let target = tab_focus(w, mods.shift)
@@ -3498,7 +4003,7 @@
          }
          ui.KeyIn.Enter | ui.KeyIn.Space => {
              if key is ui.KeyIn.Space && ui.engine.focused_single_field(w) is .Some {
-@@ -3919,12 +4020,9 @@
+@@ -3919,12 +4028,9 @@
              if id.is_none() {
                  clear_pending_focus(mut w)
                  (paint_if(focus_button(mut w.eph, ui.Id.none())), .Done)
@@ -3513,7 +4018,7 @@
              } else { (ui.engine.FrameKind.Idle, .Done) }
          }
          ui.Input.Voice { id } => (paint_if(w.eph.voice_to(id)), .Done)
-@@ -3946,6 +4044,8 @@
+@@ -3946,6 +4052,8 @@
                  (input_tick_need(w), .Done)
              }
          }
@@ -3926,7 +4431,37 @@
  priv fn SimpleFieldBook.record_rollback(mut b: SimpleFieldBook, idx: u64, f: ui.TextField) {
      let id = b.entries[idx].id
      for i in b.rb_floor..b.rollback.len() {
-@@ -2191,6 +2217,9 @@
+@@ -2157,6 +2183,29 @@
+     v.simple_fields.sync_owners(a, window)
+ }
+ 
++/// RaktUI: where every letter of the fields on the screen stands, measured once for each text and kept, so that the caret stands
++/// between letters and a press finds the one under it.
++fn View.measure_fields<Msg>(mut v: ui.View<Msg>) needs { ui.engine.HostTextOps } {
++    for i in 0..v.fields.len() {
++        let f = v.fields[i]
++        if f.stop_count > 0u32 || f.value_len == 0u32 || f.read_only || !(f.kind is .SingleLine) { continue }
++        for at in 0..v.simple_fields.entries.len() {
++            if v.simple_fields.entries[at].id != f.id.bits { continue }
++            let state = std.mem.replace(mut v.simple_fields.entries[at].state, ui.TextField {})
++            if state.value.len() == f.value_len.to_u64() && state.line.dirty {
++                let font = v.decl.font[f.node.to_u64()]
++                provide { ui.engine.DrawnSpan(font) } { state.line.measure(state.value, ui.FieldFont { size: font.effective_pt(), face: font.face }, v.measure.font_epoch) }
++                let first = v.field_stops.len().to_u32()
++                let count = state.append_stops(mut v.field_stops)
++                v.fields[i].first_stop = first
++                v.fields[i].stop_count = count
++            }
++            v.simple_fields.entries[at].state = move state
++            break
++        }
++    }
++}
++
+ priv fn declare_field_styled<Msg>(mut v: View<Msg>, key: str, label: str, w: Sizing, h: Sizing, font: Font, style_slot: u32, text: str,
+     selection: ui.FieldSelection, rev: u64, kind: ui.authority.FieldKind, read_only: bool) {
+     v.decl.has_routes = true
+@@ -2191,6 +2240,9 @@
      /// Explicit font override; `.None` uses `style`'s font (or `ui.Font.body()` when unset).
      font: Option<ui.Font> = Option.None
      style: ui.StyleId = ui.StyleId.none()
@@ -3936,7 +4471,7 @@
  }
  
  @budget(max_heap_allocs: 0)
-@@ -2246,6 +2275,7 @@
+@@ -2246,6 +2298,7 @@
      font: Font,
      style_slot: u32,
      value: str,
@@ -3944,7 +4479,7 @@
  ) -> Option<str> {
      let id = scope_id(v).child(key)
      let is_probe = v.request is .Some(_) || v.drag_request is .Some(_) || v.request_consumed || v.reply is .Some(_) || v.input_request is .Some(_) || v.is_probe
-@@ -2263,9 +2293,11 @@
+@@ -2263,9 +2316,11 @@
          let clean = ui.field_single_line(value)
          if !std.bytes.eq(f.value, clean) {
              if existed { book.record_rollback(idx, f) }
@@ -3957,7 +4492,7 @@
      declare_field_styled(mut v, key, label, w, h, font, style_slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
      let emitted: Option<str> = if v.request is .Some(_) {
          let change = take_field_change(mut v, f)
-@@ -2273,7 +2305,10 @@
+@@ -2273,11 +2328,16 @@
              if existed { book.record_rollback(idx, f) }
              v.request_consumed = true
              let action = f.apply_change(item)
@@ -3969,7 +4504,13 @@
          } else {
              .None
          }
-@@ -2297,15 +2332,16 @@
+     } else if !is_probe {
++        // RaktUI: what was measured in another font says nothing.
++        if f.line.font.size != font.effective_pt() || f.line.font.face != font.face || f.line.host != v.measure.font_epoch { f.line.dirty = true }
+         let count = f.append_stops(mut v.field_stops)
+         v.fields[v.fields.len() - 1].stop_count = count
+         .None
+@@ -2297,15 +2357,16 @@
      font: Font,
      style_slot: u32,
      value: str,
@@ -3988,7 +4529,7 @@
  }
  
  /// Declares a single-line text field backed by a plain `str` with engine-held `TextField` state
-@@ -2318,6 +2354,16 @@
+@@ -2318,6 +2379,16 @@
      if emitted is .Some(next) { v.reply = .Some(send(move next)) }
  }
  
@@ -4005,7 +4546,7 @@
  /// The identity of the last declaration, for linking its paint-only affordances.
  @budget(max_heap_allocs: 0)
  pub fn View.last_id<Msg>(v: ui.View<Msg>) -> ui.Id {
-@@ -2715,6 +2761,19 @@
+@@ -2715,6 +2786,19 @@
      decorative: bool = false
      draggable: bool = false
      input_handler: bool = false
@@ -4025,7 +4566,7 @@
      flags: u8
      value_at: u32
      value_len: u32
-@@ -2732,6 +2791,44 @@
+@@ -2732,6 +2816,44 @@
      })
      v.edit_gen = v.edit_gen.wrapping_add(1u64)
  }
@@ -4190,7 +4731,26 @@
  //   (never scaled by 96/72).
  // - UTF-16 IDWriteFontFallback::MapCharacters (Segoe UI / Cascadia Mono / Consolas + custom
  //   .ttf/.otf files via IDWriteFontSetBuilder1::AddFontFile + IDWriteFontFamily::GetFamilyNames
-@@ -1338,7 +1338,7 @@
+@@ -1215,7 +1215,17 @@
+             }
+             uint32_t end = i, next = i;
+             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1u; }
+-            emit_range(t, em, glyphs, start, end, box_x, base);
++            // RaktUI: lines stand at the side, or in the middle, that the run asks for.
++            float ox = box_x;
++            uint8_t al = tr->align & 0x03u;
++            if (al == 1u || al == 2u) {
++                float lw = 0.0f;
++                uint32_t last = end;
++                while (last > start && (glyphs[last - 1u].u16_cluster & UI_CLUSTER_SPACE) != 0u) last--;
++                for (uint32_t k = start; k < last; k++) lw += glyphs[k].adv;
++                if (lw < box_w) ox += (box_w - lw) * (al == 1u ? 0.5f : 1.0f);
++            }
++            emit_range(t, em, glyphs, start, end, ox, base);
+             lines++;
+             base += pitch;
+             start = next;
+@@ -1338,7 +1348,7 @@
                  .radii = { 0.0f, 0.0f, 0.0f, 0.0f },
              };
          }
@@ -4199,7 +4759,7 @@
          em.clip_ix = clip_ix | (pol << 30);
          float a = (float)tr->rgba[3] / 255.0f;
          em.color = ui_f16x4(
-@@ -1352,7 +1352,7 @@
+@@ -1352,7 +1362,7 @@
          if (fslot >= UI_FACE_SLOTS || !t->slots[fslot].set) fslot = 0u;
          if (!t->slots[fslot].set || !t->slots[fslot].face) continue;
  
@@ -4208,7 +4768,7 @@
          if (!(size_pt > 0.0f) || !isfinite(size_pt)) continue;
          if (size_pt < 6.0f) size_pt = 6.0f;
          // 1:1 logical pixel sizing (pixelsPerDip = 1.0f, never * 96/72).
-@@ -1450,8 +1450,8 @@
+@@ -1450,8 +1460,8 @@
  bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4]) {
      if (!t || !out || !(size_pt > 0.0f) || !isfinite(size_pt)) return false;
      uint16_t sm = 65535u;
@@ -4338,15 +4898,16 @@
          if !(pump is .Done) {
 --- a/pkg/ui/window/reserve.blood
 +++ b/pkg/ui/window/reserve.blood
-@@ -163,6 +163,7 @@
+@@ -163,6 +163,8 @@
      grow_vec(mut s.clip_radii, rows)
      grow_vec(mut s.alpha, rows)
      grow_vec(mut s.state, rows)
 +    grow_vec(mut s.passes, rows)
++    grow_vec(mut s.turns, rows)
      grow_vec(mut s.style, rows)
      grow_vec(mut s.tags, reserve_floor(cap, TAG_FLOOR, cap))
      grow_vec(mut s.clips, reserve_floor(cap, CLIP_FLOOR, cap))
-@@ -400,6 +401,8 @@
+@@ -400,6 +402,8 @@
  pub fn reserve_track_slots(mut t: ui.engine.Tracks, track_cap: u64) {
      if track_cap > t.items_cap {
          grow_vec(mut t.items, track_cap)
@@ -4355,7 +4916,7 @@
          t.items_cap = track_cap
      }
      let size = table_size(track_cap)
-@@ -457,7 +460,7 @@
+@@ -457,7 +461,7 @@
              let any_style_motion = false
              for si in 0u64..d.styles.len() {
                  let st = d.styles[si]
@@ -4364,7 +4925,7 @@
                      any_style_motion = true
                      break
                  }
-@@ -472,7 +475,9 @@
+@@ -472,7 +476,9 @@
                          } else {
                              if st.fade_enter { add = ui.sat_add_u64(add, 1u64) }
                              if st.enter_dy != 0.0 { add = ui.sat_add_u64(add, 1u64) }
@@ -4376,7 +4937,17 @@
              }
 --- a/pkg/ui/window/shell.blood
 +++ b/pkg/ui/window/shell.blood
-@@ -463,6 +463,11 @@
+@@ -430,7 +430,9 @@
+         st.ran.push(ui.engine.Phase.Layout)
+     }
+     swap_shown(mut st)
++    st.prev.turn(true)
+     ui.engine.commit(st.decl, st.laid, st.eph, st.prev, mut st.motion, kind, st.now_ns, mut st.shown)
++    st.prev.turn(false)
+     if ui.engine.release_occluded_focus(st.decl, st.shown, mut st.eph) {
+         ui.engine.sync_focus_shown(st.decl, st.eph, mut st.shown)
+         if st.shown.has_hover_effects { ui.engine.refresh_hover_sidecars(st.decl, st.now_ns, mut st.shown) }
+@@ -463,6 +465,11 @@
          && w.input_pending_leave is .None
  }
  
@@ -4388,7 +4959,7 @@
  /// Polls pending `HostEvent`s for `sh` into `ev` while synchronously running phases 2–4
  /// (`place` -> `commit` -> `project` -> `flush`) on modal `EV_RESIZE` and `EV_TICK` callbacks
  /// during OS live resize (`presentsWithTransaction = YES`) whenever `w` has an initial frame
-@@ -532,7 +537,7 @@
+@@ -532,7 +539,7 @@
          handle,
          wait_ms,
          mut ev,
@@ -4397,7 +4968,7 @@
          box_id,
      )
  
-@@ -976,6 +981,13 @@
+@@ -976,6 +983,13 @@
      }
  }
  
@@ -4411,3 +4982,14 @@
  /// Sets logical-to-window UI scale in milli-units (`1000` = `1.0x`; clamped to `750..1600` on
  /// Linux, Windows, and macOS panels, and `750..2000` on macOS document windows).
  @budget(max_heap_allocs: 0)
+--- a/pkg/ui/window/surface.blood
++++ b/pkg/ui/window/surface.blood
+@@ -159,6 +159,8 @@
+     if !(alpha > 0.0) { return }
+     let at = shown.presented[node]
+     let st = shown.style[node]
++    let turned = shown.turns_at(node)
++    let ta = if turned { ui.engine.TriAt { tri: turned_tri(ta.tri, at.w), clip: turned_clip(ta.clip, at.w), ..ta } } else { ta }
+     if !(cache.valid && cache.node == ta.node && same_rect_bits(cache.local, ta.clip)) {
+         if !ui.engine.is_no_clip(ta.clip) && (!finite_rect(ta.clip) || !(ta.clip.w > 0.0 && ta.clip.h > 0.0)) {
+             return

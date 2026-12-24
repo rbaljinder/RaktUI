@@ -75,6 +75,8 @@ static uint8_t part_kind(uint32_t c, hb_script_t script, hb_unicode_general_cate
     if (c == ',' || c == '.' || c == ':' || c == '/' || c == 0x00A0u || c == 0x060Cu || c == 0x202Fu) return BIDI_CS;
     if (c == '#' || c == '%' || c == 0x00B0u || c == 0x066Au || cat == HB_UNICODE_GENERAL_CATEGORY_CURRENCY_SYMBOL) return BIDI_ET;
     if (c == 0x200Eu) return BIDI_L;
+    // The stretch between Arabic letters, which every script that joins shares.
+    if (c == 0x0640u) return BIDI_AL;
     if (c == 0x200Fu) return BIDI_R;
     switch (cat) {
         case HB_UNICODE_GENERAL_CATEGORY_NON_SPACING_MARK:

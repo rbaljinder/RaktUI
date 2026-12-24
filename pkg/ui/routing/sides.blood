@@ -1,0 +1,172 @@
+/// RaktUI: pages of languages read from the right. A view is declared and laid out as if read from the left, and so are its
+/// messages sent; `commit` turns the finished frame over about the middle of the window just before it is drawn, and what the
+/// pointer did is turned back on its way in. Whoever writes a component writes it once.
+namespace ui
+
+/// Whether this window's page is read from the right. To be said each time the view is drawn, before what is in it.
+pub fn View.read_from_right<Msg>(mut v: ui.View<Msg>, on: bool) { v.decl.leftward = on }
+
+/// Whether what is declared here is: not on such a page, in a box that keeps its sides (`Style.keep_sides`).
+pub fn View.is_read_from_right<Msg>(v: ui.View<Msg>) -> bool {
+    if !v.decl.leftward { return false }
+    for node in v.open { if v.decl.styles[v.decl.style[node.to_u64()].to_u64()].keep_sides { return false } }
+    true
+}
+
+/// `x` in the window, as the view that is laid out from the left knows it.
+@budget(max_heap_allocs: 0)
+pub fn Scene.plain_x<Msg>(w: ui.Scene<Msg>, x: f32) -> f32 {
+    if w.slab.shown.turned > 0.0 { w.slab.shown.turned - x } else { x }
+}
+
+/// Where row `i` of the frame shown was laid out, movement and scrolling included, before the page was turned over.
+@budget(max_heap_allocs: 0)
+pub fn Scene.plain_place<Msg>(w: ui.Scene<Msg>, i: u64) -> ui.Rect {
+    let s = w.slab.shown
+    let r = s.presented[i]
+    if !(s.turned > 0.0) || i >= s.turns.len() { return r }
+    let by = s.turns[i]
+    if by == ui.engine.TURNS { ui.engine.turned_rect(r, s.turned) } else { ui.Rect { x: r.x - by, ..r } }
+}
+
+namespace ui.engine
+
+/// What `Shown.turns` holds of a row that is turned over by itself. A row that keeps its sides moves along with the first box
+/// round it that does, and `turns` holds how far.
+const TURNS: f32 = std.f32.INFINITY
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn turned_rect(r: ui.Rect, wide: f32) -> ui.Rect { ui.Rect { x: wide - r.x - r.w, y: r.y, w: r.w, h: r.h } }
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn turned_clip(c: ui.Rect, wide: f32) -> ui.Rect { if c.w > 0.0 { turned_rect(c, wide) } else { c } }
+
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn moved_clip(c: ui.Rect, by: f32) -> ui.Rect { if c.w > 0.0 { ui.Rect { x: c.x + by, y: c.y, w: c.w, h: c.h } } else { c } }
+
+/// Corners in the order top left, top right, bottom right, bottom left.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn turned_radii(r: [f32; 4]) -> [f32; 4] { [r[1], r[0], r[3], r[2]] }
+
+@budget(max_heap_allocs: 0)
+fn turned_align(a: ui.TextAlign) -> ui.TextAlign { match a { .Left => .Right, .Right => .Left, .Center => .Center } }
+
+@budget(max_heap_allocs: 0)
+fn turned_style(st: ui.Style) -> ui.Style {
+    ui.Style {
+        pad: ui.Insets { left: st.pad.right, right: st.pad.left, ..st.pad }
+        radii: match st.radii { .Some(r) => .Some(ui.CornerRadii { tl: r.tr, tr: r.tl, br: r.bl, bl: r.br }), .None => .None }
+        text_align: match st.text_align { .Some(a) => .Some(turned_align(a)), .None => .None }
+        ..st
+    }
+}
+
+/// Whether what is drawn inside row `i` is turned over as well.
+@inline(always)
+@budget(max_heap_allocs: 0)
+fn Shown.turns_at(s: Shown, i: u64) -> bool { s.turned > 0.0 && i < s.turns.len() && s.turns[i] == TURNS }
+
+/// Turns the frame over, or `back` again to how it was laid out. Nothing where it is read from the left.
+@budget(max_heap_allocs: 0)
+fn Shown.turn(mut s: Shown, back: bool) {
+    let wide = s.turned
+    if !(wide > 0.0) { return }
+    for i in 0..s.turns.len() {
+        let by = s.turns[i]
+        if by == TURNS {
+            s.presented[i] = turned_rect(s.presented[i], wide)
+            s.clip[i] = turned_clip(s.clip[i], wide)
+            s.clip_radii[i] = turned_radii(s.clip_radii[i])
+            s.style[i] = turned_style(s.style[i])
+        } else {
+            let d = if back { 0.0 - by } else { by }
+            s.presented[i].x += d
+            s.clip[i] = moved_clip(s.clip[i], d)
+        }
+    }
+}
+
+/// A stroke in a box `w` wide, turned over in it.
+@budget(max_heap_allocs: 0)
+fn turned_stroke(st: ui.engine.StrokeInst, w: f32) -> ui.engine.StrokeInst {
+    let c = std.simd.f32x4.to_array(st.ctrl)
+    let e = std.simd.f32x4.to_array(st.end_w)
+    if std.simd.u32x4.to_array(st.meta)[3] == ui.engine.STROKE_ARC {
+        // Of an arc these are its middle and the angles it runs between, and its end holds how wide it is.
+        return ui.engine.StrokeInst { ctrl: std.simd.f32x4.from_array([w - c[0], c[1], std.f32.PI - c[2], std.f32.PI - c[3]]), ..st }
+    }
+    ui.engine.StrokeInst {
+        ctrl: std.simd.f32x4.from_array([w - c[0], c[1], w - c[2], c[3]])
+        end_w: std.simd.f32x4.from_array([w - e[0], e[1], e[2], e[3]])
+        ..st
+    }
+}
+
+/// The same for a triangle.
+@budget(max_heap_allocs: 0)
+fn turned_tri(t: ui.engine.TriInst, w: f32) -> ui.engine.TriInst {
+    let a = std.simd.f32x2.to_array(t.a)
+    let b = std.simd.f32x2.to_array(t.b)
+    let c = std.simd.f32x2.to_array(t.c)
+    ui.engine.TriInst {
+        a: std.simd.f32x2.from_array([w - a[0], a[1]])
+        b: std.simd.f32x2.from_array([w - b[0], b[1]])
+        c: std.simd.f32x2.from_array([w - c[0], c[1]])
+        ..t
+    }
+}
+
+/// How the row of `key` was turned: `TURNS`, how far it moved, or nothing where the page is read from the left.
+@budget(max_heap_allocs: 0)
+fn turn_of(s: Shown, d: Decl, key: u64) -> Option<f32> {
+    if !(s.turned > 0.0) { return .None }
+    let .Some(node) = d.find(ui.Id { bits: key }) else { return .Some(TURNS) }
+    let i = node.to_u64()
+    if i < s.turns.len() { .Some(s.turns[i]) } else { .Some(TURNS) }
+}
+
+/// A drag as it would be on the page as it was laid out.
+@budget(max_heap_allocs: 0)
+fn plain_drag(s: Shown, d: Decl, req: DragRequest) -> DragRequest {
+    let .Some(by) = turn_of(s, d, req.key) else { return req }
+    let e = req.event
+    let event = if by == TURNS {
+        ui.DragEvent { x: s.turned - e.x, start_x: s.turned - e.start_x, dx: 0.0 - e.dx, rect: turned_rect(e.rect, s.turned), ..e }
+    } else {
+        ui.DragEvent { x: e.x - by, start_x: e.start_x - by, rect: ui.Rect { x: e.rect.x - by, ..e.rect }, ..e }
+    }
+    DragRequest { key: req.key, event }
+}
+
+/// The same for what a node with `View.on_input` is told.
+fn plain_event(s: Shown, d: Decl, key: u64, move e: ui.InputEvent) -> ui.InputEvent {
+    let .Some(by) = turn_of(s, d, key) else { return move e }
+    if by != TURNS { return ui.InputEvent { rect: ui.Rect { x: e.rect.x - by, ..e.rect }, ..move e } }
+    let placed = e.kind is .Down { .. } | .Move | .Up { .. } | .Cancel | .Leave | .Wheel { .. }
+    let x = if placed { e.rect.w - e.x } else { e.x }
+    let rect = turned_rect(e.rect, s.turned)
+    if e.kind is .Wheel { dx, dy, precise } { return ui.InputEvent { kind: .Wheel { dx: 0.0 - dx, dy, precise }, x, rect, ..move e } }
+    ui.InputEvent { x, rect, ..move e }
+}
+
+namespace ui
+
+/// The left and right keys trade places on a page read from the right, except in text, whose caret goes where the key points.
+@budget(max_heap_allocs: 0)
+fn Scene.plain_key<Msg>(w: ui.Scene<Msg>, ev: ui.Input) -> Option<ui.Input> {
+    if !(w.slab.shown.turned > 0.0) { return .None }
+    let ui.Input.Key { key, mods } = ev else { return .None }
+    let other: ui.KeyIn = match key { .Left => .Right, .Right => .Left, _ => return .None }
+    if mods.cmd || mods.opt || mods.ctrl { return .None }
+    let focus = w.eph.focus
+    if !focus.is_none() {
+        if ui.engine.turn_of(w.slab.shown, w.slab.v.decl, focus.bits) is .Some(by) && by != ui.engine.TURNS { return .None }
+        for f in w.slab.v.fields { if f.id == focus { return .None } }
+        for m in w.slab.v.decl.marks { if m.caret { return .None } }
+    }
+    .Some(ui.Input.Key { key: other, mods })
+}

@@ -1,7 +1,7 @@
 # Languages
 
 An app speaks one language at a time, and can change it while it runs. The library's own words, from "Copy" to "Showing 1–5 of 7",
-come in German, Spanish, French, Hindi, Punjabi and Japanese beside English. In Bloodpanel, `languages/languages` shows a form and a
+come in Arabic, German, Spanish, French, Hindi, Punjabi and Japanese beside English. In Bloodpanel, `languages/languages` shows a form and a
 table in each of them, and the toolbar puts every other story into it too.
 
 The translations were made by a model. Nobody who speaks the languages from birth has read them through yet: corrections are welcome.
@@ -76,9 +76,30 @@ python3 tools/words.py it
 says which are missing, which nothing says any more, and which lost a gap or a form. `@name`, `@months`, `@months short`, `@weekdays`
 and `@weekdays short` are the names of the language, the months and the days.
 
+## Read from the right
+
+In Arabic, Hebrew, Persian and Urdu the page is turned over: `t.ask_tongue("ar", …)` is all it takes. Columns begin at the right, a
+drawer comes in from the left, arrows and chevrons point the other way, a slider fills from the right, and the Left and Right keys go
+where they point. You go on writing your page from left to right: `left` in a `Box` is the side a line begins at, and what a press or a
+drag tells you is counted from there.
+
+Some things run one way in every language, and the library leaves them: code, the plot of a chart, the digits of a time, a
+colour's field. For one of your own, give its box the style `rakt.upright(mut v)`:
+
+```rust
+let sides = rakt.upright(mut v)
+v.row("plan", ui.Box { style: sides }) { v => room_plan(mut v) }
+```
+
+An icon that points somewhere, such as `ARROW_RIGHT` or `CARET_LEFT`, is turned by `rakt.icon`; a picture is not.
+`v.is_read_from_right()` tells you which page you are on, false inside such a box.
+
+A message may mix both ways of writing. Give a name its own gap, and it stands where the sentence wants it.
+
 ## Not there yet
 
-- Arabic, Hebrew and other writing from right to left is drawn as it is read, but the page is not turned round: columns, icons and
-  the caret in a field still go from left to right.
-- What a screen reader is told when something is moved or dropped is in English, and so are the letters AM and PM in a time field and what is wrong with a line of JSON.
+- What a screen reader is told when something is moved or dropped is in English, and so are the letters AM and PM in a time field and
+  what is wrong with a line of JSON.
+- Arabic words inside a page that is read from the left are drawn right, but a paragraph of several looks (`rakt.rich`) puts its
+  pieces in the page's order.
 - Bloodpanel itself speaks English; only what it shows changes.

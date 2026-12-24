@@ -3491,13 +3491,16 @@ static bool shape_runs_to_glyphs(
                 if (!(line_h > 0.0) || !isfinite(line_h)) line_h = (CGFloat)tr->size_milli / 64.0;
                 CGFloat line_mult = 1.0;
                 CGFloat para_space = 0.0;
-                CTParagraphStyleSetting psettings[4] = {
+                // RaktUI: the run's own side is set below, so a line of either direction begins at the left here.
+                CTTextAlignment para_side = kCTTextAlignmentLeft;
+                CTParagraphStyleSetting psettings[5] = {
+                    { kCTParagraphStyleSpecifierAlignment, sizeof(CTTextAlignment), &para_side },
                     { kCTParagraphStyleSpecifierLineHeightMultiple, sizeof(CGFloat), &line_mult },
                     { kCTParagraphStyleSpecifierParagraphSpacing, sizeof(CGFloat), &para_space },
                     { kCTParagraphStyleSpecifierMinimumLineHeight, sizeof(CGFloat), &line_h },
                     { kCTParagraphStyleSpecifierMaximumLineHeight, sizeof(CGFloat), &line_h },
                 };
-                CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 4);
+                CTParagraphStyleRef pstyle = CTParagraphStyleCreate(psettings, 5);
                 const void *mkeys[2] = { kCTFontAttributeName, kCTParagraphStyleAttributeName };
                 const void *mvals[2] = { font, pstyle };
                 CFDictionaryRef attrs = pstyle ? CFDictionaryCreate(NULL, mkeys, mvals, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;

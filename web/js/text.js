@@ -7,7 +7,7 @@ const decoder = new TextDecoder()
 // A text runs the way its first letter with a direction does, as in parts_linux.h. What is drawn from right to left begins with the
 // mark that says so, which takes no room.
 const TURNED = /[\p{sc=Hebr}\p{sc=Arab}\p{sc=Syrc}\p{sc=Thaa}\p{sc=Nkoo}]/u, BACK = '\u200f'
-const way = text => TURNED.test(text) && TURNED.test(text.match(/\p{L}/u)?.[0] ?? '') ? BACK : ''
+const way = text => TURNED.test(text) && (text[0] === BACK || TURNED.test(text.match(/\p{L}/u)?.[0] ?? '')) ? BACK : ''
 const ATLAS = 2048
 // The toolkit's own faces, which rakt names only where a look names none.
 const OWN = ['400', '500', '600', '700', '400', '300', '400']
@@ -260,7 +260,8 @@ export function letters(strip, arrived) {
         let base = y * scale + lead(s.line) + s.above
         for (const words of wrap(s, said, w * scale)) {
           if (base + s.desc > (y + h) * scale + 0.5) break
-          line(words, x * scale, base)
+          const side = align & 3, own = side ? width(s, words.trimEnd()) : 0
+          line(words, x * scale + (side && own < w * scale ? (w * scale - own) * (side === 1 ? 0.5 : 1) : 0), base)
           base += s.line
         }
         continue

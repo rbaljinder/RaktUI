@@ -1215,7 +1215,17 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
             }
             uint32_t end = i, next = i;
             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1u; }
-            emit_range(t, em, glyphs, start, end, box_x, base);
+            // RaktUI: lines stand at the side, or in the middle, that the run asks for.
+            float ox = box_x;
+            uint8_t al = tr->align & 0x03u;
+            if (al == 1u || al == 2u) {
+                float lw = 0.0f;
+                uint32_t last = end;
+                while (last > start && (glyphs[last - 1u].u16_cluster & UI_CLUSTER_SPACE) != 0u) last--;
+                for (uint32_t k = start; k < last; k++) lw += glyphs[k].adv;
+                if (lw < box_w) ox += (box_w - lw) * (al == 1u ? 0.5f : 1.0f);
+            }
+            emit_range(t, em, glyphs, start, end, ox, base);
             lines++;
             base += pitch;
             start = next;

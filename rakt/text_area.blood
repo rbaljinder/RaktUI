@@ -303,13 +303,34 @@ fn area_nearest(stops: Vec<Stop>, line: u64, x: f32) -> Option<u64> {
     best
 }
 
+/// Whether the words of a line are read from the right, by the first letter in it that says; none does where only digits and signs stand.
+fn line_leftward(text: str, l: Line) -> Option<bool> {
+    let owned = std.bytes.of_str(text)
+    let bytes = owned.view_of()
+    let at = l.from
+    while at < l.to {
+        let (c, step) = ui.utf8_scalar(bytes, at, l.to)
+        if step == 0 { break }
+        let kind = ui.bidi_class(c)
+        if kind == ui.tokens.BIDI_L { return .Some(false) }
+        if kind == ui.tokens.BIDI_R || kind == ui.tokens.BIDI_AL { return .Some(true) }
+        at += step
+    }
+    .None
+}
+
+/// Whether words in pieces run from left to right on a page that is read from the right: their box keeps its sides then.
+fn words_against<Msg>(v: ui.View<Msg>, words: str) -> bool {
+    v.is_read_from_right() && line_leftward(words, Line { from: 0, to: words.len() }) == .Some(false)
+}
+
 fn area_where(stops: Vec<Stop>, line: u64, at: u64) -> f32 {
     for i in 0..stops.len() { if stops[i].line == line && stops[i].at == at { return stops[i].x } }
     0.0
 }
 
 /// What a key does to the draft; nothing when it is not the area's.
-fn Draft.key(d: Draft, key: ui.KeyIn, mods: ui.Mods, read_only: bool, lines: Vec<Line>, stops: Vec<Stop>, rows: u64, ns: u64) -> Option<Draft> {
+fn Draft.key(d: Draft, key: ui.KeyIn, mods: ui.Mods, read_only: bool, lines: Vec<Line>, stops: Vec<Stop>, rows: u64, ns: u64, back: bool = false) -> Option<Draft> {
     let on = line_at(lines, d.caret)
     match key {
         ui.KeyIn.Up | ui.KeyIn.Down => {
@@ -340,6 +361,8 @@ fn Draft.key(d: Draft, key: ui.KeyIn, mods: ui.Mods, read_only: bool, lines: Vec
     }
     match ui.edit_key(key, mods) {
         .Move { unit, right, extend } => {
+            // The arrows go where they point, so they step the other way through letters read from the right.
+            let right = right != (back && (key == ui.KeyIn.Left || key == ui.KeyIn.Right))
             if !extend && d.anchor != d.caret && unit == .Grapheme { return .Some(d.go(if right { d.to() } else { d.from() }, false)) }
             .Some(d.go(area_step(d.text, lines[on], d.caret, right, unit), extend))
         }
@@ -485,6 +508,22 @@ fn area_drawn<Msg>(
             }
         }
     }
+    // Letters that run against the page begin at the far end of their line.
+    let page = v.is_read_from_right()
+    let back = Vec.new<bool>()
+    for l in lines { back.push(line_leftward(value.text, l) ?? page) }
+    let i: u64 = 0
+    while i < stops.len() {
+        let n = stops[i].line
+        let end = i
+        while end < stops.len() && stops[end].line == n { end += 1 }
+        if back[n] != page {
+            let wide: f32 = 0.0
+            for k in i..end { if stops[k].at == lines[n].from || value.text.byte(stops[k].at - 1) != ' ' { wide = stops[k].x } }
+            for k in i..end { stops[k].x = if stops[k].x < wide { wide - stops[k].x } else { 0.0 } }
+        }
+        i = end
+    }
 
     let d = rakt.open(mut v, t, key, p, .Stack, ui.Box { w: .Fill, h: .Fixed { pt: tall }, pad: ui.Insets.zero() }, rakt.Wear { clip: true })
     let from = value.from()
@@ -505,6 +544,7 @@ fn area_drawn<Msg>(
                 if focused && to > from && from <= line.to && to > line.from {
                     let a = area_where(stops, n, if from > line.from { from } else { line.from })
                     let b = area_where(stops, n, if to < line.to { to } else { line.to })
+                    let (a, b) = if b < a { (b, a) } else { (a, b) }
                     area_mark(mut v, "selection", a, if to > line.to { b - a + 4.0 } else { b - a }, select)
                 }
                 // Spaces that hang over the edge would have the line's last word cut short.
@@ -514,7 +554,8 @@ fn area_drawn<Msg>(
                 if kept.marked.len() > 0 && kept.from() < line.to && kept.from() + kept.marked.len() > line.from {
                     let a = area_where(stops, n, if kept.from() > line.from { kept.from() } else { line.from })
                     let until = kept.from() + kept.marked.len()
-                    area_mark(mut v, "composing", a, area_where(stops, n, if until < line.to { until } else { line.to }) - a, words.fg, 1.0)
+                    let b = area_where(stops, n, if until < line.to { until } else { line.to })
+                    area_mark(mut v, "composing", if b < a { b } else { a }, (b - a).abs(), words.fg, 1.0)
                 }
                 if focused && n == caret && !spec.read_only { area_mark(mut v, "caret", area_where(stops, n, value.caret), if t.manner.block_caret { t.manner.cell_w } else { 1.5 }, if t.manner.block_caret { ui.Color { a: 0.5, ..t.accent_ink() } } else { words.fg }) }
             }
@@ -563,7 +604,7 @@ fn area_drawn<Msg>(
                         let cut = does == .Cut && !spec.read_only
                         return ui.Reply.Copy { text: kept.selected(), msg: if cut { .Some(send(kept.insert("").at_top(top))) } else { .None } }
                     }
-                    match kept.key(key, e.mods, spec.read_only, lines, stops, rows, ns) {
+                    match kept.key(key, e.mods, spec.read_only, lines, stops, rows, ns, back[caret]) {
                         .Some(next) => ui.Reply.Send(send(next.at_top(top)))
                         .None => ui.Reply.Pass
                     }
