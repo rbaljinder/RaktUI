@@ -1952,7 +1952,7 @@ float ui_text_measure(
     double w_px = 0.0;
     // RaktUI: cut where the drawing is.
     uint8_t base = 0;
-    uint32_t parts = parts_cut(&g_measure.cut, f->ft, fb ? fb->ft : NULL, text, (uint32_t)text_len, &base);
+    uint32_t parts = parts_cut(&g_measure.cut, g_measure.ft, f->path, f->ft, fb ? fb->ft : NULL, text, (uint32_t)text_len, &base);
     for (uint32_t k = 0; k < parts; k++) {
         TextPart at = g_measure.cut.parts[k];
         MeasureSizedFont *in = at.font == PART_SPARE && fb ? fb : f;
@@ -1969,7 +1969,8 @@ float ui_text_measure(
         part_shape(g_measure.buf, in->hb, text, (uint32_t)text_len, &at);
         unsigned int many = 0;
         const hb_glyph_position_t *set = hb_buffer_get_glyph_positions(g_measure.buf, &many);
-        for (unsigned int i = 0; i < many; i++) w_px += (double)set[i].x_advance / 64.0;
+        double track = (double)part_track(&g_measure.cut, at.font, (float)px_q4 / 32.0f);
+        for (unsigned int i = 0; i < many; i++) w_px += (double)set[i].x_advance / 64.0 + (set[i].x_advance > 0 ? track : 0.0);
     }
     if (parts == 0) {
     hb_buffer_clear_contents(g_measure.buf);

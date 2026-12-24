@@ -3,12 +3,15 @@
 //
 // The direction of each letter is the Unicode Bidirectional Algorithm's (UAX #9), without its explicit marks and its rule for
 // brackets; a text runs the way its first letter with a direction does. A letter its own face lacks is drawn from the font that
-// Fontconfig finds for it, in the weight and slant of the face.
+// Fontconfig finds for it, in the weight and slant of the face; before that from the file beside RaktUI's cuts that holds the rest
+// of the family's letters (tools/more.py), so that a Polish name is all of one face.
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <math.h>
 #include <fontconfig/fontconfig.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
@@ -16,7 +19,7 @@
 #include <hb.h>
 
 #define PART_PATH_CAP 1024u
-#define FOUND_CAP     64u
+#define FOUND_CAP     256u
 #define LACKING_CAP   512u
 
 // Which font a part is drawn from: its own face, the spare one, or from 0 on one that was found.
@@ -37,6 +40,8 @@ typedef struct {
     int        weight;
     bool       slanted;
     char       lang[8];
+    // The rest of a cut's own family, which is spaced out as the cut is.
+    bool       more;
 } FoundFont;
 
 typedef struct {
@@ -55,6 +60,10 @@ typedef struct {
     uint32_t  chars_cap;
     TextPart *parts;
     uint32_t  parts_cap;
+    // The cut last asked about, which of `found` has the rest of its letters, and its spacing in thousandths of an em.
+    char      cut[PART_PATH_CAP];
+    int32_t   more;
+    int32_t   track;
 } TextParts;
 
 // The kinds of UAX #9.
@@ -171,7 +180,7 @@ static bool part_simple(hb_script_t s) {
 static int32_t part_find(TextParts *p, uint32_t ch, int weight, bool slanted, const char *lang) {
     for (uint32_t i = 0; i < p->found_n; i++) {
         const FoundFont *f = &p->found[i];
-        if (f->weight == weight && f->slanted == slanted && strcmp(f->lang, lang) == 0 && FcCharSetHasChar(f->has, ch)) return (int32_t)i;
+        if (!f->more && f->weight == weight && f->slanted == slanted && strcmp(f->lang, lang) == 0 && FcCharSetHasChar(f->has, ch)) return (int32_t)i;
     }
     uint32_t *lack = &p->lacking[(ch * 2654435761u) >> 23];
     if (*lack == ch || p->found_n >= FOUND_CAP) return PART_OWN;
@@ -215,6 +224,47 @@ static int32_t part_find(TextParts *p, uint32_t ch, int weight, bool slanted, co
     return at;
 }
 
+// Which of p->found holds the rest of the letters of the cut at 'path', PART_OWN where there is none. A cut is named
+// family_weight_features_tracking_line_slant.ttf, and the file with the rest more/family_weight_forms_slant.ttf.
+static int32_t part_more(TextParts *p, FT_Library lib, const char *path) {
+    if (!path || !path[0]) return PART_OWN;
+    if (strcmp(p->cut, path) == 0) return p->more;
+    if (strlen(path) >= PART_PATH_CAP) return PART_OWN;
+    strcpy(p->cut, path);
+    p->more = PART_OWN;
+    p->track = 0;
+    const char *name = strrchr(path, '/');
+    char family[32], features[64], slant = 0;
+    int weight = 0, track = 0, line = 0;
+    if (!name || sscanf(name + 1, "%31[^_]_%d_%63[^_]_%d_%d_%c.ttf", family, &weight, features, &track, &line, &slant) != 6) return PART_OWN;
+    char at[PART_PATH_CAP];
+    const char *forms = strcmp(family, "inter") == 0 && strstr(features, "cv11") ? "alt" : "-";
+    int n = snprintf(at, sizeof(at), "%.*s/more/%s_%d_%s_%c.ttf", (int)(name - path), path, family, weight, forms, slant);
+    if (n <= 0 || (size_t)n >= sizeof(at)) return PART_OWN;
+    p->track = track;
+    for (uint32_t i = 0; i < p->found_n; i++) {
+        if (p->found[i].more && strcmp(p->found[i].path, at) == 0) return p->more = (int32_t)i;
+    }
+    FT_Face face = NULL;
+    if (p->found_n >= FOUND_CAP || FT_New_Face(lib, at, 0, &face) != 0) return PART_OWN;
+    FcCharSet *has = FcCharSetCreate();
+    FT_UInt gid = 0;
+    if (has) for (FT_ULong ch = FT_Get_First_Char(face, &gid); gid != 0u; ch = FT_Get_Next_Char(face, ch, &gid)) FcCharSetAddChar(has, (FcChar32)ch);
+    FT_Done_Face(face);
+    if (!has) return PART_OWN;
+    FoundFont *f = &p->found[p->found_n];
+    memset(f, 0, sizeof(*f));
+    strcpy(f->path, at);
+    f->has = has;
+    f->more = true;
+    return p->more = (int32_t)p->found_n++;
+}
+
+// How much further each letter of 'font' moves the pen, in pixels, at 'px' pixels to the em.
+static float part_track(const TextParts *p, int32_t font, float px) {
+    return font >= 0 && p->found[font].more ? (float)p->track * px / 1000.0f : 0.0f;
+}
+
 static bool part_has(const TextParts *p, FT_Face own, FT_Face spare, int32_t font, uint32_t ch) {
     if (font == PART_OWN) return FT_Get_Char_Index(own, ch) != 0u;
     if (font == PART_SPARE) return spare && FT_Get_Char_Index(spare, ch) != 0u;
@@ -237,8 +287,8 @@ static uint32_t part_read(const uint8_t *s, uint32_t len, uint32_t *i) {
 }
 
 // Cuts 's' into p->parts, in the order it is read. Answers how many there are, 0 where nothing is to be cut: then the whole of
-// it runs from left to right in its own face, as most text does. 'base' gets the level of the text itself.
-static uint32_t parts_cut(TextParts *p, FT_Face own, FT_Face spare, const uint8_t *s, uint32_t len, uint8_t *base) {
+// it runs from left to right in its own face, as most text does. 'path' is where that face is. 'base' gets the level of the text itself.
+static uint32_t parts_cut(TextParts *p, FT_Library lib, const char *path, FT_Face own, FT_Face spare, const uint8_t *s, uint32_t len, uint8_t *base) {
     *base = 0;
     uint32_t i = 0;
     while (i < len && s[i] < 0x80u) i++;
@@ -272,6 +322,7 @@ static uint32_t parts_cut(TextParts *p, FT_Face own, FT_Face spare, const uint8_
     }
     if (whole) return 0;
     *base = part_levels(c, n);
+    int32_t more = part_more(p, lib, path);
 
     const TT_OS2 *os2 = (const TT_OS2 *)FT_Get_Sfnt_Table(own, FT_SFNT_OS2);
     int weight = os2 && os2->usWeightClass >= 100u && os2->usWeightClass <= 900u ? os2->usWeightClass : 400;
@@ -293,6 +344,10 @@ static uint32_t parts_cut(TextParts *p, FT_Face own, FT_Face spare, const uint8_
             if (at->kind == BIDI_BN || part_has(p, own, spare, at->font, at->ch)) continue;
             // An e and an accent are drawn as the one letter they make.
             if (hb_unicode_compose(u, prev->ch, at->ch, &both) && part_has(p, own, spare, at->font, both)) continue;
+            if (more != PART_OWN && prev->font == PART_OWN && hb_unicode_compose(u, prev->ch, at->ch, &both) && part_has(p, own, spare, more, both)) {
+                prev->font = at->font = more;
+                continue;
+            }
             int32_t other = part_has(p, own, spare, PART_SPARE, at->ch) ? PART_SPARE : part_find(p, at->ch, weight, slanted, "");
             if (other == PART_OWN) continue;
             at->font = other;
@@ -305,9 +360,10 @@ static uint32_t parts_cut(TextParts *p, FT_Face own, FT_Face spare, const uint8_
             continue;
         }
         if (at->font == PART_OWN) continue;
+        if (more != PART_OWN && part_has(p, own, spare, more, at->ch)) { at->font = more; continue; }
         bool cjk = at->script == HB_SCRIPT_HAN || at->script == HB_SCRIPT_HIRAGANA || at->script == HB_SCRIPT_KATAKANA || at->script == HB_SCRIPT_HANGUL ||
             (at->ch >= 0x3000u && at->ch <= 0x303Fu) || (at->ch >= 0xFF00u && at->ch <= 0xFFEFu);
-        if (prev && prev->font != PART_OWN && prev->script == at->script && part_has(p, own, spare, prev->font, at->ch)) { at->font = prev->font; continue; }
+        if (prev && prev->font != PART_OWN && prev->font != more && prev->script == at->script && part_has(p, own, spare, prev->font, at->ch)) { at->font = prev->font; continue; }
         bool sign = hb_unicode_script(u, at->ch) == HB_SCRIPT_COMMON;
         if (sign && !cjk && part_has(p, own, spare, PART_SPARE, at->ch)) { at->font = PART_SPARE; continue; }
         at->font = part_find(p, at->ch, weight, slanted, cjk ? han : "");

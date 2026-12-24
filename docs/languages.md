@@ -76,6 +76,15 @@ python3 tools/words.py it
 says which are missing, which nothing says any more, and which lost a gap or a form. `@name`, `@months`, `@months short`, `@weekdays`
 and `@weekdays short` are the names of the language, the months and the days.
 
+## Names in the look's own letters
+
+A name is all of one face: Polish, Czech, Hungarian, Romanian, Turkish and Vietnamese in every look but the two of pixels, which lack
+some, Russian and Ukrainian in several, Greek in Inter and Manrope. Where a family was never drawn with accents such as these,
+`tools/more.py` puts the letters together from its own. What it has nothing for comes from the nearest font the computer has. `languages/names` in Bloodpanel shows twelve languages in the look you choose.
+
+There is nothing to do for it. The letters are one small file for each weight, in `assets/fonts/more`, and a browser fetches it once
+such a letter is on the page.
+
 ## Read from the right
 
 In Arabic, Hebrew, Persian and Urdu the page is turned over: `t.ask_tongue("ar", …)` is all it takes. Columns begin at the right, a

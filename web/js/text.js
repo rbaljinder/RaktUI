@@ -16,6 +16,25 @@ const LINEAR = Float32Array.from({ length: 256 }, (_, i) => (i / 255 <= 0.04045 
 
 const CLIP_INDEX = 64, BANDED = 8, TRIM_CAP = 4, ON_LIGHT = 16, ON_DARK = 32, RUN_OVERLAY = 128, NO_CLIP = 0xffffffff
 
+// A font with every letter `track` thousandths of an em further from the next.
+function spaced(file, track) {
+  if (!track) return file
+  const d = new DataView(file), at = {}
+  for (let i = 0; i < d.getUint16(4); i++) {
+    const o = 12 + i * 16
+    at[String.fromCharCode(...new Uint8Array(file, o, 4))] = { sum: o + 4, from: d.getUint32(o + 8), size: d.getUint32(o + 12) }
+  }
+  const add = Math.round(track * d.getUint16(at.head.from + 18) / 1000), { sum, from, size } = at.hmtx
+  for (let i = 0; i < d.getUint16(at.hhea.from + 34); i++) {
+    const wide = d.getUint16(from + i * 4)
+    if (wide) d.setUint16(from + i * 4, Math.max(0, wide + add))
+  }
+  let all = 0
+  for (let i = 0; i < size; i += 4) all = all + d.getUint32(from + i) >>> 0
+  d.setUint32(sum, all)
+  return file
+}
+
 // `strip(x, y, w, h, bytes, W, H)` puts coverage into the atlas; `arrived()` is called when a font asked for has come.
 // Every window has a voice of its own, the faces in its slots; the fonts, and the letters drawn with them, are shared.
 export function letters(strip, arrived) {
@@ -29,21 +48,30 @@ export function letters(strip, arrived) {
   const came = () => { for (const v of voices) v.sizes.clear(); arrived() }
 
   // One font's letters: the file most text is made of, and another with the rest, fetched once a letter in it is wanted.
-  function shape(folder, all, name, more) {
+  // `far` is what else its family has, one file for all its cuts, and `track` how far apart, in thousandths, this one sets them.
+  function shape(folder, all, name, more, far, track) {
     let s = shapes.get(name)
     if (s) return s
     const family = `rakt-${shapes.size}`
-    const load = async (file, letters) => {
-      const face = new FontFace(family, await fetched(folder + file, 'arrayBuffer'), letters ? { unicodeRange: letters } : {})
+    // Every weight is asked of it: it is drawn as it is, and a letter it lacks comes from the browser's own font in that weight.
+    const load = async (file, letters, apart = 0) => {
+      const face = new FontFace(family, spaced(await fetched(folder + file, 'arrayBuffer'), apart), { weight: '1 1000', ...letters && { unicodeRange: letters } })
       document.fonts.add(await face.load())
     }
+    // What is to come once a letter of it is wanted.
+    const parts = []
+    if (more >= 0) parts.push([among(all.more[more]), name.replace('.', '-more.'), all.more[more], 0])
+    if (far >= 0) parts.push([among(all.more[all.far[far][1]]), 'more/' + all.far[far][0], all.more[all.far[far][1]], track])
     shapes.set(name, s = {
-      family, lacks: more < 0 ? null : among(all.more[more]), late: false,
+      family, late: 0,
       first: load(name, more < 0 ? '' : all.core),
-      rest() {
-        s.lacks = null
-        s.late = true
-        load(name.replace('.', '-more.'), all.more[more]).catch(error => failed.push(String(error))).finally(() => { s.late = false; widths.clear(); lines.clear(); forget(); came() })
+      wants(text) {
+        for (let i = parts.length; i-- > 0;) {
+          if (!parts[i][0].test(text)) continue
+          const [[, ...part]] = parts.splice(i, 1)
+          s.late++
+          load(...part).catch(error => failed.push(String(error))).finally(() => { s.late--; widths.clear(); lines.clear(); forget(); came() })
+        }
       },
     })
     return s
@@ -57,13 +85,14 @@ export function letters(strip, arrived) {
     files.set(path, f = { family: SANS, weight: '400', absent: true })
     const cut = path.lastIndexOf('/') + 1, folder = path.slice(0, cut), name = path.slice(cut).replace(/\.ttf$/, '')
     index ??= fetched(folder + 'index.json', 'json')
+    f.weight = +name.split('_')[1] || '400'
     index.then(all => {
       if (!all.fonts[name]) throw Error(`There is no font ${name}`)
-      const [file, more, asc, desc, line, above, below, cap, installed] = all.fonts[name]
+      const [file, more, asc, desc, line, above, below, cap, installed, far] = all.fonts[name]
       // The line a cut is named for, in thousandths: the file's own is whole units, rounded up. Of our cuts whose line is left
       // to the font only Liberation Sans had a gap.
       f.heights = { asc, desc, line, told: +(name.split('_')[4] ?? 0) / 1000, gap: name.startsWith('sys-helvetica_') ? 0.0327 : 0, above, below, cap, installed }
-      f.shape = shape(folder, all, file, more)
+      f.shape = shape(folder, all, file, more, far ?? -1, +(name.split('_')[3] ?? 0))
       return f.shape.first
     }).then(() => { f.family = `"${f.shape.family}", ${SANS}` }).catch(error => failed.push(String(error))).finally(() => { f.absent = false; came() })
     return f
@@ -113,7 +142,7 @@ export function letters(strip, arrived) {
 
   function width(s, text) {
     if (!text) return 0
-    if (s.shape?.lacks?.test(text)) s.shape.rest()
+    s.shape?.wants(text)
     const key = s.font + text
     let w = widths.get(key)
     if (w === undefined) {

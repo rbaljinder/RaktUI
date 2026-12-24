@@ -438,15 +438,18 @@ static uint32_t shape_parts(UiText *t, SizedFont *f, SizedFont *fb, const uint8_
         const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(t->buf, &count);
         bool back = (at.level & 1u) != 0u;
         t->turned = t->turned || at.level != 0u;
+        float track = part_track(&t->cut, at.font, (float)(f->key & 0xFFFFu) / 32.0f);
         for (uint32_t i = 0; i < count && n < SHAPE_CAP; i++) {
             uint32_t j = back ? count - 1u - i : i;
+            float adv = (float)pos[j].x_advance / 64.0f;
+            if (adv > 0.0f) adv += track;
             t->shaped[n++] = (Shaped){
                 .gid = info[j].codepoint, .cluster = info[j].cluster,
-                .adv = (float)pos[j].x_advance / 64.0f,
+                .adv = adv,
                 .dx = (float)pos[j].x_offset / 64.0f, .dy = (float)pos[j].y_offset / 64.0f,
                 .font = (int16_t)at.font, .level = at.level,
             };
-            w += (float)pos[j].x_advance / 64.0f;
+            w += adv;
         }
     }
     *width_px = w;
@@ -457,7 +460,8 @@ static uint32_t shape_parts(UiText *t, SizedFont *f, SizedFont *fb, const uint8_
 // glyph count and, through width_px, their whole advance.
 static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px) {
     t->turned = false;
-    uint32_t parts = parts_cut(&t->cut, f->ft, fb ? fb->ft : NULL, s, len > 0x7FFFFFFFu ? 0x7FFFFFFFu : len, &t->base);
+    uint32_t slot = f->key >> 16;
+    uint32_t parts = parts_cut(&t->cut, t->ft, slot < UI_FACE_SLOTS ? t->faces[slot].path : "", f->ft, fb ? fb->ft : NULL, s, len > 0x7FFFFFFFu ? 0x7FFFFFFFu : len, &t->base);
     if (parts > 0) return shape_parts(t, f, fb, s, len, parts, width_px);
     hb_buffer_clear_contents(t->buf);
     // HarfBuzz's UTF-8 entry points take int lengths; a run longer than int can hold is cut there.

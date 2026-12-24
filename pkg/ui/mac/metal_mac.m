@@ -29,6 +29,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dispatch/dispatch.h>
@@ -1101,6 +1102,86 @@ static CTFontDescriptorRef file_desc(const uint8_t *path, uint64_t len) {
     return first;
 }
 
+static uint32_t be16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
+static uint32_t be32(const uint8_t *p) { return be16(p) << 16 | be16(p + 2); }
+
+// RaktUI: the first face in the file at `path` with every letter `track` thousandths of an em further from the next, or as it is
+// where that cannot be done.
+static CTFontDescriptorRef spaced_desc(const char *path, int track) {
+    const uint8_t *name = (const uint8_t *)path;
+    NSMutableData *file = track == 0 ? nil : [NSMutableData dataWithContentsOfFile:@(path)];
+    uint8_t *b = file.mutableBytes;
+    size_t len = file.length;
+    if (!b || len < 12u) return file_desc(name, strlen(path));
+    uint32_t head = 0, hhea = 0, hmtx = 0, hmtx_len = 0, entry = 0;
+    for (uint32_t i = 0; i < be16(b + 4) && 28u + i * 16u <= len; i++) {
+        const uint8_t *t = b + 12u + i * 16u;
+        uint32_t at = be32(t + 8), size = be32(t + 12);
+        if (at > len || size > len - at) return file_desc(name, strlen(path));
+        if (memcmp(t, "head", 4) == 0 && size >= 20u) head = at;
+        if (memcmp(t, "hhea", 4) == 0 && size >= 36u) hhea = at;
+        if (memcmp(t, "hmtx", 4) == 0) { hmtx = at; hmtx_len = size; entry = 12u + i * 16u; }
+    }
+    if (!head || !hhea || !hmtx) return file_desc(name, strlen(path));
+    long add = lround((double)track * be16(b + head + 18) / 1000.0);
+    uint32_t many = be16(b + hhea + 34);
+    for (uint32_t i = 0; i < many && (i + 1u) * 4u <= hmtx_len; i++) {
+        uint8_t *a = b + hmtx + i * 4u;
+        long wide = (long)be16(a);
+        if (wide == 0) continue;
+        wide += add;
+        if (wide < 0) wide = 0;
+        a[0] = (uint8_t)(wide >> 8);
+        a[1] = (uint8_t)wide;
+    }
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < hmtx_len; i += 4u) {
+        uint32_t word = 0;
+        for (uint32_t k = 0; k < 4u; k++) word = word << 8 | (i + k < hmtx_len ? b[hmtx + i + k] : 0u);
+        sum += word;
+    }
+    for (uint32_t k = 0; k < 4u; k++) b[entry + 4u + k] = (uint8_t)(sum >> (24u - k * 8u));
+    CTFontDescriptorRef made = CTFontManagerCreateFontDescriptorFromData((__bridge CFDataRef)file);
+    return made ? made : file_desc(name, strlen(path));
+}
+
+// RaktUI: `own`, the cut at `path`, with the rest of its family's letters to go to before the system's fonts: the file more/ beside it,
+// found as part_more in linux/parts_linux.h does. Gives back `own` where there is none.
+static CTFontDescriptorRef with_more(CTFontDescriptorRef own, const uint8_t *path, uint64_t len) {
+    char cut[1024], at[1200], family[32], features[64], slant = 0;
+    int weight = 0, track = 0, line = 0;
+    if (!own || len >= sizeof(cut)) return own;
+    memcpy(cut, path, (size_t)len);
+    cut[len] = 0;
+    const char *name = strrchr(cut, '/');
+    if (!name || sscanf(name + 1, "%31[^_]_%d_%63[^_]_%d_%d_%c.ttf", family, &weight, features, &track, &line, &slant) != 6) return own;
+    const char *forms = strcmp(family, "inter") == 0 && strstr(features, "cv11") ? "alt" : "-";
+    int n = snprintf(at, sizeof(at), "%.*s/more/%s_%d_%s_%c.ttf", (int)(name - cut), cut, family, weight, forms, slant);
+    if (n <= 0 || (size_t)n >= sizeof(at) || access(at, R_OK) != 0) return own;
+    CTFontDescriptorRef more = spaced_desc(at, track);
+    if (!more) return own;
+    const void *fonts[1] = { more };
+    CFArrayRef next = CFArrayCreate(NULL, fonts, 1, &kCFTypeArrayCallBacks);
+    const void *keys[1] = { kCTFontCascadeListAttribute };
+    const void *vals[1] = { next };
+    CFDictionaryRef attrs = next ? CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+    CTFontDescriptorRef both = attrs ? CTFontDescriptorCreateCopyWithAttributes(own, attrs) : NULL;
+    if (attrs) CFRelease(attrs);
+    if (next) CFRelease(next);
+    CFRelease(more);
+    if (!both) return own;
+    // It is the same font still, or it is not used.
+    CTFontRef a = CTFontCreateWithFontDescriptor(own, 12.0, NULL), b = CTFontCreateWithFontDescriptor(both, 12.0, NULL);
+    CFStringRef an = a ? CTFontCopyPostScriptName(a) : NULL, bn = b ? CTFontCopyPostScriptName(b) : NULL;
+    bool same = an && bn && CFEqual(an, bn);
+    if (an) CFRelease(an);
+    if (bn) CFRelease(bn);
+    if (a) CFRelease(a);
+    if (b) CFRelease(b);
+    CFRelease(same ? own : both);
+    return same ? both : own;
+}
+
 bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
     if (!m || face < FACE_USER || face >= FACE_SLOTS || !spec || spec_len == 0 || spec_len > 4096) return false;
     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
@@ -1108,7 +1189,7 @@ bool ui_metal_register_face(UiMetal *m, uint32_t face, const uint8_t *spec, uint
     bool is_path = memchr(spec, '/', (size_t)spec_len) != NULL;
     CTFontDescriptorRef desc = NULL;
     if (is_path) {
-        desc = file_desc(spec, spec_len);
+        desc = with_more(file_desc(spec, spec_len), spec, spec_len);
     } else {
         CFStringRef name = CFStringCreateWithBytes(NULL, spec, (CFIndex)spec_len, kCFStringEncodingUTF8, false);
         if (name) {
