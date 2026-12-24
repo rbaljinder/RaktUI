@@ -1,0 +1,570 @@
+/// A piece of the window as an SVG file: shapes that stay sharp at any size, and words that are still words. It is written from what the
+/// window sends to the screen, so a chart, a card or a whole page comes out as it stands there.
+namespace raktui
+
+/// Asked for by `Theme.save_svg`: the thing keyed `key`, for a file called `name`.
+struct SvgAsked { key: str, name: str }
+
+/// Has the reader keep a picture of what is keyed `key` as an SVG file called `name`, from inside an app's `on`: `t.save_svg("donations",
+/// "donations.svg")` for a chart drawn with that key. It is drawn as it is on show when the next frame is, with the ground it stands on. Words
+/// name their fonts and do not bring them along: where a font is missing, the nearest is taken. Of several things with that key it is the first, and
+/// where there is none nothing is kept.
+pub fn Theme.save_svg(mut t: Theme, key: str, name: str) { t.drawings.push(SvgAsked { key: key.clone(), name: name.clone() }) }
+
+/// Fetches the shapes of the icons, which `svg` draws them with. `raktui.run`, `raktui.picture` and `Theme.save_svg` see to it themselves.
+pub fn Theme.cut_icons(mut t: Theme) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if t.cuts.len() > 0 { return }
+    let path = "${t.assets}/$ICON_CUTS"
+    if !std.sys.Fs.exists(path)? { return }
+    t.cuts = std.sys.Fs.read_text(path)?
+}
+
+/// A line for each icon: the face it is of, its number in it, and its outline, 256 units high and up from the line. tools/icons.py writes them.
+const ICON_CUTS: str = "icons/outlines.txt"
+
+/// Writes the drawings asked for, of those things that are there, for `Theme.reach` to keep.
+fn Theme.draw_svgs<Msg>(mut t: Theme, w: ui.Scene<Msg>, sh: ui.Window) needs { ui.WindowHost } {
+    if t.drawings.len() == 0 { return }
+    // In a page the outlines come a moment later.
+    if std.os.target() is .Wasm && t.cuts.len() == 0 && t.cut_waits < CUT_PATIENCE { t.cut_waits += 1; return }
+    t.cut_waits = 0
+    let d = w.slab.v.decl
+    for ask in std.mem.take(mut t.drawings) {
+        for i in 0..std.num.min<u64>(d.len(), w.slab.shown.presented.len()) {
+            if !keyed(d, i, ask.key) && !(d.parent[i] == ui.NO_NODE && d.id[i] == ui.Id.root().child(ask.key)) { continue }
+            t.saves.push((ask.name.clone(), std.bytes.of_str(raktui.svg(t, w, sh, w.slab.shown.presented[i], t.density.milli().to_f32() / 1000.0))))
+            break
+        }
+    }
+}
+
+/// This many frames the icons are waited for.
+const CUT_PATIENCE: u64 = 60
+
+/// What `w` shows in `at`, as the text of an SVG file. Pictures and what only the system draws, such as emoji, are left out. `zoom` is how much
+/// larger the file is than `at`.
+pub fn svg<Msg>(t: Theme, w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect, zoom: f32 = 1.0) -> str needs { ui.WindowHost } {
+    let fb = ui.engine.FrameBuffers.empty()
+    fb.ensure_for(w.slab.v.decl, w.slab.shown)
+    ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if t.mode == .Dark { .Dark } else { .Light }, mut fb)
+    let p = SvgPen { at, defs: "", body: "", held: "", marks: 0, clips: [], grounds: [] }
+    let bytes: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
+    // The window, then what lies over it; in each, what is drawn later comes in a higher band, and in a band the kinds follow each other.
+    let steps: Vec<u32> = []
+    for q in fb.quads { svg_step(mut steps, q.flags) }
+    for x in fb.tris { svg_step(mut steps, std.simd.u32x4.to_array(x.meta)[1]) }
+    for s in fb.strokes { svg_step(mut steps, std.simd.u32x4.to_array(s.meta)[2]) }
+    for r in fb.runs { svg_step(mut steps, run_flags(r)) }
+    steps.sort()
+    for step in steps {
+        for q in fb.quads { if svg_order(q.flags) == step { p.quad(fb, q) } }
+        p.tris(fb, step)
+        for s in fb.strokes { if svg_order(std.simd.u32x4.to_array(s.meta)[2]) == step { p.stroke(fb, s) } }
+        for r in fb.runs { if svg_order(run_flags(r)) == step { p.run(fb, t, sh, bytes, r) } }
+    }
+    p.let_go()
+    let (wide, high) = (short(at.w), short(at.h))
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${short(at.w * zoom)}\" height=\"${short(at.h * zoom)}\" viewBox=\"0 0 $wide $high\">\n"
+    if p.defs.len() > 0 { out.push("<defs>\n${p.defs}</defs>\n") }
+    out.push(p.body)
+    out.push("</svg>\n")
+    out
+}
+
+fn svg_order(flags: u32) -> u32 { (if (flags & ui.engine.QUAD_OVERLAY) != 0u32 { 256u32 } else { 0u32 }) + ((flags >> 8u32) & 255u32) }
+fn svg_step(mut steps: Vec<u32>, flags: u32) {
+    let step = svg_order(flags)
+    if !steps.contains(step) { steps.push(step) }
+}
+
+/// A run's layer and band as the flags of the other kinds have them.
+fn run_flags(r: ui.engine.TextRun) -> u32 {
+    let band = if (r.align & ui.engine.RUN_BANDED) != 0u8 { std.simd.f32x4.to_array(r.clip)[1].to_bits() & 255u32 } else { 0u32 }
+    (band << 8u32) | (if (r.align & 128u8) != 0u8 { ui.engine.QUAD_OVERLAY } else { 0u32 })
+}
+
+/// Writes the file. `held` is the clip what is written now lies in.
+///
+/// The window mixes a see-through colour with the ground as light is mixed, and a file as numbers are, so a colour is written as one that comes out
+/// the same on what lies under it: `grounds` are the boxes drawn so far, with their colours in light.
+struct SvgPen { at: ui.Rect, defs: str, body: str, held: str, marks: u64, clips: Vec<str>, grounds: Vec<(ui.Rect, [f32; 4])> }
+
+/// The colour under `x`, `y`.
+fn SvgPen.ground(p: SvgPen, x: f32, y: f32) -> [f32; 4] {
+    let i = p.grounds.len()
+    while i > 0 {
+        i -= 1
+        let r = p.grounds[i].0
+        if x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h { return p.grounds[i].1 }
+    }
+    [1.0, 1.0, 1.0, 1.0]
+}
+
+/// Notes that `r` now has `ink` on it.
+fn SvgPen.stand(mut p: SvgPen, r: ui.Rect, ink: [f32; 4]) {
+    // What is smaller has nothing on it.
+    if r.w < 6.0 || r.h < 6.0 { return }
+    let g = p.ground(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    for c in 0..3 { out[c] = ui.clamp01(ink[c] + g[c] * (1.0 - ink[3])) }
+    p.grounds.push((r, out))
+}
+
+fn SvgPen.x(p: SvgPen, x: f32) -> str { short(x - p.at.x) }
+fn SvgPen.y(p: SvgPen, y: f32) -> str { short(y - p.at.y) }
+
+fn SvgPen.sees(p: SvgPen, r: ui.Rect) -> bool {
+    r.x < p.at.x + p.at.w && r.x + r.w > p.at.x && r.y < p.at.y + p.at.h && r.y + r.h > p.at.y
+}
+
+fn SvgPen.name(mut p: SvgPen, kind: str) -> str {
+    p.marks += 1
+    "$kind${p.marks}"
+}
+
+/// Goes on inside the clip `rect` with corners `radii`, for something that covers `over`. False where nothing of it is left.
+fn SvgPen.within(mut p: SvgPen, rect: [f32; 4], radii: [f32; 4], over: ui.Rect) -> bool {
+    let free = rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == 0.0 && rect[3] == 0.0
+    if !free && !(rect[2] > 0.0 && rect[3] > 0.0) { return false }
+    let c = ui.Rect.new(rect[0], rect[1], rect[2], rect[3])
+    if !free && !(over.x < c.x + c.w && over.x + over.w > c.x && over.y < c.y + c.h && over.y + over.h > c.y) { return false }
+    let round = ui.max_clip_radius(radii)
+    // Where the clip cuts nothing off there is none.
+    let inside = free || (round <= 0.01 && c.x <= p.at.x && c.y <= p.at.y && c.x + c.w >= p.at.x + p.at.w && c.y + c.h >= p.at.y + p.at.h) || (over.x >= c.x + round - 0.01 && over.y >= c.y + round - 0.01 && over.x + over.w <= c.x + c.w - round + 0.01 && over.y + over.h <= c.y + c.h - round + 0.01)
+    let shape = if inside { "" } else { p.box_path(c, radii) }
+    if shape == p.held { return true }
+    p.let_go()
+    if shape.len() > 0 {
+        let i = match p.clips.find_index({ s => s == shape }) {
+            .Some(i) => i
+            .None => {
+                p.defs.push("<clipPath id=\"c${p.clips.len()}\"><path d=\"$shape\"/></clipPath>\n")
+                p.clips.push(shape.clone())
+                p.clips.len() - 1
+            }
+        }
+        p.body.push("<g clip-path=\"url(#c$i)\">\n")
+        p.held = move shape
+    }
+    true
+}
+
+fn SvgPen.let_go(mut p: SvgPen) {
+    if p.held.len() > 0 { p.body.push("</g>\n") }
+    p.held = ""
+}
+
+/// The clip of a slot in the frame's table; false where the slot is not there, and nothing is drawn.
+fn SvgPen.slot(mut p: SvgPen, fb: ui.engine.FrameBuffers, slot: u32, over: ui.Rect) -> bool {
+    if slot == ui.engine.NO_CLIP { return p.within([0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], over) }
+    if slot.to_u64() >= fb.clips.len() { return false }
+    let c = fb.clips[slot.to_u64()]
+    p.within(std.simd.f32x4.to_array(c.rect), std.simd.f32x4.to_array(c.radii), over)
+}
+
+/// A box with round corners: left top, right top, right bottom, left bottom.
+fn SvgPen.box_path(p: SvgPen, r: ui.Rect, corners: [f32; 4]) -> str {
+    let most = std.f32.min(r.w, r.h) / 2.0
+    let c: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for i in 0..4 { c[i] = std.f32.clamp(corners[i], 0.0, most) }
+    let (left, top, right, foot) = (r.x, r.y, r.x + r.w, r.y + r.h)
+    "M${p.x(left + c[0])} ${p.y(top)}H${p.x(right - c[1])}${p.turn(c[1], right, top + c[1])}V${p.y(foot - c[2])}${p.turn(c[2], right - c[2], foot)}H${p.x(left + c[3])}${p.turn(c[3], left, foot - c[3])}V${p.y(top + c[0])}${p.turn(c[0], left + c[0], top)}Z"
+}
+
+fn SvgPen.turn(p: SvgPen, k: f32, x: f32, y: f32) -> str { if k > 0.01 { "A${short(k)} ${short(k)} 0 0 1 ${p.x(x)} ${p.y(y)}" } else { "" } }
+
+/// The place on a circle round `x`, `y` at the angle `a`.
+fn SvgPen.round(p: SvgPen, x: f32, y: f32, r: f32, a: f32) -> str { "${p.x(x + r * a.cos())} ${p.y(y + r * a.sin())}" }
+
+/// The place `k` of the way along a curve from `c`'s first point to `e`, by `c`'s second.
+fn curve_at(c: [f32; 4], e: [f32; 4], k: f32) -> (f32, f32) {
+    let n = 1.0 - k
+    (n * n * c[0] + 2.0 * n * k * c[2] + k * k * e[0], n * n * c[1] + 2.0 * n * k * c[3] + k * k * e[1])
+}
+
+fn as_number(light: f32) -> f32 { ui.linear_to_srgb_u8(ui.clamp01(light)).to_f32() / 255.0 }
+
+/// An ink on `ground` as a file has it: its colour, and how much of it there is.
+fn svg_ink(ink: [f32; 4], ground: [f32; 4]) -> (str, f32) {
+    let a = ui.clamp01(ink[3])
+    if a <= 0.0005 { return ("#000000", 0.0) }
+    if a >= 0.998 { return ("#${hex_text(hex_of(ui.Color { r: ui.clamp01(ink[0]), g: ui.clamp01(ink[1]), b: ui.clamp01(ink[2]), a: 1.0 }))}", 1.0) }
+    // Black over anything takes the same part of what is bright; what is dark already is not what is looked at.
+    if ink[0] + ink[1] + ink[2] < 0.002 * a { return ("#000000", 1.0 - as_number(1.0 - a)) }
+    // As much of its own colour as comes nearest to what is seen, and no less than what any colour takes to come from the ground to that.
+    let least: f32 = 0.0
+    let (toward, way): (f32, f32) = (0.0, 0.0)
+    for c in 0..3 {
+        let (from, to, own) = (as_number(ground[c]), as_number(ink[c] + ground[c] * (1.0 - a)), as_number(ink[c] / a))
+        let need = if to > from { (to - from) / std.f32.max(1.0 - from, 0.0001) } else { (from - to) / std.f32.max(from, 0.0001) }
+        least = std.f32.max(least, need)
+        toward += (to - from) * (own - from)
+        way += (own - from) * (own - from)
+    }
+    let k = std.f32.clamp(std.f32.max(if way > 0.0004 { toward / way } else { a }, least), 0.002, 1.0)
+    let out: u32 = 0
+    for c in 0..3 {
+        let (from, to) = (as_number(ground[c]), as_number(ink[c] + ground[c] * (1.0 - a)))
+        out = out * 256u32 + (ui.clamp01((to - from * (1.0 - k)) / k) * 255.0).round().to_u32()
+    }
+    ("#${hex_text(out)}", k)
+}
+
+/// ` fill="#dc1f3a" fill-opacity="0.5"`
+fn svg_paint(what: str, ink: [f32; 4], ground: [f32; 4]) -> str {
+    let (colour, a) = svg_ink(ink, ground)
+    if a >= 0.998 { " $what=\"$colour\"" } else { " $what=\"$colour\" $what-opacity=\"${thousandth(a)}\"" }
+}
+
+fn thousandth(a: f32) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, (a * 1000.0).round().to_f64() / 1000.0, 3)
+    out
+}
+
+fn halves(v: simd<f16, 4>) -> [f32; 4] {
+    let a = std.simd.f16x4.to_array(v)
+    [a[0].to_f32(), a[1].to_f32(), a[2].to_f32(), a[3].to_f32()]
+}
+
+/// How many steps a blend is written in. The window blends light, and a file colours.
+const BLEND_STEPS: u64 = 8
+
+/// A blend from `from` at `a` to `to` at `b`, and its name.
+fn SvgPen.blend(mut p: SvgPen, a: (f32, f32), b: (f32, f32), ground: [f32; 4], from: [f32; 4], to: [f32; 4]) -> str {
+    let id = p.name("b")
+    p.defs.push("<linearGradient id=\"$id\" gradientUnits=\"userSpaceOnUse\" x1=\"${p.x(a.0)}\" y1=\"${p.y(a.1)}\" x2=\"${p.x(b.0)}\" y2=\"${p.y(b.1)}\">")
+    for i in 0..BLEND_STEPS + 1 {
+        let k = i.to_f32() / BLEND_STEPS.to_f32()
+        let ink: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for c in 0..4 { ink[c] = from[c] + (to[c] - from[c]) * k }
+        // An end nothing is left of keeps the colour it had.
+        let (colour, _) = svg_ink(if ink[3] > 0.0005 { ink } else if from[3] > to[3] { from } else { to }, ground)
+        let (_, a) = svg_ink(ink, ground)
+        p.defs.push("<stop offset=\"${thousandth(k)}\" stop-color=\"$colour\" stop-opacity=\"${thousandth(a)}\"/>")
+    }
+    p.defs.push("</linearGradient>\n")
+    id
+}
+
+fn SvgPen.quad(mut p: SvgPen, fb: ui.engine.FrameBuffers, q: ui.engine.QuadInst) {
+    let a = std.simd.f32x4.to_array(q.rect)
+    let r = ui.Rect.new(a[0], a[1], a[2], a[3])
+    let (fill, second, line, shade, radii) = (halves(q.fill), halves(q.second_ink), halves(q.border), halves(q.shadow), halves(q.radii))
+    let flat = q.kind != ui.engine.QUAD_GRADIENT && q.kind != ui.engine.QUAD_GLOW
+    let casts = q.kind == ui.engine.QUAD_RECT && shade[0] > 0.01 && shade[3] > 0.001
+    let edged = flat && line[0] > 0.01 && second[3] > 0.0005
+    if q.kind == ui.engine.QUAD_VIBRANCY || (fill[3] <= 0.0005 && !edged && !casts && flat) { return }
+    let reach = if casts { shade[0] * 1.5 + shade[1].abs() } else { 0.0 }
+    let over = ui.Rect.new(r.x - reach, r.y - reach, r.w + 2.0 * reach, r.h + 2.0 * reach)
+    if !p.sees(over) { return }
+    let there = if (q.flags & ui.engine.QUAD_CLIP_INDEX) != 0u32 { p.slot(fb, q.flags >> 16u32, over) } else { p.within(std.simd.f32x4.to_array(q.clip), [0.0, 0.0, 0.0, 0.0], over) }
+    if !there { return }
+    let ground = p.ground(r.x + r.w / 2.0, r.y + r.h / 2.0)
+    let plain = r.w >= 1.5 && r.h >= 1.5 && radii[0] <= 0.01 && radii[1] <= 0.01 && radii[2] <= 0.01 && radii[3] <= 0.01
+    if casts {
+        // It falls on what is beside the box.
+        let (shadow, dark) = svg_ink([0.0, 0.0, 0.0, shade[3]], p.ground(r.x + r.w / 2.0, r.y + r.h + 1.0))
+        let id = p.name("s")
+        let blur = std.f32.max(shade[0] / 2.0, 0.5)
+        let room = blur * 3.0
+        p.defs.push("<filter id=\"$id\" filterUnits=\"userSpaceOnUse\" x=\"${p.x(r.x - room)}\" y=\"${p.y(r.y - room + shade[1])}\" width=\"${short(r.w + 2.0 * room)}\" height=\"${short(r.h + 2.0 * room)}\"><feGaussianBlur stdDeviation=\"${short(blur)}\"/></filter>\n")
+        p.body.push("<path d=\"${p.box_path(ui.Rect.new(r.x, r.y + shade[1], r.w, r.h), radii)}\" fill=\"$shadow\" fill-opacity=\"${thousandth(dark)}\" filter=\"url(#$id)\"/>\n")
+    }
+    if q.kind == ui.engine.QUAD_GLOW {
+        // As the light falls off: a bell, cut at the box.
+        let id = p.name("g")
+        let s = if shade[0] <= 0.01 { 0.45 } else { shade[0] }
+        let (colour, a) = svg_ink(fill, ground)
+        p.defs.push("<radialGradient id=\"$id\">")
+        for i in 0..BLEND_STEPS + 1 {
+            let k = i.to_f32() / BLEND_STEPS.to_f32()
+            p.defs.push("<stop offset=\"${thousandth(k)}\" stop-color=\"$colour\" stop-opacity=\"${thousandth(a * std.f32.exp(0.0 - k * k / (2.0 * s * s)))}\"/>")
+        }
+        p.defs.push("</radialGradient>\n")
+        p.body.push("<ellipse cx=\"${p.x(r.x + r.w / 2.0)}\" cy=\"${p.y(r.y + r.h / 2.0)}\" rx=\"${short(r.w / 2.0)}\" ry=\"${short(r.h / 2.0)}\" fill=\"url(#$id)\"/>\n")
+        return
+    }
+    if q.kind == ui.engine.QUAD_GRADIENT {
+        let id = if shade[0] > 0.5 { p.blend((0.0, r.y), (0.0, r.y + r.h), ground, fill, second) } else { p.blend((r.x, 0.0), (r.x + r.w, 0.0), ground, fill, second) }
+        p.body.push("<path d=\"${p.box_path(r, radii)}\" fill=\"url(#$id)\"/>\n")
+        let half: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for c in 0..4 { half[c] = (fill[c] + second[c]) / 2.0 }
+        p.stand(r, half)
+        return
+    }
+    if fill[3] > 0.0005 {
+        // Two that touch leave no light between them.
+        p.body.push("<path d=\"${p.box_path(r, radii)}\"${svg_paint("fill", fill, ground)}${if plain { " shape-rendering=\"crispEdges\"" } else { "" }}/>\n")
+        p.stand(r, fill)
+    }
+    if edged {
+        // The line lies inside the box.
+        let h = line[0] / 2.0
+        let inner: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+        for i in 0..4 { inner[i] = std.f32.max(radii[i] - h, 0.0) }
+        p.body.push("<path d=\"${p.box_path(ui.Rect.new(r.x + h, r.y + h, r.w - line[0], r.h - line[0]), inner)}\" fill=\"none\"${svg_paint("stroke", second, p.ground(r.x + r.w / 2.0, r.y + r.h / 2.0))} stroke-width=\"${short(line[0])}\"/>\n")
+    }
+}
+
+/// The triangles of one step. Those that follow each other in one ink become one shape, so that no seam shows between them.
+fn SvgPen.tris(mut p: SvgPen, fb: ui.engine.FrameBuffers, step: u32) {
+    let i: u64 = 0
+    while i < fb.tris.len() {
+        let first = std.simd.u32x4.to_array(fb.tris[i].meta)
+        if svg_order(first[1]) != step { i += 1; continue }
+        let shape = ""
+        let (left, top, right, foot): (f32, f32, f32, f32) = (1.0e9, 1.0e9, -1.0e9, -1.0e9)
+        let held = SvgWash.of(fb.tris[i])
+        let from = i
+        while i < fb.tris.len() {
+            let m = std.simd.u32x4.to_array(fb.tris[i].meta)
+            if m[0] != first[0] || svg_order(m[1]) != step || i - from >= TRIS_MOST { break }
+            if i > from {
+                let .Some(both) = held.with(SvgWash.of(fb.tris[i])) else { break }
+                held = both
+            }
+            let at = corners_of(fb.tris[i])
+            // All the same way round, or two that overlap would cancel.
+            let turned = (at[1].0 - at[0].0) * (at[2].1 - at[0].1) - (at[2].0 - at[0].0) * (at[1].1 - at[0].1) < 0.0
+            let (b, c) = if turned { (at[2], at[1]) } else { (at[1], at[2]) }
+            shape.push("M${p.x(at[0].0)} ${p.y(at[0].1)}L${p.x(b.0)} ${p.y(b.1)}L${p.x(c.0)} ${p.y(c.1)}Z")
+            for one in at {
+                left = std.f32.min(left, one.0)
+                right = std.f32.max(right, one.0)
+                top = std.f32.min(top, one.1)
+                foot = std.f32.max(foot, one.1)
+            }
+            i += 1
+        }
+        let over = ui.Rect.new(left, top, right - left, foot - top)
+        if (held.high[3] <= 0.0005 && held.low[3] <= 0.0005) || !p.sees(over) || !p.slot(fb, first[0], over) { continue }
+        let ground = p.ground(left + (right - left) / 2.0, top + (foot - top) / 2.0)
+        let paint = if held.even { svg_paint("fill", held.high, ground) } else { " fill=\"url(#${p.blend((0.0, held.top), (0.0, held.foot), ground, held.high, held.low)})\"" }
+        // Two halves of a box are a box, and those that touch leave no light between them.
+        let box = i - from == 2 && at_corners(fb.tris[from], over) && at_corners(fb.tris[from + 1], over)
+        p.body.push(if box { "<path d=\"${p.box_path(over, [0.0, 0.0, 0.0, 0.0])}\"$paint shape-rendering=\"crispEdges\"/>\n" } else { "<path d=\"$shape\"$paint/>\n" })
+    }
+}
+
+fn at_corners(x: ui.engine.TriInst, r: ui.Rect) -> bool {
+    for one in corners_of(x) { if (one.0 != r.x && one.0 != r.x + r.w) || (one.1 != r.y && one.1 != r.y + r.h) { return false } }
+    true
+}
+
+/// So many triangles become one shape at most.
+const TRIS_MOST: u64 = 4000
+
+fn corners_of(x: ui.engine.TriInst) -> [(f32, f32); 3] {
+    let (a, b, c) = (std.simd.f32x2.to_array(x.a), std.simd.f32x2.to_array(x.b), std.simd.f32x2.to_array(x.c))
+    [(a[0], a[1]), (b[0], b[1]), (c[0], c[1])]
+}
+
+/// The ink of triangles: one, or one that changes downwards from `high` at `top` to `low` at `foot`.
+@derive(Copy)
+struct SvgWash { even: bool, top: f32, foot: f32, high: [f32; 4], low: [f32; 4] }
+
+fn SvgWash.of(x: ui.engine.TriInst) -> SvgWash {
+    let at = corners_of(x)
+    let inks = [halves(x.ink_a), halves(x.ink_b), halves(x.ink_c)]
+    let (up, down): (u64, u64) = (0, 0)
+    for i in 1..3 {
+        if at[i].1 < at[up].1 { up = i }
+        if at[i].1 > at[down].1 { down = i }
+    }
+    SvgWash { even: near_ink(inks[0], inks[1]) && near_ink(inks[0], inks[2]), top: at[up].1, foot: at[down].1, high: inks[up], low: inks[down] }
+}
+
+/// Both as one, where one wash goes through them.
+fn SvgWash.with(a: SvgWash, b: SvgWash) -> Option<SvgWash> {
+    if a.even && b.even { return if near_ink(a.high, b.high) { .Some(a) } else { .None } }
+    if a.even != b.even { return .None }
+    let (high, low) = (if a.top <= b.top { a } else { b }, if a.foot >= b.foot { a } else { b })
+    let both = SvgWash { even: false, top: high.top, foot: low.foot, high: high.high, low: low.low }
+    if near_ink(both.ink_at(a.top), a.high) && near_ink(both.ink_at(a.foot), a.low) && near_ink(both.ink_at(b.top), b.high) && near_ink(both.ink_at(b.foot), b.low) { .Some(both) } else { .None }
+}
+
+fn SvgWash.ink_at(x: SvgWash, y: f32) -> [f32; 4] {
+    let k = if x.foot > x.top { (y - x.top) / (x.foot - x.top) } else { 0.0 }
+    let out: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for c in 0..4 { out[c] = x.high[c] + (x.low[c] - x.high[c]) * k }
+    out
+}
+
+fn near_ink(a: [f32; 4], b: [f32; 4]) -> bool {
+    for c in 0..4 { if (a[c] - b[c]).abs() > 0.012 { return false } }
+    true
+}
+
+fn SvgPen.stroke(mut p: SvgPen, fb: ui.engine.FrameBuffers, s: ui.engine.StrokeInst) {
+    let (c, e, m, ink) = (std.simd.f32x4.to_array(s.ctrl), std.simd.f32x4.to_array(s.end_w), std.simd.u32x4.to_array(s.meta), halves(s.ink))
+    let part = halves(s.arc)
+    let (from, to) = (ui.clamp01(part[0]), ui.clamp01(part[1]))
+    if ink[3] <= 0.0005 || !(e[2] > 0.0) || to <= from { return }
+    let (shape, over) = if m[3] == ui.engine.STROKE_ARC {
+        let sweep = c[3] - c[2]
+        let (a, b) = (c[2] + sweep * from, c[2] + sweep * to)
+        let r = e[0]
+        let turn = if b > a { "1" } else { "0" }
+        // A whole circle has to go by way of its other side.
+        let mid = (a + b) / 2.0
+        let way = "M${p.round(c[0], c[1], r, a)}"
+        for x in [(a + mid) / 2.0, mid, (mid + b) / 2.0, b] { way.push("A${short(r)} ${short(r)} 0 0 $turn ${p.round(c[0], c[1], r, x)}") }
+        (way, ui.Rect.new(c[0] - r, c[1] - r, 2.0 * r, 2.0 * r))
+    } else {
+        let straight = ((c[2] - c[0]) * (e[1] - c[1]) - (c[3] - c[1]) * (e[0] - c[0])).abs() < 0.01
+        let (a, b) = (curve_at(c, e, from), curve_at(c, e, to))
+        let way = if straight { "L${p.x(b.0)} ${p.y(b.1)}" } else {
+            // The part of the curve between two places is such a curve again.
+            let mid = curve_at(c, e, (from + to) / 2.0)
+            let (qx, qy) = (2.0 * mid.0 - (a.0 + b.0) / 2.0, 2.0 * mid.1 - (a.1 + b.1) / 2.0)
+            "Q${p.x(qx)} ${p.y(qy)} ${p.x(b.0)} ${p.y(b.1)}"
+        }
+        let (left, top) = (std.f32.min(std.f32.min(c[0], c[2]), e[0]), std.f32.min(std.f32.min(c[1], c[3]), e[1]))
+        let (right, foot) = (std.f32.max(std.f32.max(c[0], c[2]), e[0]), std.f32.max(std.f32.max(c[1], c[3]), e[1]))
+        ("M${p.x(a.0)} ${p.y(a.1)}$way", ui.Rect.new(left, top, right - left, foot - top))
+    }
+    let h = e[2]
+    let wide = ui.Rect.new(over.x - h, over.y - h, over.w + 2.0 * h, over.h + 2.0 * h)
+    if !p.sees(wide) || !p.slot(fb, m[0], wide) { return }
+    let round = if (m[2] & ui.CAP_ROUND) != 0u32 { " stroke-linecap=\"round\"" } else { "" }
+    let dashes = if (m[2] & ui.CAP_DASH) != 0u32 && part[3] > 0.01 {
+        let on = part[3] * m[1].to_f32() / 256.0
+        " stroke-dasharray=\"${short(on)} ${short(part[3] - on)}\""
+    } else { "" }
+    let paint = "${svg_paint("stroke", ink, p.ground(over.x + over.w / 2.0, over.y + over.h / 2.0))} stroke-width=\"${short(2.0 * h)}\"$round$dashes/>\n"
+    // A line in many pieces, as a curve is drawn, is one.
+    let start = shape.split("M")[1].split(if shape.contains("Q") { "Q" } else if shape.contains("A") { "A" } else { "L" })[0]
+    let last = "\" fill=\"none\"$paint"
+    if dashes.len() == 0 && p.body.ends_with("$start$last") { p.body = "${p.body[0..p.body.len() - last.len()]}${shape[1 + start.len()..]}$last" }
+    else { p.body.push("<path d=\"$shape$last") }
+}
+
+fn SvgPen.run(mut p: SvgPen, fb: ui.engine.FrameBuffers, t: Theme, sh: ui.Window, bytes: [u8], r: ui.engine.TextRun) needs { ui.WindowHost } {
+    let a = std.simd.f32x4.to_array(r.rect)
+    let shift = std.simd.f32x2.to_array(r.shift)
+    let at = ui.Rect.new(a[0] + shift[0], a[1] + shift[1], a[2], a[3])
+    let size = r.size_milli.to_f32() / 64.0
+    if r.byte_len == 0u32 || size <= 0.0 || r.rgba[3] == 0u8 || !(at.w > 1.0 && at.h > 1.0) || !p.sees(at) { return }
+    let clip = std.simd.f32x4.to_array(r.clip)
+    if !(if (r.align & ui.engine.RUN_CLIP_INDEX) != 0u8 { p.slot(fb, clip[0].to_bits(), at) } else { p.within(clip, [0.0, 0.0, 0.0, 0.0], at) }) { return }
+    let said = std.text.from_utf8(bytes[r.byte_off.to_u64()..(r.byte_off + r.byte_len).to_u64()].to_vec()) catch { _ => return }
+    let paint = " fill=\"#${hex_text(r.rgba[0].to_u32() * 65536u32 + r.rgba[1].to_u32() * 256u32 + r.rgba[2].to_u32())}\""
+    if r.rgba[3] != 255u8 {
+        let all = r.rgba[3].to_f32() / 255.0
+        let ink = [ui.srgb_u8_to_linear(r.rgba[0]) * all, ui.srgb_u8_to_linear(r.rgba[1]) * all, ui.srgb_u8_to_linear(r.rgba[2]) * all, all]
+        paint = svg_paint("fill", ink, p.ground(at.x + at.w / 2.0, at.y + at.h / 2.0))
+    }
+    let spec: str = "${t.face_name(r.face)}"
+    let grown = grown_of(spec)
+    let trimmed = (r.align & ui.engine.RUN_TRIM_CAP) != 0u8
+    let side = r.align & 3u8
+    if r.face >= raktui.FACE_ICONS && r.face <= raktui.FACE_ICONS_FILL {
+        let wide = taken_wide(sh.host_handle(), ui.Font.sized(size, r.face), said)
+        let x = at.x + (match side { 1u8 => (at.w - wide) / 2.0, 2u8 => at.w - wide, _ => 0.0 })
+        let m = sh.font_metrics(size, r.face) ?? ui.FontMetrics.fallback(1.0)
+        let base = at.y + (at.h - m.ascent - m.descent) / 2.0 + m.ascent
+        for c in said.chars() {
+            let .Some(way) = t.cut_of(r.face, c) else { continue }
+            p.body.push("<path transform=\"translate(${p.x(x)} ${p.y(base)}) scale(${svg_scale(size)} -${svg_scale(size)})\" d=\"$way\"$paint/>\n")
+        }
+        return
+    }
+    let font = ui.Font.sized(size, r.face)
+    let m = sh.font_metrics(size, r.face) ?? ui.FontMetrics.fallback(1.0)
+    let host = sh.host_handle()
+    let lines: Vec<TakenLine> = if trimmed { [TakenLine { from: 0, to: said.len(), y: 0.0, h: at.h }] } else { taken_lines(said, at.w, at.h, size, m.line_h(), std.os.target() is .MacOs) { move some => taken_wide(host, font, some) } }
+    let dress = svg_font(spec, r.face)
+    let (anchor, x) = match side { 1u8 => (" text-anchor=\"middle\"", at.x + at.w / 2.0), 2u8 => (" text-anchor=\"end\"", at.x + at.w), _ => ("", at.x) }
+    p.body.push("<g font-size=\"${short(size)}\"$dress$anchor$paint>")
+    // As wide as here, also in the font that stands in for a missing one.
+    for l in lines {
+        if lines.len() > 1 && l.y + l.h > at.h + 0.5 { break }
+        let words = said[l.from..l.to].trim_end()
+        // One line that is too long is cut as the window cuts it.
+        if lines.len() == 1 && at.w > 20.0 && taken_wide(host, font, words) > at.w + 1.0 {
+            let room = at.w - taken_wide(host, font, "…")
+            let owned = std.bytes.of_str(words)
+            let end: u64 = 0
+            while end < words.len() {
+                let next = ui.next_utf8_cluster(owned.view_of(), end, words.len())
+                if taken_wide(host, font, words[0..next].clone()) > room { break }
+                end = next
+            }
+            words = "${words[0..end]}…"
+        }
+        let base = if trimmed && grown[3] > 0.0 { at.y + (at.h + grown[3] * size) / 2.0 } else { at.y + l.y + (l.h - m.ascent - m.descent) / 2.0 + m.ascent }
+        p.body.push("<text x=\"${p.x(x)}\" y=\"${p.y(base)}\" textLength=\"${short(taken_wide(host, font, words))}\" lengthAdjust=\"spacingAndGlyphs\">${svg_words(words)}</text>")
+    }
+    p.body.push("</g>\n")
+}
+
+/// An icon is drawn 256 units high.
+fn svg_scale(size: f32) -> str {
+    let out = ""
+    std.text.push_f64_trimmed(mut out, size.to_f64() / 256.0, 5)
+    out
+}
+
+fn svg_words(said: str) -> str {
+    let safe = said.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    // Read from the right as a whole, dots and digits with it, while its place is still told from the left.
+    if raktui.line_leftward(said, raktui.Line { from: 0, to: said.len() }) ?? false { "&#x2067;$safe&#x2069;" } else { safe }
+}
+
+/// The outline of icon `c` of `face`.
+fn Theme.cut_of(t: Theme, face: u8, c: u32) -> Option<str> {
+    let start = "${face - raktui.FACE_ICONS} $c "
+    for line in t.cuts.split("\n") { if line.starts_with(start) { return .Some(line[start.len()..].clone()) } }
+    .None
+}
+
+/// What the families are called outside, and what comes near to each.
+const SVG_FAMILIES: [(str, str); 25] = [
+    ("inter", "Inter, system-ui, sans-serif"),
+    ("sys.sans", "system-ui, Inter, sans-serif"),
+    ("sys.mono", "ui-monospace, Menlo, Consolas, monospace"),
+    ("sys.menlo", "Menlo, Consolas, monospace"),
+    ("sys.helvetica", "Helvetica Neue, Helvetica, Arial, sans-serif"),
+    ("onest", "Onest, sans-serif"),
+    ("manrope", "Manrope, sans-serif"),
+    ("newsreader", "Newsreader, Georgia, serif"),
+    ("gabarito", "Gabarito, sans-serif"),
+    ("geist", "Geist, Inter, sans-serif"),
+    ("geistmono", "Geist Mono, ui-monospace, monospace"),
+    ("plexmono", "IBM Plex Mono, ui-monospace, monospace"),
+    ("barlow", "Barlow, sans-serif"),
+    ("barlowsc", "Barlow Semi Condensed, Barlow, sans-serif"),
+    ("bricolage", "Bricolage Grotesque, sans-serif"),
+    ("chakra", "Chakra Petch, sans-serif"),
+    ("saira", "Saira Semi Condensed, Saira, sans-serif"),
+    ("fredoka", "Fredoka, sans-serif"),
+    ("nunito", "Nunito, sans-serif"),
+    ("bowlby", "Bowlby One, sans-serif"),
+    ("blackops", "Black Ops One, sans-serif"),
+    ("rocker", "New Rocker, serif"),
+    ("jersey", "'Jersey 15', monospace"),
+    ("pressstart", "'Press Start 2P', monospace"),
+    ("sharetech", "Share Tech Mono, monospace"),
+]
+
+/// The font of a cut: `inter/600/tnum/-10/0/-` is its family, weight, features, how far its letters stand apart in thousandths, its line and its
+/// slant.
+fn svg_font(spec: str, face: u8) -> str {
+    let parts = spec.split("/")
+    if parts.len() < 6 {
+        let weight: u64 = match face { ui.FACE_MEDIUM => 500, ui.FACE_SEMIBOLD => 600, ui.FACE_BOLD => 700, ui.FACE_LIGHT => 300, _ => 400 }
+        return " font-family=\"${if face == ui.FACE_MONO || face == ui.FACE_TABULAR_MONO { "ui-monospace, monospace" } else { "system-ui, sans-serif" }}\" font-weight=\"$weight\""
+    }
+    let family = match SVG_FAMILIES.find_index({ f => f.0 == parts[0] }) { .Some(i) => SVG_FAMILIES[i].1.clone(), .None => "${parts[0]}, sans-serif" }
+    let out = " font-family=\"$family\""
+    if parts[1] != "400" { out.push(" font-weight=\"${parts[1]}\"") }
+    if parts[5] == "i" { out.push(" font-style=\"italic\"") }
+    if parts[3] != "0" {
+        out.push(" letter-spacing=\"")
+        std.text.push_f64_trimmed(mut out, (std.text.parse_i64(parts[3]) ?? 0).to_f64() / 1000.0, 3)
+        out.push("em\"")
+    }
+    if parts[2].contains("tnum") { out.push(" style=\"font-variant-numeric:tabular-nums\"") }
+    out
+}

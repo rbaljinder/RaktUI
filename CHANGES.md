@@ -11,6 +11,13 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 - Words that are only read can be taken with the pointer and copied, in a window and on a page: *Files, and the clipboard* in `docs/state.md`.
   An app does nothing for it. Not yet in the stories of Bloodpanel, nor with fingers beyond a double tap. `Theme.hear` and `Theme.finish` are
   for a window loop of your own.
+- Bloodpanel's own window speaks the language its stories are in: a library gives it the words with `Library.say`, asked for each of `bloodpanel.SAID`
+  and for the names of sections, axes and options. One that says nothing about it stays in English.
+
+- What is on show can be kept as an SVG file, with real words in it: `t.save_svg(key, name)` for a chart or anything else with a key, `raktui.svg` for the
+  text of one, `raktui.picture` with a file ending in `.svg`, and `showcase --shot chart.svg --story charts/area`. *Files, and the clipboard* in
+  `docs/state.md`. The icons in it need the new `assets/icons` in your app's `assets`.
+- `bloodpanel.run_drawing` is `bloodpanel.run` for a library that can write a story as an SVG.
 
 **In the toolkit**
 

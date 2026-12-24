@@ -204,6 +204,12 @@ await expect('the right button has the browser’s menu for a link, and none bes
   return `${asks(document.querySelector('a[aria-label="A page elsewhere"]'))} ${asks(document.querySelector('canvas'))}`
 }))
 
+// What is on show, kept as a file with real words and the icon in it.
+const [drawing] = await Promise.all([page.waitForEvent('download'), click('Keep')])
+await expect('a drawing is kept', 'trial.svg', () => drawing.suggestedFilename())
+const drawn = await (async () => { let said = ''; for await (const part of await drawing.createReadStream()) said += part; return said })()
+await expect('its words are words', true, () => /<text [^>]*>Words that are only there to be read\.<\/text>/.test(drawn))
+await expect('its icon is a shape', true, () => /<path transform="translate[^>]* d="M/.test(drawn))
 await click('Another look')
 await expect('the app asks for a look', 'lumen #2d4fd6 true', () => page.evaluate(() => `${app.worn.look} ${app.worn.palette} ${app.worn.dark}`))
 await page.waitForTimeout(500)
@@ -255,7 +261,9 @@ async function phone(device) {
     return [at.x + at.width / 2, at.y + at.height / 2]
   }, name)
   const still = () => page.waitForFunction(() => !app.busy, null, { polling: 50 })
-  const stands = async name => { await still(); return (await where(name))[1] }
+  // What a flick has carried out of sight is above all that is in it.
+  const GONE = -100000
+  const stands = async name => { await still(); return (await where(name))?.[1] ?? GONE }
   const between = (a, b, read) => async () => { const n = +await read(); return n >= a && n <= b ? `${a} to ${b}` : n }
   const note = what => `${device}: ${what}`
 
@@ -278,7 +286,7 @@ async function phone(device) {
     await flick(await where('Thing'), [0, -60])
     await expect(note('a flick glides on'), true, async () => await stands('Card') - head < -220)
     // To the top, however far the flick went.
-    for (let was = null; was !== head;) {
+    for (let was = null; was !== head || head === GONE;) {
       was = head
       await drag([30, 60], [0, 400], { linger: 150 })
       head = await stands('Card')

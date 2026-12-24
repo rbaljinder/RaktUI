@@ -242,6 +242,10 @@ the page's own: the file is in the page's memory, up to 256 MB in all, and nothi
 - `t.choose(id, ["csv"], false)` opens the dialog for that box. With `ui.Id.none()` the files come to `App.files`, as do those dropped
   where nothing takes them.
 - `t.save("donors.csv", bytes)` asks where to put a file, and in a browser downloads it.
+- `t.save_svg("donations", "donations.svg")` keeps a picture of what has the key `donations`, a chart or a card or a whole page, as an SVG file.
+  It is sharp at any size and its words are words: they name their fonts and do not bring them along, so where a font is missing the nearest is
+  taken, as wide as the words were. Pictures and emoji are left out. The icons need `assets/icons` of RaktUI beside the looks. `raktui.svg` gives
+  the text of such a file for any part of a window, and `raktui.picture` writes one when the file it is given ends in `.svg`.
 - What is only read can be taken with the pointer and copied, without a line of the app's: two presses take a word, three all that stands
   in one piece, and Shift goes on from where one began. A press on a button, a link or a field is theirs as ever. What stands side by side
   is copied with a tab between, so that it falls into the cells of a sheet.

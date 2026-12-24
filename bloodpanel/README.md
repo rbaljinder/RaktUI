@@ -135,7 +135,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
 | `Story` | an id, a title and a size; if you like a line about it, controls, states, source, notes and a reference picture. One that `fills` is as large as the canvas, one that is `bare` has a title of its own and gets none over it, and one that is `still` has nothing in it to press |
 | `Control` | made by `toggle`, `choice`, `choice_of` (an enum with `@derive(ui.Choice)`), `text` or `number` |
 | `Values` | the controls as they stand, read in `draw` by name: `on`, `at`, `pick`, `text`, `number` |
-| `Library` | the trait your state implements: `open` a story, `draw` it, answer `on` a message, `dress` in an axis's option, `ground` for what it draws behind a story that has the window to itself, `settle` for a library that draws from its last layout, and `waits` while a story waits for time to pass |
+| `Library` | the trait your state implements: `open` a story, `draw` it, answer `on` a message, `dress` in an axis's option, `ground` for what it draws behind a story that has the window to itself, `settle` for a library that draws from its last layout, `waits` while a story waits for time to pass, and `say` for the window's own words in another language: it is asked for everything in `SAID`, and for the names of sections, axes and options |
 
 `run` takes the arguments, the book, the library, and a closure that readies a window before a frame is drawn in it. The
 closure is where fonts and pictures are registered: it may use whatever services the caller has, and `Room.fresh` tells it
@@ -185,7 +185,7 @@ on what is its: `showcase/plays` does it that way.
 --full              the story with the window to itself
 --help              print these arguments, and each axis with its options
 --list              print the stories' ids
---shot FILE         render the story to a PNG file, without a window
+--shot FILE         render the story to a PNG file, without a window; to an SVG if it ends in .svg and the library can
 --window            with --shot: Bloodpanel's own window around it
 --shots FOLDER      render every story, one PNG file each
 --AXIS OPTION       dress the library, for each of its axes

@@ -278,7 +278,7 @@ navigation groups no arrow keys; the navigation menu neither opens on hover nor 
 
 **overlays**: no blur behind. Touch sizes under 640 points only on the drawer's cross.
 
-**charts**: no SVG export (there is no SVG); numbers in US English.
+**charts**: a chart kept as an SVG has neither pictures nor emoji; numbers in US English.
 
 **files**: tried in Chrome and on Linux with X11. The Mac's panels and drops are written and compiled, and nobody has used them; nor have
 drops under Wayland. Windows has none of it. Pictures and files cannot be pasted, and nothing can be dragged out of a window.
