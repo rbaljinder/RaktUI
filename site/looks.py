@@ -26,10 +26,10 @@ ALL = [
     ('vein', 'everyday', 'bone', 'dark', 'Small type and hairlines on near-black, for long hours in one tool.'),
     ('ichor', 'loud', 'blood', 'dark', 'A terminal that glows. By day it is what a teletype printed.'),
     ('brimstone', 'loud', 'brimstone', 'dark', 'Iron over a fire. The charts burn.'),
-    ('plain', 'familiar', 'plain', 'light', 'Neutral greys, a near-black button and the faintest shadow. After shadcn/ui.'),
-    ('meridian', 'familiar', 'meridian', 'dark', 'Cold near-black, hairlines and tight small type. After Linear.'),
-    ('leaf', 'familiar', 'leaf', 'light', 'A white page with a warm grey side and almost no borders. After Notion.'),
-    ('delta', 'familiar', 'delta', 'dark', 'Black, white and one-pixel frames. After Vercel.'),
+    ('plain', 'familiar', 'soot', 'light', 'Neutral greys, a near-black button and the faintest shadow. After shadcn/ui.'),
+    ('meridian', 'familiar', 'dusk', 'dark', 'Cold near-black, hairlines and tight small type. After Linear.'),
+    ('leaf', 'familiar', 'ribbon', 'light', 'A white page with a warm grey side and almost no borders. After Notion.'),
+    ('delta', 'familiar', 'onyx', 'dark', 'Black, white and one-pixel frames. After Vercel.'),
     ('floppy', 'loud', 'floppy', 'light', 'Grey plates, navy title bars and a teal desktop, from when software came in a box.'),
     ('riso', 'loud', 'riso', 'light', 'Two inks on cream paper, printed a little out of register.'),
     ('blueprint', 'loud', 'blueprint', 'dark', 'White lines on Prussian blue, measured and lettered by hand.'),
@@ -38,6 +38,12 @@ ALL = [
 ]
 LOOKS = [l for l in ALL if (root / f'assets/themes/{l[0]}-light').exists()]
 IDS = [l[0] for l in LOOKS]
+# The palettes only one look has: name, the colour of its dot, the look
+OWN = [o for o in [
+    ('brimstone', '#ff6a1f', 'brimstone'), ('bile', '#a6d61c', 'brimstone'), ('bone', '#d8d3cb', 'vein'),
+    ('soot', '#8a8a8a', 'plain'), ('dusk', '#5e6ad2', 'meridian'), ('ribbon', '#1f7ae0', 'leaf'), ('onyx', '#111111', 'delta'),
+    ('floppy', '#000080', 'floppy'), ('riso', '#ff48b0', 'riso'), ('blueprint', '#1f4e9c', 'blueprint'), ('arcade', '#ff2fd0', 'arcade'), ('gumdrop', '#ff7ab8', 'gumdrop'),
+] if o[2] in IDS]
 
 CSS = '''
 .day{display:flex;flex-wrap:wrap;gap:6px;margin-top:24px}.day button{min-height:44px;padding:0 18px;border:1px solid var(--line);border-radius:6px;background:none;color:inherit;font:inherit;font-weight:500;cursor:pointer}.day button:hover{border-color:var(--mark)}.day button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}

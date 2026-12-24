@@ -83,7 +83,19 @@ for (const name of ['Vein', 'Ichor', 'Brimstone']) {
   await front.screenshot({ path: `${folder}/${name.toLowerCase()}.png` });
 }
 await visit('Open the sample app', 'sample-app', [75, 208]);
-await visit('Open Bloodpanel', 'bloodpanel', [762, 684]);
+await visit('Open Bloodpanel', 'bloodpanel', [65, 159]);
+// The pages beside the front one: whole, and with every picture there.
+for (const [path, name, least] of [['looks', 'looks', 14], ['components', 'components', 190], ['components/tables/data-table', 'component', 1]]) {
+  const page = await context.newPage();
+  const answer = await page.goto(new URL(path, site).href);
+  await page.evaluate(async () => { for (let y = 0; y < document.body.scrollHeight; y += 600) { scrollTo(0, y); await new Promise(r => setTimeout(r, 60)); } scrollTo(0, 0); });
+  await page.waitForTimeout(2500);
+  const seen = await page.evaluate(() => { const all = [...document.images].filter(i => i.offsetParent); return { all: all.length, bad: all.filter(i => i.complete && !i.naturalWidth || !i.complete).length }; });
+  console.log(`${path}: ${answer.status()}, ${seen.all} pictures in view, ${seen.bad} missing`);
+  if (!answer.ok() || seen.bad || seen.all < least) faults.push(`${path} is not whole`);
+  await page.screenshot({ path: `${folder}/${name}.png` });
+  await page.close();
+}
 await browser.close();
 for (const fault of faults) console.log('FAULT', fault);
 process.exit(faults.length ? 1 : 0);

@@ -12,8 +12,7 @@ import looks
 root = pathlib.Path(__file__).resolve().parent.parent
 LOOKS = looks.IDS
 PALETTES = ['blood', 'crimson', 'safety', 'amber', 'moss', 'fern', 'emerald', 'teal', 'sky', 'cobalt', 'violet', 'plum', 'rose', 'slate', 'ink']
-OWN = {'brimstone': ['brimstone', 'bile'], 'vein': ['bone']}
-OWN.update({l[0]: [l[2]] for l in looks.LOOKS if l[0] == l[2] and l[0] not in OWN})
+OWN = {l: [o[0] for o in looks.OWN if o[2] == l] for l in LOOKS}
 out = root / 'site/out/pictures/window'
 out.mkdir(parents=True, exist_ok=True)
 
