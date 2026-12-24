@@ -31,7 +31,7 @@ greys, blues, reds, greens and yellows, its shadows and its sizes were taken fro
 
 `bone` is its own palette. Our fifteen bring their accent and leave the greys as they are, and so does a colour of your own:
 
-    let t = rakt.Theme.load("assets", "vein", "bone", .Light)?
-    let t = rakt.Theme.load("assets", "vein", "#0f766e", .Dark)?
+    let t = raktui.Theme.load("assets", "vein", "bone", .Light)?
+    let t = raktui.Theme.load("assets", "vein", "#0f766e", .Dark)?
 
 `examples/agent` is a window made for it.

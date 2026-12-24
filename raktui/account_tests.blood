@@ -1,0 +1,163 @@
+/// The account settings show a change at once, and put it back where the app could not carry it out.
+namespace raktui.account_tests
+
+fn person(id: str, name: str, role: raktui.AccountRole) -> raktui.AccountMember { raktui.AccountMember { id: id.clone(), name: name.clone(), email: "$id@example.com", role } }
+
+fn known() -> raktui.AccountState {
+    raktui.AccountState.of(raktui.AccountProfile { name: "Nadia Alvarez", email: "nadia@example.com" }, [
+        raktui.AccountSession { id: "s1", client: "Chrome on macOS", current: true }
+        raktui.AccountSession { id: "s2", client: "Safari on iPhone" }
+        raktui.AccountSession { id: "s3", client: "Firefox on Windows" }
+    ], [raktui.AccountToken { id: "t1", name: "Sync" }], ["read", "write", "admin"], [person("nadia", "Nadia Alvarez", .Owner), person("priya", "Priya Shah", .Admin)], [raktui.AccountDomain { id: "d1", host: "app.example.com" }])
+}
+
+fn said(s: raktui.AccountState, tab: raktui.AccountTab) -> str { s.problems[tab.ix()].clone() }
+
+test "a refused session goes back to its place and its section says so" {
+    let s = known()
+    let asks = s.take(.EndOthers)
+    assert asks.len() == 2 && s.sessions.len() == 1 && s.others() == 0
+    for ask in asks { s.answer(ask.n, false, "") }
+    let ids: Vec<str> = [x.id.clone() for x in s.sessions]
+    assert ids == ["s1", "s2", "s3"]
+    assert said(s, .Sessions) == "The session on Safari on iPhone could not be revoked and is still signed in."
+    assert s.take(.EndSession { ix: 0 }).len() == 0
+    let again = s.take(.EndSession { ix: 1 })
+    assert said(s, .Sessions) == ""
+    for ask in again { s.answer(ask.n, true, "") }
+    assert s.sessions.len() == 2
+}
+
+test "a profile is saved once at a time, and never without a name" {
+    let s = known()
+    let asks = s.take(.Save)
+    assert asks.len() == 1 && s.saving && s.take(.Save).len() == 0
+    s.answer(asks[0].n, true, "")
+    assert s.saved && !s.saving
+    s.rest()
+    assert !s.saved
+    let _ = s.take(.Name(" "))
+    assert s.take(.Save).len() == 0
+}
+
+test "a token's secret is the app's, shown once, and the name comes back when it is refused" {
+    let s = known()
+    assert s.allowing() == 2 && s.take(.Make).len() == 0
+    let _ = s.take(.TokenName(" Month end "))
+    let asks = s.take(.Make)
+    assert asks[0].what is .Make { name, .. } && name == "Month end"
+    assert s.making && s.tokens.len() == 2 && s.tokens[0].expires == "In 90 days" && s.tokens[0].prefix == ""
+    s.answer(asks[0].n, true, "token_9d41c7be02f6")
+    assert s.tokens[0].prefix == "token_9d41c7••••••••"
+    let copies = s.take(.CopySecret)
+    assert copies[0].what is .Copy { text } && text == "token_9d41c7be02f6"
+    s.answer(copies[0].n, true, "")
+    assert s.copied == .Done
+    let _ = s.take(.Dismiss)
+    assert s.secret is .None && s.copied == .No
+    let _ = s.take(.TokenName("Export"))
+    let more = s.take(.Make)
+    s.answer(more[0].n, false, "")
+    assert s.tokens.len() == 2 && s.token_name == "Export" && !s.making && said(s, .Tokens) == "The token \"Export\" could not be created."
+    for ix in 0..2 { let _ = s.take(.Scope { ix }) }
+    assert !s.can_make()
+}
+
+test "an invitation makes a name of the address, and a refused role is what it was" {
+    let s = known()
+    let _ = s.take(.InviteEmail("nobody"))
+    assert s.take(.Invite).len() == 0
+    let _ = s.take(.InviteEmail("maya.chen@example.com"))
+    let asks = s.take(.Invite)
+    assert s.members[2].name == "Maya Chen" && s.members[2].invited && s.members[2].role == .Builder && s.invite == ""
+    s.answer(asks[0].n, false, "")
+    assert s.members.len() == 2 && s.invite == "maya.chen@example.com"
+    let roles = s.take(.Role(raktui.Picked { state: raktui.ListState { nth: 1 }, pick: .Option { ix: 3 } }))
+    assert s.members[1].role == .Viewer
+    s.answer(roles[0].n, false, "")
+    assert s.members[1].role == .Admin && said(s, .Team) == "Priya Shah's role could not be changed and is still Admin."
+    assert s.take(.Role(raktui.Picked { state: raktui.ListState { nth: 1 }, pick: .Option { ix: 1 } })).len() == 0
+}
+
+test "a domain is read out of an address and waits to be verified" {
+    let s = known()
+    let _ = s.take(.Host("localhost"))
+    assert s.take(.AddHost).len() == 0
+    let _ = s.take(.Host(" HTTPS://Portal.Example.com/login "))
+    let asks = s.take(.AddHost)
+    assert asks[0].what is .AddHost { host } && host == "portal.example.com"
+    assert s.domains[1].host == "portal.example.com" && !s.domains[1].verified && s.domains[1].target == "cname.example.com"
+    let gone = s.take(.RemoveHost { ix: 0 })
+    s.answer(gone[0].n, false, "")
+    assert s.domains[0].host == "app.example.com" && said(s, .Team) == "app.example.com could not be removed and is still configured."
+}
+
+// ---- drawn ----
+
+enum Msg { Did(raktui.AccountEvent) }
+
+struct Desk { t: raktui.Theme, s: raktui.AccountState, asked: u64 = 0 }
+
+fn on(mut d: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Did(ev) => { d.asked += d.s.take(move ev).len() } }
+    cmds
+}
+
+fn draw(d: Desk, mut v: ui.View<Msg>) { raktui.account_settings(mut v, d.t, "all", d.s, raktui.AccountSpec {}) { move ev => Msg.Did(move ev) } }
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
+
+fn stand(mut d: Desk, wide: f32) -> Stand {
+    let w = ui.Scene.open<Msg>(1024u64, wide, 1400.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut d)
+    a
+}
+
+fn settle(mut a: Stand, mut d: Desk) {
+    for _ in 0..5 {
+        a.w.invalidate()
+        let _ = a.w.step_with(d, mut a.sh, ui.OutlineText {}, draw)
+        let _ = d.t.follow(a.w)
+        if d.t.refocus(a.w) is .Some(id) { a.w.input_with(mut d, .Focus { id }, draw, on) }
+    }
+}
+
+fn press(mut a: Stand, mut d: Desk, id: ui.Id) {
+    let r = a.w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    a.w.input_with(mut d, .Down { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    a.w.input_with(mut d, .Up { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }, draw, on)
+    settle(mut a, mut d)
+}
+
+fn panel() -> ui.Id { ui.key("all").child("panel") }
+
+fn desk() -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { Desk { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, s: known() } }
+
+test "someone is invited from the keyboard, and the tabs are pressed on one line or on two" {
+    provide { std.sys.Host } {
+        for wide in [1000.0f32, 480.0] {
+            let d = desk()?
+            let a = stand(mut d, wide)
+            let list = ui.key("all").child("list")
+            let tab = if wide > 600.0 { list.child("tabs").index(3) } else { list.child("lines").index(1).index(3) }
+            press(mut a, mut d, tab)
+            assert d.s.tab == .Team
+            let bar = panel().child("team").child("people").child("in").child("bar")
+            let fields = bar.child("line").child("fields")
+            // The button goes under the fields only where there is no room beside them.
+            let entry = a.w.rect_of(fields) ?? ui.Rect.zero()
+            let go = a.w.rect_of(bar.child("line").child("go")) ?? ui.Rect.zero()
+            assert go.w > 0.0 && (go.y >= entry.y + entry.h) == (wide < 600.0)
+            press(mut a, mut d, fields.child("email"))
+            a.w.input_with(mut d, .Commit { text: "maya@example.com" }, draw, on)
+            settle(mut a, mut d)
+            assert d.s.invite == "maya@example.com"
+            a.w.input_with(mut d, .Key { key: .Enter }, draw, on)
+            settle(mut a, mut d)
+            assert d.asked == 1 && d.s.members.len() == 3 && d.s.invite == ""
+        }
+    }
+}

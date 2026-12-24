@@ -1,0 +1,127 @@
+/// Writes a look written in Blood as the tables an extracted one has (tools/extract.mjs says how they read), so that what
+/// reads tables, the browser build and tools/fonts.py among them, need know nothing of it.
+namespace raktui
+
+struct Table { colors: Vec<str>, color_at: Map<str, u64>, faces: Vec<str>, lines: Vec<str> }
+
+/// Works `look` out in every palette and both modes and writes it to `assets/themes/<id>-<mode>`.
+pub fn bake<L: Look>(look: L, assets: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { write_look(look, assets, assets)? }
+
+/// The same, into a folder other than the one the base is read from.
+pub fn write_look<L: Look>(look: L, assets: str, to: str) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let card = raktui.Look.card(look)
+    let manner = raktui.Look.manner(look).written()
+    for mode in [raktui.Mode.Light, raktui.Mode.Dark] {
+        let folder = "$to/themes/${card.id}-${mode.name()}"
+        std.sys.Fs.make_dir_all(folder)?
+        let worn: Vec<raktui.Theme> = []
+        let names = ""
+        for h in card.hues { worn.push(raktui.dress(look, assets, h.name, mode)?); names.push("${h.name}\n") }
+        for i in 0..raktui.PALETTES.len() {
+            let t = raktui.dress(look, assets, raktui.PALETTES[i], mode)?
+            // The two colours a custom one is measured by, in the palettes it is measured among.
+            if i < 14 { names.push("${raktui.PALETTES[i]} ${six(hex_of(t.accent()))} ${six(hex_of(t.series(0)))}\n") } else { names.push("${raktui.PALETTES[i]}\n") }
+            worn.push(move t)
+        }
+        std.sys.write_text("$folder/palettes.txt", names)?
+        if manner.len() > 0 { std.sys.write_text("$folder/manner.txt", manner)? }
+        for area in 0..raktui.parts.AREAS.len() { std.sys.write_text("$folder/${raktui.parts.AREAS[area]}.txt", table_of(worn, area))? }
+    }
+}
+
+fn six(c: u32) -> str {
+    let digits = "0123456789abcdef"
+    let out = ""
+    for i in 0..6 {
+        let shift: u32 = 20 - i.to_u32() * 4
+        let at = ((c >> shift) & 15).to_u64()
+        out.push(digits[at..at + 1])
+    }
+    out
+}
+
+/// An area in every palette: numbers from the first, colours from all.
+fn table_of(worn: Vec<raktui.Theme>, area: u64) -> str {
+    let b = Table { colors: [], color_at: Map.new(), faces: [], lines: [] }
+    let n = worn[0].areas[area].at.len()
+    for ix in 0..n {
+        for state in 0..4 {
+            let first = worn[0].areas[area].at[ix]
+            if state > 0 && first[state] == first[0] { continue }
+            let rows: Vec<u64> = []
+            for t in worn { rows.push(t.areas[area].at[ix][state].to_u64()) }
+            b.line(worn, rows, "p $ix $state")
+        }
+    }
+    let out = "a $n\n"
+    for c in b.colors { out.push("c $c\n") }
+    for f in b.faces { out.push("f $f\n") }
+    for l in b.lines { out.push("$l\n") }
+    out
+}
+
+fn Table.ink(mut b: Table, worn: Vec<raktui.Theme>, rows: Vec<u64>, of: |raktui.Part| -> Option<ui.Color>) -> i64 {
+    let words = ""
+    let first = ""
+    let same = true
+    let any = false
+    for i in 0..worn.len() {
+        let c = of(worn[i].rows[rows[i]])
+        let word = if c is .Some(x) { any = true; six(hex_of(x)) } else { "-" }
+        if i == 0 { first = word.clone() } else { words.push(" ") }
+        if word != first { same = false }
+        words.push(word)
+    }
+    if !any { return -1 }
+    let key = if same { move first } else { move words }
+    if b.color_at.lookup(key) is .Some(at) { return at.to_i64() }
+    let at = b.colors.len()
+    b.colors.push(key.clone())
+    b.color_at.insert(move key, at)
+    at.to_i64()
+}
+
+fn in_64ths(v: f32) -> i64 { nearest(v * 64.0) }
+
+fn Table.line(mut b: Table, worn: Vec<raktui.Theme>, rows: Vec<u64>, head: str) {
+    let p = worn[0].rows[rows[0]]
+    if !p.present && p.face == 0u8 && p.w == 0.0 && p.h == 0.0 {
+        b.lines.push("$head 0")
+        return
+    }
+    let out = "$head 1"
+    for v in [p.w, p.h, p.x, p.y, p.pad.top, p.pad.right, p.pad.bottom, p.pad.left, p.edge.top, p.edge.right, p.edge.bottom, p.edge.left,
+        p.radii.tl, p.radii.tr, p.radii.br, p.radii.bl, p.gap, p.row_gap, p.margin.top, p.margin.right, p.margin.bottom, p.margin.left, p.shift_x, p.shift_y] { out.push(" ${in_64ths(v)}") }
+    out.push(" ${b.ink(worn, rows) { p => p.bg }} ${b.ink(worn, rows) { p => .Some(p.fg) }}")
+    for i in 0..4 { out.push(" ${b.ink(worn, rows) { p => p.ink[i] }}") }
+    let face: i64 = -1
+    if p.face >= raktui.FACE_FIRST {
+        let spec = worn[0].faces[(p.face - raktui.FACE_FIRST).to_u64()].clone()
+        for i in 0..b.faces.len() { if b.faces[i] == spec { face = i.to_i64() } }
+        if face < 0 {
+            face = b.faces.len().to_i64()
+            b.faces.push(move spec)
+        }
+    }
+    let flags: u64 = 0
+    let bit: u64 = 1
+    for on in [!p.present, p.upper, p.underline, p.strike, p.center, p.right, p.dashed, p.rule == .Single, p.rule == .Double, p.rule == .Heavy, p.rule == .Plate, p.rule == .Bevel, p.rule == .Ticks, p.rule == .Glaze] {
+        if on { flags += bit }
+        bit *= 2
+    }
+    out.push(" $face ${in_64ths(p.size)} ${in_64ths(p.lead)} ${in_64ths(p.track)} $flags")
+    out.push(" ${in_64ths(p.ring_w)} ${in_64ths(p.ring_off)} ${b.ink(worn, rows) { p => p.ring }}")
+    if p.gradient is .Some(g) {
+        out.push(" ${b.ink(worn, rows) { p => if p.gradient is .Some(g) { .Some(g.from) } else { .None } }}")
+        out.push(" ${b.ink(worn, rows) { p => if p.gradient is .Some(g) { .Some(g.to) } else { .None } }}")
+        out.push(if g.vertical { " 0" } else { " 1" })
+    } else { out.push(" -1 -1 0") }
+    out.push(" ${p.shadows.len()}")
+    for i in 0..p.shadows.len() {
+        let s = p.shadows[i]
+        out.push(" ${b.ink(worn, rows) { p => if i < p.shadows.len() { .Some(p.shadows[i].color) } else { .None } }} ${nearest(s.color.a * 1000.0)}")
+        out.push(" ${in_64ths(s.x)} ${in_64ths(s.y)} ${in_64ths(s.blur)} ${in_64ths(s.spread)} ${if s.inset { "1" } else { "0" }}")
+    }
+    if p.halo > 0.0 || p.cast is .Some(_) { out.push(" ${in_64ths(p.halo)} ${b.ink(worn, rows) { p => p.cast } + 1}") }
+    b.lines.push(move out)
+}

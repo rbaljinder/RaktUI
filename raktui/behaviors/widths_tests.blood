@@ -1,0 +1,103 @@
+/// Columns are made wider and narrower by their edges and by keys.
+namespace raktui.widths_tests
+
+enum Msg { Columns { ev: raktui.WidthsEvent } }
+
+struct Page { live: raktui.Live, widths: Vec<f32> = [0.0, 0.0, 200.0], state: raktui.WidthsState = raktui.WidthsState {}, told: u64 = 0 }
+
+fn draw(s: Page, mut v: ui.View<Msg>) {
+    let columns = [raktui.WidthsColumn { id: i, name: "Column $i", w: s.widths[i] } for i in 0..3]
+    v.col("page", ui.Box { w: .Fixed { pt: 700.0 }, h: .Hug, pad: ui.Insets.all(20.0) }) { v =>
+        let g = raktui.widths_group(v, s.live, "heads", "Columns", columns, s.state, raktui.WidthsSpec {})
+        raktui.widths(mut v, s.live, g, ui.Box { h: .Hug }, { move ev => .Columns { ev: move ev } }) { v =>
+            v.row("row", ui.Box { h: .Hug }) { v => for i in 0..3 { raktui.widths_item(mut v, g, i, ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 30.0 } }) { _v, _it => } } }
+        }
+    }
+}
+
+fn on(mut s: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    let .Columns { ev } = msg
+    if s.state.take(move ev) is .Some(.Sized { id, w, .. }) {
+        s.widths[id] = w
+        s.told += 1
+    }
+    cmds
+}
+
+struct Bench { w: ui.Scene<Msg>, sh: ui.Window, page: Page }
+
+fn bench() -> Bench {
+    let w = ui.Scene.open<Msg>(1024u64, 800.0, 200.0)
+    w.prefer(.Instant)
+    let b = Bench { w: move w, sh: ui.Window.headless(.Light), page: Page { live: raktui.Live.new() } }
+    b.settle()
+    b
+}
+
+fn Bench.settle(mut b: Bench) {
+    for _ in 0..5 {
+        let _ = b.w.step_with(b.page, mut b.sh, ui.OutlineText {}, draw)
+        if !b.page.live.follow(b.w) { break }
+        b.w.invalidate()
+    }
+}
+
+fn Bench.send(mut b: Bench, ev: ui.Input) {
+    b.w.input_with(mut b.page, ev, draw, on)
+    b.settle()
+}
+
+fn heads() -> ui.Id { ui.key("page").child("heads") }
+
+fn Bench.wide(b: Bench, i: u64) -> f32 { if b.w.rect_of(heads().child("item").index(i)) is .Some(r) { r.w } else { -1.0 } }
+
+test "an edge is dragged, the app told once at the end, and Escape gives the width back" {
+    let b = bench()
+    assert b.wide(0) == 100.0 && b.wide(2) == 200.0
+    b.send(.Down { x: 118.0, y: 30.0 })
+    b.send(.Move { x: 138.0, y: 30.0 })
+    b.send(.Move { x: 158.0, y: 30.0 })
+    assert b.wide(0) == 140.0 && b.page.told == 0
+    b.send(.Up { x: 158.0, y: 30.0 })
+    assert b.page.widths == [140.0, 0.0, 200.0] && b.page.told == 1
+    b.send(.Down { x: 160.0, y: 30.0 })
+    b.send(.Move { x: 20.0, y: 30.0 })
+    assert b.wide(0) == 64.0
+    b.send(.Key { key: .Escape })
+    b.send(.Up { x: 20.0, y: 30.0 })
+    assert b.wide(0) == 140.0 && b.page.told == 1
+}
+
+test "a press elsewhere on a column is not one on its edge" {
+    let b = bench()
+    b.send(.Down { x: 160.0, y: 30.0 })
+    b.send(.Move { x: 300.0, y: 30.0 })
+    b.send(.Up { x: 300.0, y: 30.0 })
+    assert b.page.told == 0 && b.page.state.at == .Some(1)
+}
+
+test "arrows walk the columns, and with Alt they set the width" {
+    let b = bench()
+    b.send(.Focus { id: heads() })
+    b.send(.Key { key: .Right })
+    assert b.page.state.at == .Some(1)
+    b.send(.Key { key: .Right, mods: ui.Mods { opt: true } })
+    assert b.page.widths[1] == 116.0
+    b.send(.Key { key: .Left, mods: ui.Mods { opt: true, shift: true } })
+    assert b.page.widths[1] == 64.0
+    b.send(.Key { key: .Left, mods: ui.Mods { opt: true } })
+    assert b.page.told == 2
+    b.send(.Key { key: .Backspace, mods: ui.Mods { opt: true } })
+    assert b.page.widths[1] == 0.0 && b.wide(1) == 100.0
+}
+
+test "each event alone says what changed" {
+    let s = raktui.WidthsState {}
+    let hand = raktui.Hand { x: 0.0, y: 0.0, from_x: 0.0, from_y: 0.0, rect: ui.Rect.zero() }
+    assert s.take(.Take { id: 3, w: 80.0, hand }) is .None
+    assert s.take(.Drop) is .None && s.carry is .None
+    let _ = s.take(.Take { id: 3, w: 80.0, hand })
+    let _ = s.take(.Carry { w: 90.0, hand: raktui.Hand { far: true, ..hand } })
+    assert s.take(.Drop) == .Some(raktui.WidthsChange.Sized { id: 3, w: 90.0, by: .Pointer })
+    assert s.take(.Set { id: 3, w: 0.0, by: .Keys }) == .Some(raktui.WidthsChange.Sized { id: 3, w: 0.0, by: .Keys })
+}

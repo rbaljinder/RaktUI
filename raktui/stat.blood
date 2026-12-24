@@ -1,0 +1,327 @@
+/// One number and what it means, alone or in a strip of them.
+namespace raktui
+
+/// Which way a number moved. `.Unsaid` reads it off the sign of the words and puts them beside the figure; a named
+/// direction draws its arrow and puts them below.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum Trend { Unsaid, Up, Down, Flat }
+
+pub struct StatSpec {
+    /// Beside the figure, smaller: what it is out of.
+    pub second: str = ""
+    /// The change, sign included: "+12.4%".
+    pub delta: str = ""
+    pub trend: Trend = .Unsaid
+    /// The change's and the bar's; unset, a rise is good and a fall critical.
+    pub tone: Option<raktui.Tone> = .None
+    /// What the change is against, and any further words after it.
+    pub against: str = ""
+    pub hint: str = ""
+    pub caption: str = ""
+    /// 0 to 100: its number beside the figure and a bar below.
+    pub percent: Option<f32> = .None
+    pub icon: str = ""
+    pub value_first: bool = false
+}
+
+/// The tone a change is drawn in.
+pub fn StatSpec.delta_tone(s: StatSpec) -> raktui.Tone {
+    if s.tone is .Some(x) { return x }
+    if s.trend == .Up { return .Good }
+    if s.trend == .Down { return .Critical }
+    if s.trend == .Unsaid && s.delta.starts_with("+") { return .Good }
+    if s.trend == .Unsaid && (s.delta.starts_with("-") || s.delta.starts_with("−")) { return .Critical }
+    .Neutral
+}
+
+fn StatSpec.beside(s: StatSpec) -> bool { s.trend == .Unsaid && s.delta.len() > 0 && s.against.len() == 0 && s.hint.len() == 0 }
+
+
+pub fn stat_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, spec: StatSpec) {
+    raktui.box(mut v, t, key, t.part(raktui.parts.display.STAT), .Col, ui.Box {}) { v => stat_inside(mut v, t, label, value, spec) }
+}
+
+/// `stat_card`, with what `beside` draws at the right of the figure: a sparkline.
+@inline
+pub fn stat_card_with<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, spec: StatSpec, beside: |mut ui.View<Msg>| -> ()) {
+    let p = t.part(raktui.parts.display.STAT)
+    let d = raktui.open(mut v, t, key, p, .Col, ui.Box {}, raktui.Wear {})
+    if !spec.value_first { stat_top(mut v, t, label, spec) }
+    let wide = t.size_of(v.scope_id().child("fits"))
+    let fits = v.open_stack("fits", ui.Box {})
+    let all = v.open_col("middle", ui.Box { gap: t.part(raktui.parts.display.STAT_MIDDLE).row_gap })
+    let after = v.scope_id().child("mid").child("beside")
+    let s = stat_sits(mut v, t, value, spec, wide, (t.size_of(after) ?? (0.0, 0.0)).0)
+    let mid = stat_middle(mut v, t, value, spec, s)
+    let end = v.open_stack("beside", ui.Box { w: .Hug, h: .Fill })
+    beside(mut v)
+    v.end(move end)
+    v.end(move mid)
+    stat_under(mut v, t, spec, s)
+    v.end(move all)
+    v.end(move fits)
+    if spec.value_first { stat_top(mut v, t, label, spec) }
+    stat_foot(mut v, t, spec)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+/// A stat that goes somewhere: a press anywhere on it sends `msg`.
+pub fn stat_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, spec: StatSpec, move msg: Msg) {
+    raktui.press(mut v, t, key, raktui.parts.display.STAT_LINK, ui.Box { pad: ui.Insets.zero() }, "$label $value", 0u8, raktui.Wear {}, move msg) { v, p, _ =>
+        v.col("c", ui.Box { pad: p.insets(), gap: p.row_gap }) { v => stat_inside(mut v, t, label, value, spec) }
+    }
+}
+
+/// A stat whose label is a button that does something; pressing anywhere on the card presses it.
+pub fn stat_action<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, spec: StatSpec, move msg: Msg) {
+    let state = t.state(mut v, v.scope_id().child(key))
+    let whole = v.open_stack(key, ui.Box {})
+    v.on_click(move msg)
+    v.describe(0u8, "$label $value")
+    raktui.box(mut v, t, "card", t.part(raktui.parts.display.STAT), .Col, ui.Box {}) { v =>
+        let top = t.part(raktui.parts.display.STAT_TOP)
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween, gap: top.gap }) { v =>
+            let p = t.part_in(raktui.parts.display.STAT_ACT, state)
+            raktui.box(mut v, t, "act", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v => raktui.text(mut v, "t", p, label) }
+            stat_icon(mut v, t, spec)
+        }
+        stat_figure(mut v, t, value, spec)
+        stat_foot(mut v, t, spec)
+    }
+    let over = t.part_in(raktui.parts.display.STAT_ACT_OVER, state).to_owned()
+    over.radii = t.part(raktui.parts.display.STAT).radii
+    raktui.box(mut v, t, "over", over, .Row, ui.Box { h: .Fill }) { _ => () }
+    v.end(move whole)
+}
+
+fn stat_inside<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, label: str, value: str, spec: StatSpec) {
+    if !spec.value_first { stat_top(mut v, t, label, spec) }
+    stat_figure(mut v, t, value, spec)
+    if spec.value_first { stat_top(mut v, t, label, spec) }
+    stat_foot(mut v, t, spec)
+}
+
+fn stat_icon<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: StatSpec) {
+    let p = t.part(raktui.parts.display.STAT_ICON_GLYPH)
+    if spec.icon.len() > 0 { raktui.icon(mut v, "icon", spec.icon, p.w, p.fg) }
+}
+
+fn stat_top<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, label: str, spec: StatSpec) {
+    let top = t.part(raktui.parts.display.STAT_TOP)
+    v.row("top", ui.Box { align: .Center, justify: .SpaceBetween, gap: top.gap, h: .Fixed { pt: top.h } }) { v =>
+        raktui.text(mut v, "label", t.part(raktui.parts.display.STAT_LABEL), label)
+        stat_icon(mut v, t, spec)
+    }
+}
+
+/// How a figure and what goes with it fit the card: a figure is never cut short.
+@derive(Copy)
+struct StatSits {
+    /// Set in large letters, by a look that has them and where there is room for them.
+    banner: bool = false
+    /// The figure's own size and width.
+    size: f32
+    w: f32
+    /// What it is out of stands under the figure, not beside it.
+    second_under: bool = false
+    /// So does the change.
+    mark_under: bool = false
+}
+
+/// `wide` is the size of the stack they stand in, which is all that is known of a box: a row's own is not. `after` is how wide what a caller puts at the right is.
+fn stat_sits<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, value: str, spec: StatSpec, wide: Option<(f32, f32)>, after: f32) -> StatSits {
+    let p = t.part(raktui.parts.display.STAT_VALUE)
+    let plain = v.measure_text(value, p.font())
+    let large = if t.manner.banners && raktui.banner_fits(value) { raktui.banner_w(t, value, 2) } else { 0.0 }
+    let .Some((wide, _)) = wide else { return StatSits { banner: large > 0.0, size: p.size, w: if large > 0.0 { large } else { plain } } }
+    let row = t.part(raktui.parts.display.STAT_MIDDLE)
+    let room = wide + 0.05 - (if after > 0.0 { after + row.gap } else { 0.0 })
+    let of = t.part(raktui.parts.display.STAT_SECOND)
+    let second = if spec.second.len() > 0 { v.measure_text(spec.second, of.font()) + t.part(raktui.parts.display.STAT_GROUP).gap } else { 0.0 }
+    let mark = stat_mark_w(mut v, t, spec)
+    let banner = large > 0.0 && large <= room
+    let full = if banner { large } else { plain }
+    // It gets smaller by two points at a time.
+    let size = p.size
+    let w = full
+    while w > room && size > 9.0 {
+        size -= 2.0
+        w = v.measure_text(value, stat_type(p, size))
+    }
+    let second_under = second > 0.0 && w + second > room
+    StatSits { banner, size, w, second_under, mark_under: mark > 0.0 && w + (if second_under { 0.0 } else { second }) + row.gap + mark > room }
+}
+
+fn stat_type(p: raktui.Part, size: f32) -> ui.Font { ui.Font { size_pt: size, scale: size / 13.0, ..p.font() } }
+
+fn stat_mark_w<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: StatSpec) -> f32 {
+    if !spec.beside() && (spec.percent is .None || spec.delta.len() > 0) { return 0.0 }
+    let skin = if spec.beside() { raktui.parts.display.STAT_PILL_NEUTRAL.plus(spec.delta_tone().ix() * 5) } else { raktui.parts.display.STAT_PERCENT }
+    let p = t.part(skin)
+    let led = t.part(skin.plus(1))
+    let said = if spec.beside() { spec.delta.clone() } else { "${whole(spec.percent ?? 0.0)}%" }
+    let pad = p.insets()
+    pad.left + pad.right + v.measure_text(said, p.font()) + (if spec.beside() && led.present { led.w + p.gap } else { 0.0 })
+}
+
+/// The figure, its change and nothing at the right.
+fn stat_figure<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, value: str, spec: StatSpec) {
+    let wide = t.size_of(v.scope_id().child("fits"))
+    v.stack("fits", ui.Box {}) { v =>
+        v.col("middle", ui.Box { gap: t.part(raktui.parts.display.STAT_MIDDLE).row_gap }) { v =>
+            let s = stat_sits(mut v, t, value, spec, wide, 0.0)
+            let mid = stat_middle(mut v, t, value, spec, s)
+            v.end(move mid)
+            stat_under(mut v, t, spec, s)
+        }
+    }
+}
+
+/// The figure and its change, left open for what a caller puts at the right.
+fn stat_middle<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, value: str, spec: StatSpec, s: StatSits) -> ui.Group {
+    let row = t.part(raktui.parts.display.STAT_MIDDLE)
+    let p = t.part(raktui.parts.display.STAT_VALUE)
+    let of = t.part(raktui.parts.display.STAT_SECOND)
+    // A smaller figure has a lower line, and leaves no hole under it.
+    let line = p.line() * s.size / p.size
+    let mid = v.open_row("mid", ui.Box { h: if s.second_under { .Hug } else { .Fixed { pt: row.h - p.line() + line } }, align: .End, justify: .SpaceBetween, gap: row.gap })
+    v.col("figure", ui.Box { w: .Hug }) { v =>
+        v.row("value", ui.Box { w: .Hug, align: if s.banner { .End } else { .Baseline }, gap: t.part(raktui.parts.display.STAT_GROUP).gap }) { v =>
+            // The toolkit cuts letters off at their box, and letters set close reach past the last one's.
+            let over = (s.size * 0.25).ceil()
+            if s.banner {
+                raktui.banner(mut v, t, "v", value, 2, p.fg, p.halo)
+                v.describe(0u8, value)
+            } else if t.manner.comes() > 0 && s.size == p.size { raktui.text_coming(mut v, t, "v", p, value) }
+            else {
+                v.row("v", ui.Box { w: .Fixed { pt: s.w }, h: .Fixed { pt: line }, align: .Center }) { v =>
+                    // What the letters stand on shows below them. They are words of their own, so that what is beside them has their foot.
+                    if p.cast is .Some(under) {
+                        let steps: Vec<f32> = if p.shift_x > 0.0 { [p.shift_y] } else { [2.0, 1.0] }
+                        for down in steps { let _ = v.paint_text(value, ui.PaintText { at: ui.Rect.new(p.shift_x, down, s.w + s.size, line), color: under, font: ui.Font { align: .Left, ..stat_type(p, s.size) } }) }
+                    }
+                    v.text_box("words", value, .Fixed { pt: s.w + over }, .Fixed { pt: line + over * 2.0 }, v.style(ui.Style { font: stat_type(p, s.size), color: .Some(if p.cast is .Some(_) && spec.tone == .Some(.Critical) { chart_tone(t, .Critical) } else { p.fg }) }))
+                }
+            }
+            if spec.second.len() > 0 && !s.second_under { raktui.text(mut v, "of", of, spec.second) }
+        }
+        if s.second_under { raktui.text(mut v, "of-under", of, spec.second) }
+    }
+    if !s.mark_under { stat_mark(mut v, t, spec) }
+    mid
+}
+
+/// The change, where the figure leaves it no room at its side.
+fn stat_under<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: StatSpec, s: StatSits) {
+    if s.mark_under { v.row("under", ui.Box { h: .Hug }) { v => stat_mark(mut v, t, spec) } }
+}
+
+fn stat_mark<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: StatSpec) {
+    let mark = v.open_col("mark", ui.Box { w: .Hug, h: .Fill, justify: .Center })
+    if spec.beside() {
+        let p = t.part(raktui.parts.display.STAT_PILL_NEUTRAL.plus(spec.delta_tone().ix() * 5))
+        let led = t.part(raktui.parts.display.STAT_PILL_NEUTRAL.plus(spec.delta_tone().ix() * 5 + 1))
+        raktui.box(mut v, t, "delta", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+            if led.present { dot(mut v, "dot", led) }
+            raktui.text(mut v, "t", p, spec.delta)
+        }
+    } else if spec.percent is .Some(x) && spec.delta.len() == 0 {
+        let p = t.part(raktui.parts.display.STAT_PERCENT)
+        raktui.box(mut v, t, "pct", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v => raktui.text(mut v, "t", p, "${whole(x)}%") }
+    }
+    v.end(move mark)
+}
+
+fn whole(x: f32) -> u64 { std.f32.clamp(x + 0.5, 0.0, 100.0).to_u64() }
+
+fn stat_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: StatSpec) {
+    if spec.percent is .Some(x) {
+        let track = t.part(raktui.parts.display.STAT_TRACK)
+        let tone = spec.tone ?? raktui.Tone.Good
+        let fill = t.part(raktui.parts.display.STAT_FILL_NEUTRAL.plus(tone.ix() * 5))
+        fill_bar(mut v, t, "bar", track, fill, whole(x).to_f32())
+        v.describe(0u8, t.say_of("{n} percent", [("n", "${whole(x)}")]))
+    }
+    let below = spec.delta.len() > 0 && !spec.beside()
+    if !below && spec.against.len() == 0 && spec.hint.len() == 0 && spec.caption.len() == 0 { return }
+    v.row("foot", ui.Box { align: .Center, gap: t.part(raktui.parts.display.STAT_BOTTOM).gap }) { v =>
+        if below {
+            let p = t.part(raktui.parts.display.STAT_DELTA_NEUTRAL.plus(spec.delta_tone().ix() * 5))
+            let glyph = match spec.trend { .Up => raktui.icons.ARROW_UP_RIGHT, .Down => raktui.icons.ARROW_DOWN_RIGHT, .Flat => raktui.icons.MINUS, .Unsaid => "" }
+            raktui.box(mut v, t, "delta", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+                let led = t.part(raktui.parts.display.STAT_DELTA_DOT)
+                if led.present { dot(mut v, "dot", led) }
+                if glyph.len() > 0 { raktui.icon(mut v, "way", glyph, t.part(raktui.parts.display.STAT_DELTA_ICON).w, p.fg, .Bold) }
+                raktui.text(mut v, "t", p, spec.delta)
+            }
+        }
+        let hint = t.part(raktui.parts.display.STAT_HINT)
+        if spec.against.len() > 0 { raktui.text(mut v, "against", hint, spec.against) }
+        if spec.hint.len() > 0 { raktui.text(mut v, "hint", hint, spec.hint) }
+        if spec.caption.len() > 0 { raktui.text(mut v, "caption", t.part(raktui.parts.display.STAT_CAPTION), spec.caption) }
+    }
+}
+
+/// A track with `percent` of it filled.
+fn fill_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, track: raktui.Part, fill: raktui.Part, percent: f32) {
+    if t.manner.meter_full.len() > 0 { return meter_written(mut v, t, key, track, fill, .Fill, percent / 100.0) }
+    let percent = v.spring("$key-share", percent, raktui.EASE_POPOVER)
+    if t.manner.fire > 0.0 || t.manner.blocks > 0.0 { return meter_measured(mut v, t, key, track, fill, .Fill, percent / 100.0) }
+    let half = track.h / 2.0
+    let r = if track.radii.tl > half { half } else { track.radii.tl }
+    let st = v.style(ui.Style { bg: track.bg, radius: r, clip_children: true })
+    let done = v.style(ui.Style { bg: fill.bg, gradient: fill.gradient, radius: if fill.radii.tl > half { half } else { fill.radii.tl } })
+    v.grid(key, ui.Box { style: st, h: .Fixed { pt: track.h } }, [ui.GridTrack.Fr { n: percent }, ui.GridTrack.Fr { n: 100.0 - percent }]) { v =>
+        v.rect("done", ui.Box { style: if percent > 0.0 { done } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: track.h } })
+        v.rect("left", ui.Box { w: .Fill, h: .Fixed { pt: track.h } })
+    }
+}
+
+/// One stat of a strip. `follow` makes it a link.
+pub struct Kpi { pub label: str, pub value: str, pub spec: StatSpec, pub follow: bool = false }
+
+fn kpi_cell<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: Kpi, after: bool) {
+    let cell = t.part(if after { raktui.parts.display.KPI_NEXT } else { raktui.parts.display.KPI_CELL })
+    raktui.box(mut v, t, "c", cell, .Col, ui.Box { h: .Fill, gap: cell.row_gap }) { v => stat_inside(mut v, t, s.label, s.value, s.spec) }
+}
+
+fn kpi_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: Kpi, after: bool, move msg: Msg) {
+    let skin = if after { raktui.parts.display.KPI_LINK_NEXT } else { raktui.parts.display.KPI_LINK }
+    raktui.press(mut v, t, "follow", skin, ui.Box { h: .Fill }, "${s.label} ${s.value}", 0u8, raktui.Wear {}, move msg) { v, p, _ =>
+        v.col("c", ui.Box { gap: p.row_gap }) { v => stat_inside(mut v, t, s.label, s.value, s.spec) }
+    }
+}
+
+/// The least room a stat of a strip has at its side of another.
+const KPI_LEAST: f32 = 224.0
+
+/// How many of `most` columns there is room for: half as many where not all fit, or one.
+fn kpi_columns(most: u64, wide: f32) -> u64 {
+    let n = if most < 1 { 1 } else { most }
+    while n > 1 && wide < KPI_LEAST * n.to_f32() { n = if n % 2 == 0 { n / 2 } else { 1 } }
+    n
+}
+
+/// Stats side by side, up to `most` to a row, under one rule and with a hairline between them; in a narrow place half as many,
+/// or one. `on` says what following stat `i` sends.
+pub fn kpi_strip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, most: u64, stats: Vec<Kpi>, on: |u64| -> Msg) {
+    let strip = t.part(raktui.parts.display.KPI).to_owned()
+    let columns = kpi_columns(most, (match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }) - strip.edge.left - strip.edge.right)
+    // mistri clips the strip at its corners, where a look rounds them.
+    let wear = raktui.Wear { clip: strip.radii.tl > 0.0 }
+    let d = raktui.open(mut v, t, key, strip, .Col, ui.Box {}, wear)
+    let tracks = [ui.GridTrack.fr(1.0) for _i in 0..columns]
+    let all = v.open_grid("all", ui.Box {}, tracks)
+    for i in 0..stats.len() {
+        v.col_ix(i, ui.Box { h: .Fill }) { v =>
+            if stats[i].follow {
+                let msg = on(i)
+                kpi_link(mut v, t, stats[i], i % columns > 0, move msg)
+            } else {
+                kpi_cell(mut v, t, stats[i], i % columns > 0)
+            }
+        }
+    }
+    v.end(move all)
+    raktui.close(mut v, move d, strip, wear)
+}

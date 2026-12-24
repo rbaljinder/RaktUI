@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /* Asks mistri for the accent and the first chart colour of every palette in every look, by day and by night, and writes
-   rakt/core/accents.blood.
-   A brand colour is worked out from them (rakt/core/brand.blood). */
+   raktui/core/accents.blood.
+   A brand colour is worked out from them (raktui/core/brand.blood). */
 import { writeFileSync } from 'node:fs';
 import { browser, RAKT, LOOKS, MODES, open, PALETTES, serve } from './lib.mjs';
 
@@ -25,9 +25,9 @@ for (const look of LOOKS)
       rows.push(`    [${row.map((c) => `0x${c}`).join(', ')}], // ${look} ${mode}`);
     }
 const list = (name, rows) => `const ${name}: [[u32; ${PALETTES.length}]; ${rows.length}] = [\n${rows.join('\n')}\n]\n`;
-writeFileSync(`${RAKT}/rakt/core/accents.blood`, `/// The accent of each of mistri's palettes in each look, by day and by night, and the first colour of its charts. Written by
+writeFileSync(`${RAKT}/raktui/core/accents.blood`, `/// The accent of each of mistri's palettes in each look, by day and by night, and the first colour of its charts. Written by
 /// tools/accents.mjs; do not edit.
-namespace rakt
+namespace raktui
 
 ${list('ACCENTS', tables[0].rows)}
 ${list('CHARTS', tables[1].rows)}`);

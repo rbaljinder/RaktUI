@@ -1,0 +1,220 @@
+/// A combobox of records: each has a picture, a code, a line of its own and a state. mistri's EntityPicker.
+///
+/// It finds among the records it is given. To search a server, give it the ones the last answer had with `found: true`,
+/// ask again whenever `ListState.text` changes, and set `busy` meanwhile.
+namespace raktui
+
+pub struct Entity {
+    pub label: str = ""
+    /// "CUS-104", before the label and in a face of its own.
+    pub code: str = ""
+    pub subtitle: str = ""
+    /// Whose initials the picture shows, when they are not the label's.
+    pub name: str = ""
+    pub picture: Option<ui.ImageId> = .None
+    /// From `raktui.icons`, instead of the picture.
+    pub icon: str = ""
+    pub badge: str = ""
+    pub tone: raktui.Tone = .Neutral
+    pub group: str = ""
+    pub keywords: Vec<str> = []
+    pub disabled: bool = false
+}
+
+pub struct EntitySpec {
+    pub placeholder: str = "Search records by name or code…"
+    /// Asks for one more in a box that has some.
+    pub more: str = "Add…"
+    pub size: raktui.ControlSize = .Md
+    pub wrong: bool = false
+    pub disabled: bool = false
+    pub read_only: bool = false
+    /// Stands in a `raktui.field`, whose stylesheet gives the words more room.
+    pub framed: bool = false
+    pub clearable: bool = true
+    /// Offers to make a record of words no record has. Taken, it sends `Pick.Create`.
+    pub creatable: bool = false
+    pub empty: str = "No matching records found"
+    pub busy: bool = false
+    pub busy_words: str = "Searching records…"
+    /// The records are already the ones that match, so none is hidden here.
+    pub found: bool = false
+}
+
+/// What a record says in the box and is called: "CUS-104 · Northwind Traders".
+pub fn Entity.words(e: Entity) -> str { if e.code.len() > 0 { "${e.code} · ${e.label}" } else { e.label.clone() } }
+
+/// One record.
+pub fn entity_picker<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, entities: Vec<Entity>, chosen: Option<u64>, state: raktui.ListState,
+    spec: EntitySpec, send: |move raktui.Picked| -> Msg,
+) {
+    let one: Vec<u64> = match chosen { .Some(ix) if ix < entities.len() => [ix], _ => [] }
+    let f = entity_finder(t, entities, one, false, state, spec)
+    let lead = FinderLead { icon: raktui.icons.MAGNIFYING_GLASS, face: if one.len() > 0 { .Some(entities[one[0]].clone()) } else { .None }, busy: spec.busy }
+    entity_box(mut v, t, key, label, f, entities, [], lead, state, spec, t.say(spec.placeholder), send)
+}
+
+/// Several records, each a chip in the box.
+pub fn entity_picker_multi<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, entities: Vec<Entity>, chosen: Vec<u64>, state: raktui.ListState,
+    spec: EntitySpec, send: |move raktui.Picked| -> Msg,
+) {
+    let known: Vec<u64> = [c for c in chosen if c < entities.len()]
+    let f = entity_finder(t, entities, known, true, state, spec)
+    let chips: Vec<FinderChip> = [FinderChip { label: entities[c].label.clone(), code: entities[c].code.clone(), face: .Some(entities[c].clone()) } for c in known]
+    let asks = if known.len() > 0 { t.say(spec.more) } else { t.say(spec.placeholder) }
+    entity_box(mut v, t, key, label, f, entities, chips, FinderLead { busy: spec.busy }, state, spec, asks, send)
+}
+
+fn entity_matches(e: Entity, query: str) -> bool {
+    if list_contains(e.words(), query) || list_contains(e.subtitle, query) { return true }
+    for k in e.keywords { if list_contains(k, query) { return true } }
+    false
+}
+
+fn entity_row_h(t: raktui.Theme, e: Entity) -> f32 {
+    let p = t.part(raktui.parts.selects.RECORD)
+    let words = t.part(raktui.parts.selects.RECORD_LINE).h + (if e.subtitle.len() > 0 { t.part(raktui.parts.selects.RECORD_COPY).row_gap + t.part(raktui.parts.selects.RECORD_NOTE).line() } else { 0.0 })
+    let face = t.part(raktui.parts.selects.LEAD_AVATAR).h
+    p.insets().top + p.insets().bottom + (if words > face { words } else { face })
+}
+
+fn entity_finder(t: raktui.Theme, entities: Vec<Entity>, chosen: Vec<u64>, several: bool, state: raktui.ListState, spec: EntitySpec) -> Finder {
+    let query = match state.text { .Some(w) => w.trim().clone(), .None => "" }
+    let pieces: Vec<ListPiece> = [ListPiece {
+        label: e.words(), group: e.group.clone(), shown: spec.found || entity_matches(e, query), can: !e.disabled, h: entity_row_h(t, e)
+    } for e in entities]
+    let said = if several || chosen.len() == 0 { "" } else { entities[chosen[0]].words() }
+    let make = t.part(raktui.parts.selects.RECORD_CREATE)
+    finder_of(.Entity, move pieces, chosen, several, said, query, state, spec.creatable, true, make.h + make.margin.top)
+}
+
+fn entity_box<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, f: Finder, entities: Vec<Entity>, chips: Vec<FinderChip>, lead: FinderLead,
+    state: raktui.ListState, spec: EntitySpec, asks: str, send: |move raktui.Picked| -> Msg,
+) {
+    let s = ComboSpec {
+        placeholder: asks.clone(), size: spec.size, wrong: spec.wrong, disabled: spec.disabled, read_only: spec.read_only, clearable: spec.clearable, framed: spec.framed
+        creatable: spec.creatable, empty: t.say(spec.empty)
+    }
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { v =>
+        let box = v.scope_id().child("box")
+        let state = finder_settled(mut v, t, f, state)
+        finder_box(mut v, t, label, f, chips, lead, state, s, send)
+        if state.open && !spec.disabled && !spec.read_only { entity_list(mut v, t, box, f, entities, state, spec, send) }
+    }
+}
+
+fn entity_list<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, box: ui.Id, f: Finder, entities: Vec<Entity>, state: raktui.ListState, spec: EntitySpec,
+    send: |move raktui.Picked| -> Msg,
+) {
+    let found: u64 = 0
+    for p in f.pieces { if p.shown && p.kind == .Option { found += 1 } }
+    let p = t.part(raktui.parts.selects.PANEL)
+    let l = list_layer(mut v, t, "list", box, box, finder_anchor(t, 320.0), state, send)
+    let least = if l.room.anchor_w > 320.0 { l.room.anchor_w } else { 320.0 }
+    let panel = finder_panel(mut v, t, p, least, l.room)
+    let plan = list_plan_in(f.pieces, finder_measure(t), LIST_TALL)
+    let rows = list_rows(mut v, "items", plan, finder_seen(p, l.room, LIST_TALL), t.part(raktui.parts.selects.LIST).insets().left, state)
+    // The words of the record already chosen are not a search.
+    let query = if state.text is .Some(_) { f.query.clone() } else { "" }
+    for i in 0..plan.rows.len() {
+        let r = plan.rows[i]
+        let lit = f.lit is .Some(l) && l == r.ix
+        let place = list_place(mut v, plan, i)
+        if r.kind == .Line { list_line(mut v, t.part(raktui.parts.selects.LINE)) }
+        else if r.kind == .Heading { finder_heading(mut v, t, entities[r.ix].group) }
+        else {
+            let take: Option<Msg> = if f.pieces[r.ix].can { .Some(send(finder_take(f, state, r.ix))) } else { .None }
+            if r.ix < f.count { entity_row(mut v, t, entities[r.ix], select_has(f.chosen, r.ix), lit, query, r.h, move take) }
+            else { entity_make(mut v, t, f.query, lit, move take) }
+        }
+        list_place_close(mut v, move place, rows, plan, i, f.pieces[r.ix].can, state, send)
+    }
+    list_rows_close(mut v, move rows)
+    if spec.busy && found == 0 { entity_busy(mut v, t, t.say(spec.busy_words)) } else if found == 0 { finder_none(mut v, t, t.say(spec.empty), "") }
+    raktui.close(mut v, move panel, p, raktui.Wear { clip: true })
+    list_layer_close(mut v, move l)
+}
+
+/// The record's picture, or the icon that stands for one.
+fn entity_face<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: Entity) {
+    if e.icon.len() > 0 {
+        let glyph = t.part(raktui.parts.selects.ITEM_ICON)
+        raktui.icon(mut v, "icon", e.icon, glyph.w, glyph.fg)
+    } else { raktui.avatar(mut v, t, "face", if e.name.len() > 0 { e.name } else { e.label }, raktui.AvatarSpec { size: .Xs, picture: e.picture }) }
+}
+
+/// How much of its size the picture in a chip is drawn at.
+const CHIP_FACE: f32 = 0.82
+
+/// A chip's picture is the smallest one drawn smaller, and stands 2 into the space around it on both sides.
+fn entity_chip_face_w(t: raktui.Theme) -> f32 {
+    t.part(raktui.parts.selects.LEAD_AVATAR).h + t.part(raktui.parts.selects.RECORD_CHIP_AVATAR).margin.left + t.part(raktui.parts.selects.RECORD_CHIP_AVATAR).margin.right
+}
+
+fn entity_chip_face<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: Entity) {
+    let p = t.part(raktui.parts.selects.RECORD_CHIP_AVATAR)
+    let w = entity_chip_face_w(t)
+    v.row("face", ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Center, justify: .Center }) { v =>
+        raktui.box(mut v, t, "disc", p, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v =>
+            if e.icon.len() > 0 { raktui.icon(mut v, "icon", e.icon, p.w * 0.6, p.fg) }
+            else { raktui.text(mut v, "words", raktui.Part { size: p.size * CHIP_FACE, lead: p.lead * CHIP_FACE, track: p.track * CHIP_FACE, ..p.to_owned() }, raktui.initials(if e.name.len() > 0 { e.name } else { e.label })) }
+        }
+    }
+    v.decorative()
+}
+
+fn entity_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: Entity, on: bool, lit: bool, query: str, h: f32, move take: Option<Msg>) {
+    let p = t.part(if lit && !e.disabled { raktui.parts.selects.RECORD_LIT } else if on { raktui.parts.selects.RECORD_ON } else { raktui.parts.selects.RECORD })
+    let line = t.part(raktui.parts.selects.RECORD_LINE)
+    let mark = t.part(raktui.parts.selects.RECORD_MARK)
+    list_row(mut v, t, p, h, e.words(), on, move take) { v =>
+        entity_face(mut v, t, e)
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: t.part(raktui.parts.selects.RECORD_COPY).row_gap }) { v =>
+            v.row("line", ui.Box { w: .Hug, h: .Fixed { pt: line.h }, gap: line.gap, align: .Center }) { v =>
+                if e.code.len() > 0 {
+                    let code = t.part(raktui.parts.selects.RECORD_CODE)
+                    raktui.box(mut v, t, "code", code, .Row, ui.Box { w: .Hug, h: .Fixed { pt: code.h }, align: .Center }) { v =>
+                        list_marked(mut v, "words", code, raktui.Part { size: code.size, lead: code.lead, face: code.face, h: code.line(), ..mark.to_owned() }, e.code, match_hits(e.code, query))
+                    }
+                }
+                list_marked(mut v, "label", t.part(raktui.parts.selects.RECORD_LABEL), mark, e.label, match_hits(e.label, query))
+            }
+            if e.subtitle.len() > 0 { list_marked(mut v, "note", t.part(raktui.parts.selects.RECORD_NOTE), t.part(raktui.parts.selects.RECORD_NOTE_MARK), e.subtitle, match_hits(e.subtitle, query)) }
+        }
+        if e.badge.len() > 0 { raktui.badge(mut v, t, "badge", e.badge, raktui.BadgeSpec { tone: e.tone, pill: true }) }
+        if on {
+            let tick = t.part(raktui.parts.selects.ITEM_TICK_GLYPH)
+            raktui.icon(mut v, "tick", raktui.icons.CHECK, tick.w, tick.fg, .Bold)
+        }
+    }
+}
+
+/// The row at the end of the list that makes a record of what was typed.
+fn entity_make<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, query: str, lit: bool, move take: Option<Msg>) {
+    let on = t.part(raktui.parts.selects.RECORD_CREATE)
+    let p = if lit { on.to_owned() } else { raktui.Part { bg: .None, ring_w: 0.0, ..on.to_owned() } }
+    v.col("make", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: p.margin.top, right: 0.0, bottom: 0.0 } }) { v =>
+        list_row(mut v, t, p, p.h, t.say_of("Create {query}", [("query", "${query}")]), false, move take) { v =>
+            // The icon and the words are one item of the row, 6 apart.
+            v.row("make", ui.Box { w: .Hug, h: .Hug, gap: 6.0, align: .Center }) { v =>
+                raktui.icon(mut v, "plus", raktui.icons.PLUS, 14.0, p.fg, .Bold)
+                raktui.text(mut v, "words", p, t.say_of("Create \"{query}\"", [("query", "${query}")]))
+            }
+        }
+    }
+}
+
+fn entity_busy<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, words: str) {
+    let p = t.part(raktui.parts.selects.RECORD_WAIT)
+    let row = t.part(raktui.parts.selects.RECORD_BUSY)
+    v.col("none", ui.Box { w: .Fill, h: .Fixed { pt: p.h }, pad: p.insets(), align: .Center }) { v =>
+        v.row("busy", ui.Box { w: .Hug, h: .Fixed { pt: row.h }, gap: row.gap, align: .Center }) { v =>
+            raktui.busy(mut v, t, "ring", t.part(raktui.parts.selects.RECORD_SPINNER))
+            raktui.text(mut v, "words", row, words)
+        }
+    }
+}

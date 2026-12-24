@@ -1,12 +1,12 @@
 /* What each number of a look's tables hangs on: the look's tokens are moved one at a time, and what moves with each is written
-   down, by how much. With this a look written in Blood (rakt/core/look.blood) is worked out without a browser.
+   down, by how much. With this a look written in Blood (raktui/core/look.blood) is worked out without a browser.
 
      node tools/extract.mjs --roots --look lumen        every area
      node tools/extract.mjs --roots --look lumen menus  one
 
    Writes assets/roots/<look>-<mode>/<area>.txt and given.txt, the values of the tokens, beside them. */
 
-/* The tokens in the order rakt/core/look.blood has them, each with the custom properties that carry it. */
+/* The tokens in the order raktui/core/look.blood has them, each with the custom properties that carry it. */
 const COLORS = {
   ground: [], surface: [], raised: [], field: ['field-fill'], ink: [], muted: ['ink-muted'], subtle: ['ink-subtle'], line: [], line_strong: [], line_control: [],
   accent: [], on_accent: [], accent_ink: [], accent_soft: [], primary: [], on_primary: [], link: [], focus: [],
@@ -77,7 +77,7 @@ function moved({ kind, name }, v) {
   return { css: worn(kind, v + by), by };
 }
 
-/* A part as a list of numbers and one of colours, by the places rakt/core/look.blood gives them. */
+/* A part as a list of numbers and one of colours, by the places raktui/core/look.blood gives them. */
 function flat(p) {
   const em = p.size ? (p.track / p.size) * 1000 : 0;
   const nums = [...p.box, ...p.pad, ...p.edge, ...p.radius.map((r) => Math.min(r, 9999)), ...p.gap, ...p.margin, ...p.shift, p.size, p.lead, em, p.outline?.w ?? 0, p.outline?.off ?? 0, p.weight];

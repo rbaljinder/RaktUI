@@ -1,0 +1,229 @@
+/// Parts of a whole, round a ring.
+namespace raktui
+
+pub struct Slice {
+    pub label: str
+    pub value: f64
+    /// Unset, the look's next series colour.
+    pub tone: Option<raktui.Tone> = .None
+    pub color: Option<ui.Color> = .None
+}
+
+pub struct DonutSpec {
+    pub size: f32 = 184.0
+    pub thickness: f32 = 20.0
+    /// What stands in the middle; unset, the sum.
+    pub value: str = ""
+    pub label: str = ""
+    pub empty: str = "No data"
+    pub legend: bool = true
+    pub width: f32 = 0.0
+    pub format: fn(f64) -> str = raktui.chart_words()
+    pub base: Option<ui.Color> = .None
+}
+
+/// A ring with a slice for each value over nought, its sum in the middle and a key beside it. `active` is the slice being
+/// read; `send` says what reading another sends, and what pressing one does.
+pub fn donut_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, slices: Vec<raktui.Slice>, active: Option<u64>, spec: raktui.DonutSpec, send: |raktui.ChartEvent| -> Msg) {
+    let id = v.scope_id().child(key)
+    let size = spec.size
+    let base = spec.base ?? t.ground()
+    let values: Vec<f64> = [s.value for s in slices]
+    let n = slices.len()
+    let mid = size.to_f64() / 2.0
+    let r = std.f64.max(16.0, mid - spec.thickness.to_f64() / 2.0 - 6.0)
+    let some: u64 = 0
+    let all: f64 = 0.0
+    for x in values {
+        if std.f64.is_finite(x) && x > 0.0 {
+            some += 1
+            all += x
+        }
+    }
+    let arcs = ring_arcs(values, TURN * r, if some > 1 { 2.5 } else { 0.0 })
+    let lit: Option<u64> = match active { .Some(i) => if i < n && arcs[i].length > 0.0 { .Some(i) } else { .None }, .None => .None }
+    let inks: Vec<ui.Color> = [slice_ink(t, i, slices[i]) for i in 0..n]
+    let whole = t.part(raktui.parts.charts.DONUT)
+    let keys = donut_keys(mut v, t, slices, arcs, spec)
+    // The key stands beside the ring where it has 11rem, and under it where it has not.
+    let w = if spec.width > 0.0 { spec.width } else if spec.legend { chart_width(t, id, 0.0) } else { size }
+    let beside = w - size - whole.gap >= 176.0
+    let room = std.f32.min(352.0, if beside { w - size - whole.gap } else { w })
+    let tall = if keys.rows > 0 { keys.row_h * keys.rows.to_f32() + keys.gap * (keys.rows - 1).to_f32() } else { 0.0 }
+    let g = v.open_stack(key, ui.Box { w: if spec.width > 0.0 || !spec.legend { .Fixed { pt: w } } else { .Fill } })
+    v.describe(0u8, donut_said(t, name, slices, arcs, spec))
+    if beside && spec.legend {
+        v.row("c", ui.Box { gap: whole.gap, align: .Center }) { v =>
+            donut_ring(mut v, t, slices, arcs, inks, lit, all, spec, base, r)
+            donut_legend(mut v, t, slices, inks, lit, keys, room, base)
+        }
+    } else {
+        v.col("c", ui.Box { gap: whole.row_gap, align: .Center }) { v =>
+            donut_ring(mut v, t, slices, arcs, inks, lit, all, spec, base, r)
+            if spec.legend { donut_legend(mut v, t, slices, inks, lit, keys, room, base) }
+        }
+    }
+    v.end(move g)
+    let high = if beside { std.f32.max(size, tall) } else { size }
+    // One under the other they stand in the middle.
+    let under = !beside && spec.legend
+    let ring_at = ChartPt { x: (if under { middle_of(w, size) } else { 0.0 }) + mid, y: (high.to_f64() - size.to_f64()) / 2.0 + mid }
+    let keys_at = if beside { ChartPt { x: (size + whole.gap).to_f64(), y: ((high - tall) / 2.0).to_f64() } } else { ChartPt { x: middle_of(w, room), y: (size + whole.row_gap).to_f64() } }
+    let step = (keys.row_h + keys.gap).to_f64()
+    let half = spec.thickness.to_f64() / 2.0
+    let legend = spec.legend
+    marks_input(mut v, n, active, { x, y =>
+        if legend && x >= keys_at.x && x < keys_at.x + room.to_f64() && y >= keys_at.y && y < keys_at.y + tall.to_f64() {
+            let i = std.f64.floor((y - keys_at.y) / step).to_u64()
+            if i < n { .Some(i) } else { .None }
+        } else { ring_hit(arcs, r, half, x - ring_at.x, y - ring_at.y) }
+    }) { e => send(e) }
+}
+
+/// Where a thing `of` wide begins in the middle of `room`.
+fn middle_of(room: f32, of: f32) -> f64 { (ui.nonneg_f32(room - of) / 2.0).to_f64() }
+
+const TURN: f64 = 6.283185307179586
+
+fn slice_ink(t: raktui.Theme, i: u64, s: raktui.Slice) -> ui.Color {
+    if s.color is .Some(c) { return c }
+    if s.tone is .Some(tone) { return chart_tone(t, tone) }
+    chart_ink(t, i, .None)
+}
+
+/// The slice under a place, from the ring's middle.
+fn ring_hit(arcs: Vec<RingArc>, r: f64, half: f64, x: f64, y: f64) -> Option<u64> {
+    if (std.f64.hypot(x, y) - r).abs() > half + 1.5 { return .None }
+    // From twelve o'clock, the way a clock goes.
+    let turn = std.f64.rem_euclid(std.f64.atan2(y, x) + TURN / 4.0, TURN) * r
+    for i in 0..arcs.len() { if arcs[i].length > 0.0 && turn >= arcs[i].start && turn <= arcs[i].start + arcs[i].length { return .Some(i) } }
+    .None
+}
+
+/// A line across the ring at `angle`, one wide, its middle `off` from there along the ring.
+fn slice_end(o: ChartPt, r: f64, width: f32, angle: f64, off: f64, ink: ui.Color) -> ChartMark {
+    let c = std.f64.cos(angle)
+    let s = std.f64.sin(angle)
+    let near = r - width.to_f64() / 2.0
+    let far = r + width.to_f64() / 2.0
+    chart_line(ChartPt { x: o.x + c * near - s * off, y: o.y + s * near + c * off }, ChartPt { x: o.x + c * far - s * off, y: o.y + s * far + c * off }, 1.0, ink)
+}
+
+fn donut_ring<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, slices: Vec<raktui.Slice>, arcs: Vec<RingArc>, inks: Vec<ui.Color>, lit: Option<u64>, all: f64, spec: raktui.DonutSpec, base: ui.Color, r: f64) {
+    let size = spec.size
+    let o = ChartPt { x: size.to_f64() / 2.0, y: size.to_f64() / 2.0 }
+    let track = oklab_mix(base, t.raised(), 0.76)
+    let out: Vec<ChartMark> = [ChartMark.Arc { o, r: r.to_f32(), from: 0.0, to: TURN.to_f32(), width: spec.thickness, ink: track, round: false }]
+    let known = t.size_of(v.scope_id().child("ring")) is .Some(_)
+    let gaps = [a for a in arcs if a.length > 0.0].len() > 1
+    let ends: Vec<ChartMark> = []
+    for i in 0..arcs.len() {
+        let start = chart_moved(mut v, "from$i", arcs[i].start / r, 0.0, known)
+        let length = chart_moved(mut v, "long$i", arcs[i].length / r, 0.0, known)
+        if arcs[i].length <= 0.0 { continue }
+        let on = lit == .Some(i)
+        let from = start - TURN / 4.0
+        let width = if on { spec.thickness + 3.0 } else { spec.thickness }
+        // The toolkit cuts an arc's ends off in steps. Where there is a gap the slice goes on a little, under a line in the gap's
+        // colour whose edge is even.
+        let more = if gaps { 0.5 / r } else { 0.0 }
+        let ink = chart_dim(inks[i], lit is .Some(_) && !on, 0.42, track)
+        let edge = rim_of(t, ink, t.surface())
+        out.push(ChartMark.Arc { o, r: r.to_f32(), from: (from - more).to_f32(), to: (from + length + more).to_f32(), width, ink: edge, round: false })
+        if edge != ink { out.push(ChartMark.Arc { o, r: r.to_f32(), from: (from - more).to_f32(), to: (from + length + more).to_f32(), width: width - RIM * 2.0, ink, round: false }) }
+        if gaps {
+            ends.push(slice_end(o, r, width, from, -0.5, track))
+            ends.push(slice_end(o, r, width, from + length, 0.5, track))
+        }
+    }
+    for m in move ends { out.push(move m) }
+    let say = spec.format
+    let value = if lit is .Some(i) { charted(t, say, slices[i].value) } else if spec.value.len() > 0 { spec.value.clone() } else { charted(t, say, all) }
+    let label = if lit is .Some(i) { "${slices[i].label} (${t.tongue.respelt("${chart_fixed(arcs[i].share * 100.0, 0)}%")})" } else if spec.label.len() > 0 { spec.label.clone() } else if all <= 0.0 { t.say(spec.empty) } else { "" }
+    v.stack("ring", ui.Box.fixed(size, size)) { v =>
+        paint_chart(mut v, t, "marks", size, size, out)
+        let hole = std.f32.max(40.0, std.f32.round((r.to_f32() - spec.thickness / 2.0) * 2.0 - 8.0))
+        let small = size < 168.0
+        let off = (size - hole) / 2.0
+        let inside = t.part(raktui.parts.charts.DONUT_CENTER).insets()
+        let pad = ui.Insets { left: off + inside.left, right: off + inside.right, top: off + inside.top, bottom: off + inside.bottom }
+        v.col("center", ui.Box { w: .Fixed { pt: size }, h: .Fixed { pt: size }, pad, align: .Center, justify: .Center }) { v =>
+            let p = t.part(raktui.parts.charts.DONUT_VALUE)
+            let p = fitted_part(mut v, sized_part(p, if small { std.f32.max(12.0, std.f32.round(size * 0.12)) } else { p.size }), value, hole - inside.left - inside.right)
+            raktui.text(mut v, "value", p, value)
+            if label.len() > 0 {
+                let p = t.part(raktui.parts.charts.DONUT_LABEL)
+                v.spacer("gap", .Fill, .Fixed { pt: p.margin.top })
+                raktui.prose(mut v, "label", sized_part(p, if small { std.f32.max(10.0, std.f32.round(size * 0.072)) } else { p.size }), label)
+            }
+        }
+    }
+}
+
+/// `p` with its text set at `size`, the rest in proportion.
+fn sized_part(p: raktui.Part, size: f32) -> raktui.Part {
+    let k = size / p.size
+    raktui.Part { size, lead: p.lead * k, track: p.track * k, h: p.h * k, ..p.clone() }
+}
+
+/// `p` set smaller by a point at a time until `words` go into `room`: a figure that is cut off says another figure.
+fn fitted_part<Msg>(mut v: ui.View<Msg>, p: raktui.Part, words: str, room: f32) -> raktui.Part {
+    let out = p.clone()
+    while out.size > 8.0 && v.measure_text(words, out.font()) > room { out = sized_part(p, out.size - 1.0) }
+    out
+}
+
+struct DonutKeys { rows: u64, row_h: f32, gap: f32, figure_w: f32, share_w: f32, figures: Vec<str>, shares: Vec<str> }
+
+fn donut_keys<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, slices: Vec<raktui.Slice>, arcs: Vec<RingArc>, spec: raktui.DonutSpec) -> DonutKeys {
+    let say = spec.format
+    let figures: Vec<str> = []
+    let shares: Vec<str> = []
+    for i in 0..slices.len() {
+        let x = if std.f64.is_finite(slices[i].value) { slices[i].value } else { 0.0 }
+        figures.push(charted(t, say, x))
+        shares.push(if x < 0.0 { "—" } else { t.tongue.respelt(share_words(arcs[i].share * 100.0)) })
+    }
+    DonutKeys {
+        rows: if spec.legend { slices.len() } else { 0 }
+        row_h: t.part(raktui.parts.charts.DONUT_ROW).h
+        gap: t.part(raktui.parts.charts.DONUT_KEYS).row_gap
+        figure_w: widest(mut v, t.part(raktui.parts.charts.DONUT_FIGURE), figures)
+        share_w: std.f32.max(36.0, widest(mut v, t.part(raktui.parts.charts.DONUT_SHARE), shares))
+        figures
+        shares
+    }
+}
+
+fn donut_legend<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, slices: Vec<raktui.Slice>, inks: Vec<ui.Color>, lit: Option<u64>, keys: DonutKeys, room: f32, base: ui.Color) {
+    let gap = t.part(raktui.parts.charts.DONUT_KEYS).gap
+    v.col("keys", ui.Box { w: .Fixed { pt: room }, gap: keys.gap }) { v =>
+        v.decorative()
+        for i in 0..slices.len() {
+            let dim = lit is .Some(on) && on != i
+            v.row_ix(i, ui.Box { h: .Fixed { pt: keys.row_h }, gap, align: .Center }) { v =>
+                chart_swatch(mut v, "dot", t.part(raktui.parts.charts.SWATCH), chart_dim(inks[i], dim, 0.52, base))
+                let name = t.part(raktui.parts.charts.DONUT_NAME)
+                raktui.text_in(mut v, "name", name, slices[i].label, .Fill, chart_dim(name.fg, dim, 0.52, base))
+                figure_cell(mut v, "figure", t.part(raktui.parts.charts.DONUT_FIGURE), keys.figure_w, keys.figures[i], dim, base)
+                figure_cell(mut v, "share", t.part(raktui.parts.charts.DONUT_SHARE), keys.share_w, keys.shares[i], dim, base)
+            }
+        }
+    }
+}
+
+/// A figure at the end of a column `w` wide.
+fn figure_cell<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, w: f32, said: str, dim: bool, base: ui.Color) {
+    v.row(key, ui.Box { w: .Fixed { pt: w }, justify: .End }) { v => raktui.text_in(mut v, "t", p, said, .Hug, chart_dim(p.fg, dim, 0.52, base)) }
+}
+
+fn donut_said(t: raktui.Theme, name: str, slices: Vec<raktui.Slice>, arcs: Vec<RingArc>, spec: raktui.DonutSpec) -> str {
+    let out = if name.len() > 0 { name.clone() } else { t.say("Donut breakdown chart") }
+    let say = spec.format
+    let less: u64 = 0
+    for i in 0..slices.len() {
+        if slices[i].value < 0.0 { less += 1 }
+        out = "$out. ${slices[i].label}: ${charted(t, say, slices[i].value)}, ${t.tongue.respelt(share_words(arcs[i].share * 100.0))}"
+    }
+    if less == 0 { out } else if less == 1 { t.say_of("{out}. 1 negative value is not drawn.", [("out", "${out}")]) } else { t.say_of("{out}. {less} negative values are not drawn.", [("out", "${out}"), ("less", "${less}")]) }
+}

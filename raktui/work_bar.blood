@@ -1,0 +1,151 @@
+/// What the workspace's tools share: their plain and filled buttons, and a line of words and buttons that breaks into more
+/// lines where it does not fit.
+namespace raktui
+
+/// One thing on a line: a button, or words that only say something.
+struct WorkItem<Msg> {
+    label: str
+    /// For assistive technology, where `label` alone would not do.
+    name: str = ""
+    /// The one filled button.
+    main: bool = false
+    disabled: bool = false
+    /// A button that is held down for as long as what it turned on is on.
+    on: bool = false
+    /// Words, drawn as this part, and no button.
+    words: Option<raktui.PartId> = .None
+    /// A second run of the words, in a look of its own.
+    tail: Option<(str, raktui.PartId)> = .None
+    /// The one part it has in every state, instead of one of the bar's.
+    skin: Option<raktui.PartId> = .None
+    /// What a press sends.
+    msg: Option<Msg> = .None
+}
+
+struct WorkBar {
+    /// The words at the start of the first line, which push the rest to its far end; empty for none.
+    lead: str = ""
+    lead_part: raktui.PartId
+    /// The plain button's part. The filled one, and both while they cannot be pressed, come after it.
+    base: raktui.PartId
+    gap: f32
+    /// Has no words at its start.
+    bare: bool = false
+}
+
+/// Shares things of the given widths out over lines at most `room` wide: from and to of each line.
+fn work_lines(wide: [f32], room: f32, gap: f32) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    while from < wide.len() {
+        let to = from + 1
+        let used = wide[from]
+        while to < wide.len() && used + gap + wide[to] <= room + 0.01 {
+            used += gap + wide[to]
+            to += 1
+        }
+        out.push((from, to))
+        from = to
+    }
+    out
+}
+
+/// The width of the stack keyed `key` here as it was drawn last, or of the whole view before that. The theme knows no other
+/// kind of box's.
+fn work_room<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str) -> f32 {
+    match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+}
+
+fn work_skin(base: raktui.PartId, main: bool, disabled: bool) -> raktui.PartId { base.plus((if main { 1 } else { 0 }) + (if disabled { 2 } else { 0 })) }
+
+/// A button of a workspace tool, in the four parts from `base`; or the words, where it is no button.
+fn work_item<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, move it: WorkItem<Msg>, base: raktui.PartId) {
+    let WorkItem { label, name, main, disabled, on, words, tail, skin, msg } = move it
+    if words is .Some(part) {
+        v.row(key, ui.Box { w: .Hug }) { v =>
+            raktui.text(mut v, "words", t.part(part), label)
+            if tail is .Some((said, other)) { raktui.text(mut v, "tail", t.part(other), said) }
+        }
+        return
+    }
+    let skin = skin ?? work_skin(base, main, disabled)
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center }
+    let named = if name.len() > 0 { name.clone() } else { label.clone() }
+    match move msg {
+        .Some(msg) if !disabled => raktui.press(mut v, t, key, skin, b, named, if on { ui.CHECKED } else { 0u8 }, raktui.Wear { gives: .Some(true) }, move msg) { v, p, _ => raktui.text(mut v, "label", p, label) }
+        _ => raktui.hold(mut v, t, key, skin, b, named, raktui.Wear {}) { v, p => raktui.text(mut v, "label", p, label) }
+    }
+}
+
+fn work_wide<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, it: WorkItem<Msg>, base: raktui.PartId) -> f32 {
+    let p = t.part(it.words ?? it.skin ?? work_skin(base, it.main, it.disabled))
+    let w = v.measure_text(it.label, p.font())
+    if it.tail is .Some((said, part)) { w += v.measure_text(said, t.part(part).font()) }
+    if it.words is .Some(_) { w } else { w + p.insets().left + p.insets().right }
+}
+
+/// Draws the line keyed `key`. The `i`th thing is keyed `act$i` in it.
+fn work_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, bar: WorkBar, move items: Vec<WorkItem<Msg>>) {
+    let room = work_room(mut v, t, key)
+    let lead = t.part(bar.lead_part)
+    let first = if bar.bare { 0.0 } else { v.measure_text(bar.lead, lead.font()) + bar.gap }
+    let wide: Vec<f32> = [work_wide(mut v, t, it, bar.base) for it in items]
+    // The first thing makes room for the words before it.
+    if wide.len() > 0 { wide[0] += first }
+    let lines = work_lines(wide, room, bar.gap)
+    // Nothing fits beside the words: they get a line of their own.
+    let apart = !bar.bare && (wide.len() == 0 || wide[0] > room)
+    // Taken from the end, first things first.
+    items.reverse()
+    let whole = v.open_stack(key, ui.Box {})
+    let all = v.open_col("lines", ui.Box { gap: bar.gap })
+    if apart { work_lead(mut v, bar, lead) }
+    for n in 0..lines.len() {
+        let row = v.open_row_ix(n, ui.Box { align: .Center, gap: bar.gap })
+        if n == 0 && !bar.bare && !apart { work_lead(mut v, bar, lead) }
+        for i in lines[n].0..lines[n].1 {
+            if (try items.pop()).ok() is .Some(it) { work_item(mut v, t, "act$i", move it, bar.base) }
+        }
+        v.end(move row)
+    }
+    v.end(move all)
+    v.end(move whole)
+}
+
+fn work_lead<Msg>(mut v: ui.View<Msg>, bar: WorkBar, p: raktui.Part) {
+    v.col("lead", ui.Box {}) { v => raktui.text(mut v, "words", p, bar.lead) }
+    if bar.lead.len() > 0 { v.describe(0u8, bar.lead) }
+}
+
+/// The same without words at its start: everything stands from the near end.
+fn work_acts<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, base: raktui.PartId, gap: f32, move items: Vec<WorkItem<Msg>>) {
+    work_bar(mut v, t, key, WorkBar { bare: true, lead_part: base, base, gap }, move items)
+}
+
+/// The button keyed `act$i` of the line keyed `key` in `scope`, on whichever line it stands: `None` while it is not drawn.
+fn work_act(t: raktui.Theme, scope: ui.Id, key: str, i: u64) -> Option<ui.Id> {
+    for n in 0..WORK_LINES {
+        let id = scope.child(key).child("lines").index(n).child("act$i")
+        if t.size_of(id) is .Some(_) { return .Some(id) }
+    }
+    .None
+}
+
+/// More lines than a bar of the workspace ever breaks into.
+const WORK_LINES: u64 = 12
+
+fn work_most(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+/// Words alone with the room a paragraph keeps above and below.
+fn work_said<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, said: str) {
+    v.col(key, ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: p.margin.top, bottom: p.margin.bottom } }) { v => raktui.prose(mut v, "words", p, said) }
+}
+
+/// Wrapping text with the part's line through every one of its lines.
+fn work_prose<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, said: str) {
+    if !p.strike { return raktui.prose(mut v, key, p, said) }
+    let lines = raktui.wrap(said, work_room(mut v, t, key)) { move run => v.measure_text(run, p.font()) }
+    v.stack(key, ui.Box {}) { v =>
+        v.col("lines", ui.Box {}) { v => for i in 0..lines.len() { marked(mut v, t, "line$i", p, said[lines[i].from..lines[i].to].trim_end()) } }
+    }
+}

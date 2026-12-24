@@ -1,4 +1,4 @@
-// Opens an app of rakt's in a canvas.
+// Opens an app of raktui's in a canvas.
 //
 //     const app = await open(canvas, { wasm: 'centre.wasm', assets: 'assets', look: 'lumen', palette: 'blood', dark: false })
 //     app.dress({ look: 'lumen', palette: 'teal', dark: true })

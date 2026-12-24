@@ -1,0 +1,400 @@
+/// The bar over a list or a board: a search, a chip for each filter that is set, and the panel that sets them.
+namespace raktui
+
+pub struct FilterOption {
+    pub label: str
+    pub icon: str = ""
+    /// How many records it would leave.
+    pub count: Option<u64> = .None
+    pub tone: Option<raktui.Tone> = .None
+}
+
+/// One thing to filter by.
+pub struct FilterFacet {
+    pub label: str
+    pub icon: str = ""
+    pub options: Vec<FilterOption> = []
+}
+
+/// Which of the bar's panels is open.
+@derive(Copy, Eq, Show)
+pub enum FilterPanel {
+    Shut
+    /// The list of facets, under the button that adds a filter.
+    Facets
+    /// The options of a facet picked in that list.
+    Adding { facet: u64 }
+    /// The options of a facet that has a chip, under the chip.
+    Chip { facet: u64 }
+}
+
+/// Whether the panel is the one under the chip of `facet`.
+fn FilterPanel.under(p: FilterPanel, facet: u64) -> bool { if p is .Chip { facet: at } { at == facet } else { false } }
+
+/// What is searched for and picked. The app keeps one and hands it every `FilterEvent`.
+pub struct FilterState {
+    pub search: str = ""
+    /// The options picked of each facet, in the order they were.
+    pub picked: Vec<Vec<u64>> = []
+    pub panel: FilterPanel = .Shut
+    /// What the open panel's list is narrowed to.
+    pub query: str = ""
+}
+
+@derive(Show)
+pub enum FilterEvent {
+    Search { text: str }
+    Open { panel: FilterPanel }
+    Query { text: str }
+    Toggle { facet: u64, option: u64 }
+    Drop { facet: u64 }
+    Reset
+}
+
+pub struct FilterSpec {
+    /// What the bar is called for assistive technology.
+    pub label: str = "Filters"
+    pub placeholder: str = "Filter or search…"
+    pub searches: bool = true
+    /// Said in a panel when nothing in it matches; empty for the kit's own words.
+    pub none: str = ""
+    /// Whether `end` draws something at the bar's end: actions, a switch between views.
+    pub ends: bool = false
+}
+
+/// The options of `facet` that are picked.
+pub fn FilterState.of(s: FilterState, facet: u64) -> Vec<u64> { if facet < s.picked.len() { s.picked[facet].clone() } else { [] } }
+
+pub fn FilterState.has(s: FilterState, facet: u64, option: u64) -> bool {
+    for o in s.of(facet) { if o == option { return true } }
+    false
+}
+
+/// Whether anything is searched for or picked.
+pub fn FilterState.any(s: FilterState) -> bool {
+    if s.search.trim().len() > 0 { return true }
+    for list in s.picked { if list.len() > 0 { return true } }
+    false
+}
+
+/// Answers an event; true when what the records are filtered by changed.
+pub fn FilterState.take(mut s: FilterState, move ev: FilterEvent) -> bool {
+    match move ev {
+        .Search { text } => { s.search = move text }
+        .Open { panel } => {
+            s.panel = panel
+            s.query = ""
+            return false
+        }
+        .Query { text } => {
+            s.query = move text
+            return false
+        }
+        .Toggle { facet, option } => {
+            while s.picked.len() <= facet { s.picked.push([]) }
+            if s.has(facet, option) { s.picked[facet] = [o for o in s.picked[facet] if o != option] } else { s.picked[facet].push(option) }
+            // The chip went, and its panel with it.
+            if s.picked[facet].len() == 0 && s.panel.under(facet) { s.panel = .Shut }
+        }
+        .Drop { facet } => {
+            if facet < s.picked.len() { s.picked[facet] = [] }
+            if s.panel.under(facet) { s.panel = .Shut }
+        }
+        .Reset => {
+            s.picked = []
+            s.search = ""
+        }
+    }
+    true
+}
+
+/// What a chip says is picked: both of two, or the first and how many more.
+fn filter_summary(t: raktui.Theme, facet: FilterFacet, picked: Vec<u64>) -> str {
+    let first = facet.options[picked[0]].label
+    if picked.len() == 1 { return first.clone() }
+    if picked.len() == 2 { return "$first, ${facet.options[picked[1]].label}" }
+    t.say_of("{first}, +{n} more", [("first", first.clone()), ("n", "${picked.len() - 1}")])
+}
+
+fn filter_op(t: raktui.Theme, n: u64) -> str { if n > 1 { t.say("is any of") } else { t.say("is") } }
+
+/// What stands in the bar, one after another.
+@derive(Copy, Eq)
+enum FilterItem { Search, Chip { facet: u64 }, Add, Reset }
+
+fn filter_words_width<Msg>(mut v: ui.View<Msg>, p: raktui.Part, words: str) -> f32 { v.measure_text(words, p.font()) + p.insets().left + p.insets().right }
+
+fn filter_chip_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, facet: FilterFacet, picked: Vec<u64>) -> f32 {
+    let key = t.part(raktui.parts.tables.CHIP_KEY)
+    let icon = if facet.icon.len() > 0 { t.part(raktui.parts.tables.CHIP_GLYPH).w + key.gap } else { 0.0 }
+    let edges = t.part(raktui.parts.tables.CHIP).edge
+    filter_words_width(mut v, key, facet.label) + icon + filter_words_width(mut v, t.part(raktui.parts.tables.CHIP_OP), filter_op(t, picked.len()))
+        + filter_words_width(mut v, t.part(raktui.parts.tables.CHIP_VALUE), filter_summary(t, facet, picked)) + t.part(raktui.parts.tables.CHIP_CUT).w + edges.left + edges.right
+}
+
+/// The bar. `send` turns what happens into the app's message, and `end` draws what stands at its end.
+pub fn filter_bar<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, facets: Vec<FilterFacet>, state: FilterState, spec: FilterSpec,
+    send: |move FilterEvent| -> Msg, end: |mut ui.View<Msg>| -> (),
+) {
+    let id = v.scope_id().child(key)
+    let wide = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let p = t.part(raktui.parts.tables.FILTERS)
+    let left = t.part(raktui.parts.tables.FILTERS_LEFT)
+    let items: Vec<FilterItem> = []
+    if spec.searches { items.push(.Search) }
+    for i in 0..facets.len() { if state.of(i).len() > 0 { items.push(.Chip { facet: i }) } }
+    if facets.len() > 0 { items.push(.Add) }
+    if state.any() { items.push(.Reset) }
+    // In a phone's window the search has a line to itself.
+    let search = if wide > 0.0 && v.width() <= FINGER_ROOM { wide } else { t.part(raktui.parts.tables.FIND).w }
+    let widths: Vec<f32> = []
+    for item in items {
+        widths.push(match item {
+            .Search => search
+            .Chip { facet } => filter_chip_width(mut v, t, facets[facet], state.of(facet))
+            .Add => filter_words_width(mut v, t.part(raktui.parts.tables.ADD), t.say("Filter")) + t.part(raktui.parts.tables.ADD_GLYPH).w + t.part(raktui.parts.tables.ADD).gap
+            .Reset => t.part(raktui.parts.tables.FILTERS_RESET).w
+        })
+    }
+    let sum: f32 = 0.0
+    for w in widths { sum += w + left.gap }
+    let ends = if spec.ends { (t.size_of(id.child("bar").child("place").child("end")) ?? (0.0, 0.0)).0 } else { 0.0 }
+    // What stands at the end goes under the rest when there is no room for both beside each other.
+    let under = spec.ends && wide > 0.0 && sum - left.gap + p.gap + ends > wide
+    let room = if under || !spec.ends { wide } else { wide - ends - p.gap }
+    let lines = filter_lines(widths, left.gap, room)
+    let spot = ui.Id.none()
+    v.stack(key, ui.Box { h: .Hug }) { v =>
+        v.stack("bar", ui.Box { h: .Hug }) { v =>
+            let under_h = if under && spec.ends { (t.size_of(id.child("bar").child("place").child("end")) ?? (0.0, 0.0)).1 + p.row_gap } else { 0.0 }
+            v.col("left", ui.Box { gap: left.row_gap, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: under_h } }) { v =>
+                for n in 0..lines.len() {
+                    v.row_ix(n, ui.Box { gap: left.gap, align: .Center }) { v =>
+                        for i in lines[n]..(if n + 1 < lines.len() { lines[n + 1] } else { items.len() }) {
+                            match items[i] {
+                                .Search => filter_search(mut v, t, state, spec, search, send)
+                                .Chip { facet } => filter_chip(mut v, t, facets[facet], facet, state, mut spot, send)
+                                .Add => filter_add(mut v, t, state, mut spot, send)
+                                .Reset => raktui.button(mut v, t, "reset", t.say("Reset"), raktui.ButtonSpec { variant: .Ghost, size: .Sm }, send(.Reset))
+                            }
+                        }
+                    }
+                }
+            }
+            if spec.ends {
+                // One node wherever it stands, so what is in it keeps its state.
+                let place = v.open_col("place", ui.Box { h: .Fill, justify: if under { .End } else { .Center }, align: if under { .Start } else { .End } })
+                let hold = v.open_stack("end", ui.Box { w: .Hug, h: .Hug })
+                let g = v.open_row("in", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.tables.FILTERS_RIGHT).gap })
+                end(mut v)
+                v.end(move g)
+                v.end(move hold)
+                v.end(move place)
+            }
+        }
+        match state.panel {
+            .Shut => ()
+            .Facets => filter_panel(mut v, t, facets, state, .None, false, spot, spec, send)
+            .Adding { facet } => filter_panel(mut v, t, facets, state, .Some(facet), true, spot, spec, send)
+            .Chip { facet } => filter_panel(mut v, t, facets, state, .Some(facet), false, spot, spec, send)
+        }
+    }
+    v.describe(0u8, t.say(spec.label))
+}
+
+/// Which item each line begins with.
+fn filter_lines(widths: Vec<f32>, gap: f32, room: f32) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let x: f32 = 0.0
+    for i in 0..widths.len() {
+        if x > 0.0 && room > 0.0 && x + widths[i] > room + 0.5 {
+            out.push(i)
+            x = 0.0
+        }
+        x += widths[i] + gap
+    }
+    out
+}
+
+fn filter_search<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: FilterState, spec: FilterSpec, w: f32, send: |move FilterEvent| -> Msg) {
+    let skin = raktui.parts.tables.FIND
+    let id = v.scope_id().child("find")
+    let p = t.part_in(skin, raktui.field_state(mut v, t, id, id.child("in").child("field").child("input")))
+    let field = t.part(raktui.parts.tables.FIND_FIELD)
+    let more = field_more(mut v, t, p.h)
+    raktui.box(mut v, t, "find", p, .Row, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.h + more }, align: .Center }) { v =>
+        let glass = t.part(raktui.parts.tables.FIND_GLYPH)
+        v.row("glass", ui.Box { w: .Hug, h: .Hug, pad: table_left(glass.margin.left) }) { v => raktui.icon(mut v, "glyph", raktui.icons.MAGNIFYING_GLASS, glass.w, glass.fg) }
+        v.stack("field", ui.Box { w: .Fill, h: .Fixed { pt: field.h + more } }) { v =>
+            command_field(mut v, t.say(spec.placeholder), state.search, t.say(spec.placeholder), field, t.part(raktui.parts.tables.FIND_GHOST), field.h + more) { move text => send(.Search { text: move text }) }
+        }
+        if state.search.len() > 0 {
+            let cut = t.part(raktui.parts.tables.FIND_CLEAR)
+            v.row("cut", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { right: cut.margin.right, ..ui.Insets.zero() } }) { v => table_tap(mut v, t, "x", t.say("Clear search"), raktui.parts.tables.FIND_CLEAR, raktui.icons.X, t.part(raktui.parts.tables.FIND_CLEAR_GLYPH).w, false, send(.Search { text: "" })) }
+        }
+    }
+}
+
+fn filter_chip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, facet: FilterFacet, ix: u64, state: FilterState, mut spot: ui.Id, send: |move FilterEvent| -> Msg) {
+    let open = state.panel.under(ix)
+    if open { spot = v.id_at("chip", ix).child("box").child("in").child("value") }
+    v.stack_at("chip", ix, ui.Box { w: .Hug, h: .Hug }) { v => filter_chip_in(mut v, t, facet, ix, state.of(ix), open, send) }
+    v.describe(0u8, "${facet.label} filter")
+}
+
+fn filter_chip_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, facet: FilterFacet, ix: u64, picked: Vec<u64>, open: bool, send: |move FilterEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.CHIP)
+    let fill = ui.Box { w: .Hug, h: .Fill, align: .Center }
+    let d = raktui.open(mut v, t, "box", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h } }, raktui.Wear { clip: true })
+    let key = t.part(raktui.parts.tables.CHIP_KEY)
+    raktui.box(mut v, t, "key", key, .Row, fill) { v =>
+        let glyph = t.part(raktui.parts.tables.CHIP_GLYPH)
+        if facet.icon.len() > 0 { raktui.icon(mut v, "icon", facet.icon, glyph.w, glyph.fg) }
+        raktui.text(mut v, "label", key, facet.label)
+    }
+    let op = t.part(raktui.parts.tables.CHIP_OP)
+    raktui.box(mut v, t, "op", op, .Row, fill) { v => raktui.text(mut v, "words", op, filter_op(t, picked.len())) }
+    let next: FilterPanel = if open { .Shut } else { .Chip { facet: ix } }
+    filter_value(mut v, t, t.say_of("Edit {label} filter values", [("label", "${facet.label}")]), filter_summary(t, facet, picked), open, send(.Open { panel: next }))
+    table_tap(mut v, t, "cut", t.say_of("Remove {name} filter", [("name", "${facet.label}")]), raktui.parts.tables.CHIP_CUT, raktui.icons.X, t.part(raktui.parts.tables.CHIP_CUT_GLYPH).w, false, send(.Drop { facet: ix }))
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+}
+
+fn filter_value<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, label: str, said: str, open: bool, move msg: Msg) {
+    raktui.press(mut v, t, "value", raktui.parts.tables.CHIP_VALUE, ui.Box { w: .Hug, h: .Fill, align: .Center }, label, if open { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, move msg) { v, q, _ => raktui.text(mut v, "words", q, said) }
+}
+
+fn filter_add<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: FilterState, mut spot: ui.Id, send: |move FilterEvent| -> Msg) {
+    let open = state.panel == .Facets || state.panel is .Adding { .. }
+    if open { spot = v.scope_id().child("add") }
+    filter_add_button(mut v, t, open, send(.Open { panel: if open { FilterPanel.Shut } else { FilterPanel.Facets } }))
+}
+
+fn filter_add_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, open: bool, move msg: Msg) {
+    let skin = if open { raktui.parts.tables.ADD_OPEN } else { raktui.parts.tables.ADD }
+    raktui.press(mut v, t, "add", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(raktui.parts.tables.ADD).h }, align: .Center }, t.say("Add filter"), if open { ui.EXPANDED } else { 0u8 }, raktui.Wear { gives: .Some(true) }, move msg) { v, q, _ =>
+        raktui.icon(mut v, "plus", raktui.icons.PLUS, t.part(raktui.parts.tables.ADD_GLYPH).w, q.fg, .Bold)
+        raktui.text(mut v, "words", q, t.say("Filter"))
+    }
+}
+
+/// Whether `label` has what is typed in it.
+fn filter_found(label: str, query: str) -> bool {
+    let q = query.trim().lower()
+    q.len() == 0 || label.lower().contains(q)
+}
+
+/// The panel under the button or a chip: the facets there are, or the options of one.
+fn filter_panel<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, facets: Vec<FilterFacet>, state: FilterState, facet: Option<u64>, back: bool, spot: ui.Id, spec: FilterSpec,
+    send: |move FilterEvent| -> Msg,
+) {
+    let p = t.part(raktui.parts.tables.PICK)
+    raktui.anchored(mut v, t, "panel", spot, raktui.AnchorSpec { gap: 6.0, min_w: p.w, max_w: p.w }, send(.Open { panel: .Shut })) { v, move _room =>
+        v.describe_dialog()
+        // Nothing stands between the head, the list and the foot, whatever the panel's own gap.
+        let p = raktui.Part { row_gap: 0.0, ..p.to_owned() }
+        let d = raktui.open(mut v, t, "box", p, .Col, ui.Box { w: .Fixed { pt: p.w }, h: .Hug }, raktui.Wear { clip: true })
+        if facet is .Some(ix) { filter_options(mut v, t, facets[ix], ix, state, back, spec, send) } else { filter_facets(mut v, t, facets, state, spec, send) }
+        raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+    }
+}
+
+fn filter_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, glyph: str, ghost: str, query: str, back: bool, send: |move FilterEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.PICK_HEAD)
+    raktui.box(mut v, t, "head", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        if back { raktui.tap(mut v, t, "back", t.say("Back to facets"), raktui.icons.ARROW_LEFT, .Bold, raktui.parts.tables.PICK_BACK, raktui.parts.tables.PICK_BACK_GLYPH, send(.Open { panel: .Facets })) }
+        let q = t.part(raktui.parts.tables.PICK_GLYPH)
+        raktui.icon(mut v, "glyph", glyph, q.w, q.fg)
+        let field = t.part(raktui.parts.tables.PICK_FIELD)
+        v.stack("field", ui.Box { w: .Fill, h: .Fixed { pt: field.h } }) { v =>
+            command_field(mut v, ghost, query, ghost, field, t.part(raktui.parts.tables.PICK_GHOST), field.h) { move text => send(.Query { text: move text }) }
+        }
+        if query.len() > 0 { raktui.tap(mut v, t, "clear", t.say("Clear filter query"), raktui.icons.X, .Regular, raktui.parts.tables.PICK_BACK, raktui.parts.tables.PICK_CLEAR_GLYPH, send(.Query { text: "" })) }
+    }
+}
+
+fn filter_none<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: FilterSpec, said: str) {
+    let p = t.part(raktui.parts.tables.PICK_NONE)
+    v.row("none", ui.Box { h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: p.pad }) { v => raktui.text(mut v, "words", p, if spec.none.len() > 0 { spec.none } else { said }) }
+}
+
+/// The most the list stands high before it scrolls.
+const FILTER_LIST_MOST: f32 = 224.0
+
+@inline
+fn filter_list<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, body: |mut ui.View<Msg>| -> ()) {
+    let p = t.part(raktui.parts.tables.PICK_LIST)
+    let d = raktui.open(mut v, t, "list", p, .Scroll, ui.Box { h: .Hug, max_h: FILTER_LIST_MOST, gap: p.row_gap }, raktui.Wear {})
+    body(mut v)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn filter_facets<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, facets: Vec<FilterFacet>, state: FilterState, spec: FilterSpec, send: |move FilterEvent| -> Msg) {
+    filter_head(mut v, t, raktui.icons.FUNNEL_SIMPLE, t.say("Add filter…"), state.query, false, send)
+    filter_list(mut v, t) { v =>
+        let some = false
+        for i in 0..facets.len() {
+            if !filter_found(facets[i].label, state.query) { continue }
+            some = true
+            filter_facet(mut v, t, facets[i], i, state.of(i).len(), send(.Open { panel: .Adding { facet: i } }))
+        }
+        if !some { filter_none(mut v, t, spec, t.say("No matching filters")) }
+    }
+}
+
+fn filter_facet<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, facet: FilterFacet, ix: u64, picked: u64, move msg: Msg) {
+    raktui.press(mut v, t, "o$ix", raktui.parts.tables.PICK_OPTION, ui.Box { h: .Fixed { pt: t.part(raktui.parts.tables.PICK_OPTION).h }, align: .Center }, facet.label, if picked > 0 { ui.SELECTED } else { 0u8 }, raktui.Wear {}, move msg) { v, q, _ =>
+        filter_icon(mut v, t, facet.icon)
+        raktui.text_in(mut v, "label", q, facet.label, .Fill, q.fg)
+        if picked > 0 { table_count(mut v, t, raktui.parts.tables.PICK_BADGE, picked) } else { raktui.text(mut v, "count", t.part(raktui.parts.tables.PICK_COUNT), "${facet.options.len()}") }
+    }
+}
+
+fn filter_icon<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, icon: str) {
+    let p = t.part(raktui.parts.tables.PICK_ICON)
+    if icon.len() > 0 { raktui.icon(mut v, "icon", icon, p.w, p.fg) }
+}
+
+fn filter_options<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, facet: FilterFacet, ix: u64, state: FilterState, back: bool, spec: FilterSpec, send: |move FilterEvent| -> Msg) {
+    filter_head(mut v, t, raktui.icons.MAGNIFYING_GLASS, t.say_of("Filter {label}…", [("label", t.tongue.inside(facet.label))]), state.query, back, send)
+    filter_list(mut v, t) { v =>
+        let some = false
+        for i in 0..facet.options.len() {
+            if !filter_found(facet.options[i].label, state.query) { continue }
+            some = true
+            filter_option(mut v, t, facet.options[i], i, state.has(ix, i), send(.Toggle { facet: ix, option: i }))
+        }
+        if !some { filter_none(mut v, t, spec, t.say("No matching options")) }
+    }
+    let n = state.of(ix).len()
+    if n == 0 { return }
+    let p = t.part(raktui.parts.tables.PICK_FOOT)
+    raktui.box(mut v, t, "foot", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center, justify: .SpaceBetween }) { v =>
+        raktui.text(mut v, "said", t.part(raktui.parts.tables.PICK_SAID), t.count("{n} selected", "{n} selected", n))
+        filter_clear(mut v, t, send(.Drop { facet: ix }))
+    }
+}
+
+fn filter_clear<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move msg: Msg) {
+    let p = t.part(raktui.parts.tables.PICK_RESET)
+    raktui.press(mut v, t, "clear", raktui.parts.tables.PICK_RESET, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }, t.say("Clear"), 0u8, raktui.Wear {}, move msg) { v, q, _ => raktui.text(mut v, "words", q, t.say("Clear")) }
+}
+
+fn filter_option<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, o: FilterOption, ix: u64, on: bool, move msg: Msg) {
+    raktui.press(mut v, t, "o$ix", raktui.parts.tables.PICK_OPTION, ui.Box { h: .Fixed { pt: t.part(raktui.parts.tables.PICK_OPTION).h }, align: .Center }, o.label, if on { ui.SELECTED } else { 0u8 }, raktui.Wear {}, move msg) { v, q, _ =>
+        let box = t.part(if on { raktui.parts.tables.PICK_BOX_ON } else { raktui.parts.tables.PICK_BOX })
+        if !check_written(mut v, t, "box", box, if on { .On } else { .Off }) { raktui.box(mut v, t, "box", box, .Row, ui.Box { w: .Fixed { pt: box.w }, h: .Fixed { pt: box.h }, align: .Center, justify: .Center }) { v =>
+            if on { raktui.icon(mut v, "mark", raktui.icons.CHECK, t.part(raktui.parts.tables.PICK_MARK).w, box.fg, .Bold) }
+        } }
+        if o.tone is .Some(tone) {
+            let d = t.part(raktui.parts.tables.PICK_DOT_NEUTRAL.plus(tone.ix() * 2))
+            let led = t.part(raktui.parts.tables.PICK_LED_NEUTRAL.plus(tone.ix() * 2))
+            raktui.box(mut v, t, "dot", d, .Row, ui.Box { w: .Fixed { pt: d.w }, h: .Fixed { pt: d.h }, align: .Center, justify: .Center }) { v => if led.present { dot(mut v, "led", led) } }
+        }
+        filter_icon(mut v, t, o.icon)
+        raktui.text_in(mut v, "label", q, o.label, .Fill, q.fg)
+        if o.count is .Some(n) { raktui.text(mut v, "count", t.part(raktui.parts.tables.PICK_COUNT), "$n") }
+    }
+}

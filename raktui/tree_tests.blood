@@ -1,0 +1,224 @@
+/// A tree is walked, opened, ticked, searched, renamed and rearranged as its keys and presses say.
+namespace raktui.tree_tests
+
+enum Msg { Got { ev: raktui.TreeEvent }, Other }
+
+struct Page {
+    t: raktui.Theme
+    nodes: Vec<raktui.TreeNode>
+    state: raktui.TreeState = raktui.TreeState {}
+    spec: raktui.TreeSpec = raktui.TreeSpec {}
+    loads: Vec<u64> = []
+    chosen: u64 = 0
+}
+
+const YARD: u64 = 0
+const PUMPS: u64 = 1
+const RISER: u64 = 2
+const VALVE: u64 = 3
+const GATE: u64 = 4
+const LOBBY: u64 = 5
+const SENSOR: u64 = 6
+const ROOF: u64 = 7
+
+fn sites() -> Vec<raktui.TreeNode> {
+    [
+        raktui.TreeNode { label: "North yard" }
+        raktui.TreeNode { label: "Pump house", parent: .Some(YARD) }
+        raktui.TreeNode { label: "Main riser", parent: .Some(PUMPS) }
+        raktui.TreeNode { label: "Valve", parent: .Some(PUMPS) }
+        raktui.TreeNode { label: "Gate", parent: .Some(YARD), disabled: true }
+        raktui.TreeNode { label: "Lobby" }
+        raktui.TreeNode { label: "Sensor", parent: .Some(LOBBY) }
+        raktui.TreeNode { label: "Roof", branch: true }
+    ]
+}
+
+fn draw(s: Page, mut v: ui.View<Msg>) {
+    v.stack("page", ui.Box { w: .Fixed { pt: 360.0 }, h: .Hug, pad: ui.Insets.all(20.0) }) { v =>
+        raktui.tree_view(mut v, s.t, "tree", s.nodes, s.state, s.spec, { move ev => .Got { ev: move ev } }) { _v, move _piece => }
+    }
+}
+
+fn on(mut s: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if move msg is .Got { ev } {
+        match s.state.take(s.nodes, s.spec, move ev) {
+            .Load { node } => s.loads.push(node)
+            .Move { node, to, place } => raktui.tree_move(mut s.nodes, node, to, place)
+            .Rename { node, said } => { s.nodes[node].label = move said }
+            .Chosen { .. } => { s.chosen += 1 }
+            _ => ()
+        }
+        s.t.aim(s.state.aimed())
+    }
+    cmds
+}
+
+struct Bench { w: ui.Scene<Msg>, sh: ui.Window, page: Page }
+
+fn bench(move spec: raktui.TreeSpec) -> Bench needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let nodes = sites()
+    let state = raktui.TreeState { open: raktui.tree_opened(nodes) }
+    let page = Page { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, nodes, state, spec: move spec }
+    let w = ui.Scene.open<Msg>(512u64, 800.0, 700.0)
+    w.prefer(.Instant)
+    let b = Bench { w: move w, sh: ui.Window.headless(.Light), page: move page }
+    b.settle()
+    b
+}
+
+fn Bench.settle(mut b: Bench) {
+    let _ = b.page.t.follow(b.w)
+    for _ in 0..5 {
+        let _ = b.w.step_with(b.page, mut b.sh, ui.OutlineText {}, draw)
+        let moved = b.page.t.follow(b.w)
+        if b.page.t.refocus(b.w) is .Some(id) { b.w.input_with(mut b.page, .Focus { id }, draw, on) } else if !moved { break }
+        b.w.invalidate()
+    }
+}
+
+fn Bench.key(mut b: Bench, move key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) {
+    b.w.input_with(mut b.page, .Key { key: move key, mods }, draw, on)
+    b.settle()
+}
+
+fn rows() -> ui.Id { ui.key("page").child("tree").child("in").child("rows") }
+
+fn row(node: u64) -> ui.Id { rows().child("window").child("slide").child("list").child("row").index(node) }
+
+fn Bench.point(mut b: Bench, node: u64, x: f32, share: f32) -> (f32, f32) {
+    let r = b.w.rect_of(row(node)) ?? ui.Rect.zero()
+    (r.x + x, r.y + r.h * share)
+}
+
+fn Bench.press(mut b: Bench, node: u64, x: f32) {
+    let at = b.point(node, x, 0.5)
+    b.w.input_with(mut b.page, .Down { x: at.0, y: at.1 }, draw, on)
+    b.settle()
+    b.w.input_with(mut b.page, .Up { x: at.0, y: at.1 }, draw, on)
+    b.settle()
+}
+
+test "arrows walk the rows in sight, and go in and out of branches" {
+    provide { std.sys.Host } {
+        let b = bench(raktui.TreeSpec {})?
+        b.w.input_with(mut b.page, .Focus { id: rows() }, draw, on)
+        b.settle()
+        b.key(.Down)
+        assert b.page.state.at == .Some(PUMPS)
+        // Shut, it opens first and is gone into next.
+        b.key(.Right)
+        assert b.page.state.is_open(PUMPS) && b.page.state.at == .Some(PUMPS)
+        b.key(.Right)
+        assert b.page.state.at == .Some(RISER)
+        b.key(.Left)
+        assert b.page.state.at == .Some(PUMPS)
+        b.key(.Left)
+        assert !b.page.state.is_open(PUMPS)
+        b.key(.Left)
+        assert b.page.state.at == .Some(YARD)
+        b.key(.End)
+        assert b.page.state.at == .Some(ROOF)
+        b.key(.Home)
+        assert b.page.state.at == .Some(YARD)
+        assert b.page.state.chosen is .None
+        b.key(.Char { ch: 'l' })
+        assert b.page.state.at == .Some(LOBBY)
+    }
+}
+
+test "Enter chooses and opens, and a branch with nothing in it yet asks for it" {
+    provide { std.sys.Host } {
+        let b = bench(raktui.TreeSpec {})?
+        b.press(LOBBY, 120.0)
+        assert b.page.state.chosen == .Some(LOBBY) && !b.page.state.is_open(LOBBY)
+        b.key(.End)
+        b.key(.Enter)
+        assert b.page.state.chosen == .Some(ROOF)
+        assert b.page.loads.len() == 1 && b.page.loads[0] == ROOF
+        // A disabled node is walked over and not chosen.
+        b.press(GATE, 120.0)
+        assert b.page.state.chosen == .Some(ROOF)
+    }
+}
+
+test "a tick takes all the leaves of a branch but the disabled ones" {
+    provide { std.sys.Host } {
+        let b = bench(raktui.TreeSpec { checks: true })?
+        b.press(PUMPS, 48.0)
+        assert b.page.state.checked.len() == 2
+        assert b.page.state.chosen is .None
+        let marks = raktui.tree_checks(b.page.nodes, b.page.state.checked, .Leaves)
+        assert marks[PUMPS] == .On && marks[YARD] == .Some && marks[LOBBY] == .Off
+        b.key(.Space)
+        assert b.page.state.checked.len() == 0
+        b.page.spec.ticks = .Tops
+        b.key(.Space)
+        assert b.page.state.checked.len() == 1 && b.page.state.checked[0] == PUMPS
+    }
+}
+
+test "several are picked with Command and Shift" {
+    let nodes = sites()
+    let spec = raktui.TreeSpec { many: true, opens: false }
+    let s = raktui.TreeState { open: raktui.tree_opened(nodes) }
+    let _ = s.take(nodes, spec, .Press { node: PUMPS, reach: false, more: false })
+    let _ = s.take(nodes, spec, .Press { node: LOBBY, reach: true, more: false })
+    assert s.picked.len() == 3
+    let _ = s.take(nodes, spec, .Press { node: PUMPS, reach: false, more: true })
+    assert s.picked.len() == 2
+    let _ = s.take(nodes, spec, .Press { node: ROOF, reach: false, more: false })
+    assert s.picked.len() == 1
+}
+
+test "a search keeps what a match stands in, all of it open" {
+    provide { std.sys.Host } {
+        let b = bench(raktui.TreeSpec {})?
+        b.page.state.query = "valve"
+        b.w.invalidate()
+        b.settle()
+        assert b.w.rect_of(row(VALVE)) is .Some(_) && b.w.rect_of(row(PUMPS)) is .Some(_)
+        assert b.w.rect_of(row(RISER)) is .None && b.w.rect_of(row(LOBBY)) is .None
+    }
+}
+
+test "F2 writes a name anew and Enter keeps it, the keyboard back on the tree" {
+    provide { std.sys.Host } {
+        let b = bench(raktui.TreeSpec { renames: true })?
+        b.press(LOBBY, 120.0)
+        b.key(.F { n: 2u8 })
+        assert b.page.state.naming == .Some(LOBBY)
+        assert b.w.focused() == row(LOBBY).child("faint").child("box").child("in").child("naming").child("in").child("input")
+        b.page.state.draft = "Entrance"
+        b.key(.Enter)
+        assert b.page.nodes[LOBBY].label == "Entrance"
+        assert b.w.focused() == rows()
+        b.key(.F { n: 2u8 })
+        b.key(.Escape)
+        assert b.page.state.naming is .None && b.page.nodes[LOBBY].label == "Entrance"
+    }
+}
+
+test "a node is dragged into another, and moved past its sibling by keys" {
+    provide { std.sys.Host } {
+        let b = bench(raktui.TreeSpec { moves: true })?
+        let from = b.point(LOBBY, 120.0, 0.5)
+        b.w.input_with(mut b.page, .Down { x: from.0, y: from.1 }, draw, on)
+        b.settle()
+        // Never into itself or what is in it.
+        let to = b.point(PUMPS, 120.0, 0.5)
+        b.w.input_with(mut b.page, .Move { x: to.0, y: to.1 }, draw, on)
+        b.settle()
+        assert b.page.state.drag == .Some(raktui.TreeDrag { node: LOBBY, over: .Some(PUMPS), place: .Inside })
+        b.w.input_with(mut b.page, .Up { x: to.0, y: to.1 }, draw, on)
+        b.settle()
+        assert b.page.nodes[LOBBY].parent == .Some(PUMPS)
+        b.page.state.at = .Some(ROOF)
+        b.key(.Up, ui.Mods { opt: true })
+        let top = raktui.tree_kids(b.page.nodes)
+        assert top[0].len() == 2 && top[0][0] == ROOF && top[0][1] == YARD
+        // Into what stands in it, nothing moves.
+        raktui.tree_move(mut b.page.nodes, YARD, RISER, .Inside)
+        assert b.page.nodes[YARD].parent is .None
+    }
+}

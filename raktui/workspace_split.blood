@@ -1,0 +1,175 @@
+/// A page with something being looked into beside it, and what a workspace remembers of how someone likes it.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum SplitAct {
+    /// The line was dragged by so many points since it was taken hold of.
+    Drag(f32)
+    Drop { kept: bool }
+    /// A key moved the line: more is wider.
+    Step(f32)
+    Least
+    Most
+    /// Back to the usual width.
+    Reset
+}
+
+/// How wide the side is. The app keeps one and hands it each `SplitAct`.
+@derive(Copy, Eq)
+pub struct SplitWidth {
+    pub width: f32 = 370.0
+    pub least: f32 = 300.0
+    pub most: f32 = 620.0
+    pub usual: f32 = 370.0
+    from: Option<f32> = .None
+}
+
+pub fn SplitWidth.new(width: f32) -> SplitWidth {
+    let s = SplitWidth { width: 0.0 }
+    s.width = s.held(width)
+    s
+}
+
+fn SplitWidth.held(s: SplitWidth, w: f32) -> f32 { if w < s.least { s.least } else if w > s.most { s.most } else { w.round() } }
+
+pub fn SplitWidth.take(mut s: SplitWidth, act: SplitAct) {
+    match act {
+        .Drag(by) => {
+            let from = s.from ?? s.width
+            s.from = .Some(from)
+            s.width = s.held(from + by)
+        }
+        .Drop { kept } => {
+            if !kept && s.from is .Some(w) { s.width = w }
+            s.from = .None
+        }
+        .Step(by) => s.width = s.held(s.width + by)
+        .Least => s.width = s.least
+        .Most => s.width = s.most
+        .Reset => s.width = s.held(s.usual)
+    }
+}
+
+/// The page, and the side after it. In a narrow box the side stands over the page. The line between them is dragged, or
+/// moved with the arrows by 10, or by 40 with Shift; Home and End go to the narrowest and the widest.
+pub fn workspace_split<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, at: SplitWidth, on: |SplitAct| -> Msg, main: |mut ui.View<Msg>| -> (), side: |mut ui.View<Msg>| -> ()) {
+    let wide = head_size(t, v.scope_id().child(key), v.width())
+    if wide <= SPLIT_FOLDS {
+        let p = t.part(raktui.parts.shell.SPLIT_SIDE_SMALL)
+        v.stack(key, ui.Box { h: .Hug }) { v =>
+            v.col("all", ui.Box { h: .Hug, gap: t.part(raktui.parts.shell.SPLIT_SMALL).row_gap }) { v =>
+                split_side(mut v, t, p, .Fill, label, side)
+                v.col("main", ui.Box { h: .Hug }) { v => main(mut v) }
+            }
+        }
+        return
+    }
+    let p = t.part(raktui.parts.shell.SPLIT_SIDE)
+    let w = if at.width > wide * 0.48 { wide * 0.48 } else { at.width }
+    v.stack(key, ui.Box { h: .Hug }) { v =>
+        v.row("all", ui.Box { h: .Hug, gap: t.part(raktui.parts.shell.SPLIT).gap }) { v =>
+            v.col("main", ui.Box { h: .Hug }) { v => main(mut v) }
+            split_line(mut v, t, label, at, on)
+            split_side(mut v, t, p, .Fixed { pt: w }, label, side)
+        }
+    }
+}
+
+fn split_side<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, w: ui.Sizing, label: str, side: |mut ui.View<Msg>| -> ()) {
+    raktui.box(mut v, t, "side", p, .Col, ui.Box { w, h: .Hug }) { v =>
+        v.describe(0u8, label)
+        side(mut v)
+    }
+}
+
+/// As wide as this or narrower, the side stands over the page.
+const SPLIT_FOLDS: f32 = 880.0
+
+fn split_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, label: str, at: SplitWidth, on: |SplitAct| -> Msg) {
+    let rest = t.part(raktui.parts.shell.SPLIT_HANDLE)
+    let id = v.scope_id().child("line")
+    let g = v.open_stack("line", ui.Box { w: .Fixed { pt: rest.w }, h: .Fill })
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .None
+            .Move => .Some(on(.Drag(0.0 - ev.dx)))
+            .End => .Some(on(.Drop { kept: true }))
+            .Cancel => .Some(on(.Drop { kept: false }))
+        }
+    }
+    v.grab(.Across)
+    v.describe(0u8, t.say_of("Resize {name}, {width}", [("name", "${label}"), ("width", "${at.width.to_u64()}")]))
+    for i in 0..2 {
+        let by = if i == 0 { 10.0 } else { 40.0 }
+        v.on_key(.Left, ui.Mods { shift: i == 1 }, on(.Step(by)))
+        v.on_key(.Right, ui.Mods { shift: i == 1 }, on(.Step(0.0 - by)))
+    }
+    v.on_key(.Home, ui.Mods {}, on(.Least))
+    v.on_key(.End, ui.Mods {}, on(.Most))
+    v.on_key(.Backspace, ui.Mods {}, on(.Reset))
+    v.on_key(.Delete, ui.Mods {}, on(.Reset))
+    let state = t.state(mut v, id)
+    raktui.box(mut v, t, "in", t.part_in(raktui.parts.shell.SPLIT_HANDLE, state), .Stack, ui.Box { w: .Fill, h: .Fill }) { v =>
+        let line = t.part_in(raktui.parts.shell.SPLIT_LINE, state)
+        v.row("mid", ui.Box { h: .Fill, justify: .Center, pad: ui.Insets { left: 0.0, top: line.y, right: 0.0, bottom: line.y } }) { v =>
+            v.rect("r", ui.Box { style: v.style(ui.Style { bg: line.bg, radius: line.radii.tl }), w: .Fixed { pt: line.w }, h: .Fill })
+        }
+    }
+    v.end(move g)
+}
+
+/// What a workspace keeps for one account. Nothing in it is a record or a search.
+pub struct WorkspacePreferences {
+    /// How wide the side of a split is, from 300 to 620.
+    pub width: f32 = 370.0
+    /// What was opened last, by id: at most six, the latest first.
+    pub recent: Vec<str> = []
+    /// The letter that opens the search, with Ctrl or Command.
+    pub shortcut: str = "k"
+    pub view: str = "list"
+    pub density: raktui.TableDensity = .Comfortable
+}
+
+pub fn WorkspacePreferences.set_width(mut p: WorkspacePreferences, w: f32) { p.width = SplitWidth.new(w).width }
+
+/// Takes a small letter from a to z, and nothing else.
+pub fn WorkspacePreferences.set_shortcut(mut p: WorkspacePreferences, letter: str) {
+    if letter.len() != 1 { return }
+    let b = letter.byte(0)
+    if b >= 'a' && b <= 'z' { p.shortcut = letter.clone() }
+}
+
+/// Puts `id` first among what was opened last.
+pub fn WorkspacePreferences.remember(mut p: WorkspacePreferences, id: str) {
+    let next: Vec<str> = [id.clone()]
+    for r in p.recent { if r != id && next.len() < 6 { next.push(r.clone()) } }
+    p.recent = next
+}
+
+/// The lines an app writes to its own file.
+pub fn WorkspacePreferences.write(p: WorkspacePreferences) -> str {
+    let out = "width ${p.width.to_u64()}\nshortcut ${p.shortcut}\nview ${p.view}\ndensity ${density_word(p.density)}\n"
+    for r in p.recent { out.push("recent $r\n") }
+    out
+}
+
+/// Reads them back. What is not there or not right keeps its usual value.
+pub fn WorkspacePreferences.read(said: str) -> WorkspacePreferences {
+    let p = WorkspacePreferences {}
+    for line in said.split("\n") {
+        let .Some(cut) = match_index(line, " ", 0) else { continue }
+        let value = line[cut + 1..].clone()
+        if value.len() == 0 { continue }
+        match line[0..cut] {
+            "width" => { try { p.set_width(std.text.parse_u64(value)?.to_f32()) } catch { _ => () } }
+            "shortcut" => p.set_shortcut(value)
+            "view" => p.view = value
+            "density" => { for d in [raktui.TableDensity.Compact, raktui.TableDensity.Comfortable, raktui.TableDensity.Spacious] { if density_word(d) == value { p.density = d } } }
+            "recent" => if p.recent.len() < 6 { p.recent.push(value) }
+            _ => ()
+        }
+    }
+    p
+}
+
+fn density_word(d: raktui.TableDensity) -> str { match d { .Compact => "compact", .Comfortable => "comfortable", .Spacious => "spacious" } }

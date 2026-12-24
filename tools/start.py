@@ -13,14 +13,14 @@ import argparse, pathlib, re, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = "https://github.com/rbaljinder/RaktUI"
-# Where each package lies, and what a package from outside has to be allowed. `rakt.live` brings `rakt` along.
+# Where each package lies, and what a package from outside has to be allowed. `raktui.live` brings `raktui` along.
 RAKTUI = {
-    "rakt": ("rakt", "allow_ffi: true"),
-    "rakt.live": ("rakt/live", "allow_ffi: true"),
+    "raktui": ("raktui", "allow_ffi: true"),
+    "raktui.live": ("raktui/live", "allow_ffi: true"),
     "ui": ("pkg/ui", 'allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]'),
 }
 FROM = ("counter", "list", "form")
-LIVE = '    grants: [Grant { via: ["rakt.live", "rakt"], caps: [.Fs], allow_ffi: true }]\n'
+LIVE = '    grants: [Grant { via: ["raktui.live", "raktui"], caps: [.Fs], allow_ffi: true }]\n'
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 
 
@@ -32,9 +32,9 @@ def commit():
 def deps(text, rev):
     """The dependencies of an example, each with where it comes from."""
     out = []
-    live = '"rakt.live"' in text
+    live = '"raktui.live"' in text
     for name, more in re.findall(r'Dep \{ name: "([\w.]+)"(.*?) \},', text):
-        if live and name == "rakt":
+        if live and name == "raktui":
             continue
         path, allowed = RAKTUI[name]
         caps = re.search(r"caps: \[.*?\]", more)
@@ -62,7 +62,7 @@ def main():
     if ROOT in to.parents:
         sys.exit(f"{to} is inside RaktUI. An app of your own goes beside it.")
     own = ROOT / f"assets/themes/{want.look}-light/palettes.txt"
-    said = own.read_text() if own.exists() else re.search(r"const PALETTES.*?= \[(.*?)\]", (ROOT / "rakt/core/theme.blood").read_text())[1].replace(",", "\n").replace('"', "")
+    said = own.read_text() if own.exists() else re.search(r"const PALETTES.*?= \[(.*?)\]", (ROOT / "raktui/core/theme.blood").read_text())[1].replace(",", "\n").replace('"', "")
     palettes = [line.split()[0] for line in said.splitlines() if line.strip()]
     palette = want.palette or ("cobalt" if not own.exists() else palettes[0])
     if palette not in palettes and not re.fullmatch(r"#[0-9a-fA-F]{6}", palette):

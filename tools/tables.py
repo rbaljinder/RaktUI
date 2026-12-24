@@ -5,7 +5,7 @@ import pathlib, re, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 behind = []
-for parts in sorted((root / 'rakt/parts').glob('*.blood')):
+for parts in sorted((root / 'raktui/parts').glob('*.blood')):
     named = [int(n) for n in re.findall(r'PartId \{ area: \d+, ix: (\d+) \}', parts.read_text())]
     if not named: continue
     area = re.search(r'parts of `(\w+)`', parts.read_text())[1]

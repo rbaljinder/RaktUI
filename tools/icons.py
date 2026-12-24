@@ -2,8 +2,8 @@
 """Cuts mistri's icon glyphs into two fonts (regular and bold), one code point an icon from U+E000, and names them for
 Blood. The marks of the services someone can sign in with follow from U+F000, the same in every weight. An icon is then text: any size, any colour, its colour following a hover as the words beside it do.
 
-    python3 tools/icons.py            writes assets/fonts/rakt-icons.ttf, rakt-icons-bold.ttf and rakt/core/icon_names.blood
-    python3 tools/icons.py --blocks   writes rakt/core/icon_blocks.blood from tools/icon_blocks.txt, and needs no mistri
+    python3 tools/icons.py            writes assets/fonts/rakt-icons.ttf, rakt-icons-bold.ttf and raktui/core/icon_names.blood
+    python3 tools/icons.py --blocks   writes raktui/core/icon_blocks.blood from tools/icon_blocks.txt, and needs no mistri
 """
 import json, os, re, subprocess, sys
 from fontTools.fontBuilder import FontBuilder
@@ -50,15 +50,15 @@ def full(rows):
 
 
 def blocks():
-    with open(f"{RAKT}/rakt/core/icon_names.blood") as f:
+    with open(f"{RAKT}/raktui/core/icon_names.blood") as f:
         names = [n.lower().replace("_", "-") for n in re.findall(r'pub const (\w+): str = "\\u\{e', f.read())]
     have = drawn()
     assert not set(have) - set(names), set(have) - set(names)
     digits = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
     code = lambda rows: "".join(digits[n >> 5] + digits[n & 31] for n in (int(r.replace("#", "1").replace(".", "0"), 2) for r in rows))
-    with open(f"{RAKT}/rakt/core/icon_blocks.blood", "w") as f:
+    with open(f"{RAKT}/raktui/core/icon_blocks.blood", "w") as f:
         f.write("/// The icons in squares, in the order of their code points: two digits of base 32 for each of nine rows, dashes for one that is\n")
-        f.write("/// not drawn so. Written by `tools/icons.py --blocks` from tools/icon_blocks.txt; do not edit.\nnamespace rakt\n\n")
+        f.write("/// not drawn so. Written by `tools/icons.py --blocks` from tools/icon_blocks.txt; do not edit.\nnamespace raktui\n\n")
         for what, name, of in [("Their lines.", "ICON_BLOCKS", lambda r: r), ("Filled in.", "ICON_BLOCKS_FULL", full)]:
             f.write(f'/// {what}\npub const {name}: str = "' + "".join(code(of(have[n])) if n in have else "-" * 18 for n in names) + '"\n')
     print(f"{len(have)} of {len(names)} icons in squares")
@@ -116,13 +116,13 @@ def cut(path, pick, family):
 
 
 os.makedirs(f"{RAKT}/assets/fonts", exist_ok=True)
-os.makedirs(f"{RAKT}/rakt/core", exist_ok=True)
+os.makedirs(f"{RAKT}/raktui/core", exist_ok=True)
 cut(f"{RAKT}/assets/fonts/rakt-icons.ttf", lambda n: glyphs[n][0], "Rakt Icons")
 cut(f"{RAKT}/assets/fonts/rakt-icons-bold.ttf", lambda n: glyphs[n][1], "Rakt Icons Bold")
 cut(f"{RAKT}/assets/fonts/rakt-icons-fill.ttf", lambda n: weights[n][1] if n in weights else glyphs[n][1], "Rakt Icons Fill")
 const = lambda n: n.upper().replace("-", "_")
-with open(f"{RAKT}/rakt/core/icon_names.blood", "w") as f:
-    f.write("/// Mistri's icons (Phosphor's, MIT), one code point each in the icon faces. Written by tools/icons.py; do not edit.\nnamespace rakt.icons\n\n")
+with open(f"{RAKT}/raktui/core/icon_names.blood", "w") as f:
+    f.write("/// Mistri's icons (Phosphor's, MIT), one code point each in the icon faces. Written by tools/icons.py; do not edit.\nnamespace raktui.icons\n\n")
     for i, n in enumerate(names):
         f.write(f'pub const {const(n)}: str = "\\u{{{0xE000 + i:x}}}"\n')
     f.write("\n")
@@ -131,6 +131,6 @@ with open(f"{RAKT}/rakt/core/icon_names.blood", "w") as f:
     f.write('/// All four pieces, for a button\'s `leading`.\npub const GOOGLE_MARK: str = "' + "".join(f"\\u{{{0xF000 + i:x}}}" for i in range(1, 5)) + '"\n')
     f.write("\n/// The icon called `name`, as mistri names it (`magnifying-glass`), or none.\npub fn named(name: str) -> Option<str> {\n    match name {\n")
     for n in names:
-        f.write(f'        "{n}" => .Some(rakt.icons.{const(n)})\n')
+        f.write(f'        "{n}" => .Some(raktui.icons.{const(n)})\n')
     f.write("        _ => .None\n    }\n}\n")
 print(f"{len(names)} icons")

@@ -1,0 +1,270 @@
+/// What a newcomer is shown first: a list of things to set up, and a tour of features one card at a time.
+namespace raktui
+
+/// Something to set up.
+pub struct SetupStep {
+    pub title: str
+    pub said: str = ""
+    /// A smaller line under `said`.
+    pub note: str = ""
+    /// How long it takes, said until it is done.
+    pub time: str = ""
+    /// The button that begins it; empty for none.
+    pub action: str = ""
+    pub done: bool = false
+}
+
+pub struct ChecklistState {
+    pub folded: bool = false
+    pub gone: bool = false
+    /// The step that shows what it is about.
+    pub open: Option<u64> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChecklistEvent {
+    Fold
+    Dismiss
+    /// Ticked, or its tick taken away.
+    Flip { ix: u64 }
+    Unfold { ix: u64 }
+    /// The step's own button, which also ticks it: go and do what it says.
+    Begin { ix: u64 }
+}
+
+/// Starts with the first step that is not done shown.
+pub fn ChecklistState.of(steps: [SetupStep]) -> ChecklistState {
+    for i in 0..steps.len() { if !steps[i].done { return ChecklistState { open: .Some(i) } } }
+    ChecklistState { open: if steps.len() > 0 { .Some(0) } else { .None } }
+}
+
+pub fn ChecklistState.take(mut s: ChecklistState, mut steps: Vec<SetupStep>, ev: ChecklistEvent) {
+    match ev {
+        .Fold => s.folded = !s.folded
+        .Dismiss => s.gone = true
+        .Flip { ix } | .Begin { ix } => if ix < steps.len() { steps[ix].done = !steps[ix].done }
+        .Unfold { ix } => s.open = if s.open == .Some(ix) { .None } else { .Some(ix) }
+    }
+}
+
+/// The list, with a ring that fills as its steps are done. Draws nothing once it is dismissed.
+pub fn checklist<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, title: str, lead: str, steps: [SetupStep], s: ChecklistState, send: |ChecklistEvent| -> Msg) {
+    if s.gone { return }
+    let done: u64 = 0
+    for one in steps { if one.done { done += 1 } }
+    let card = t.part(raktui.parts.workflows.CHECKLIST)
+    let wear = raktui.Wear { clip: true }
+    let whole = raktui.open(mut v, t, key, card, .Col, ui.Box {}, wear)
+    v.describe(0u8, title)
+    let fold = send(.Fold)
+    let dismiss = send(.Dismiss)
+    raktui.box(mut v, t, "head", t.part(raktui.parts.workflows.CHECKLIST_HEAD), .Row, ui.Box { align: .Center }) { v =>
+        raktui.press(mut v, t, "fold", raktui.parts.workflows.CHECKLIST_MAIN, ui.Box { align: .Center }, t.say_of("{title}, {done} of {all} completed", [("title", "${title}"), ("done", "${done}"), ("all", "${steps.len()}")]), if s.folded { 0u8 } else { ui.EXPANDED }, raktui.Wear {}, move fold) { v, _, _ =>
+            checklist_ring(mut v, t, done, steps.len())
+            v.col("titles", ui.Box { gap: t.part(raktui.parts.workflows.TITLES).row_gap }) { v =>
+                // Beside the title, or on a phone under it.
+                let gap = t.part(raktui.parts.workflows.TITLE_ROW).gap
+                let line = if v.width() <= FINGER_ROOM { v.open_col("line", ui.Box { gap: gap / 2.0 }) } else { v.open_row("line", ui.Box { align: .Center, gap }) }
+                raktui.text(mut v, "title", t.part(raktui.parts.workflows.TITLE), title)
+                let p = t.part(raktui.parts.workflows.PROGRESS)
+                raktui.box(mut v, t, "done", p, .Row, ui.Box { w: .Hug }) { v => raktui.text(mut v, "words", p, t.say_of("{done} of {all} completed", [("done", "${done}"), ("all", "${steps.len()}")])) }
+                v.end(move line)
+                if lead.len() > 0 { raktui.prose(mut v, "lead", t.part(raktui.parts.workflows.SUBTITLE), lead) }
+            }
+            let c = t.part(raktui.parts.workflows.CHEVRON)
+            turn_caret(mut v, "caret", !s.folded, c.w, c.fg)
+        }
+        raktui.button(mut v, t, "dismiss", t.say("Dismiss"), raktui.ButtonSpec { variant: .Ghost, size: .Xs }, move dismiss)
+    }
+    raktui.unfold(mut v, t, "all", !s.folded && steps.len() > 0) { v =>
+        raktui.box(mut v, t, "steps", t.part(raktui.parts.workflows.STEPS), .Col, ui.Box {}) { v =>
+            for i in 0..steps.len() {
+                raktui.box(mut v, t, "s$i", t.part(if i == 0 { raktui.parts.workflows.STEP_FIRST } else { raktui.parts.workflows.STEP_NEXT }), .Col, ui.Box {}) { v =>
+                    checklist_step(mut v, t, steps[i], i, s.open == .Some(i), send)
+                }
+            }
+        }
+    }
+    raktui.close(mut v, move whole, card, wear)
+}
+
+fn checklist_ring<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, done: u64, all: u64) {
+    let p = t.part(raktui.parts.workflows.RING)
+    let full = all > 0 && done == all
+    let track = t.part(raktui.parts.workflows.RING_TRACK)
+    let fill = t.part(if full { raktui.parts.workflows.RING_FULL } else { raktui.parts.workflows.RING_FILL })
+    let share = if all > 0 { done.to_f32() / all.to_f32() } else { 0.0 }
+    v.stack("ring", ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } }) { v =>
+        v.decorative()
+        // A terminal's letters leave no room for a ring round them.
+        if t.manner.plot.len() == 0 {
+        let (rest, ink) = (track.ink[0] ?? track.fg, fill.ink[0] ?? fill.fg)
+        v.canvas("arc", ui.Size { w: p.w, h: p.h }) { c, _ =>
+            let mid = ui.canvas.Pt.new(p.w / 2.0, p.h / 2.0)
+            c.arc(mid, track.w / 2.0, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: track.edge.top, ink: rest })
+            if share > 0.0 { c.arc(mid, fill.w / 2.0, -1.5707964, 6.2831855 * share - 1.5707964, ui.canvas.StrokeStyle { width: fill.edge.top, ink, caps: ui.CAP_ROUND }) }
+        }
+        }
+        let words = t.part(raktui.parts.workflows.RING_WORDS)
+        v.row("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+            if full { raktui.icon(mut v, "check", raktui.icons.CHECK, 12.0, words.fg, .Bold) } else { raktui.text(mut v, "percent", words, "${(share * 100.0 + 0.5).to_u64()}%") }
+        }
+    }
+}
+
+fn checklist_step<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, step: SetupStep, i: u64, shown: bool, send: |ChecklistEvent| -> Msg) {
+    let flip = send(.Flip { ix: i })
+    let unfold = send(.Unfold { ix: i })
+    let id = v.scope_id().child("row")
+    let over: raktui.State = if t.state(mut v, id) == .Hover { .Hover } else { .Rest }
+    raktui.box(mut v, t, "row", t.part_in(raktui.parts.workflows.STEP_ROW, over), .Row, ui.Box { align: .Center }) { v =>
+        checklist_check(mut v, t, step, move flip)
+        raktui.press(mut v, t, "about", raktui.parts.workflows.TRIGGER, ui.Box { align: .Center }, step.title, if shown { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, move unfold) { v, _, _ =>
+            v.row("title", ui.Box {}) { v => marked(mut v, t, "words", t.part(if step.done { raktui.parts.workflows.STEP_TITLE_ON } else { raktui.parts.workflows.STEP_TITLE }), step.title) }
+            if step.time.len() > 0 && !step.done { raktui.text(mut v, "time", t.part(raktui.parts.workflows.STEP_TIME), step.time) }
+            let c = t.part(raktui.parts.workflows.STEP_CARET)
+            turn_caret(mut v, "caret", shown, c.w, c.fg)
+        }
+    }
+    checklist_about(mut v, t, step, i, shown, send)
+}
+
+fn checklist_check<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, step: SetupStep, move flip: Msg) {
+    let skin = if step.done { raktui.parts.workflows.CHECK_ON } else { raktui.parts.workflows.CHECK }
+    let q = t.part(skin)
+    let named = t.say_of(if step.done { t.say("Mark \"{title}\" as incomplete") } else { t.say("Mark \"{title}\" as complete") }, [("title", step.title.clone())])
+    let wide = if t.manner.check[0].len() > 0 { raktui.letters(t.manner.check[0]).to_f32() * t.manner.cell_w } else { q.w }
+    let square = ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: q.h }, align: .Center, justify: .Center }
+    raktui.press(mut v, t, "check", skin, square, named, if step.done { ui.CHECKED } else { 0u8 }, raktui.Wear {}, move flip) { v, p, _ =>
+        if check_written(mut v, t, "tick", p, if step.done { .On } else { .Off }) { return }
+        if step.done { raktui.icon(mut v, "tick", raktui.icons.CHECK, 11.5, p.fg, .Bold) }
+    }
+}
+
+/// What the step is about, under it.
+fn checklist_about<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, step: SetupStep, i: u64, shown: bool, send: |ChecklistEvent| -> Msg) {
+    let acts = !step.done && step.action.len() > 0
+    if shown && (step.said.len() > 0 || acts) {
+        raktui.box(mut v, t, "body", t.part(raktui.parts.workflows.STEP_BODY), .Col, ui.Box {}) { v =>
+            if step.said.len() > 0 { raktui.prose(mut v, "said", t.part(raktui.parts.workflows.STEP_DESC), step.said) }
+            if step.note.len() > 0 { raktui.prose(mut v, "note", t.part(raktui.parts.workflows.STEP_NOTE), step.note) }
+            if acts {
+                let line = t.part(raktui.parts.workflows.STEP_CTA)
+                // Never lower than its button, which is higher on a phone.
+                v.row("act", ui.Box { h: .Hug, min_h: line.h, align: .Center }) { v =>
+                    raktui.button(mut v, t, "go", step.action, raktui.ButtonSpec { variant: .Primary, size: .Xs, trailing: raktui.icons.ARROW_RIGHT, icon_weight: .Bold }, send(.Begin { ix: i }))
+                }
+            }
+        }
+    }
+}
+
+/// One card of a tour.
+pub struct TourStep {
+    pub title: str
+    pub said: str
+    pub badge: str = ""
+    /// What the card is about, in the code face.
+    pub target: str = ""
+    pub shortcut: str = ""
+}
+
+pub struct TourState { pub at: u64 = 0, pub open: bool = true }
+
+@derive(Copy, Eq, Show)
+pub enum TourEvent {
+    Go { ix: u64 }
+    /// On to the next card, or done after the last.
+    Next
+    Skip
+    Restart
+}
+
+@derive(Copy, Eq, Show)
+pub enum TourEnd { Finished, Skipped }
+
+/// Takes what someone did on a tour of `count` cards; the answer says how it ended, when it did.
+pub fn TourState.take(mut s: TourState, count: u64, ev: TourEvent) -> Option<TourEnd> {
+    match ev {
+        .Go { ix } => { if ix < count { s.at = ix }; .None }
+        .Next if s.at + 1 < count => { s.at += 1; .None }
+        .Next => { s.open = false; .Some(.Finished) }
+        .Skip => { s.open = false; .Some(.Skipped) }
+        .Restart => { s.at = 0; s.open = true; .None }
+    }
+}
+
+/// The card the tour is at. Once it is over nothing is drawn, or with `restarts` a line that offers it again.
+pub fn spotlight_tour<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, steps: [TourStep], s: TourState, restarts: bool, send: |TourEvent| -> Msg) {
+    if steps.len() == 0 { return }
+    if s.open { tour_card(mut v, t, key, steps, if s.at < steps.len() { s.at } else { steps.len() - 1 }, send); return }
+    if restarts { tour_over(mut v, t, key, send(.Restart)) }
+}
+
+fn tour_over<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, move again: Msg) {
+    let p = t.part(raktui.parts.workflows.RESTART)
+    raktui.box(mut v, t, key, p, .Row, ui.Box { w: .Hug, align: .Center }) { v =>
+        raktui.icon(mut v, "compass", raktui.icons.COMPASS, 14.0, p.fg)
+        raktui.text(mut v, "words", p, t.say("Feature spotlight completed"))
+        raktui.button(mut v, t, "again", t.say("Restart tour"), raktui.ButtonSpec { variant: .Soft, size: .Xs }, move again)
+    }
+}
+
+/// The tour beside the control it is about, while it is open. A press elsewhere ends it as Skip does.
+pub fn spotlight_tour_at<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Id, steps: [TourStep], s: TourState, spec: raktui.AnchorSpec, send: |TourEvent| -> Msg) {
+    if !s.open || steps.len() == 0 { return }
+    raktui.anchored(mut v, t, key, anchor, spec, send(.Skip)) { v, move _room =>
+        v.describe_dialog()
+        v.describe(0u8, if s.at < steps.len() { steps[s.at].title } else { t.say("Tour") })
+        tour_card(mut v, t, "card", steps, if s.at < steps.len() { s.at } else { steps.len() - 1 }, send)
+    }
+}
+
+fn tour_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, steps: [TourStep], at: u64, send: |TourEvent| -> Msg) {
+    let step = steps[at]
+    let card = t.part(raktui.parts.workflows.TOUR)
+    raktui.box(mut v, t, key, card, .Col, ui.Box { max_w: card.w }) { v =>
+        v.row("top", ui.Box { align: .Center, justify: .SpaceBetween, gap: t.part(raktui.parts.workflows.TOUR_TOP).gap }) { v =>
+            v.row("badges", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.workflows.TOUR_BADGES).gap }) { v =>
+                let b = t.part(raktui.parts.workflows.BEACON)
+                raktui.box(mut v, t, "beacon", b, .Row, ui.Box { w: .Fixed { pt: b.w }, h: .Fixed { pt: b.h }, align: .Center, justify: .Center }) { v => raktui.icon(mut v, "spark", raktui.icons.SPARKLE, 11.0, b.fg, .Bold) }
+                v.decorative()
+                if step.badge.len() > 0 { raktui.badge(mut v, t, "badge", step.badge, raktui.BadgeSpec { tone: .Accent, pill: true }) }
+                if step.target.len() > 0 {
+                    let p = t.part(raktui.parts.workflows.TARGET)
+                    raktui.box(mut v, t, "target", p, .Row, ui.Box { w: .Hug }) { v => raktui.text(mut v, "words", p, step.target) }
+                }
+                if step.shortcut.len() > 0 { raktui.kbd(mut v, t, "keys", step.shortcut) }
+            }
+            raktui.press(mut v, t, "skip", raktui.parts.workflows.SKIP, ui.Box { w: .Hug }, t.say("Skip tour"), 0u8, raktui.Wear {}, send(.Skip)) { v, p, _ => raktui.text(mut v, "words", p, t.say("Skip tour")) }
+        }
+        v.col("body", ui.Box { gap: t.part(raktui.parts.workflows.TOUR_BODY).row_gap }) { v =>
+            raktui.prose(mut v, "title", t.part(raktui.parts.workflows.TOUR_TITLE), step.title)
+            raktui.prose(mut v, "said", t.part(raktui.parts.workflows.TOUR_TEXT), step.said)
+        }
+        raktui.box(mut v, t, "foot", t.part(raktui.parts.workflows.TOUR_FOOT), .Row, ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+            v.row("place", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.workflows.TOUR_PROGRESS).gap }) { v =>
+                v.row("dots", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.workflows.DOTS).gap }) { v =>
+                    v.describe(0u8, t.say("Tour steps"))
+                    for i in 0..steps.len() { tour_dot(mut v, t, steps, i, at, send) }
+                }
+                raktui.text(mut v, "count", t.part(raktui.parts.workflows.COUNTER), "${at + 1} / ${steps.len()}")
+            }
+            v.row("moves", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.workflows.TOUR_ACTIONS).gap }) { v =>
+                raktui.button(mut v, t, "back", t.say("Previous"), raktui.ButtonSpec { variant: .Ghost, size: .Xs, disabled: at == 0 }, send(.Go { ix: if at > 0 { at - 1 } else { 0 } }))
+                let last = at + 1 == steps.len()
+                raktui.button(mut v, t, "next", if last { t.say("Finish") } else { t.say("Next") }, raktui.ButtonSpec { variant: .Primary, size: .Xs, trailing: if last { raktui.icons.CHECK } else { raktui.icons.ARROW_RIGHT }, icon_weight: .Bold }, send(.Next))
+            }
+        }
+    }
+}
+
+fn tour_dot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, steps: [TourStep], i: u64, at: u64, send: |TourEvent| -> Msg) {
+    let skin = if i == at { raktui.parts.workflows.DOT_NOW } else if i < at { raktui.parts.workflows.DOT_SEEN } else { raktui.parts.workflows.DOT }
+    let p = t.part(skin)
+    let flags = ui.SELECTABLE | (if i == at { ui.SELECTED } else { 0u8 })
+    choice_hit(mut v, t, "dot$i", .Stack, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } }, t.say_of("Step {n}: {title}", [("n", "${i + 1}"), ("title", "${steps[i].title}")]), flags, false, send(.Go { ix: i }),
+        { v => choice_arrows(mut v, i, steps.len(), .Some(at), { _j => false }, { j => send(.Go { ix: j }) }) }) { v, state =>
+        raktui.box(mut v, t, "mark", t.part_in(skin, state), .Row, ui.Box { h: .Fill }) { _v => }
+    }
+}

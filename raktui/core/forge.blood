@@ -1,0 +1,193 @@
+/// The small controls of a look whose controls are forged (`Manner.forged`): grooves that molten iron runs along, and slabs
+/// that are moved in them. Flames are drawn by `heat`, as those of buttons and charts.
+namespace raktui
+
+/// How a control stands to its fire: how many frames have gone by, how much heat the pointer brings, and what burns.
+struct Fired { tick: f32, hot: f32, inks: [ui.Color; 6] }
+
+/// Kept by the box that asks. `key` parts two of them in one place.
+fn fired<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, bed: ui.Color, state: raktui.State) -> Fired {
+    let hot = v.spring(key, if state == .Hover || state == .Press { 1.0 } else { 0.0 }, FORGE_HEAT)
+    Fired { tick: flicker_of(v.now_ns, t), hot, inks: flames(t.accent(), bed) }
+}
+
+/// How bright what is molten is at a place: `x` from -1 to 1 along the groove and `y` across it. `low` and `high` are how far
+/// each end is hotter than the middle.
+fn seething(f: Fired, seed: f32, i: u64, k: u64, x: f32, y: f32, low: f32, high: f32) -> u64 {
+    let stirs = drift(i.to_f32() * 0.22 + seed - f.tick * 0.06, k.to_f32() * 0.5 - f.tick * 0.1) - 0.5
+    let much = 0.5 + 0.18 * f.hot + stirs * 0.7 - y * y * 0.24 + ui.nonneg_f32(x) * high + ui.nonneg_f32(0.0 - x) * low
+    if much > 0.95 { 6 } else if much > 0.74 { 5 } else if much > 0.5 { 4 } else if much > 0.26 { 3 } else { 2 }
+}
+
+/// Molten iron in a groove. Under the pointer flames up to `over` pixels high lick out of it, most where it is hottest.
+fn melt<Msg>(mut v: ui.View<Msg>, f: Fired, at: ui.Rect, over: u64, low: f32, high: f32) {
+    let px: f32 = 2.0
+    let (cols, rows) = ((at.w / px).ceil().to_u64(), (at.h / px).round().to_u64())
+    if cols == 0 || rows == 0 { return }
+    let seed = (at.y * 3.0 + at.h).floor()
+    let above: u64 = if f.hot > 0.05 { over } else { 0 }
+    pixels(mut v, at.x, at.y + at.h, px, cols, rows + above, f.inks) { i, k =>
+        // The last column may be cut by the groove's end.
+        if (i.to_f32() + 0.6) * px > at.w { return 0 }
+        let x = (i.to_f32() + 0.5) / cols.to_f32() * 2.0 - 1.0
+        if k >= rows {
+            let tall = f.hot * over.to_f32() * (0.35 + ui.nonneg_f32(x) * high + ui.nonneg_f32(0.0 - x) * low)
+            let up = (k - rows).to_f32() + 0.5
+            return if tall < 0.6 || up > tall + 2.0 { 0 } else { std.num.min(4, heat(seed, i.to_f32(), 99.0, up, tall, sway(seed, up, tall, f.tick), f.tick, 2.0)) }
+        }
+        seething(f, seed, i, k, x, (k.to_f32() + 0.5) / rows.to_f32() * 2.0 - 1.0, low, high)
+    }
+}
+
+/// A cold groove that the pointer warms: embers along its foot.
+fn warm<Msg>(mut v: ui.View<Msg>, f: Fired, at: ui.Rect) {
+    if f.hot < 0.05 { return }
+    let px: f32 = 2.0
+    let (cols, rows) = ((at.w / px).floor().to_u64(), (at.h / px).round().to_u64())
+    pixels(mut v, at.x, at.y + at.h, px, cols, rows, f.inks) { i, k => std.num.min(3, heat(at.w, i.to_f32(), 99.0, k.to_f32() + 0.5, rows.to_f32() * 0.7 * f.hot, 0.0, f.tick, 2.0)) }
+}
+
+/// The slab that is moved: ribs to hold it by, its foot lit by what is under it, its edge hot under the pointer.
+fn slab<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, f: Fired, lit: bool) {
+    raktui.box(mut v, t, key, p, .Stack, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, pad: ui.Insets.zero() }) { v =>
+        let (dark, light) = (p.ink[2] ?? p.fg, p.ink[0] ?? p.fg)
+        let mid = (p.w / 2.0).floor()
+        let (top, foot) = (4.0f32, p.h - (if lit { 5.0 } else { 4.0 }))
+        for i in 0..3 {
+            let x = mid + (i.to_f32() - 1.0) * 3.0 - 1.0
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, top, 1.0, foot - top), fill: dark })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 1.0, top, 1.0, foot - top), fill: light })
+        }
+        if lit { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(1.0, p.h - 3.0, p.w - 2.0, 2.0), fill: f.inks[4] }) }
+        if f.hot > 0.01 { rim(mut v, ui.Rect.new(0.0, 0.0, p.w, p.h), f.inks[4].with_alpha(f.hot)) }
+    }
+}
+
+/// An edge of light a point wide.
+fn rim<Msg>(mut v: ui.View<Msg>, r: ui.Rect, ink: ui.Color) {
+    for at in [ui.Rect.new(r.x, r.y, r.w, 1.0), ui.Rect.new(r.x, r.y + r.h - 1.0, r.w, 1.0), ui.Rect.new(r.x, r.y + 1.0, 1.0, r.h - 2.0), ui.Rect.new(r.x + r.w - 1.0, r.y + 1.0, 1.0, r.h - 2.0)] { let _ = v.paint_rect(ui.PaintRect { at, fill: ink }) }
+}
+
+/// A switch: a slab in a groove, which is molten as far as the slab has been pushed.
+fn switch_forged<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, k: raktui.Part, x: f32, on: bool, held: bool, state: raktui.State) {
+    v.stack("track", ui.Box.fixed(p.w, p.h)) { v =>
+        raktui.box(mut v, t, "groove", p, .Stack, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, pad: ui.Insets.zero() }) { v =>
+            let f = fired(mut v, t, "hot", p.bg ?? t.surface(), state)
+            let e = p.edge.top
+            let inside = ui.Rect.new(e, e, p.w - e * 2.0, p.h - e * 2.0)
+            let to = x + k.w / 2.0 - e
+            if held { if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(e, e, to, inside.h), fill: f.inks[1].with_alpha(0.7) }) } }
+            else if on || x > k.w * 0.75 { melt(mut v, f, ui.Rect.new(e, e, to, inside.h), 4, 0.0, 0.34) }
+            else { warm(mut v, f, inside) }
+            if state == .Focus { fuse_round(mut v, p.w, p.h, f.inks, f.tick) }
+            if !held { let _ = beat(mut v, t, BEATS[2]) }
+            v.col("slab", ui.Box { pad: ui.Insets { left: x, top: (p.h - k.h) / 2.0, right: 0.0, bottom: 0.0 } }) { v => slab(mut v, t, "in", k, f, on && !held) }
+        }
+    }
+}
+
+/// The tick and the bar of a box, in the pixels fire is drawn in: seven by seven, from the top.
+const BRANDS: [[u32; 7]; 2] = [
+    [0b0000000, 0b0000001, 0b0000011, 0b1000110, 0b1101100, 0b0111000, 0b0010000]
+    [0b0000000, 0b0000000, 0b0000000, 0b0111110, 0b0111110, 0b0000000, 0b0000000]
+]
+
+/// A box to tick: a well in the iron. What is chosen is branded into it.
+fn box_forged<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, tick: ui.Color, check: Check, held: bool, state: raktui.State) {
+    raktui.box(mut v, t, key, p, .Stack, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, pad: ui.Insets.zero() }) { v =>
+        let bed = p.bg ?? t.surface()
+        let f = fired(mut v, t, "hot", bed, state)
+        let e = p.edge.top
+        let inside = ui.Rect.new(e, e, p.w - e * 2.0, p.h - e * 2.0)
+        if check == .Off { if !held { warm(mut v, f, inside) } } else {
+            if !held {
+                // No brighter than the brand is seen on.
+                let core = molten(f.inks[2], bed)
+                let n = (inside.w / 2.0).round().to_u64()
+                pixels(mut v, e, p.h - e, 2.0, n, n, [core[0], core[1], core[2], f.inks[3], f.inks[4], f.inks[5]]) { i, k => std.num.min(3, seething(f, 0.0, i, k, 0.0, 0.0, 0.0, 0.0) - 1) }
+            }
+            let px = if inside.w >= 14.0 { 2.0f32 } else { inside.w / 7.0 }
+            let (x0, y0) = (e + (inside.w - px * 7.0) / 2.0, e + (inside.h - px * 7.0) / 2.0)
+            let rows = BRANDS[if check == .On { 0 } else { 1 }]
+            let mesh: Vec<ui.engine.TriInst> = []
+            for r in 0..7 { for c in 0..7 { if (rows[r] >> (6 - c).to_u32()) & 1 == 1 { texel(mut mesh, ui.Rect.new(x0 + c.to_f32() * px, y0 + r.to_f32() * px, px, px), tick) } } }
+            v.tris(mesh[..])
+        }
+        if !held && f.hot > 0.01 { rim(mut v, ui.Rect.new(0.0, 0.0, p.w, p.h), f.inks[4].with_alpha(f.hot)) }
+        if state == .Focus { fuse_round(mut v, p.w, p.h, f.inks, f.tick) }
+        if !held && t.live.pose is .None { let _ = beat(mut v, t, BEATS[2]) }
+    }
+}
+
+/// What glows in a round hole: a rivet still hot, white in its middle.
+fn rivet<Msg>(mut v: ui.View<Msg>, f: Fired, w: f32, h: f32, r: f32, on: bool) {
+    let n = (r * 2.0).to_u64()
+    pixels(mut v, w / 2.0 - r, h / 2.0 + r, 1.0, n, n, f.inks) { i, k =>
+        let (x, y) = ((i.to_f32() + 0.5) / r - 1.0, (k.to_f32() + 0.5) / r - 1.0)
+        let far = (x * x + y * y).sqrt()
+        if far > 1.0 { return 0 }
+        if !on { return if f.hot < 0.05 { 0 } else { std.num.min(3, heat(w, i.to_f32(), 99.0, k.to_f32() + 0.5, r * 1.2 * f.hot, 0.0, f.tick, 2.0)) } }
+        let much = 1.16 - far * 0.8 + 0.14 * f.hot + (drift(i.to_f32() * 0.4 + 3.0, k.to_f32() * 0.4 - f.tick * 0.12) - 0.5) * 0.5
+        if much > 0.98 { 6 } else if much > 0.76 { 5 } else if much > 0.52 { 4 } else { 3 }
+    }
+}
+
+/// A round button of a group: a hole in the iron, and in the chosen one a rivet that glows.
+fn ring_forged<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, dot: raktui.Part, on: bool, held: bool, state: raktui.State) {
+    raktui.box(mut v, t, key, p, .Stack, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, pad: ui.Insets.zero() }) { v =>
+        let f = fired(mut v, t, "hot", p.bg ?? t.surface(), state)
+        if held {
+            if on { v.row("dot", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => raktui.box(mut v, t, "in", dot, .Row, ui.Box.fixed(dot.w, dot.h)) { _v => } } }
+        } else { rivet(mut v, f, p.w, p.h, (p.w / 2.0).floor() - p.edge.top - 1.0, on) }
+        if state == .Focus { fuse_round(mut v, p.w, p.h, f.inks, f.tick) }
+        if !held { let _ = beat(mut v, t, BEATS[2]) }
+    }
+}
+
+/// The line of an amount, or of two: a groove `w` long, molten between `a` and `b`, with a slab at each end that is moved.
+fn line_forged<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, line: raktui.Part, knob: raktui.Part, w: f32, h: f32, a: f32, b: f32, two: bool, held: bool, low: raktui.State, high: raktui.State) {
+    let bed = line.bg ?? t.surface()
+    let f = fired(mut v, t, "low", bed, low)
+    let g = fired(mut v, t, "high", bed, high)
+    let down = ((h - line.h) / 2.0).round()
+    let e = line.edge.top
+    let (from, to) = if two { (w * a, w * b) } else { (0.0f32, b * (w - knob.w) + knob.w / 2.0) }
+    v.col("rail", ui.Box { pad: ui.Insets { left: 0.0, top: down, right: 0.0, bottom: 0.0 } }) { v =>
+        raktui.box(mut v, t, "groove", line, .Stack, ui.Box { h: .Fixed { pt: line.h }, pad: ui.Insets.zero() }) { v =>
+            let run = ui.Rect.new(from + (if two { 0.0 } else { e }), e, to - from - (if two { 0.0 } else { e }), line.h - e * 2.0)
+            if held { let _ = v.paint_rect(ui.PaintRect { at: run, fill: f.inks[1].with_alpha(0.7) }) }
+            else { melt(mut v, Fired { hot: std.f32.max(f.hot, g.hot), ..f }, run, 7, if two { 0.3 } else { 0.0 }, 0.34) }
+            if !held { let _ = beat(mut v, t, BEATS[2]) }
+        }
+    }
+    for i in (if two { 0u64 } else { 1u64 })..2 {
+        let one = if i == 0 { f } else { g }
+        let left = (if i == 0 { from } else { to }) - knob.w / 2.0
+        // A slab that hangs over the start stands on the start.
+        v.col_ix(i, ui.Box { pad: ui.Insets { left: ui.nonneg_f32(std.f32.min(left, w - knob.w)), top: ((h - knob.h) / 2.0).round(), right: 0.0, bottom: 0.0 } }) { v =>
+            v.stack("slab", ui.Box.fixed(knob.w, knob.h)) { v =>
+                slab(mut v, t, "in", knob, one, !held)
+                if (if i == 0 { low } else { high }) == .Focus { fuse_round(mut v, knob.w, knob.h, one.inks, one.tick) }
+            }
+        }
+    }
+}
+
+/// The fire of a box with words in it that is pressed, on its open box: a seam of light along its foot under the pointer and
+/// while it is `open`, with flames so low that they end under the words. Nothing before the window has measured it.
+fn forge_field<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, id: ui.Id, p: raktui.Part, open: bool, state: raktui.State) {
+    if !t.manner.forged { return }
+    let .Some((w, h)) = t.size_of(id) else { return }
+    let f = fired(mut v, t, "hot", p.bg ?? t.surface(), if open { .Hover } else { state })
+    if f.hot > 0.01 {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w / 2.0 * (1.0 - f.hot), h - 2.0, w * f.hot, 2.0), fill: f.inks[4] })
+        let e = p.edge.top
+        let cols = ((w - e * 2.0) / 2.0).floor().to_u64()
+        pixels(mut v, e, h - 2.0, 2.0, cols, 3, f.inks) { i, k =>
+            let off = ((i.to_f32() + 0.5) / cols.to_f32() * 2.0 - 1.0).abs()
+            if off > f.hot { 0 } else { std.num.min(3, heat(w, i.to_f32(), 99.0, k.to_f32() + 0.5, 0.6 + f.hot * 1.2, 0.0, f.tick, 1.0)) }
+        }
+        let _ = beat(mut v, t, BEATS[2])
+    }
+    if state == .Focus { fuse_round(mut v, w, h, f.inks, f.tick) }
+}

@@ -3,7 +3,7 @@ import { area, cell, prose, type PartSpec } from '../lib/area.ts';
 
 /* The design system itself (mistri's tokens.css and what the theme writer puts over it), as elements that wear one token
    each: the grounds, inks, lines, tones, type, corners, lifts and spaces an App's own drawing uses. The order of every
-   list is the order of an enum in rakt/tokens.blood. */
+   list is the order of an enum in raktui/tokens.blood. */
 const FILLS = ['ground', 'surface', 'raised', 'nav-ground', 'field-fill', 'accent', 'accent-soft', 'primary', 'chosen', 'table-head-ground', 'lightbox-ground'];
 const INKS = ['ink', 'ink-muted', 'ink-subtle', 'accent-ink', 'link', 'focus', 'on-accent', 'on-primary', 'nav-ink', 'nav-muted', 'nav-on-current', 'lightbox-ink'];
 const LINES = ['line', 'line-strong', 'line-control', 'nav-line'];

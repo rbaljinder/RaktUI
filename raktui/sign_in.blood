@@ -1,0 +1,417 @@
+/// The card someone signs in with: providers, then a password, a link by mail, a passkey or a code. `SignInState` holds
+/// what is typed and which attempt is under way; the app does the attempts it is asked for and answers them.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum SignInMode { Password, MagicLink, Passkey, Code }
+
+const SIGN_IN_MODES: [SignInMode; 4] = [.Password, .MagicLink, .Passkey, .Code]
+
+fn SignInMode.ix(m: SignInMode) -> u64 { match m { .Password => 0, .MagicLink => 1, .Passkey => 2, .Code => 3 } }
+
+/// What an attempt under way is for.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum SignInStep { SignIn, Verify, Resend, Reset }
+
+/// A line over the form that says how things stand.
+@derive(Eq)
+pub struct SignInBanner { pub tone: raktui.Tone, pub said: str }
+
+pub struct SignInState {
+    pub mode: SignInMode = .Password
+    pub email: str = ""
+    pub password: str = ""
+    /// The password is shown as typed.
+    pub shown: bool = false
+    pub remember: bool = true
+    pub code: str = ""
+    /// Asks for a code after every password, unless the answer says the sign in is done.
+    pub always_code: bool = false
+    pub link_sent: bool = false
+    pub reset_sent: bool = false
+    pub banner: Option<SignInBanner> = .None
+    /// What is wrong, as the card says it.
+    pub problem: str = ""
+    pub pending: Option<SignInStep> = .None
+    /// Counts attempts, so an answer to one that was left is dropped.
+    pub attempt: u64 = 0
+}
+
+@derive(Eq, Show)
+pub enum SignInEvent {
+    Mode(SignInMode)
+    Email(str)
+    Password(raktui.SecretEdit)
+    Remember(bool)
+    Code(str)
+    /// The form's button, or Enter in one of its fields.
+    Submit
+    /// Another link, or another code.
+    Resend
+    Forgot
+    /// Back from "Check your inbox" to the address.
+    Again
+    /// The provider button with this place in the list.
+    Provider { ix: u64, label: str }
+}
+
+/// What the card asks its app to do. Answer it with `SignInState.answer` and the state's `attempt` as it is now.
+@derive(Eq, Show)
+pub enum SignInAsk {
+    Password { email: str, password: str, remember: bool }
+    MagicLink { email: str }
+    /// `email` may be empty.
+    Passkey { email: str }
+    Code { code: str, email: str }
+    NewCode { email: str }
+    Reset { email: str }
+    /// Leave for this provider. Takes no answer.
+    Provider { ix: u64 }
+}
+
+/// How an attempt went. The card says only what it is told: `ok` true is a success, false or an `error` a failure, and
+/// neither leaves it as it was.
+pub struct SignInOutcome {
+    pub ok: Option<bool> = .None
+    /// What to say of a failure in place of the card's own words.
+    pub error: str = ""
+    /// What to say of a success in place of the card's own words.
+    pub message: str = ""
+    /// The password holds and a code is wanted.
+    pub wants_code: bool = false
+}
+
+fn SignInState.start(mut s: SignInState, step: SignInStep) {
+    s.attempt += 1
+    s.problem = ""
+    s.pending = .Some(step)
+}
+
+fn SignInState.go(mut s: SignInState, mode: SignInMode) {
+    s.attempt += 1
+    s.pending = .None
+    s.mode = mode
+    s.banner = .None
+    s.problem = ""
+    s.reset_sent = false
+    if mode != .MagicLink { s.link_sent = false }
+    // Kept only while its form is on screen: it is not to outlive the attempt it was typed for.
+    if mode != .Password {
+        s.password = ""
+        s.shown = false
+    }
+}
+
+/// Takes what someone did; the answer is what the app has to do now, if anything.
+pub fn SignInState.take(mut s: SignInState, ev: SignInEvent) -> Option<SignInAsk> {
+    let email = s.email.trim().clone()
+    match ev {
+        .Mode(m) => if m != s.mode { s.go(m) }
+        .Email(text) => {
+            s.email = text.clone()
+            s.problem = ""
+        }
+        .Password(.Text(text)) => {
+            s.password = text.clone()
+            s.problem = ""
+        }
+        .Password(.Show(yes)) => s.shown = yes
+        .Password(.Copy) => ()
+        .Remember(yes) => s.remember = yes
+        .Code(text) => {
+            s.code = text.clone()
+            s.problem = ""
+        }
+        .Again => s.link_sent = false
+        .Provider { ix, label } => {
+            s.banner = .Some(SignInBanner { tone: .Info, said: "Redirecting to $label…" })
+            return .Some(.Provider { ix })
+        }
+        .Submit => return s.submit(email)
+        .Resend => {
+            if s.pending is .Some(_) { return .None }
+            if s.mode == .MagicLink {
+                s.start(.SignIn)
+                return .Some(.MagicLink { email })
+            }
+            s.banner = .None
+            s.start(.Resend)
+            return .Some(.NewCode { email })
+        }
+        .Forgot => {
+            if s.pending is .Some(_) { return .None }
+            s.reset_sent = false
+            s.banner = .None
+            s.start(.Reset)
+            return .Some(.Reset { email })
+        }
+    }
+    .None
+}
+
+fn SignInState.submit(mut s: SignInState, email: str) -> Option<SignInAsk> {
+    if s.pending is .Some(_) { return .None }
+    match s.mode {
+        .Password => {
+            if email.len() == 0 || s.password.len() == 0 {
+                s.problem = "Enter your email address and password to sign in."
+                return .None
+            }
+            s.start(.SignIn)
+            .Some(.Password { email: email.clone(), password: s.password.clone(), remember: s.remember })
+        }
+        .MagicLink => {
+            if email.len() == 0 {
+                s.problem = "Enter your email address to receive a sign-in link."
+                return .None
+            }
+            s.start(.SignIn)
+            .Some(.MagicLink { email: email.clone() })
+        }
+        .Passkey => {
+            s.start(.SignIn)
+            s.banner = .Some(SignInBanner { tone: .Info, said: "Waiting for device passkey verification…" })
+            .Some(.Passkey { email: email.clone() })
+        }
+        .Code => {
+            if s.code.len() < 6 {
+                s.problem = "Enter the 6-digit verification code."
+                return .None
+            }
+            s.start(.Verify)
+            .Some(.Code { code: s.code.clone(), email: email.clone() })
+        }
+    }
+}
+
+/// Takes the answer to attempt number `attempt`. One the person has left since is dropped.
+pub fn SignInState.answer(mut s: SignInState, attempt: u64, how: SignInOutcome) {
+    let .Some(step) = s.pending else { return }
+    if attempt != s.attempt { return }
+    s.pending = .None
+    let good = how.ok == .Some(true)
+    if how.ok == .Some(false) || (!good && how.error.len() > 0) {
+        s.banner = .None
+        s.problem = if how.error.len() > 0 { how.error.clone() } else { sign_in_failure(s.mode, step).clone() }
+        return
+    }
+    let email = s.email.trim().clone()
+    let own = match step {
+        .Resend => "A new verification code was sent."
+        .Verify => "Two-factor verification complete."
+        _ => if s.mode == .Passkey { "Passkey verified." } else { "Signed in as $email." }
+    }
+    let done: Option<SignInBanner> = if good { .Some(SignInBanner { tone: .Good, said: if how.message.len() > 0 { how.message.clone() } else { own } }) } else { .None }
+    match step {
+        .Reset => s.reset_sent = true
+        .Resend => s.banner = if good { done } else { .Some(SignInBanner { tone: .Info, said: "A new verification code was requested." }) }
+        .Verify => s.banner = done
+        .SignIn => match s.mode {
+            .Password => if how.wants_code || (s.always_code && !good) {
+                s.code = ""
+                s.go(.Code)
+            } else { s.banner = done }
+            .MagicLink => s.link_sent = true
+            // Waiting for the key is still true until the answer is a yes.
+            _ => if good { s.banner = done }
+        }
+    }
+}
+
+fn sign_in_failure(mode: SignInMode, step: SignInStep) -> str {
+    match step {
+        .Resend => "A new code could not be sent. Try again."
+        .Reset => "The password reset link could not be sent. Try again."
+        .Verify => "That code was not accepted. Check it and try again."
+        .SignIn => match mode {
+            .MagicLink => "The sign-in link could not be sent. Try again."
+            .Passkey => "Passkey verification failed. Try again."
+            _ => "Sign-in failed. Check your email address and password, then try again."
+        }
+    }
+}
+
+/// Whose button a provider's is: it brings the mark.
+@derive(Copy, Eq, Show)
+pub enum ProviderKind { Github, Google, Company }
+
+pub struct SignInProvider {
+    /// What the button says, whole: "Continue with GitHub".
+    pub label: str
+    pub kind: ProviderKind = .Company
+    /// An icon from `raktui.icons` in place of the kind's mark.
+    pub icon: str = ""
+}
+
+pub struct SignInSpec {
+    pub title: str = "Sign in"
+    pub subtitle: str = ""
+    /// The product's mark over the title, from `raktui.icons`.
+    pub mark: str = ""
+    pub providers: Vec<SignInProvider> = []
+    /// Quiet words that end the card.
+    pub note: str = ""
+    /// What the app itself found wrong; said before the card's own problem.
+    pub problem: str = ""
+    /// The app can send another code, so the code form offers it.
+    pub resends: bool = false
+}
+
+/// The card, as wide as its place and at most mistri's 26.5rem.
+pub fn sign_in_card<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, s: SignInState, spec: SignInSpec, send: |move SignInEvent| -> Msg) {
+    let card = t.part(raktui.parts.auth.CARD)
+    raktui.box(mut v, t, key, card, .Col, ui.Box { max_w: card.w }) { v =>
+        v.col("head", ui.Box { gap: t.part(raktui.parts.auth.HEADER).row_gap }) { v =>
+            if spec.mark.len() > 0 {
+                let brand = t.part(raktui.parts.auth.BRAND)
+                v.col("brand", ui.Box { w: .Hug, pad: brand.margin }) { v => auth_tile(mut v, t, "mark", raktui.parts.auth.BRAND, raktui.parts.auth.BRAND_GLYPH, spec.mark) }
+            }
+            raktui.prose(mut v, "title", t.part(raktui.parts.auth.TITLE), t.say(spec.title))
+            if spec.subtitle.len() > 0 { raktui.prose(mut v, "subtitle", t.part(raktui.parts.auth.SUBTITLE), spec.subtitle) }
+        }
+        if spec.providers.len() > 0 {
+            v.col("providers", ui.Box { gap: t.part(raktui.parts.auth.PROVIDERS).row_gap }) { v =>
+                for i in 0..spec.providers.len() {
+                    let one = spec.providers[i]
+                    let leading = if one.icon.len() > 0 { one.icon.clone() } else { match one.kind { .Github => raktui.icons.GITHUB_MARK, .Google => raktui.icons.GOOGLE_MARK, .Company => raktui.icons.BUILDINGS } }
+                    raktui.button(mut v, t, "p$i", one.label, raktui.ButtonSpec { block: true, leading, icon_weight: .Bold }, send(.Provider { ix: i, label: one.label.clone() }))
+                }
+            }
+            raktui.separator_label(mut v, t, "or", t.say("or continue with"))
+        }
+        let ways = [raktui.Segment { label: t.say("Password") }, raktui.Segment { label: t.say("Magic link") }, raktui.Segment { label: t.say("Passkey") }, raktui.Segment { label: t.say("2FA Code") }]
+        raktui.segmented_control(mut v, t, "ways", t.say("Authentication method"), ways, .Some(s.mode.ix()), raktui.SegmentedSpec { size: .Xs, block: true, tall: t.part(raktui.parts.auth.SWITCH_ITEM).h }) { i => send(.Mode(SIGN_IN_MODES[i])) }
+        let wrong = if spec.problem.len() > 0 { spec.problem } else { s.problem }
+        if wrong.len() > 0 { auth_banner(mut v, t, "problem", raktui.icons.WARNING, .Critical, t.say(wrong)) }
+        if s.reset_sent {
+            let told = if s.email.trim().len() > 0 { t.say_of("Password reset link sent to {email}.", [("email", s.email.trim().clone())]) } else { t.say("Password reset link sent to your email.") }
+            auth_banner(mut v, t, "reset", raktui.icons.ENVELOPE, .Info, told)
+        }
+        if s.banner is .Some(b) { auth_banner(mut v, t, "banner", if b.tone == .Good { raktui.icons.CHECK_CIRCLE } else { raktui.icons.INFO }, b.tone, t.tongue.say_named(b.said)) }
+        if s.mode == .MagicLink && s.link_sent { sign_in_sent(mut v, t, s, send) } else {
+            v.col("form", ui.Box { gap: t.part(raktui.parts.auth.FORM).row_gap }) { v =>
+                raktui.form(mut v, send(.Submit)) { v =>
+                    match s.mode {
+                        .Password => sign_in_password(mut v, t, s, send)
+                        .MagicLink => sign_in_link(mut v, t, s, send)
+                        .Passkey => sign_in_passkey(mut v, t, s, send)
+                        .Code => sign_in_code(mut v, t, s, spec.resends, send)
+                    }
+                }
+            }
+        }
+        if spec.note.len() > 0 {
+            raktui.box(mut v, t, "foot", t.part(raktui.parts.auth.FOOTER), .Col, ui.Box {}) { v => raktui.prose(mut v, "note", t.part(raktui.parts.auth.FOOTER_NOTE), spec.note) }
+        }
+    }
+}
+
+/// The control that wants an answer after a refused submit, for `cmds.focus`. `card` is the card's own id.
+pub fn sign_in_missing(card: ui.Id, s: SignInState) -> Option<ui.Id> {
+    if s.problem.len() == 0 { return .None }
+    let form = card.child("in").child("form")
+    match s.mode {
+        .Password => if s.email.trim().len() == 0 { .Some(sign_in_control(form, "email")) } else { .Some(form.child("password").child("frame").child("control").child("password").child("box").child("in").child("entry").child("input")) }
+        .Code => .Some(form.child("code").child("boxes").child("input"))
+        _ => .Some(sign_in_control(form, "email"))
+    }
+}
+
+fn sign_in_control(form: ui.Id, key: str) -> ui.Id { form.child(key).child("control").child(key).child("in").child("entry").child("input") }
+
+fn sign_in_email<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: SignInState, frame: raktui.FieldFrame, leading: str, send: |move SignInEvent| -> Msg) {
+    raktui.field(mut v, t, "email", frame) { v =>
+        raktui.input(mut v, t, "email", frame.label, s.email, raktui.InputSpec { keys: .Email, placeholder: "name@example.com", leading: leading.clone(), framed: true }) { move text => send(.Email(text)) }
+    }
+}
+
+fn sign_in_go<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: SignInState, label: str, leading: str, trailing: str, send: |move SignInEvent| -> Msg) {
+    let loading = s.pending is .Some(step) && (step == .SignIn || step == .Verify)
+    raktui.button(mut v, t, "go", label, raktui.ButtonSpec { variant: .Primary, block: true, loading, leading: leading.clone(), trailing: trailing.clone(), icon_weight: .Bold }, send(.Submit))
+}
+
+fn sign_in_password<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: SignInState, send: |move SignInEvent| -> Msg) {
+    sign_in_email(mut v, t, s, raktui.FieldFrame { label: t.say("Email"), required: true, shell: true, reserve: false }, raktui.icons.ENVELOPE, send)
+    v.stack("password", ui.Box {}) { v =>
+        let at = t.part(raktui.parts.auth.LINK_PLACE)
+        v.row("link", ui.Box { justify: .End, pad: ui.Insets { left: 0.0, top: at.y, right: 0.0, bottom: 0.0 } }) { v => auth_link(mut v, t, "forgot", t.say("Forgot password?"), "", send(.Forgot)) }
+        raktui.field(mut v, t, "frame", raktui.FieldFrame { label: t.say("Password"), required: true, shell: true, reserve: false }) { v =>
+            raktui.password_input(mut v, t, "password", t.say("Password"), s.password, raktui.PasswordSpec { placeholder: t.say("Enter your password"), leading: raktui.icons.LOCK, shown: s.shown, framed: true }) { move edit => send(.Password(edit)) }
+        }
+    }
+    raktui.check_field(mut v, t, "remember", t.say("Keep me signed in on this device for 30 days"), if s.remember { .On } else { .Off }, raktui.CheckboxSpec { size: .Sm }, send(.Remember(!s.remember)))
+    sign_in_go(mut v, t, s, t.say("Sign in"), "", raktui.icons.ARROW_RIGHT, send)
+}
+
+fn sign_in_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: SignInState, send: |move SignInEvent| -> Msg) {
+    let frame = raktui.FieldFrame { label: t.say("Email"), hint: t.say("We will email you a one-click login link."), required: true, shell: true, reserve: false }
+    sign_in_email(mut v, t, s, frame, raktui.icons.ENVELOPE, send)
+    sign_in_go(mut v, t, s, t.say("Send magic link"), "", raktui.icons.ARROW_RIGHT, send)
+}
+
+fn sign_in_sent<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: SignInState, send: |move SignInEvent| -> Msg) {
+    raktui.box(mut v, t, "sent", t.part(raktui.parts.auth.STATE), .Col, ui.Box { align: .Center }) { v =>
+        auth_tile(mut v, t, "mark", raktui.parts.auth.STATE_ICON, raktui.parts.auth.STATE_GLYPH, raktui.icons.ENVELOPE)
+        raktui.prose(mut v, "title", t.part(raktui.parts.auth.STATE_TITLE), t.say("Check your inbox"))
+        raktui.rich(mut v, t, "copy", t.part(raktui.parts.auth.STATE_COPY), t.say_runs("We sent a single-use sign-in link to {email}. The link expires in 15 minutes.", raktui.parts.auth.STATE_COPY, [("email", raktui.Run { said: s.email.clone(), part: raktui.parts.auth.STATE_STRONG })]))
+        let row = t.part(raktui.parts.auth.STATE_ACTIONS)
+        v.row("actions", ui.Box { w: .Hug, align: .Center, gap: row.gap, pad: row.margin }) { v =>
+            raktui.button(mut v, t, "resend", t.say("Resend link"), raktui.ButtonSpec { size: .Sm, loading: s.pending is .Some(_) }, send(.Resend))
+            raktui.button(mut v, t, "again", t.say("Use another email"), raktui.ButtonSpec { variant: .Ghost, size: .Sm }, send(.Again))
+        }
+    }
+}
+
+fn sign_in_passkey<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: SignInState, send: |move SignInEvent| -> Msg) {
+    raktui.box(mut v, t, "about", t.part(raktui.parts.auth.PASSKEY), .Row, ui.Box { align: .Start }) { v =>
+        auth_tile(mut v, t, "mark", raktui.parts.auth.PASSKEY_ICON, raktui.parts.auth.PASSKEY_GLYPH, raktui.icons.FINGERPRINT)
+        v.col("copy", ui.Box {}) { v =>
+            raktui.block(mut v, t, "title", raktui.parts.auth.PASSKEY_TITLE, t.say("Hardware key or biometric passkey"))
+            raktui.block(mut v, t, "said", raktui.parts.auth.PASSKEY_DESC, t.say("Sign in phish-free with Touch ID, Windows Hello, or a FIDO2 security key."))
+        }
+    }
+    sign_in_email(mut v, t, s, raktui.FieldFrame { label: t.say("Account email"), optional: t.say("Optional"), shell: true, reserve: false }, raktui.icons.KEY, send)
+    sign_in_go(mut v, t, s, t.say("Authenticate with Passkey"), raktui.icons.FINGERPRINT, "", send)
+}
+
+fn sign_in_code<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: SignInState, resends: bool, send: |move SignInEvent| -> Msg) {
+    v.col("intro", ui.Box { gap: t.part(raktui.parts.auth.OTP_INTRO).row_gap }) { v =>
+        raktui.prose(mut v, "title", t.part(raktui.parts.auth.OTP_TITLE), t.say("Two-factor verification"))
+        let told = if s.email.trim().len() > 0 { t.say_of("Enter the 6-digit verification code from your authenticator app for {email}.", [("email", s.email.trim().clone())]) } else { t.say("Enter the 6-digit verification code from your authenticator app.") }
+        raktui.prose(mut v, "said", t.part(raktui.parts.auth.OTP_DESC), told)
+    }
+    v.row("code", ui.Box { justify: .Center, pad: t.part(raktui.parts.auth.OTP_CENTER).pad }) { v =>
+        raktui.otp_input(mut v, t, "boxes", t.say("6-digit verification code"), s.code, raktui.OtpSpec { length: 6, gap_after: 3, size: .Lg }) { move code => send(.Code(code)) }
+    }
+    sign_in_go(mut v, t, s, t.say("Verify 6-digit code"), raktui.icons.SHIELD_CHECK, "", send)
+    v.row("links", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+        auth_link(mut v, t, "back", t.say("Back to password"), raktui.icons.ARROW_LEFT, send(.Mode(.Password)))
+        if resends { auth_link(mut v, t, "resend", t.say("Resend code"), "", send(.Resend)) }
+    }
+}
+
+/// A box with one heavy icon in its middle.
+fn auth_tile<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, box: raktui.PartId, size: raktui.PartId, glyph: str) {
+    let p = t.part(box)
+    raktui.box(mut v, t, key, p, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v => raktui.icon(mut v, "glyph", glyph, t.part(size).w, p.fg, .Bold) }
+    v.decorative()
+}
+
+/// A quiet link in the card's text size, with an icon before it where `glyph` is given.
+fn auth_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, words: str, glyph: str, move msg: Msg) {
+    let skin = raktui.parts.auth.LINK
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    raktui.press(mut v, t, key, skin, b, words, 0u8, raktui.Wear {}, move msg) { v, p, _ =>
+        if glyph.len() > 0 { raktui.icon(mut v, "glyph", glyph, t.part(raktui.parts.auth.OTP_LINK_GLYPH).w, p.fg) }
+        marked(mut v, t, "words", p, words)
+    }
+}
+
+fn auth_banner<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, glyph: str, tone: raktui.Tone, words: str) {
+    let p = t.part(match tone { .Critical => raktui.parts.auth.BANNER_CRITICAL, .Good => raktui.parts.auth.BANNER_GOOD, _ => raktui.parts.auth.BANNER_INFO })
+    raktui.box(mut v, t, key, p, .Row, ui.Box { align: .Start }) { v =>
+        raktui.icon(mut v, "glyph", glyph, t.part(raktui.parts.auth.BANNER_GLYPH).w, p.fg, .Bold)
+        raktui.prose(mut v, "words", raktui.Part { fg: p.fg, ..t.part(raktui.parts.auth.BANNER_TEXT).to_owned() }, words)
+    }
+    v.describe(0u8, if tone == .Critical { t.say("Alert") } else { t.say("Status") })
+}

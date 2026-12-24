@@ -13,16 +13,16 @@ In one struct of yours. `draw` reads it, `on` changes it, and the window is draw
 struct Counter { count: u64 }
 enum Msg { More }
 
-impl rakt.App<Msg> for Counter {
-    fn draw(s: Counter, t: rakt.Theme, mut v: ui.View<Msg>) { .. }
-    fn on(mut s: Counter, mut _t: rakt.Theme, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.count += 1 }
+impl raktui.App<Msg> for Counter {
+    fn draw(s: Counter, t: raktui.Theme, mut v: ui.View<Msg>) { .. }
+    fn on(mut s: Counter, mut _t: raktui.Theme, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.count += 1 }
 }
 ```
 
 A control never keeps a value. A text box is drawn with its text and sends the whole new text:
 
 ```blood
-rakt.input(mut v, t, "next", "What to buy", s.next, rakt.InputSpec { placeholder: "Milk" }, { move said => .Typed { said: move said } })
+raktui.input(mut v, t, "next", "What to buy", s.next, raktui.InputSpec { placeholder: "Milk" }, { move said => .Typed { said: move said } })
 ```
 
 ```blood
@@ -36,7 +36,7 @@ for each, which you keep in yours, and one message carries all its events. `take
 returns what is left for you: to save an edit, to delete the ticked rows.
 
 ```blood
-rakt.data_table(mut v, t, "orders", columns(), s.orders.table, s.orders.spec(spec()), { row, col => cell(s.orders.row(row), col) }, { move ev => .Table { ev: move ev } }) { _, move _ => }
+raktui.data_table(mut v, t, "orders", columns(), s.orders.table, s.orders.spec(spec()), { row, col => cell(s.orders.row(row), col) }, { move ev => .Table { ev: move ev } }) { _, move _ => }
 ```
 
 ```blood
@@ -50,7 +50,7 @@ Four parts:
 1. `Want`, a type of yours: one variant for each thing that can be asked for.
 2. `Got`, a type of yours: what each of them gives.
 3. `on` gets `wants` as well, and says there what it needs. `came` turns the answer into a message.
-4. `work`, given to `rakt.live.run`, does what is wanted on another thread. The window never waits for it.
+4. `work`, given to `raktui.live.run`, does what is wanted on another thread. The window never waits for it.
 
 ```blood
 @derive(std.Json)
@@ -69,14 +69,14 @@ enum Got { Opened { all: Saved }, Kept }
 ```
 
 ```blood
-rakt.live.run("Shopping", 640.0, 480.0, move t, List.new(), Msg.Start) { want => work(want) }
+raktui.live.run("Shopping", 640.0, 480.0, move t, List.new(), Msg.Start) { want => work(want) }
 ```
 
 `work` returns `Got` and not a message, because in a browser it runs in another thread that shares no memory with the page, so the
 answer is written down as JSON on the way. A message often holds what cannot be written down, such as a table's event; `Got` holds
 only your data.
 
-An app that needs none of this uses `rakt.App` and `rakt.run`, and has no threads, no network and no database in it.
+An app that needs none of this uses `raktui.App` and `raktui.run`, and has no threads, no network and no database in it.
 
 ### Reads and writes
 
@@ -91,24 +91,24 @@ read that was under way during a write is made again, as it may hold what was th
 When a window closes, reads are given up and the writes asked for are still made. A browser gives a page no time for that: what was
 not written when the tab closes is lost.
 
-`rakt.live.retry(tries, first, op)` in `work` asks again when a source does not answer. Use it for reads, not for payments.
+`raktui.live.retry(tries, first, op)` in `work` asks again when a source does not answer. Use it for reads, not for payments.
 
 To look again now and then, let `on` send itself a message with `cmds.after(delay, msg)`, and ask when it comes.
 
 ## Loading, empty, failed
 
-`rakt.Remote<T>` holds a value from elsewhere: not here yet, here, being asked for again, or refused. `rakt.remote(..)` draws each:
-placeholders, the value, or what went wrong with a button to try again. `rakt.trouble(..)` is only the last of these:
+`raktui.Remote<T>` holds a value from elsewhere: not here yet, here, being asked for again, or refused. `raktui.remote(..)` draws each:
+placeholders, the value, or what went wrong with a button to try again. `raktui.trouble(..)` is only the last of these:
 
 ```blood
-rakt.trouble(mut v, t, "trouble", s.orders.page.trouble, .Again)
+raktui.trouble(mut v, t, "trouble", s.orders.page.trouble, .Again)
 ```
 
 A value that was here stays when asking again fails, and the trouble is shown above it.
 
 ## A table at its source
 
-`rakt.RemoteTable<T>` holds one page of a long list. Sorting, paging and searching ask the source, which is given a `rakt.PageAsk`: a
+`raktui.RemoteTable<T>` holds one page of a long list. Sorting, paging and searching ask the source, which is given a `raktui.PageAsk`: a
 plain value with the page, its size, the field to sort by and the text to look for. At the end of `on`:
 
 ```blood
@@ -124,10 +124,10 @@ s.orders.got(t, spec(), .Ok(page.clone()))
 Your record says what tells it from every other, so that a ticked row stays ticked on whatever line it comes back:
 
 ```blood
-impl rakt.Keyed for Order { fn key(o: Order) -> str { "${o.id}" } }
+impl raktui.Keyed for Order { fn key(o: Order) -> str { "${o.id}" } }
 ```
 
-`rakt.sql.page` answers a `PageAsk` from a table in a database, and `ask.of(..)` from a list in memory.
+`raktui.sql.page` answers a `PageAsk` from a table in a database, and `ask.of(..)` from a list in memory.
 
 ## Changing data
 
@@ -143,11 +143,11 @@ s.orders.edit(move now)
 ```blood
 .Save { order } => {
     s.orders.saved(order, .None)
-    let _ = s.toasts.show(rakt.Toast { kind: .Error, title: "Not saved", said: why.clone(), stay_ms: 0 })
+    let _ = s.toasts.show(raktui.Toast { kind: .Error, title: "Not saved", said: why.clone(), stay_ms: 0 })
 }
 ```
 
-Away from a table, `rakt.Edits<T>` does the same for any list.
+Away from a table, `raktui.Edits<T>` does the same for any list.
 
 ## The source is a service
 
@@ -155,7 +155,7 @@ Say what the screen needs of its source, and write a layer for each place it can
 
 ```blood
 pub service Orders {
-    fn page(ask: rakt.PageAsk) -> rakt.Page<Order> fails { Refused }
+    fn page(ask: raktui.PageAsk) -> raktui.Page<Order> fails { Refused }
     fn save(order: Order) -> Order fails { Refused }
     fn note() -> str
 }
@@ -175,12 +175,12 @@ and do not use it in production.** In a browser the requests are the browser's o
 
 ## Undo and redo
 
-`rakt.History<T>` holds the states a value went through. `record` adds one with the words for it, `undo` and `redo` walk, `now` is
+`raktui.History<T>` holds the states a value went through. `record` adds one with the words for it, `undo` and `redo` walk, `now` is
 the value to draw. The bar shows where you are:
 
 ```blood
-let bar = rakt.UndoRedoSpec { can_undo: s.items.can_undo(), can_redo: s.items.can_redo(), step: s.items.step, total: s.items.total(), latest: s.items.latest() }
-rakt.undo_redo_bar(mut v, t, "undo", bar, { ev => .Undo { ev } })
+let bar = raktui.UndoRedoSpec { can_undo: s.items.can_undo(), can_redo: s.items.can_redo(), step: s.items.step, total: s.items.total(), latest: s.items.latest() }
+raktui.undo_redo_bar(mut v, t, "undo", bar, { ev => .Undo { ev } })
 ```
 
 ```blood
@@ -209,13 +209,13 @@ when they are pressed. One line in `on` does all of it, and says why a file was 
 ```blood
 .File(edit) => { s.why = RULES.take(mut t, mut s.files, edit) }
 
-const RULES: rakt.FileRules = rakt.FileRules { accept: "image/*, .pdf", max_size: 10000000, max_files: 5 }
+const RULES: raktui.FileRules = raktui.FileRules { accept: "image/*, .pdf", max_size: 10000000, max_files: 5 }
 ```
 
-`s.files` is a list of `rakt.FileRow`. Each has a name, a size and `at`, where `std.sys.Fs` can read it. In a browser that is a path of
+`s.files` is a list of `raktui.FileRow`. Each has a name, a size and `at`, where `std.sys.Fs` can read it. In a browser that is a path of
 the page's own: the file is in the page's memory, up to 256 MB in all, and nothing is sent anywhere.
 
-- `rakt.takes_files(mut v) { move files => .Dropped(move files) }` makes the box just closed take files. `t.live.held` is its id while some are over it.
+- `raktui.takes_files(mut v) { move files => .Dropped(move files) }` makes the box just closed take files. `t.live.held` is its id while some are over it.
 - `t.choose(id, ["csv"], false)` opens the dialog for that box. With `ui.Id.none()` the files come to `App.files`, as do those dropped
   where nothing takes them.
 - `t.save("donors.csv", bytes)` asks where to put a file, and in a browser downloads it.
@@ -228,7 +228,7 @@ file parts works yet.
 ## In a browser
 
 The same app runs on a page. `web/records` is `examples/records` as a WebAssembly module: the page draws with one instance of it, and
-a worker runs `work` in another. `rakt.page.http` sends requests as the browser does, and `rakt.page.sql` is SQLite's own build for
+a worker runs `work` in another. `raktui.page.http` sends requests as the browser does, and `raktui.page.sql` is SQLite's own build for
 WebAssembly, loaded only when it is first used. It keeps the database in the site's private files, where one tab at a time can have
 it open; a browser without such files keeps it in memory, and the app is told.
 
@@ -239,7 +239,7 @@ A request under way in the worker cannot be broken off, and one thing is done at
 
 ## Testing
 
-`rakt.Trial` runs an app with no window and no source. The test reads what was asked for and answers it when, and in what order, it
+`raktui.Trial` runs an app with no window and no source. The test reads what was asked for and answers it when, and in what order, it
 likes:
 
 ```blood

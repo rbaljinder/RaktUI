@@ -1,0 +1,159 @@
+/// Panes side by side or one over another, with a line between each two that can be dragged.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum PaneAct {
+    /// The line after pane `bar` was dragged by this share of the whole since it was taken hold of.
+    Drag { bar: u64, by: f32 }
+    /// The drag ended; one that was not kept goes back to where it began.
+    Drop { kept: bool }
+    /// A key moved the line.
+    Step { bar: u64, by: f32 }
+}
+
+/// How the panes share the room. The app keeps one and hands it each `PaneAct`.
+@derive(Eq)
+pub struct Panes {
+    /// Of 1, one share a pane.
+    pub shares: Vec<f32>
+    /// The smallest share of each pane; for one without, what `take` is given.
+    pub leasts: Vec<f32> = []
+    /// What each pane holds, for the lines between them to say to assistive technology.
+    pub names: Vec<str> = []
+    from: Vec<f32>
+}
+
+/// Panes with these shares, whatever they add up to.
+pub fn Panes.new(shares: [f32]) -> Panes {
+    let sum: f32 = 0.0
+    for s in shares { sum += ui.nonneg_f32(s) }
+    let out: Vec<f32> = []
+    for s in shares { out.push(if sum > 0.0 { ui.nonneg_f32(s) / sum } else { 1.0 / shares.len().to_f32() }) }
+    Panes { shares: move out, from: [] }
+}
+
+/// Moves a line. Neither pane beside it gets smaller than `least`, and the others keep their size.
+pub fn Panes.take(mut p: Panes, act: PaneAct, least: f32 = 0.1) {
+    match act {
+        .Drag { bar, by } => {
+            if p.from.len() != p.shares.len() { p.from = p.shares.clone() }
+            pane_shift(mut p, bar, by, least)
+        }
+        .Step { bar, by } => {
+            p.from = p.shares.clone()
+            pane_shift(mut p, bar, by, least)
+            p.from.clear()
+        }
+        .Drop { kept } => {
+            if !kept && p.from.len() == p.shares.len() { p.shares = p.from.clone() }
+            p.from.clear()
+        }
+    }
+}
+
+fn pane_least(p: Panes, i: u64, least: f32) -> f32 { if i < p.leasts.len() { p.leasts[i] } else { least } }
+
+fn pane_shift(mut p: Panes, bar: u64, by: f32, least: f32) {
+    if bar + 1 >= p.from.len() { return }
+    let both = p.from[bar] + p.from[bar + 1]
+    let low = pane_least(p, bar, least)
+    let high = pane_least(p, bar + 1, least)
+    // Two that ask for more than there is share it as they ask.
+    if low + high > both {
+        low = both * low / (low + high)
+        high = both - low
+    }
+    let next = p.from[bar] + by
+    let first = if next < low { low } else if next > both - high { both - high } else { next }
+    p.shares[bar] = first
+    p.shares[bar + 1] = both - first
+}
+
+@derive(Copy)
+pub struct PanesSpec {
+    /// One pane over another.
+    pub tall: bool = false
+    /// A mark to take hold of in the middle of each line.
+    pub grip: bool = false
+    /// A border around the lot.
+    pub framed: bool = true
+}
+
+/// The panes, as large as the room they are given. `pane` draws one of them. A line is dragged, or moved with the arrows
+/// by a twentieth, or by a tenth with Shift; Home and End take it as far as it goes.
+pub fn resizable<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, panes: Panes, spec: PanesSpec, on: |PaneAct| -> Msg, pane: |mut ui.View<Msg>, u64| -> ()) {
+    let frame = t.part(raktui.parts.layout.PANES)
+    let size = t.size_of(v.scope_id().child(key))
+    let n = panes.shares.len()
+    let line = t.part(raktui.parts.layout.PANES_BAR).w
+    let edge = if spec.framed { frame.edge.top } else { 0.0 }
+    let whole = match size { .Some(s) => if spec.tall { s.1 } else { s.0 }, .None => 0.0 }
+    let room = ui.nonneg_f32(whole - edge * 2.0 - line * (n.to_f32() - 1.0))
+    let skin = frame.to_owned()
+    if !spec.framed {
+        skin.edge = ui.Insets.zero()
+        skin.radii = ui.CornerRadii.new(0.0, 0.0, 0.0, 0.0)
+    }
+    let d = raktui.open(mut v, t, key, skin, .Stack, ui.Box { w: .Fill, h: .Fill }, raktui.Wear { clip: true })
+    let all = if spec.tall { v.open_col("all", ui.Box { h: .Fill }) } else { v.open_row("all", ui.Box { h: .Fill }) }
+    let clip = v.style(ui.Style { clip_children: true })
+    for i in 0..n {
+        let share: ui.Sizing = if room > 0.0 && i + 1 < n { .Fixed { pt: room * panes.shares[i] } } else { .Fill }
+        let one = v.open_stack("p$i", if spec.tall { ui.Box { style: clip, h: share } } else { ui.Box { style: clip, w: share, h: .Fill } })
+        pane(mut v, i)
+        v.end(move one)
+        if i + 1 < n { v.rect("g$i", ui.Box { w: if spec.tall { .Fill } else { .Fixed { pt: line } }, h: if spec.tall { .Fixed { pt: line } } else { .Fill } }) }
+    }
+    v.end(move all)
+    // The lines go over the panes, so what can be taken hold of is wider than what shows.
+    let at: f32 = 0.0
+    for i in 1..n {
+        at += room * panes.shares[i - 1]
+        if room > 0.0 { pane_bar(mut v, t, i - 1, at + line * (i.to_f32() - 1.0), room, panes, spec, on) }
+    }
+    raktui.close(mut v, move d, skin, raktui.Wear { clip: true })
+}
+
+const PANE_REACH: f32 = 4.0
+
+/// The line `at` points from the start, and the strip around it that can be taken hold of.
+fn pane_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, bar: u64, at: f32, room: f32, panes: Panes, spec: PanesSpec, on: |PaneAct| -> Msg) {
+    let skin = if spec.tall { raktui.parts.layout.PANES_BAR_TALL } else if spec.grip { raktui.parts.layout.PANES_GRIP_BAR } else { raktui.parts.layout.PANES_BAR }
+    let wide = t.part(raktui.parts.layout.PANES_BAR).w
+    let lead = ui.nonneg_f32(at - PANE_REACH)
+    let reach = at - lead
+    let strip: ui.Sizing = .Fixed { pt: reach + wide + PANE_REACH }
+    v.stack("b$bar", ui.Box { h: .Fill, pad: ui.Insets { left: if spec.tall { 0.0 } else { lead }, top: if spec.tall { lead } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { v =>
+        let id = v.scope_id().child("hit")
+        let g = v.open_stack("hit", if spec.tall { ui.Box { h: strip } } else { ui.Box { w: strip, h: .Fill } })
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .None
+                .Move => .Some(on(PaneAct.Drag { bar, by: (if spec.tall { ev.dy } else { ev.dx }) / room }))
+                .End => .Some(on(PaneAct.Drop { kept: true }))
+                .Cancel => .Some(on(PaneAct.Drop { kept: false }))
+            }
+        }
+        let share = "${(panes.shares[bar] * 100.0).round().to_u64()}%"
+        v.describe(0u8, if bar + 1 < panes.names.len() { t.say_of("Resize {one} and {other}, {share}", [("one", "${panes.names[bar]}"), ("other", "${panes.names[bar + 1]}"), ("share", "${share}")]) } else { t.say_of("Share of the panes, {share}", [("share", "${share}")]) })
+        let less: ui.KeyIn = if spec.tall { .Up } else { .Left }
+        let more: ui.KeyIn = if spec.tall { .Down } else { .Right }
+        for i in 0..2 {
+            let by = if i == 0 { 0.05 } else { 0.1 }
+            v.on_key(less, ui.Mods { shift: i == 1 }, on(PaneAct.Step { bar, by: 0.0 - by }))
+            v.on_key(more, ui.Mods { shift: i == 1 }, on(PaneAct.Step { bar, by }))
+        }
+        v.on_key(.Home, ui.Mods {}, on(PaneAct.Step { bar, by: -1.0 }))
+        v.on_key(.End, ui.Mods {}, on(PaneAct.Step { bar, by: 1.0 }))
+        let state = t.state(mut v, id)
+        let p = t.part_in(skin, state)
+        v.col("line", ui.Box { h: .Fill, pad: ui.Insets { left: if spec.tall { 0.0 } else { reach }, top: if spec.tall { reach } else { 0.0 }, right: 0.0, bottom: 0.0 } }) { v =>
+            raktui.box(mut v, t, "r", p, .Row, if spec.tall { ui.Box { h: .Fixed { pt: wide } } } else { ui.Box { w: .Fixed { pt: wide }, h: .Fill } }) { _ => () }
+        }
+        if spec.grip {
+            let p = t.part(raktui.parts.layout.PANES_GRIP)
+            v.row("grip", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => raktui.box(mut v, t, "g", p, .Row, ui.Box.fixed(p.w, p.h)) { _ => () } }
+        }
+        v.end(move g)
+    }
+}

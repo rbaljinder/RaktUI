@@ -50,10 +50,10 @@ is a `v.col` with one gap, `.Field`, between all its parts.
 list, with a button back.
 
 ```blood
-rakt.fill_page(mut v, t, "letters", 420.0) { v, w, tall =>
+raktui.fill_page(mut v, t, "letters", 420.0) { v, w, tall =>
     // With room for both, the newest letter is open until another is chosen.
-    let on = rakt.SplitState { chosen: if s.mail.chosen is .None && w > letters().breaks { .Some(0) } else { s.mail.chosen }, ..s.mail.clone() }
-    rakt.split_view(mut v, t, "split", letter_items(), on, rakt.SplitViewSpec { tall, ..letters() }, { move e => .Mail(move e) }) { v, move piece =>
+    let on = raktui.SplitState { chosen: if s.mail.chosen is .None && w > letters().breaks { .Some(0) } else { s.mail.chosen }, ..s.mail.clone() }
+    raktui.split_view(mut v, t, "split", letter_items(), on, raktui.SplitViewSpec { tall, ..letters() }, { move e => .Mail(move e) }) { v, move piece =>
         if piece is .Detail { letter(mut v, t, s, LETTERS[on.chosen ?? 0]) }
     }
 }
@@ -69,11 +69,11 @@ The side stays while the sections scroll past it. `reading` says which section i
 marked.
 
 ```blood
-if rakt.split_narrow(mut v) { rakt.split_bar(mut v, t, "open", "Sections", 0, .Sections(true)) }
-let spec = rakt.SplitSpec { side: 200.0 }
-let list = rakt.split_part_id(v.scope_id(), "split", spec, .Main).child("list")
-let at = rakt.reading(v, t, list, SECTIONS[..], s.section)
-rakt.split(mut v, t, "split", spec) { v, part =>
+if raktui.split_narrow(mut v) { raktui.split_bar(mut v, t, "open", "Sections", 0, .Sections(true)) }
+let spec = raktui.SplitSpec { side: 200.0 }
+let list = raktui.split_part_id(v.scope_id(), "split", spec, .Main).child("list")
+let at = raktui.reading(v, t, list, SECTIONS[..], s.section)
+raktui.split(mut v, t, "split", spec) { v, part =>
     match part {
         .Side => links(mut v, t, at, spec.side)
         .Main => v.col("list", ui.Box { gap: t.gap(.Field) }) { v => for i in 0..SECTIONS.len() { section(mut v, t, s, i) } }
@@ -99,13 +99,13 @@ A link scrolls to its section with `t.show`, given the section's key:
 where each can have 320 points.
 
 ```blood
-rakt.beside(mut v, t, "charts", rakt.BesideSpec { rail: 340.0, stack_below: 760.0, gap: .Some(.Field), even: true }) { v, part =>
+raktui.beside(mut v, t, "charts", raktui.BesideSpec { rail: 340.0, stack_below: 760.0, gap: .Some(.Field), even: true }) { v, part =>
     match part { .Main => by_month(mut v, t, s), .Side => today(mut v, t, s) }
 }
 ```
 
 ```blood
-rakt.grid(mut v, t, "more", rakt.GridSpec { least: 320.0, gap: .Field }, 2) { v, i => if i == 0 { places(mut v, t) } else { trips(mut v, t) } }
+raktui.grid(mut v, t, "more", raktui.GridSpec { least: 320.0, gap: .Field }, 2) { v, i => if i == 0 { places(mut v, t) } else { trips(mut v, t) } }
 ```
 
 ## A form
@@ -115,11 +115,11 @@ rakt.grid(mut v, t, "more", rakt.GridSpec { least: 320.0, gap: .Field }, 2) { v,
 The bar is in sight from the start and comes to rest under the last field.
 
 ```blood
-rakt.with_foot(mut v, t, "form", { v => drive_fields(mut v, t, s) }) { v =>
-    rakt.form_actions(mut v, t, "acts", rakt.FormActionsSpec { sticky: true }) { v =>
-        rakt.button(mut v, t, "drop", "Cancel", rakt.ButtonSpec { variant: .Ghost }, .Go("inbox"))
-        rakt.button(mut v, t, "keep", "Save draft", rakt.ButtonSpec {}, .Nothing)
-        rakt.button(mut v, t, "book", "Book the drive", rakt.ButtonSpec { variant: .Primary }, .Go("dashboard"))
+raktui.with_foot(mut v, t, "form", { v => drive_fields(mut v, t, s) }) { v =>
+    raktui.form_actions(mut v, t, "acts", raktui.FormActionsSpec { sticky: true }) { v =>
+        raktui.button(mut v, t, "drop", "Cancel", raktui.ButtonSpec { variant: .Ghost }, .Go("inbox"))
+        raktui.button(mut v, t, "keep", "Save draft", raktui.ButtonSpec {}, .Nothing)
+        raktui.button(mut v, t, "book", "Book the drive", raktui.ButtonSpec { variant: .Primary }, .Go("dashboard"))
     }
 }
 ```
@@ -127,7 +127,7 @@ rakt.with_foot(mut v, t, "form", { v => drive_fields(mut v, t, s) }) { v =>
 `form_section` puts a section's words beside its fields, and `form_columns` the fields in columns:
 
 ```blood
-rakt.form_columns(mut v, t, "fields", rakt.FormColumnsSpec { columns }, which.len) { v, n => said(mut v, t, s, which[n]) }
+raktui.form_columns(mut v, t, "fields", raktui.FormColumnsSpec { columns }, which.len) { v, n => said(mut v, t, s, which[n]) }
 ```
 
 ## A workspace
@@ -138,7 +138,7 @@ Three panes with lines to drag, or to move with the arrow keys, in a `fill_page`
 one is shown. The app holds a `Panes` and gives it each `PaneAct` with `take`.
 
 ```blood
-rakt.resizable(mut v, t, "panes", s.panes, rakt.PanesSpec {}, { act => .Drag(act) }) { v, i => pane(mut v, t, s, i, h) }
+raktui.resizable(mut v, t, "panes", s.panes, raktui.PanesSpec {}, { act => .Drag(act) }) { v, i => pane(mut v, t, s, i, h) }
 ```
 
 Each pane draws what is in it in a `v.scroll`, so that it scrolls by itself.

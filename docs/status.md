@@ -40,7 +40,7 @@ and dark, at rest.
   pager's buttons and toggles give like a button too, where mistri's stay as they are. Toggles in a joined row do not, as a gap would open.
 - A focus ring can be covered by the next control beside it; a browser paints outlines above.
 - Nothing that moves is measured while it moves: spinners and waiting bars are in another phase in each picture.
-- Movement goes by mistri's five durations and its curve (`rakt/core/motion.blood`), on springs without a bounce. The pictures are
+- Movement goes by mistri's five durations and its curve (`raktui/core/motion.blood`), on springs without a bounce. The pictures are
   measured with it off. What is different: nothing is scaled, so a menu or dialog does not
   grow from 97%; what closes fades for a moment, where mistri takes it away at once; pictures and
   drawn lines in what closes go at once, as the toolkit keeps only grounds and words of it; and a chart's figures go to their new
@@ -205,7 +205,7 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
 
 ## Drawn answers
 
-mistri has nothing like `rakt.DrawnAnswer` ([docs/drawn.md](drawn.md)), so no picture is compared with one of its. Tests draw every example in the
+mistri has nothing like `raktui.DrawnAnswer` ([docs/drawn.md](drawn.md)), so no picture is compared with one of its. Tests draw every example in the
 guide, feed it what is broken, endless or out of order, and build the code it writes. `examples/ask`
 answers with what was written beforehand, or asks Claude when it is started with `--claude`. That has been tried against a stand-in
 and as far as the door of the real one, not with an account yet: how well a model keeps to the guide is not known.
@@ -268,7 +268,7 @@ The colour field reads no CSS colour names and has no eyedropper.
 tokens; the tour has no media slot or arrow; emoji beyond six are drawn as text. With the pointer or the focus on them they were compared in Workshop light only; the focus pictures of
 the reactions, the timeline and the sheets of a workbook do not match (20 to 30% wrong) and have not been looked into. The
 wizard, the account page and the sign-in card check what is typed in their own way, not with `Checks`. Tab brings into view what
-is out of sight in the toolkit's `v.scroll`, not in `rakt.scroll_area`. A text of 5,000 lines that all wrap takes some 35 ms a
+is out of sight in the toolkit's `v.scroll`, not in `raktui.scroll_area`. A text of 5,000 lines that all wrap takes some 35 ms a
 key, one whose lines fit 2 to 3 ms.
 
 **navigation**: tabs have no `listInset`, `hideIconsOnNarrow` or narrow-window rules;

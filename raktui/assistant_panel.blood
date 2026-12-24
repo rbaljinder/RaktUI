@@ -1,0 +1,366 @@
+/// The assistant itself: its head, the conversation or a way into one, and the composer under it.
+namespace raktui
+
+/// Where the assistant stands.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum AssistantPlace { Inline, Sidebar, Floating, Fullscreen, Page }
+
+/// A question ready to be asked.
+pub struct Starter {
+    pub title: str
+    pub prompt: str
+    /// The line under the title, such as what comes back; empty for the prompt.
+    pub said: str = ""
+    pub category: str = ""
+    /// From `raktui.icons`; empty for the assistant's own spark.
+    pub icon: str = ""
+}
+
+/// A button of the app's own in the assistant's head.
+pub struct AssistantTool { pub label: str, pub icon: str = "" }
+
+pub struct AssistantSpec {
+    pub title: str = "Assistant"
+    pub subtitle: str = ""
+    /// The assistant's settings to choose from; none to leave the choice out.
+    pub models: Vec<raktui.ListOption> = []
+    pub model: u64 = 0
+    pub thread: raktui.ThreadSpec = raktui.ThreadSpec {}
+    pub composer: raktui.PromptSpec = raktui.PromptSpec {}
+    pub starters: Vec<Starter> = []
+    pub empty: str = "How can I help?"
+    pub empty_line: str = ""
+    /// As tall as the room it is given and without an edge of its own; in a place other than `.Inline` it always is.
+    pub fill: bool = false
+    pub place: AssistantPlace = .Inline
+    /// Beside a list of conversations, as `SurfaceSpec.railed` has it. mistri's panel is then only as tall as what is said,
+    /// with the composer right under it, and the pane scrolls.
+    pub railed: bool = false
+    /// Where it can be moved to by its head; none to leave the buttons out.
+    pub places: Vec<AssistantPlace> = []
+    /// Has a page of its own to open.
+    pub paged: bool = false
+    pub closes: bool = false
+    /// In the head, before the assistant's own buttons.
+    pub tools: Vec<AssistantTool> = []
+    /// For answers that are longer than the room: what comes is followed only until the last question is at the top, so that the
+    /// answer stands still from its first words and is read from there.
+    pub from_top: bool = false
+}
+
+pub struct AssistantState {
+    pub composer: raktui.PromptState = raktui.PromptState {}
+    pub thread: raktui.ThreadState = raktui.ThreadState {}
+    model: raktui.ListState = raktui.ListState {}
+    at: raktui.Scrolled = raktui.Scrolled {}
+    /// Reading further up: the newest words no longer pull the thread along.
+    away: bool = false
+}
+
+@derive(Show)
+pub enum AssistantEvent {
+    Composer(raktui.PromptEvent)
+    Thread(raktui.ThreadEvent)
+    Model(raktui.Picked)
+    /// `most` is as far as the thread goes, and `now` where it stood.
+    Scroll { act: raktui.ScrollAct, most: f32, now: f32 }
+    New
+    Clear
+    /// One of `tools`.
+    Tool(u64)
+    Start(u64)
+    Place(AssistantPlace)
+    Page
+    Close
+}
+
+@derive(Eq)
+pub enum AssistantAsk {
+    /// Ask this; a starter's prompt comes the same way.
+    Say(str)
+    Composer(raktui.PromptAsk)
+    Thread(raktui.ThreadAsk)
+    Model(u64)
+    New
+    Clear
+    Tool(u64)
+    Place(AssistantPlace)
+    Page
+    Close
+}
+
+/// Follows an event, and gives back what the app has to do about it.
+pub fn AssistantState.take(mut s: AssistantState, spec: AssistantSpec, messages: Vec<raktui.Message>, move ev: AssistantEvent) -> Option<AssistantAsk> {
+    match move ev {
+        .Composer(ev) => {
+            let .Some(ask) = s.composer.take(spec.composer, move ev) else { return .None }
+            match move ask {
+                .Send(words) => {
+                    // Asking brings the reader back to the end, where the answer will be.
+                    s.away = false
+                    .Some(.Say(move words))
+                }
+                other => .Some(.Composer(move other))
+            }
+        }
+        .Thread(ev) => match s.thread.take(messages, spec.thread, ev) { .Some(ask) => .Some(.Thread(move ask)), .None => .None }
+        .Model(picked) => {
+            let raktui.Picked { state, pick } = move picked
+            s.model = move state
+            if pick is .Option { ix } { .Some(.Model(ix)) } else { .None }
+        }
+        .Scroll { act, most, now } => {
+            if !s.away { s.at = raktui.Scrolled { x: 0.0, y: now, held: s.at.held, from_y: s.at.from_y } }
+            s.at.take(act)
+            // One that stands still at the top of an answer, or at its greeting, has no end to come back to.
+            s.away = if spec.from_top || messages.len() == 0 { s.away || s.at.y != now } else { s.at.y + 24.0 < most }
+            .None
+        }
+        .New => {
+            s.away = false
+            .Some(.New)
+        }
+        .Clear => {
+            s.away = false
+            .Some(.Clear)
+        }
+        .Start(ix) => {
+            s.away = false
+            if ix < spec.starters.len() { .Some(.Say(spec.starters[ix].prompt.clone())) } else { .None }
+        }
+        .Tool(ix) => .Some(.Tool(ix))
+        .Place(place) => .Some(.Place(place))
+        .Page => .Some(.Page)
+        .Close => .Some(.Close)
+    }
+}
+
+/// Goes to the newest words, as a question does: for an answer that comes of something else, such as a button in the last.
+pub fn AssistantState.newest(mut s: AssistantState) { s.away = false }
+
+const PANEL_LEAST: f32 = 480.0
+const PANEL_MOST: f32 = 704.0
+/// In a wide place the words stay as wide as a page of text.
+const PANEL_PAGE: f32 = 760.0
+
+/// `block` draws a piece of an answer's own, by the message's number and its own, as `raktui.thread` says.
+pub fn assistant_panel<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: AssistantSpec, messages: Vec<raktui.Message>, state: AssistantState, send: |move AssistantEvent| -> Msg,
+    block: |mut ui.View<Msg>, u64, u64| -> (),
+) {
+    let fill = spec.fill || spec.place != .Inline
+    let p = t.part(if fill { raktui.parts.ai.PANEL_FILL } else { raktui.parts.ai.PANEL_BOX })
+    let wide = spec.place == .Fullscreen || spec.place == .Page
+    let id = v.scope_id().child(key)
+    let stream = id.child("in").child("stream")
+    let pad = t.part(raktui.parts.ai.PANEL_STREAM).pad
+    let whole = head_size(t, id, v.width()) - p.edge.left - p.edge.right
+    let room = ui.nonneg_f32(whole - pad.left - pad.right)
+    let words = if wide && room > PANEL_PAGE { PANEL_PAGE } else { room }
+    let said = stream.child("scroll").child("box").child("in").child("view").child("up").child("left").child("all")
+    let all = match t.size_of(said) { .Some(s) => s.1, .None => 0.0 }
+    // Everything but the conversation, and the height left for that.
+    let around = panel_height(t, id.child("in").child("head")) + panel_height(t, id.child("in").child("foot")) + p.edge.top + p.edge.bottom
+    let some = if messages.len() > 0 { all } else { panel_height(t, said.child("rows").child("pad").child("middle").child("empty")) + pad.top + pad.bottom }
+    let loose = spec.railed && wide && v.width() > SURFACE_PHONE
+    let high = if loose { some + around } else if fill { panel_height(t, id) } else { between(some + around, PANEL_LEAST, PANEL_MOST) }
+    let open = ui.nonneg_f32(high - around)
+    let most = raktui.scroll_end(all - open)
+    let tall: ui.Sizing = if fill && !loose { .Fill } else { .Fixed { pt: high } }
+    let d = raktui.open(mut v, t, key, p, .Col, ui.Box { h: tall }, raktui.Wear { clip: true })
+    v.describe(0u8, t.say(spec.title))
+    panel_head(mut v, t, spec, state, messages.len() > 0, send)
+    let ground = v.open_stack("stream", ui.Box { h: .Fill, style: v.style(ui.Style { bg: t.part(raktui.parts.ai.PANEL_STREAM).bg }) })
+    let at = if state.away { state.at } else { raktui.Scrolled { x: 0.0, y: if messages.len() == 0 { 0.0 } else if spec.from_top { panel_top(t, said, messages, most) } else { most } } }
+    let least = ui.nonneg_f32(open - pad.top - pad.bottom)
+    let shown = raktui.scroll_open(mut v, t, "scroll", t.say("Conversation"), at, raktui.ScrollSpec { h: if open > 0.0 { open } else { 320.0 }, bare: true })
+    panel_said(mut v, t, spec, messages, state, pad, words, least, send, block)
+    raktui.scroll_close(mut v, t, move shown, |act| send(.Scroll { act, most, now: at.y }))
+    v.end(move ground)
+    let foot = t.part(raktui.parts.ai.PANEL_FOOT)
+    let under = raktui.open(mut v, t, "foot", foot, .Col, ui.Box { h: .Hug, align: .Center }, raktui.Wear {})
+    let own = ui.nonneg_f32(whole - foot.insets().left - foot.insets().right)
+    let across = if wide && own > PANEL_PAGE { PANEL_PAGE } else { own }
+    let slot = v.open_stack("slot", ui.Box { w: .Fixed { pt: across }, h: .Hug })
+    // The composer speaks its own events, for the compiler lets no handler keep a closure around a closure.
+    v.scope("composer", |move ev: PromptEvent| -> Msg { send(.Composer(move ev)) }) { v => composer_wide(mut v, t, "box", spec.composer, state.composer, across, spec.place != .Inline, false, |move ev| move ev, |mut _v| {}) }
+    v.end(move slot)
+    raktui.close(mut v, move under, foot, raktui.Wear {})
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+}
+
+/// Where the last question stands at the top of the room, or the end where that comes first.
+fn panel_top(t: raktui.Theme, said: ui.Id, messages: Vec<raktui.Message>, most: f32) -> f32 {
+    let from = messages.len()
+    while from > 0 {
+        from -= 1
+        if messages[from].by == .Person { break }
+    }
+    let bubble = said.child("rows").child("pad").child("slot").child("thread").child("turns").child("m$from").child("bubble")
+    let (.Some(whole), .Some(asked)) = (t.place_of(said), t.place_of(bubble)) else { return most }
+    let top = ui.nonneg_f32(asked.y - whole.y - t.part(raktui.parts.ai.PANEL_STREAM).pad.top)
+    if top < most { top } else { most }
+}
+
+fn panel_height(t: raktui.Theme, id: ui.Id) -> f32 { match t.size_of(id) { .Some(s) => s.1, .None => 0.0 } }
+
+fn panel_said<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, spec: AssistantSpec, messages: Vec<raktui.Message>, state: AssistantState, pad: ui.Insets, room: f32, least: f32,
+    send: |move AssistantEvent| -> Msg, block: |mut ui.View<Msg>, u64, u64| -> (),
+) {
+    let around = v.open_col("pad", ui.Box { h: .Hug, pad, align: .Center })
+    if messages.len() > 0 {
+        let slot = v.open_stack("slot", ui.Box { w: .Fixed { pt: room }, h: .Hug })
+        thread_wide(mut v, t, "thread", messages, state.thread, raktui.ThreadSpec { apart: spec.place != .Inline && spec.place != .Page, author: spec.thread.author.clone(), thoughts: spec.thread.thoughts, paged: spec.thread.paged }, room, |move ev| send(.Thread(move ev)), block)
+        v.end(move slot)
+    } else {
+        let g = v.open_col("middle", ui.Box { w: .Fixed { pt: room }, h: .Hug, min_h: least })
+        let one = v.open_stack("empty", ui.Box { h: .Hug })
+        panel_empty(mut v, t, spec, room, send)
+        v.end(move one)
+        v.end(move g)
+    }
+    v.end(move around)
+}
+
+fn panel_empty<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: AssistantSpec, room: f32, send: |move AssistantEvent| -> Msg) {
+    let p = t.part(raktui.parts.ai.EMPTY_BOX)
+    let own = ui.nonneg_f32(room - p.insets().left - p.insets().right)
+    let d = raktui.open(mut v, t, "box", p, .Col, ui.Box { h: .Hug, gap: p.row_gap }, raktui.Wear {})
+    empty_worn(mut v, t, "hero", raktui.EmptyStateSpec { title: t.say(spec.empty), said: spec.empty_line.clone(), icon: raktui.icons.SPARKLE, icon_px: .Some(20.0), icon_weight: .Bold }, t.part(raktui.parts.ai.EMPTY_HERO))
+    let n = spec.starters.len()
+    if n > 0 {
+        let gap = t.part(raktui.parts.ai.EMPTY_GRID).gap
+        // As many columns of 216 points as fit; in a narrow panel one.
+        let cols = if room <= 416.0 { 1 } else { ((own + gap) / (216.0 + gap)).floor().to_u64() }
+        let cols = if cols < 1 { 1 } else if cols > n { n } else { cols }
+        let w = (own - gap * (cols - 1).to_f32()) / cols.to_f32()
+        let grid = v.open_col("grid", ui.Box { h: .Hug, gap })
+        for r in 0..(n + cols - 1) / cols {
+            let row = v.open_row("r$r", ui.Box { h: .Hug, gap })
+            for i in r * cols..(if (r + 1) * cols < n { (r + 1) * cols } else { n }) { panel_starter(mut v, t, i, spec.starters[i], w, send(.Start(i))) }
+            v.end(move row)
+        }
+        v.end(move grid)
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn panel_starter<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, s: Starter, w: f32, move msg: Msg) {
+    let id = v.scope_id().child("s$i")
+    let state = t.state(mut v, id)
+    let p = t.part_in(raktui.parts.ai.EMPTY_CARD, state)
+    let outer = v.open_stack("s$i", ui.Box { w: .Fixed { pt: w }, h: .Fill })
+    v.on_click(move msg)
+    v.describe(0u8, s.title)
+    let d = raktui.open(mut v, t, "face", p, .Col, ui.Box { h: .Fill, gap: p.row_gap }, raktui.Wear {})
+    let top = t.part(raktui.parts.ai.EMPTY_TOP)
+    let arrow = t.part_in(raktui.parts.ai.EMPTY_ARROW, state)
+    let head = v.open_row("top", ui.Box { h: .Hug, align: .Center, gap: top.gap, pad: ui.Insets.zero() })
+    raktui.icon(mut v, "icon", if s.icon.len() > 0 { s.icon } else { raktui.icons.SPARKLE }, 13.0, top.fg, .Bold)
+    let category = t.part(raktui.parts.ai.EMPTY_CATEGORY)
+    if s.category.len() > 0 { raktui.text_in(mut v, "category", category, s.category, .Fill, category.fg) } else { v.spacer("category", .Fill, .Fixed { pt: 0.0 }) }
+    raktui.icon(mut v, "go", raktui.icons.ARROW_RIGHT, 12.0, arrow.fg)
+    v.end(move head)
+    raktui.prose(mut v, "title", t.part(raktui.parts.ai.EMPTY_TITLE), s.title)
+    raktui.clamped(mut v, "prompt", t.part(raktui.parts.ai.EMPTY_PROMPT), if s.said.len() > 0 { s.said } else { s.prompt }, w - p.insets().left - p.insets().right, 2)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    v.end(move outer)
+}
+
+fn panel_tools<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, tools: Vec<AssistantTool>, send: |move AssistantEvent| -> Msg) {
+    // A telephone has no room for the words.
+    let bare = v.width() <= 640.0
+    for i in 0..tools.len() {
+        let spec = raktui.ButtonSpec { variant: .Ghost, size: .Xs, leading: tools[i].icon.clone() }
+        if bare && tools[i].icon.len() > 0 { raktui.icon_button(mut v, t, "tool-$i", tools[i].label, tools[i].icon, spec, send(.Tool(i))) } else { raktui.button(mut v, t, "tool-$i", tools[i].label, spec, send(.Tool(i))) }
+    }
+}
+
+fn panel_head<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, spec: AssistantSpec, state: AssistantState, some: bool, send: |move AssistantEvent| -> Msg) {
+    let head = v.open_stack("head", ui.Box { h: .Hug })
+    let p = t.part(raktui.parts.ai.PANEL_HEAD)
+    let emblem = t.part(raktui.parts.ai.PANEL_EMBLEM)
+    let title = t.part(raktui.parts.ai.PANEL_TITLE)
+    let near = t.part(raktui.parts.ai.PANEL_BRAND).gap
+    let among = t.part(raktui.parts.ai.PANEL_CONTROLS).gap
+    let model_w = t.part(raktui.parts.ai.PANEL_MODEL).w
+    // The model goes under the title where that would be cut beside it.
+    let id = v.scope_id()
+    let controls = id.child("row").child("in").child("line").child("controls")
+    let beside = head_size(t, controls, 0.0) + (if t.size_of(controls.child("in").child("model")) is .None { model_w + among } else { 0.0 })
+    let under = spec.models.len() > 0 && emblem.w + near + tag_width(mut v, title, t.say(spec.title)) + p.gap + beside > inside_width(t, id, p, 1000.0)
+    let d = raktui.open(mut v, t, "row", p, .Col, ui.Box { h: .Hug, gap: p.gap }, raktui.Wear {})
+    let line = v.open_row("line", ui.Box { h: .Hug, align: .Center, gap: p.gap })
+    let brand = v.open_row("brand", ui.Box { h: .Hug, align: .Center, gap: near })
+    let b = ui.Box { w: .Fixed { pt: emblem.w }, h: .Fixed { pt: emblem.h }, align: .Center, justify: .Center }
+    raktui.box(mut v, t, "emblem", emblem, .Row, b) { v => raktui.icon(mut v, "spark", raktui.icons.SPARKLE, 14.0, emblem.fg, .Bold) }
+    let titles = v.open_col("titles", ui.Box { h: .Hug })
+    raktui.text_in(mut v, "title", title, t.say(spec.title), .Fill, title.fg)
+    let sub = t.part(raktui.parts.ai.PANEL_SUBTITLE)
+    if spec.subtitle.len() > 0 { raktui.prose(mut v, "sub", sub, spec.subtitle) }
+    v.end(move titles)
+    v.end(move brand)
+    let hold = v.open_stack("controls", ui.Box { w: .Hug, h: .Hug })
+    let row = v.open_row("in", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: among })
+    if spec.models.len() > 0 && !under { panel_model(mut v, t, spec, state, model_w, send) }
+    let ghost = raktui.ButtonSpec { variant: .Ghost, size: .Xs, icon_weight: .Bold }
+    panel_tools(mut v, t, spec.tools, send)
+    raktui.icon_button(mut v, t, "new", t.say("New thread"), raktui.icons.PLUS, ghost, send(.New))
+    raktui.icon_button(mut v, t, "clear", t.say("Clear thread"), raktui.icons.TRASH, raktui.ButtonSpec { variant: .Ghost, size: .Xs, disabled: !some }, send(.Clear))
+    // A telephone has room for one place only.
+    if (spec.places.len() > 1 || spec.paged) && (v.width() > 640.0 || spec.place == .Inline) { mode_switcher(mut v, t, "places", spec.place, spec.places, spec.paged) { ev => send(match ev { .Place(x) => .Place(x), .Page => .Page }) } }
+    if spec.closes { raktui.icon_button(mut v, t, "close", t.say("Close assistant"), raktui.icons.X, ghost, send(.Close)) }
+    v.end(move row)
+    v.end(move hold)
+    v.end(move line)
+    if under { panel_model(mut v, t, spec, state, model_w, send) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    v.end(move head)
+}
+
+fn panel_model<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: AssistantSpec, state: AssistantState, w: f32, send: |move AssistantEvent| -> Msg) {
+    v.stack("model", ui.Box { w: .Fixed { pt: w }, h: .Hug }) { v =>
+        select_worn(mut v, t, t.say("Select AI model"), spec.models, .Some(spec.model), state.model, raktui.parts.ai.PANEL_MODEL_BOX, raktui.SelectSpec { size: .Xs, framed: true }) { move a => send(.Model(move a)) }
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModeEvent { Place(AssistantPlace), Page }
+
+fn AssistantPlace.named(p: AssistantPlace) -> str {
+    match p { .Sidebar => "Dock as sidebar", .Floating => "Floating window", .Fullscreen => "Full screen", _ => "Open full page" }
+}
+
+/// The places the assistant can stand in, the one it is in pressed. Pressed again, full screen gives way to the first of
+/// the others.
+pub fn mode_switcher<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, place: AssistantPlace, places: Vec<AssistantPlace>, page: bool, on: |ModeEvent| -> Msg) {
+    let p = t.part(raktui.parts.ai.MODE)
+    let d = raktui.open(mut v, t, key, p, .Row, ui.Box { w: .Hug, h: .Hug, align: .Center }, raktui.Wear {})
+    v.describe(0u8, t.say("Assistant layout"))
+    for one in places {
+        let full = one == .Fullscreen
+        let glyph = match one { .Sidebar => raktui.icons.SIDEBAR_SIMPLE, .Floating => raktui.icons.SQUARES_FOUR, _ => raktui.icons.ARROWS_OUT_SIMPLE }
+        let to = if full && place == .Fullscreen && places[0] != .Fullscreen { places[0] } else { one }
+        mode_button(mut v, t, one.named(), glyph, one == place, if full && place == .Fullscreen { t.say("Exit full screen") } else { t.say(one.named()) }, on(.Place(to)))
+    }
+    if page && place != .Page {
+        let line = t.part(raktui.parts.ai.MODE_LINE)
+        if places.len() > 0 {
+            v.row("rule", ui.Box { w: .Hug, h: .Hug, pad: line.margin }) { v => v.rect("r", ui.Box { style: v.style(ui.Style { bg: line.bg }), w: .Fixed { pt: line.w }, h: .Fixed { pt: line.h } }) }
+        }
+        mode_button(mut v, t, "page", raktui.icons.ARROW_UP_RIGHT, false, t.say(AssistantPlace.Page.named()), on(.Page))
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn mode_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, glyph: str, chosen: bool, said: str, move msg: Msg) {
+    let skin = if chosen { raktui.parts.ai.MODE_ON } else { raktui.parts.ai.MODE_BUTTON }
+    let p = t.part(skin)
+    let hold = v.open_stack(key, ui.Box { w: .Hug, h: .Hug })
+    let id = v.scope_id().child("b")
+    let b = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }
+    raktui.press(mut v, t, "b", skin, b, said, if chosen { ui.CHECKED } else { 0u8 }, raktui.Wear {}, move msg) { v, x, _ => raktui.icon(mut v, "glyph", glyph, t.part(raktui.parts.button.GLYPH_XS).w, x.fg) }
+    raktui.tooltip(mut v, t, "tip", id, said)
+    v.end(move hold)
+}

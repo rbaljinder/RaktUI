@@ -1,0 +1,188 @@
+/// Choices drawn as cards: one of several, any of several, and a plain yes or no.
+namespace raktui
+
+/// The narrowest a card gets before the row breaks: seven and ten times the root's sixteen, as mistri's grids say.
+const CARD_MIN: f32 = 112.0
+const TILE_MIN: f32 = 160.0
+
+/// Lays `n` items out in as many equal columns as fit, every item as tall as its row.
+@inline
+fn choice_grid<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, n: u64, min: f32, gap: f32, body: |mut ui.View<Msg>, u64| -> ()) {
+    let cols = choice_columns(t, v.scope_id().child(key), n, min, gap)
+    v.stack(key, ui.Box {}) { v =>
+        v.col("rows", ui.Box { gap }) { v =>
+            for r in 0..(n + cols - 1) / cols {
+                v.row_ix(r, ui.Box { gap }) { v =>
+                    for c in 0..cols {
+                        let i = r * cols + c
+                        v.col_ix(c, ui.Box { h: .Fill }) { v => if i < n { body(mut v, i) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub struct ChoiceCardsSpec {
+    /// The question over the cards.
+    pub label: str = ""
+    pub frame: raktui.ChoiceFrame = raktui.ChoiceFrame {}
+    /// Any number may be on, not only one.
+    pub multiple: bool = false
+}
+
+/// Cards to choose from. `on` says which are on; pressing the `i`th sends `pick(i)`. With `multiple`, `cards_after`
+/// answers what is on then.
+pub fn choice_cards<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, options: [raktui.Choice], on: |u64| -> bool, spec: ChoiceCardsSpec, pick: |u64| -> Msg) {
+    kit_frame(mut v, t, key, spec.label, spec.frame) { v =>
+        let n = options.len()
+        if spec.multiple {
+            v.col("cards", ui.Box { gap: t.part(raktui.parts.choices.TILES).row_gap }) { v =>
+                for i in 0..n { v.col_ix(i, ui.Box {}) { v => tile(mut v, t, options[i], on(i), false, pick(i)) } }
+            }
+        } else {
+            let chosen = first_on(n, on)
+            choice_grid(mut v, t, "cards", n, CARD_MIN, t.part(raktui.parts.choices.CARD_ROW).gap) { v, i => pick_card(mut v, t, options, i, chosen, pick) }
+        }
+    }
+}
+
+fn first_on(n: u64, on: |u64| -> bool) -> Option<u64> {
+    for i in 0..n { if on(i) { return .Some(i) } }
+    .None
+}
+
+/// What is on after the `i`th of several cards is pressed. The `alone` card ("None of these") clears the rest, and
+/// another clears it.
+pub fn cards_after(on: [bool], i: u64, alone: Option<u64>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    let lone = alone == .Some(i)
+    for k in 0..on.len() {
+        out.push(if k == i { !on[i] } else if lone || alone == .Some(k) { false } else { on[k] })
+    }
+    out
+}
+
+fn pick_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, options: [raktui.Choice], i: u64, chosen: Option<u64>, pick: |u64| -> Msg) {
+    let o = options[i]
+    let on = chosen == .Some(i)
+    let nth: u64 = if on { 1 } else { 0 }
+    let skin = raktui.parts.choices.CARD_OFF.plus(nth * CARD_STEP)
+    let flags = ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 })
+    choice_hit(mut v, t, "card", .Stack, ui.Box { h: .Fill }, o.label, flags, o.disabled, pick(i),
+        { v => choice_arrows(mut v, i, options.len(), chosen, { j => options[j].disabled }, pick) }) { v, state =>
+        let p = t.part_in(skin, state)
+        raktui.box(mut v, t, "face", p, .Stack, ui.Box { h: .Fill, pad: ui.Insets.zero() }) { v =>
+            v.col("words", ui.Box { gap: p.row_gap, pad: p.insets() }) { v =>
+                if o.icon.len() > 0 {
+                    let icon = t.part(raktui.parts.choices.CARD_ICON_OFF.plus(nth))
+                    raktui.icon(mut v, "icon", o.icon, icon.w, icon.fg)
+                }
+                raktui.prose(mut v, "label", t.part(raktui.parts.choices.CARD_LABEL_OFF.plus(nth * CARD_STEP)), o.label)
+                if o.hint.len() > 0 { raktui.prose(mut v, "hint", t.part(raktui.parts.choices.TILE_HINT_OFF.plus(nth * TILE_STEP)), o.hint) }
+            }
+            card_dot(mut v, t, p, on, state)
+        }
+    }
+}
+
+/// How far apart the off and on parts of a card, and of a tile, stand in the table.
+const CARD_STEP: u64 = 1
+const TILE_STEP: u64 = 6
+
+/// The round mark at a card's end. Lit, it is a disc in its ring's colour with a dot of the ink that reads on it.
+fn card_dot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, card: raktui.Part, on: bool, state: raktui.State) {
+    let d = t.part(if on { raktui.parts.choices.CARD_DOT_ON } else { raktui.parts.choices.CARD_DOT_OFF })
+    let ring = t.manner.radio[if on { 1u64 } else { 0u64 }]
+    if ring.len() > 0 {
+        return v.col("end", ui.Box { h: .Fill, align: .End, pad: ui.Insets { right: card.insets().left, ..card.insets() } }) { v =>
+            v.decorative()
+            raktui.text(mut v, "dot", d, ring)
+        }
+    }
+    let edge = card.edge.top
+    let pad = ui.Insets { left: 0.0, top: edge + d.y, right: card.w - edge - d.x - d.w, bottom: 0.0 }
+    v.col("end", ui.Box { h: .Fill, align: .End, pad }) { v =>
+        v.decorative()
+        v.stack("dot", ui.Box.fixed(d.w, d.h)) { v =>
+            if t.manner.forged { return ring_forged(mut v, t, "ring", d, d, on, false, if state == .Focus { .Rest } else { state }) }
+            if on {
+                let ring = d.ink[0] ?? d.fg
+                let reads = t.part(raktui.parts.choices.ON_ACCENT).bg ?? d.fg
+                let mid = if reads == ring { card.bg ?? reads } else { reads }
+                v.canvas("lit", ui.Size { w: d.w, h: d.h }) { c, _ =>
+                    let o = ui.canvas.Pt.new(d.w / 2.0, d.h / 2.0)
+                    c.arc(o, d.w / 4.0, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: d.w / 2.0, ink: ring })
+                    c.arc(o, 1.625, 0.0, 6.2831855, ui.canvas.StrokeStyle { width: 3.25, ink: mid })
+                }
+            } else {
+                raktui.box(mut v, t, "ring", d, .Row, ui.Box.fixed(d.w, d.h)) { _v => }
+            }
+        }
+    }
+}
+
+/// A question with two answers, side by side. `answer` is `.None` until there is one.
+pub fn yes_no<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, question: str, yes: str, no: str, answer: Option<bool>, frame: raktui.ChoiceFrame, pick: |bool| -> Msg) {
+    kit_frame(mut v, t, key, question, frame) { v =>
+        v.row("pair", ui.Box { gap: t.part(raktui.parts.choices.PAIR_ROW).gap }) { v =>
+            yes_no_card(mut v, t, "yes", yes, true, answer, pick)
+            yes_no_card(mut v, t, "no", no, false, answer, pick)
+        }
+    }
+}
+
+fn yes_no_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, word: str, means: bool, answer: Option<bool>, pick: |bool| -> Msg) {
+    let on = answer == .Some(means)
+    let nth: u64 = if on { 1 } else { 0 }
+    let skin = raktui.parts.choices.PAIR_OFF.plus(nth)
+    let flags = ui.SELECTABLE | (if on { ui.SELECTED } else { 0u8 })
+    let now: Option<u64> = match answer { .Some(a) => .Some(if a { 0 } else { 1 }), .None => .None }
+    choice_hit(mut v, t, key, .Stack, ui.Box { max_w: t.part(skin).w }, word, flags, false, pick(means),
+        { v => choice_arrows(mut v, if means { 0 } else { 1 }, 2, now, { _ => false }, { i => pick(i == 0) }) }) { v, state =>
+        let p = t.part_in(skin, state)
+        raktui.box(mut v, t, "face", p, .Col, ui.Box {}) { v => raktui.prose(mut v, "word", t.part(raktui.parts.choices.PAIR_LABEL_OFF.plus(nth)), word) }
+    }
+}
+
+pub struct CheckCardsSpec {
+    pub disabled: bool = false
+    /// The words are short enough to stand side by side.
+    pub fit: bool = false
+}
+
+/// Cards of which any number may be on, under no label of their own. Pressing the `i`th sends `toggle(i)`.
+pub fn check_cards<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, cards: [raktui.Choice], on: |u64| -> bool, spec: CheckCardsSpec, toggle: |u64| -> Msg) {
+    let n = cards.len()
+    if spec.fit {
+        choice_grid(mut v, t, key, n, TILE_MIN, t.part(raktui.parts.choices.TILES_FIT).gap) { v, i => tile(mut v, t, cards[i], on(i), spec.disabled, toggle(i)) }
+    } else {
+        v.col(key, ui.Box { gap: t.part(raktui.parts.choices.TILES).row_gap }) { v =>
+            for i in 0..n { v.col_ix(i, ui.Box {}) { v => tile(mut v, t, cards[i], on(i), spec.disabled, toggle(i)) } }
+        }
+    }
+}
+
+fn tile<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, o: raktui.Choice, on: bool, off: bool, move msg: Msg) {
+    let held = off || o.disabled
+    let nth: u64 = if on { TILE_STEP } else { 0 }
+    let base = (if held { raktui.parts.choices.TILE_HELD_OFF } else { raktui.parts.choices.TILE_OFF }).plus(nth)
+    choice_hit(mut v, t, "card", .Stack, ui.Box { h: .Fill }, o.label, if on { ui.CHECKED } else { 0u8 }, held, move msg, { _v => }) { v, state =>
+        let p = t.part_in(base, state)
+        raktui.box(mut v, t, "face", p, .Row, ui.Box { h: .Fill, align: .Center }) { v =>
+            if o.icon.len() > 0 {
+                let icon = t.part(base.plus(4))
+                raktui.icon(mut v, "icon", o.icon, icon.w, icon.fg)
+            }
+            let label = t.part(base.plus(2))
+            v.col("words", ui.Box { gap: label.row_gap }) { v =>
+                raktui.prose(mut v, "label", label, o.label)
+                if o.hint.len() > 0 { raktui.prose(mut v, "hint", t.part(base.plus(3)), o.hint) }
+            }
+            let square = t.part(base.plus(1))
+            if check_written(mut v, t, "box", square, if on { .On } else { .Off }) { return }
+            if t.manner.forged { return box_forged(mut v, t, "box", square, t.part(base.plus(5)).bg ?? t.part(base.plus(5)).fg, if on { .On } else { .Off }, held, state) }
+            choice_box(mut v, t, "box", square, square, t.part(base.plus(5)), if on { .On } else { .Off })
+        }
+    }
+}

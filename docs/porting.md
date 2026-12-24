@@ -16,8 +16,8 @@ both modes at once, or it is wrong.
    Model: `reference/areas/button.tsx`. Every part must be found by its selector, in every look.
 2. `node tools/extract.mjs <area> --look workshop` while working, without `--look` at the end (about 40 s; all looks).
    Then `python3 tools/fonts.py --only-add`. Writes `assets/themes/*/<area>.txt`, `assets/cells/<area>.txt` and
-   `rakt/parts/<area>.blood`. Never edit those by hand.
-3. `rakt/<component>.blood`: the widget. Model: `rakt/button.blood`.
+   `raktui/parts/<area>.blood`. Never edit those by hand.
+3. `raktui/<component>.blood`: the widget. Model: `raktui/button.blood`.
 4. `gallery/areas/<area>.blood`: `draw` by cell id, the same content as the reference cell. Model: `gallery/areas/button.blood`.
 5. `tools/build.sh`, then `node tools/compare.mjs <area> --show`, and look at `.artifacts/compare/*.png` (each picture is
    ours, mistri, difference). Fix, repeat. Then `--look all --mode light,dark`, and `--state hover`, `press`, `focus`.
@@ -31,14 +31,14 @@ tree with boxes and styles, pseudo-elements included. Use it before guessing.
 counts antialiasing too, so it is never 0. A `move` of `(0, -1)` in some looks is headless Chromium's Linux-only baseline
 nudge and is right as it is.
 
-## Core API (`rakt/core/draw.blood`, read it)
+## Core API (`raktui/core/draw.blood`, read it)
 
 - `t.part(id)` is a view of a `Part`: `w h pad edge radii gap row_gap margin bg fg ink[4] size lead track ring shadows ...`.
   Sizes come from it, never from a literal, unless mistri's own CSS has the same number in every look.
-- `rakt.box(mut v, t, key, p, flow, b, { v => ... })` draws a part's whole box with children. `rakt.press(...)` is the same
-  as a control with states, ring and message; `rakt.hold(...)` a disabled one.
-- `rakt.text`, `text_in` (given width, colour), `prose` (wraps; extract the part with `prose(...)`), `icon`, `spinner`.
-- Icons: `rakt.icons.NAME`. Existing widgets (`rakt.button`, ...) are to be reused where mistri reuses them.
+- `raktui.box(mut v, t, key, p, flow, b, { v => ... })` draws a part's whole box with children. `raktui.press(...)` is the same
+  as a control with states, ring and message; `raktui.hold(...)` a disabled one.
+- `raktui.text`, `text_in` (given width, colour), `prose` (wraps; extract the part with `prose(...)`), `icon`, `spinner`.
+- Icons: `raktui.icons.NAME`. Existing widgets (`raktui.button`, ...) are to be reused where mistri reuses them.
 - A part extracted with `live(...)` has hover, press and focus rows; `t.state(mut v, id)` says which applies, where
   `id = v.scope_id().child(key)`.
 - `t.size_of(id)` is a box's size in the last frame, for paint that needs it. Only stacks are recorded.
@@ -46,9 +46,9 @@ nudge and is right as it is.
 
 ## Shape of a widget
 
-`pub fn name<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, ..., spec: NameSpec, move msg: Msg)`. The app holds the value
+`pub fn name<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, ..., spec: NameSpec, move msg: Msg)`. The app holds the value
 (`checked`, `selected`, `text`) and gets a message; a widget holds no state. Options go in a `NameSpec` struct with defaults.
-Names follow mistri's (`ChoiceCards` is `rakt.choice_cards`). Port behaviour too: keyboard, disabled, loading, empty, error.
+Names follow mistri's (`ChoiceCards` is `raktui.choice_cards`). Port behaviour too: keyboard, disabled, loading, empty, error.
 Every control has an accessible name and role. A widget that is a loop over items takes a list and a closure from item index
 to message.
 
@@ -70,9 +70,9 @@ to message.
 
 ## Rules
 
-- Touch only your area's files. Shared ones (`rakt/core`, `tools`, `gallery/*.blood`, `pkg`) change only for a real defect, in a
+- Touch only your area's files. Shared ones (`raktui/core`, `tools`, `gallery/*.blood`, `pkg`) change only for a real defect, in a
   commit of their own, small, saying why. Do not commit `assets/fonts` or `.artifacts`; the merge cuts fonts again.
-- `blood check rakt gallery` and `blood test rakt` pass. Add `rakt/<area>_tests.blood` for behaviour worth keeping: a press sends
+- `blood check raktui gallery` and `blood test raktui` pass. Add `raktui/<area>_tests.blood` for behaviour worth keeping: a press sends
   its message, arrow keys move, a disabled control sends nothing.
 - Comments are few, plain, and say why.
 - Report honestly: what matches with its numbers, what is partial, what is missing.
@@ -89,12 +89,12 @@ to message.
 
 ## What there is to build on
 
-- `rakt.field` (label, control, hint or problem), `field_open`/`field_close`, `field_box` with `field_skin(BoxLook.of(...))` for
+- `raktui.field` (label, control, hint or problem), `field_open`/`field_close`, `field_box` with `field_skin(BoxLook.of(...))` for
   the box of any control that looks like a field, `entry` and `typed` for the bare text line, `input`, `text_field`.
-- `rakt/layer.blood`, `modal.blood`, `popover.blood`: layers, panels anchored to a control, dismissal, focus.
-- `rakt/tokens.blood`: grounds, inks, tones and the type scale.
+- `raktui/layer.blood`, `modal.blood`, `popover.blood`: layers, panels anchored to a control, dismissal, focus.
+- `raktui/tokens.blood`: grounds, inks, tones and the type scale.
 - The toolkit blends alpha in linear light and CSS does not. Work out the colour seen with `ui.Color.over_srgb` and draw it opaque.
 - Opacity applies to each draw, not to a group: compose a disabled group in the browser's order.
-- Where the sheet says `overflow: hidden` or `auto`, focus rings are cut there: `Wear.clip` with `rakt.open` and `close`.
+- Where the sheet says `overflow: hidden` or `auto`, focus rings are cut there: `Wear.clip` with `raktui.open` and `close`.
 - Pseudo-elements may carry a look's drawing. A box's borders lie over its children.
 - `compare --state hover --on "<selector>"` poses the same elements on both sides.
