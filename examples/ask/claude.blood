@@ -1,0 +1,238 @@
+/// Claude behind the assistant: a layer of `Model` that asks Anthropic's API with a key or a sign-in of your own.
+///
+///     ask --claude                             in the window
+///     ask --claude --say "How was the week?"   without one: what the model writes, as it comes
+///
+/// It sends by `curl`, which macOS, Windows and most Linuxes have. Blood's own TLS calls itself early and unaudited, and what goes
+/// over this line is a key that costs money. The key goes to curl by its standard input, so that no list of processes shows it. It
+/// is never printed, never kept, and goes to one address, over HTTPS alone.
+namespace ask
+
+pub const CLAUDE: str = "claude-opus-5-6"
+const CLAUDE_AT: str = "https://api.anthropic.com/v1/messages"
+/// The most it may write for one answer, its thinking included, in tokens.
+const CLAUDE_MOST: u64 = 32000
+/// What a line of curl's settings holds of the question, in bytes. Older ones take no line above 100 kB.
+const CLAUDE_PIECE: u64 = 32000
+
+/// What opens the door.
+pub enum Pass {
+    /// An API key: `ANTHROPIC_API_KEY`.
+    Key(str)
+    /// A token of a sign-in: `ANTHROPIC_AUTH_TOKEN`.
+    Token(str)
+    /// Whoever is signed in with Anthropic's command line, `ant auth login`. Its tokens are short-lived, so each question gets one.
+    SignedIn
+}
+
+/// What there is to go in with. A key in the environment comes before a sign-in.
+pub fn Pass.found() -> Option<Pass> needs { std.sys.Env, std.sys.Process } {
+    for name in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"] {
+        let said = (std.os.env(name) catch { NotFound => "" }).trim().clone()
+        if said.len() > 0 { return .Some(if name == "ANTHROPIC_API_KEY" { Pass.Key(said) } else { Pass.Token(said) }) }
+    }
+    if signed_in().len() > 0 { .Some(.SignedIn) } else { .None }
+}
+
+/// A token of the sign-in, or nothing.
+fn signed_in() -> str needs { std.sys.Process } {
+    let c = std.sys.command("ant")
+    c.args = ["auth", "print-credentials", "--access-token"]
+    c.timeout_ns = 20_000_000_000
+    let out = std.sys.Process.run_status(c) catch { std.sys.IoError { .. } => { return "" } }
+    if out.status is .Code { code } { if code == 0 { return out.stdout.trim().clone() } }
+    ""
+}
+
+/// The line that says who asks. None for what cannot be a key, which would otherwise be read as further settings.
+fn Pass.header(p: Pass) -> Option<str> needs { std.sys.Process } {
+    let (name, said) = match p {
+        .Key(k) => ("x-api-key: ", k.clone())
+        .Token(k) => ("authorization: Bearer ", k.clone())
+        .SignedIn => ("authorization: Bearer ", signed_in())
+    }
+    for i in 0..said.len() {
+        let b = said.byte(i)
+        if b <= ' ' || b > '~' || b == '"' || b == '\\' { return .None }
+    }
+    if said.len() == 0 { .None } else { .Some("$name$said") }
+}
+
+pub layer Model.Claude(pass: Pass, model: str, effort: str): Model needs { std.sys.Process } {
+    fn name() -> str { model.clone() }
+    fn answer(guide: str, talk: Vec<ask.desk.Told>, say: |str| -> bool) fails { NoAnswer } {
+        claude_asks(pass, CLAUDE_AT, claude_body(model, effort, guide, talk), say)?
+    }
+}
+
+/// The question as the API wants it.
+pub fn claude_body(model: str, effort: str, guide: str, talk: Vec<ask.desk.Told>) -> str {
+    let said = ""
+    for x in talk {
+        // The first word has to be the person's, and none may be empty.
+        if x.said.trim().len() == 0 || said.len() == 0 && !x.person { continue }
+        if said.len() > 0 { said.push(",") }
+        let who = if x.person { "user" } else { "assistant" }
+        said.push("{\"role\":\"$who\",\"content\":${std.json.encode<str>(x.said)}}")
+    }
+    // The guide is the same from question to question, so it is kept for a few minutes and costs a fraction the next time.
+    let out = "{\"model\":${std.json.encode<str>(model)},\"max_tokens\":$CLAUDE_MOST,\"stream\":true,\"output_config\":{\"effort\":${std.json.encode<str>(effort)}},\"cache_control\":{\"type\":\"ephemeral\"},"
+    if claude_stands_in(model) { out.push("\"fallbacks\":\"default\",") }
+    out.push("\"system\":${std.json.encode<str>(guide)},\"messages\":[$said]}")
+    out
+}
+
+/// Whether another model may answer what this one declines. The small ones have none that stands in.
+fn claude_stands_in(model: str) -> bool { !model.contains("haiku") }
+
+/// All that curl is told. `@` would make it read a file, and stands only inside JSON's strings, where it can be written otherwise.
+fn claude_settings(at: str, header: str, body: str) -> str {
+    let proto = if at.starts_with("https:") { "=https" } else { "=http" }
+    let out = "url = \"$at\"\nproto = \"$proto\"\nsilent\nshow-error\nno-buffer\nconnect-timeout = 15\nspeed-limit = 1\nspeed-time = 180\nwrite-out = \"\\nstatus %{http_code}\\n\"\nheader = \"$header\"\nheader = \"anthropic-version: 2026-10-21\"\nheader = \"anthropic-beta: server-side-fallback-2026-07-01\"\n"
+    let all = body.replace("@", "\\u0040")
+    let from: u64 = 0
+    while from < all.len() {
+        let end = all.floor_char_boundary(std.num.min(from + CLAUDE_PIECE, all.len()))
+        let piece = all[from..end].clone()
+        out.push("json = \"${piece.replace("\\", "\\\\").replace("\"", "\\\"")}\"\n")
+        from = end
+    }
+    out
+}
+
+/// What has come of the answer.
+struct ClaudeHeard {
+    /// What was said instead of a stream of events: why not, as JSON.
+    instead: str = ""
+    status: u64 = 0
+    /// Why it ended, in the API's word.
+    ended: str = ""
+    /// What went wrong in the midst of it.
+    broke: str = ""
+}
+
+/// Reads one line, and gives what the model says in it.
+fn ClaudeHeard.line(mut h: ClaudeHeard, line: str) -> str {
+    if line.starts_with("status ") {
+        h.status = line[7..].trim().parse_u64() ?? 0
+        return ""
+    }
+    if !line.starts_with("data:") {
+        if !line.starts_with("event:") && h.instead.len() < 4000 { h.instead.push(line) }
+        return ""
+    }
+    let v = std.json.Value.parse(line[5..].trim().clone()) catch { _ => { return "" } }
+    match claude_word(v, "type") {
+        "content_block_delta" => {
+            let .Some(d) = v.get_view("delta") else { return "" }
+            // Its thinking comes the same way, and is not the answer.
+            if claude_word(d, "type") == "text_delta" { return claude_word(d, "text") }
+        }
+        "message_delta" => {
+            if v.get_view("delta") is .Some(d) { h.ended = claude_word(d, "stop_reason") }
+        }
+        "error" => { h.broke = claude_trouble(0, v) }
+        _ => ()
+    }
+    ""
+}
+
+fn claude_word(v: std.json.Value, name: str) -> str {
+    let .Some(x) = v.get_view(name) else { return "" }
+    x.as_str() ?? ""
+}
+
+/// Why the API gave no answer, in words for whoever asked.
+fn claude_trouble(status: u64, v: std.json.Value) -> str {
+    let (kind, said) = match v.get_view("error") { .Some(e) => (claude_word(e, "type"), claude_word(e, "message")), _ => ("", "") }
+    if said.contains("credit balance") { return "This account has no credit left. Add some at platform.claude.com, under Billing." }
+    match kind {
+        "authentication_error" => "The key or sign-in was not accepted. Look whether it is whole, and still valid."
+        "billing_error" => "There is a problem with this account's billing. See platform.claude.com, under Billing."
+        "permission_error" => "This key may not use this model."
+        "not_found_error" => "There is no such model for this key: $said"
+        "rate_limit_error" => "Too many questions in a short time. Wait a minute and ask again."
+        "overloaded_error" => "The model is busy just now. Ask again in a moment."
+        "api_error" | "timeout_error" => "Something went wrong at the other end. Ask again in a moment."
+        _ => if said.len() > 0 { "The model refused the question: $said" } else { "The answer could not be read (status $status)." }
+    }
+}
+
+/// Why nothing came at all, by the number curl ends with.
+fn claude_unreached(code: u8, said: str) -> str {
+    match code {
+        2u8 => "This curl is too old. It takes version 7.82 or later."
+        5u8 | 6u8 | 7u8 => "The model cannot be reached. Look whether this computer is online."
+        28u8 => "The model took too long to answer."
+        35u8 | 60u8 => "No safe connection to the model: ${said.trim()}"
+        18u8 | 52u8 | 55u8 | 56u8 | 92u8 => "The line broke."
+        _ => "The model cannot be reached: ${said.trim()}"
+    }
+}
+
+/// Empty when all is said.
+fn ClaudeHeard.why(h: ClaudeHeard, code: u8, said: str) -> str {
+    if h.status == 0 || h.status == 200 && code != 0u8 { return claude_unreached(code, said) }
+    if h.status != 200 { return claude_trouble(h.status, std.json.Value.parse(h.instead.clone()) catch { _ => std.json.Value.Null }) }
+    if h.broke.len() > 0 { return h.broke.clone() }
+    match h.ended {
+        "refusal" => "The model declined to answer this."
+        "max_tokens" => "The answer was too long and ends here."
+        "model_context_window_exceeded" => "This talk has become too long. Start a new one."
+        "" => "The answer broke off."
+        _ => ""
+    }
+}
+
+/// Asks at `at`, and hands on what is said as it comes.
+pub fn claude_asks(pass: Pass, at: str, body: str, say: |str| -> bool) needs { std.sys.Process } fails { NoAnswer } {
+    let .Some(header) = pass.header() else { fail NoAnswer { why: "There is no usable key or sign-in. Sign in with `ant auth login`, or set ANTHROPIC_API_KEY." } }
+    let c = std.sys.command("curl")
+    // The first of these keeps it from reading settings of its own.
+    c.args = ["-q", "--config", "-"]
+    let h = ClaudeHeard {}
+    let why = try {
+        let child = std.sys.spawn_io(c, std.sys.SpawnOptions.piped())?
+        let heard: Result<bool, std.sys.IoKind> = try { Result.Ok(claude_hears(mut child, mut h, claude_settings(at, header, body), say)?) } catch { std.sys.IoError { kind, .. } => Result.Err(kind) }
+        match heard {
+            .Ok(true) => {
+                let out = std.sys.IoChild.close(move child)?
+                h.why(if out.status is .Code { code } { code } else { 56u8 }, out.stderr)
+            }
+            .Ok(false) => {
+                std.sys.IoChild.abort(move child)
+                ""
+            }
+            .Err(kind) => {
+                std.sys.IoChild.abort(move child)
+                // Nobody listens any more.
+                if (kind == std.sys.IoKind.Other { code: std.os.EINTR }) { "" } else { "The line broke." }
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .NotFound { "There is no curl on this computer, and the question goes by it." } else { "The question could not be sent: $kind" }
+    }
+    if why.len() > 0 { fail NoAnswer { why } }
+}
+
+/// True when it came to its end.
+fn claude_hears(mut child: std.sys.IoChild, mut h: ClaudeHeard, settings: str, say: |str| -> bool) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    child.write_all(std.bytes.of_str(settings))?
+    child.close_stdin()
+    let got = std.bytes.Bytes.new()
+    loop {
+        let more = child.read_stdout_some(mut got)?
+        let from: u64 = 0
+        let said = ""
+        for i in 0..got.len() {
+            if got.byte(i) != '\n' { continue }
+            // Whole lines alone, so that no letter is cut in two.
+            let line = got.to_str_range(from, i) catch { std.Malformed { .. } => "" }
+            said.push(h.line(line.trim()))
+            from = i + 1
+        }
+        if from > 0 { got = std.bytes.Bytes.from_vec(std.slice.to_vec(got.view_range(from, got.len()))) }
+        if said.len() > 0 { if !say(said) { return false } }
+        if more == 0 { return true }
+    }
+}

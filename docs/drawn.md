@@ -84,9 +84,22 @@ question tells the model the lines it wrote before. Then provide the layer round
 provide { Model.Mine(address, model, key) } { ask.with_model(1180.0, 820.0, move theme) }
 ```
 
-There is no such layer in the repository, and `examples/ask` answers with what was written beforehand. In
-`examples/ask/model_tests.blood` a written one stands in for a model. `http.HttpStream` in Blood's `pkg/http` reads a stream of events, over
-TLS as well; nobody has tried it with this yet. Take the key from the environment, never from the source. In a browser do not ask a
+`examples/ask/claude.blood` is such a layer, for Claude. Without it `examples/ask` answers with what was written beforehand:
+
+```sh
+ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
+blood run ask.main -- --claude
+blood run ask.main -- --claude --say "How was the week?" > answer.jsonl   # what it writes, without a window
+blood run ask.main -- --answer answer.jsonl                               # and that, drawn
+```
+
+Every question is billed to that account. `--model` names another of its models and `--effort low` has it think less. It asks
+`claude-opus-5-6`, which needs 30 days of data retention; an account without takes `--model claude-opus-5-5`. What the model declines
+may be answered by another that stands in for it (`"fallbacks": "default"`).
+
+It sends by `curl`, 7.82 or later, which macOS and Windows bring along: Blood's own TLS calls itself early and unaudited, and this
+line carries a key. `http.HttpStream` in Blood's `pkg/http` can take its place once that has changed. In
+`examples/ask/model_tests.blood` a written layer stands in for a model. Take the key from the environment, never from the source. In a browser do not ask a
 model from the page: whoever opens it could read the key. Let a server of yours ask, and stream from there.
 
 ## Parts of your app

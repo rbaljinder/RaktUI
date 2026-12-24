@@ -1,0 +1,100 @@
+/// The layer that asks Claude, without asking: what is sent, how the answer is read, and what is said when there is none.
+namespace ask
+
+/// What the API sends, cut into lines as curl hands it on.
+const STREAM: str = "event: message_start
+data: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"content\":[]}}
+
+data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}
+data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Hm.\"}}
+event: ping
+data: {\"type\": \"ping\"}
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"{\\\"id\\\":\\\"a\\\",\"}}
+data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"\\\"kind\\\":\\\"words\\\"}\\nO− ✓\"}}
+"
+
+fn heard(lines: str) -> (ClaudeHeard, str) {
+    let h = ClaudeHeard {}
+    let said = ""
+    for x in lines.split("\n") { said.push(h.line(x.trim())) }
+    (h, said)
+}
+
+fn end(why: str) -> str { "$STREAM\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$why\"}}\ndata: {\"type\":\"message_stop\"}\n\nstatus 200" }
+
+test "what Claude says is read from the stream, without its thinking" {
+    let (h, said) = heard(end("end_turn"))
+    assert said == "{\"id\":\"a\",\"kind\":\"words\"}\nO− ✓"
+    assert h.why(0u8, "") == ""
+}
+
+test "an answer that did not end well says so" {
+    let (cut, _) = heard(end("max_tokens"))
+    assert cut.why(0u8, "").contains("too long")
+    let (no, _) = heard(end("refusal"))
+    assert no.why(0u8, "").contains("declined")
+    let (off, _) = heard("$STREAM\nstatus 200")
+    assert off.why(0u8, "") == "The answer broke off."
+    assert off.why(18u8, "") == "The line broke."
+    let (busy, _) = heard("$STREAM\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\nstatus 200")
+    assert busy.why(0u8, "").contains("busy")
+}
+
+test "why the API answers nothing is said in words" {
+    let (key, said) = heard("{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"invalid x-api-key\"}}\nstatus 401")
+    assert said == "" && key.why(0u8, "").contains("not accepted")
+    let (credit, _) = heard("{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Your credit balance is too low to access the API.\"}}\nstatus 400")
+    assert credit.why(0u8, "").contains("no credit")
+    let (odd, _) = heard("<html>\nstatus 502")
+    assert odd.why(0u8, "").contains("502")
+    let (none, _) = heard("status 000")
+    assert none.why(6u8, "").contains("online")
+}
+
+test "the talk is sent as the API wants it, and the first word is the person's" {
+    let talk: Vec<ask.desk.Told> = [
+        ask.desk.Told { person: false, said: "Hello." },
+        ask.desk.Told { person: true, said: "Say \"hi\"\nto @all" },
+        ask.desk.Told { person: false, said: " \n" },
+        ask.desk.Told { person: false, said: "Hi." },
+        ask.desk.Told { person: true, said: "O−?" },
+    ]
+    let v = std.json.Value.parse(claude_body(CLAUDE, "medium", "The \\ guide", talk)) catch { _ => std.json.Value.Null }
+    assert claude_word(v, "model") == CLAUDE && claude_word(v, "system") == "The \\ guide" && claude_word(v, "fallbacks") == "default"
+    let .Some(.List { items }) = v.get_view("messages") else { assert false }
+    assert items.len() == 3
+    assert claude_word(items.get(0), "role") == "user" && claude_word(items.get(0), "content") == "Say \"hi\"\nto @all"
+    assert claude_word(items.get(1), "role") == "assistant" && claude_word(items.get(2), "content") == "O−?"
+    assert !claude_body("claude-haiku-5-5", "low", "", talk).contains("fallbacks")
+}
+
+test "no question can make curl read a file, and none makes a line it cannot take" {
+    let long = ""
+    for _ in 0..9000 { long.push("@\"\\−") }
+    let s = claude_settings("https://x.test/", "x-api-key: k", claude_body(CLAUDE, "low", long, [ask.desk.Told { person: true, said: "Hi" }]))
+    let lines = s.split("\n")
+    let pieces: u64 = 0
+    for x in lines {
+        assert x.len() < 90000
+        if x.starts_with("json = ") { pieces += 1 }
+    }
+    assert pieces > 2 && !s.contains("@") && s.contains("proto = \"=https\"")
+}
+
+test "what cannot be a key is not sent" {
+    provide { std.sys.Host } {
+        assert Pass.Key("k\"\nurl = \"http://x.test").header() is .None
+        assert Pass.Token("").header() is .None
+        assert Pass.Token("abc").header() is .Some("authorization: Bearer abc")
+    }
+}
+
+test "without a line the person is told to look whether they are online" {
+    provide { std.sys.Host } {
+        let why = try {
+            claude_asks(.Key("k"), "http://127.0.0.1:9/", "{}") { _ => true }?
+            ""
+        } catch { NoAnswer { why } => why.clone() }
+        assert why.contains("online")
+    }
+}

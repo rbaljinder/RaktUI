@@ -205,8 +205,9 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
 ## Drawn answers
 
 mistri has nothing like `rakt.DrawnAnswer` ([docs/drawn.md](drawn.md)), so no picture is compared with one of its. Tests draw every example in the
-guide, feed it what is broken, endless or out of order, and build the code it writes. No real model has been asked yet: how well one
-keeps to the guide is not known, and `examples/ask` answers with what was written beforehand.
+guide, feed it what is broken, endless or out of order, and build the code it writes. `examples/ask`
+answers with what was written beforehand, or asks Claude when it is started with `--claude`. That has been tried against a stand-in
+and as far as the door of the real one, not with an account yet: how well a model keeps to the guide is not known.
 - The edge of a field and of an outlined button at rest is fainter than 3:1 in Plain, Meridian, Leaf and Delta, as in what they are
   after. The focus has a ring that can be seen.
 - Words that stand on the page itself right at the foot of Brimstone, by night, where the ground glows, are under 4.5:1 when they

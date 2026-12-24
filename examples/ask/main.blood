@@ -7,19 +7,23 @@
 ///     ask --do "ask How was the week?; wait 60"  start with something done; `press ACTION` presses a button
 ///     ask --answer FILE                          show the answer in a file, one JSON object a line
 ///     ask --answer FILE --code FILE              write it as Blood code, without a window
+///     ask --claude                               answered by Claude, with your own key or sign-in
+///     ask --claude --say "How was the week?"     what Claude writes for it, without a window; `--answer` shows it
+///     ask --claude --model NAME --effort low     by another of its models, or with less thought
 ///
-/// These answers are the ones it was given beforehand. model.blood is where a model goes behind it.
+/// Without `--claude` the answers are the ones it was given beforehand. model.blood is where another model goes behind it.
 ///
 /// Run it from the repository's root, or say where the looks are with `--assets DIR`.
 namespace ask
 
-struct Asked { assets: str, look: str, palette: str, dark: bool, picture: str, does: str, answer: str, code: str, w: f32, h: f32 }
+struct Asked { assets: str, look: str, palette: str, dark: bool, picture: str, does: str, answer: str, code: str, claude: bool, model: str, effort: str, say: str, w: f32, h: f32 }
 
 fn asked() -> Asked needs { std.sys.Env } {
-    let a = Asked { assets: "assets", look: "lumen", palette: "blood", dark: false, picture: "", does: "", answer: "", code: "", w: 1180.0, h: 820.0 }
+    let a = Asked { assets: "assets", look: "lumen", palette: "blood", dark: false, picture: "", does: "", answer: "", code: "", claude: false, model: CLAUDE.clone(), effort: "medium", say: "", w: 1180.0, h: 820.0 }
     let args = std.os.args()
     for i in 0..args.len() {
         if args[i] == "--dark" { a.dark = true }
+        if args[i] == "--claude" { a.claude = true }
         if i + 1 == args.len() { break }
         let next = args[i + 1].clone()
         match args[i] {
@@ -29,6 +33,9 @@ fn asked() -> Asked needs { std.sys.Env } {
             "--do" => { a.does = move next }
             "--answer" => { a.answer = move next }
             "--code" => { a.code = move next }
+            "--model" => { a.model = move next }
+            "--effort" => { a.effort = move next }
+            "--say" => { a.say = move next }
             "--picture" => { a.picture = move next }
             "--size" => {
                 let by = next.split("x")
@@ -65,12 +72,44 @@ fn show(a: Asked) -> u8 needs { std.sys.Host, std.tasks.Tasks, ui.WindowHost } f
         std.sys.Fs.write(a.code, std.bytes.of_str(rakt.DrawnAnswer.of(lines).source()))?
         return 0u8
     }
+    if a.claude {
+        let .Some(pass) = Pass.found() else {
+            std.sys.Stdio.eprintln(NO_PASS)
+            return 2u8
+        }
+        return provide { Model.Claude(pass, a.model, a.effort) } {
+            if a.say.len() > 0 { says(a.say) } else { with_model(a.w, a.h, rakt.Theme.load(a.assets, a.look, a.palette, if a.dark { .Dark } else { .Light })?) }
+        }
+    }
     let t = rakt.Theme.load(a.assets, a.look, a.palette, if a.dark { .Dark } else { .Light })?
     let desk = ask.desk.Desk {}
     if lines.len() > 0 { desk.shows(lines) }
     if a.does.len() > 0 { desk.begins(mut t, a.does) }
     if a.picture.len() > 0 { return if picture(a, move t, move desk) { 0u8 } else { 3u8 } }
     rakt.run("Drop Inn", a.w, a.h, move t, move desk)
+}
+
+const NO_PASS: str = "ask: Claude wants a key or a sign-in of yours, and there is none.
+     Sign in:       ant auth login      (the ant command: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)
+     Or set a key:  ANTHROPIC_API_KEY   (made at https://platform.claude.com/keys/api-keys)
+     What it answers is billed to that account."
+
+/// Puts one question to the model, and writes down what it says as it comes.
+fn says(question: str) -> u8 needs { Model, std.sys.Stdio } {
+    let desk = ask.desk.Desk {}
+    try {
+        Model.answer(desk.guide(), [ask.desk.Told { person: true, said: question.clone() }]) { said =>
+            let _ = try std.sys.Stdio.write_out(said)
+            true
+        }?
+        let _ = try std.sys.Stdio.write_out("\n")
+        0u8
+    } catch {
+        NoAnswer { why } => {
+            std.sys.Stdio.eprintln("ask: $why")
+            1u8
+        }
+    }
 }
 
 fn picture(a: Asked, move t: rakt.Theme, move desk: ask.desk.Desk) -> bool needs { ui.WindowHost } {
