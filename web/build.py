@@ -168,7 +168,7 @@ def main():
         env.setdefault("BLOOD_CC", "clang-20")
     for app in a.apps:
         subprocess.run(["blood", "build", f"web.{app}", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
-                        "--opt", "s", "-o", str(a.out / f"{app}.wasm")], cwd=ROOT, env=env, check=True)
+                        "--opt", "z", "-o", str(a.out / f"{app}.wasm")], cwd=ROOT, env=env, check=True)
         more = WEB / app / "files.py"
         if more.exists():
             subprocess.run([sys.executable, str(more), str(a.out)], cwd=ROOT, check=True)

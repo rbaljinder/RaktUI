@@ -6,6 +6,7 @@ import { mkdirSync } from 'node:fs';
 const browsers = createRequire((process.env.NODE_PATH ?? process.cwd() + '/node_modules') + '/')('playwright');
 const [site = 'https://raktui.dev', folder = '.artifacts/live', kind = 'chromium'] = process.argv.slice(2);
 mkdirSync(folder, { recursive: true });
+const { get } = await import(site.startsWith('https:') ? 'node:https' : 'node:http');
 // Firefox keeps WebGL to graphics cards it knows, and a test machine has none.
 const browser = await browsers[kind].launch(kind === 'firefox' ? { firefoxUserPrefs: { 'webgl.force-enabled': true } } : {}), faults = [];
 console.log(`${kind} ${browser.version()}`);
@@ -58,8 +59,12 @@ const visit = async (button, name, click) => {
   console.log(`${name}: ${drawn ? 'drawn' : 'blank'} after ${took} s, ${answered ? 'answers' : 'does not answer'} a click, ${page.url()}`);
 };
 for (const file of ['app/centre.wasm', 'app/showcase.wasm', 'app/ask.wasm']) {
-  const r = await fetch(`${site}/${file}`, { headers: { 'accept-encoding': 'br, gzip' } });
-  console.log(`${file}: ${r.status} ${r.headers.get('content-type')} ${r.headers.get('content-encoding') ?? 'not compressed'}`);
+  // The bytes as they come: fetch() would unpack them.
+  const [status, kind, packed, size] = await new Promise((done, failed) => get(`${site}/${file}`, { headers: { 'accept-encoding': 'br, gzip' } }, r => {
+    let n = 0;
+    r.on('data', d => { n += d.length; }).on('error', failed).on('end', () => done([r.statusCode, r.headers['content-type'], r.headers['content-encoding'], n]));
+  }).on('error', failed));
+  console.log(`${file}: ${status} ${kind} ${packed ?? 'not compressed'}, ${(size / 1e6).toFixed(2)} MB`);
 }
 // What a link to the site shows where it is posted, and the looks to choose from.
 const front = await context.newPage();

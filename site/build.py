@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Fills site/index.src.html with what belongs to the example app: its code; and with the mark. Writes site/out, which is the whole
 site. What `web/build.py centre ask` made goes to site/out/app, so that the app runs on the page; without it the page shows pictures."""
-import textwrap, base64, html, json, pathlib, re, shutil
+import base64, concurrent.futures, html, json, pathlib, re, shutil, textwrap
+import brotli
 from PIL import Image
 import components, looks
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -21,6 +22,15 @@ web = root / '.artifacts/web'
 panel, live, asks = [(web / f'{name}.wasm').exists() for name in ('showcase', 'centre', 'ask')]
 page = page.replace('@@LOOKS@@', str(len(looks.IDS))).replace('@@LOOKLIST@@', json.dumps(looks.IDS)).replace('@@FRONT@@', json.dumps(looks.FRONT)).replace('@@OWN@@', json.dumps(looks.OWN)).replace('@@PANEL@@', 'true' if panel else 'false').replace('@@APP@@', 'true' if live else 'false').replace('@@ASK@@', 'true' if live and asks else 'false')
 out = root / 'site/out'
+
+def pressed(name):
+    # functions/app/ hands these out. What was pressed before is kept beside the module it was made from.
+    source, kept = web / f'{name}.wasm', web.parent / f'{name}.wasm.br'
+    shutil.copy(source, out / 'app')
+    if not kept.exists() or kept.stat().st_mtime < source.stat().st_mtime:
+        kept.write_bytes(brotli.compress(source.read_bytes(), quality=11, lgwin=24))
+    shutil.copy(kept, out / 'app')
+
 (out / 'pictures').mkdir(parents=True, exist_ok=True)
 (out / '_headers').write_text('/pictures/*\n  Cache-Control: public, max-age=86400\n/app/assets/fonts/*.woff2\n  Cache-Control: public, max-age=31536000, immutable\n')
 for picture in (root / 'site/pictures').iterdir():
@@ -45,12 +55,12 @@ def whole(source, name, *turns):
 if live:
     shutil.rmtree(out / 'app', ignore_errors=True)
     (out / 'app').mkdir()
-    shutil.copy(web / 'centre.wasm', out / 'app')
+    apps = ['centre', *['ask'] * asks, *['showcase'] * panel]
+    with concurrent.futures.ProcessPoolExecutor(3) as at_once: list(at_once.map(pressed, apps))
+    (out / '_routes.json').write_text(json.dumps({'version': 1, 'include': ['/api/*', *(f'/app/{a}.wasm' for a in apps)], 'exclude': []}))
     for part in ('js', 'assets'): shutil.copytree(web / part, out / 'app' / part)
     whole('index.html', 'dropinn.html')
     if asks:
-        shutil.copy(web / 'ask.wasm', out / 'app')
         whole('index.html', 'assistant.html', ("asked.get('app') ?? 'centre'", "'ask'"), ('<title>Drop Inn</title>', "<title>Drop Inn's assistant, a demo</title>"))
     if panel:
-        shutil.copy(web / 'showcase.wasm', out / 'app')
         whole('showcase.html', 'bloodpanel.html')

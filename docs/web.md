@@ -59,17 +59,26 @@ knows. `js/trap.js` is Blood's, under the licence in `pkg/LICENSE`.
 
 ## What has been tried
 
-Built with `--opt s`, on 23 December 2026:
+Built with `--opt z`, on 24 December 2026:
 
-| | on disk | with gzip |
-|---|---|---|
-| `centre.wasm`, Drop Inn | 2.9 MB | 1.1 MB |
-| `showcase.wasm`, Bloodpanel with every story | 14.0 MB | 5.3 MB |
+| | on disk | with gzip | with Brotli, pressed beforehand |
+|---|---|---|---|
+| `centre.wasm`, Drop Inn | 2.5 MB | 1.1 MB | 0.73 MB |
+| `showcase.wasm`, Bloodpanel with every story | 10.7 MB | 4.4 MB | 2.1 MB |
 
-A host has to compress `.wasm` itself; many do not by default. A page fetches the fonts of the look it wears and no others.
+`--opt z` makes a module a fifth smaller than `s`; scrolling a table took 7.5 ms a picture and not 7.0, which is within what one run
+differs from the next. A page fetches the fonts of the look it wears and no others.
 
-All 195 stories of Bloodpanel were opened one after another in Chromium with no page error, though not the specimens folded away
-under them: half were drawn within 0.34 s, 95% within 0.73 s. Bloodpanel showed itself 1.7 to 3.6 s after its address was opened,
+A host has to compress `.wasm` itself. Many do not by default, and those that do press lightly, as they do it while the visitor waits.
+RaktUI's own site presses the modules as far as they go when it is built (`pressed` in `site/build.py`), and
+`site/functions/app/[file].js` hands those out on Cloudflare Pages: a quarter to a third less. On another host the same is a rule for
+files that end in `.br`.
+
+The specimens folded away under the stories are not in the browser's Bloodpanel: they are for holding against pictures of the
+original. The app on the desktop has them.
+
+All 197 stories of Bloodpanel were opened one after another in Chromium with no page error, and once more on 24 December in the
+smaller module. The first time half were drawn within 0.34 s, 95% within 0.73 s. Bloodpanel showed itself 1.7 to 3.6 s after its address was opened,
 from the same machine's disk. Drop Inn's pages but Team and Rota, its search window and its booking form were opened by clicking,
 in light, and it was dressed in other looks and in dark. All of this was drawn by the processor, with no graphics card, on a
 machine busy with other work, so the times say little about yours.

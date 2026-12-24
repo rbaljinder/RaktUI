@@ -175,7 +175,8 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
 - The names along a chart's axis stand at even steps from the first; mistri always names the last, one step away or five.
 - **To be read.** The tools of the lightbox have its dark ground by day too; mistri's are white on white. A figure in a heatmap is in the
   one of the look's two inks that is read more easily on its cell; mistri changes to white at 58 of 100. The name of a chart's target
-  keeps off the bars: at the end of its line, else at the start, else on a plate; mistri draws it under them.
+  keeps off the bars and lines: as near the end of its line as there is room, else on a plate; mistri draws it under them.
+- Tabs of a sign-in that do not fit in a row stand two and two rather than three and one.
 - A badge or status takes its tint from what it stands on, wherever that is.
 - A line that wraps in the code editor has its number beside its first row; mistri's numbers stand one under another and come apart from
   their lines.
