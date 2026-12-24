@@ -1,6 +1,6 @@
 """The page of all components and one for each, made of Bloodpanel's own stories: what a component is, how it looks, what can be
 set, and the code that makes it. `site/build.py` calls `make` where `site/parts.py` has drawn them."""
-import html, json, re
+import html, json, pathlib, re
 from PIL import Image
 
 HOME = 'https://raktui.dev'
@@ -112,9 +112,10 @@ def make(out, home, book, mark, icon):
             shown, tall = picture(out, s, '', most=420)
             cards.append(f'''<li><a href="/components/{s['id']}"><div class="shown{' top' if tall > 150 else ''}">{shown}</div><div><b>{esc(s['title'])}</b><span>{esc(s['about'])}</span></div></a></li>''')
         rows.append(f'<section id="{own[0]["id"].split("/")[0]}"><h2>{esc(name)}</h2><ul>{"".join(cards)}</ul></section>')
+    looks = len(list((pathlib.Path(__file__).resolve().parent.parent / 'assets/themes').glob('*-light')))
     about = f'All {len(stories)} components of RaktUI for the Blood language, with a picture, the settings and the code of each.'
     body = f'''<h1>Every component</h1>
-<p class="lead">{len(stories)} of them, from a button to a whole workspace, each with its settings and its code. They are drawn here in one look of fourteen. In Bloodpanel you can press them and put on the others.</p>
+<p class="lead">{len(stories)} of them, from a button to a whole workspace, each with its settings and its code. They are drawn here in one look of {looks}. In Bloodpanel you can press them and put on the others.</p>
 <p class="find"><input type="search" id="find" placeholder="Find a component" aria-label="Find a component" autocomplete="off"><span id="found" role="status"></span><a class="press" href="/bloodpanel">Open Bloodpanel</a></p>
 <nav class="to" aria-label="Kinds of component">{"".join(f'<a href="#{own[0]["id"].split("/")[0]}">{esc(name)}</a>' for name, own in sections.items())}</nav>
 {"".join(rows)}'''

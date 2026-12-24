@@ -153,6 +153,29 @@ filled with burns. Any look can have what it is made of:
 A fire is worked out from its place and the time, twelve times a second and only while some of it is in the window. With
 `Theme.motion = .Still`, and in pictures, the flames stand still.
 
+### Looks that play
+
+Five looks are playful and can still be worked in: `floppy` (`desktop`), `riso` (`bubblegum`, `citrus`), `blueprint` (`cyanotype`),
+`arcade` (`neon`) and `gumdrop` (`strawberry`, `blueberry`). What they are made of is there for any look:
+
+| | |
+|---|---|
+| `p.rule = .Bevel` | the edge of a key: a hard step outside, a softer one within. `p.ink` gives the light and the dark sides; swapped, it is let in |
+| `p.rule = .Ticks` | a hairline whose corners are crossed, on boxes large enough |
+| `p.rule = .Glaze` | a light over the upper part of a box |
+| `p.cast` with `p.shift_x` | letters printed twice, the first time so far to the right and `p.shift_y` down |
+| `p.halo` on a box | its soft shadows are lights in their own colours |
+| `band` | titles of cards and dialogs stand in a band from edge to edge, filled as `CARD_HEAD` and `DIALOG_HEAD` say |
+| `blocks` | bars, meters and dials are cut into blocks so many points long |
+| `overprint` | bars and dials are printed in two inks, with a third colour where they lie over each other |
+| `assorted` | bars that stand alone, the rows of a breakdown and a dial take the chart's colours in turn |
+| `rimmed` | pale colours get a deeper edge in charts, and lines are drawn in it, so that they stand out by three to one |
+| `weave`, `weave_step`, `weave_ink` | the ground: `"grid"`, `"dots"`, `"stars"` or `"sprinkles"`, how far apart and how strong |
+
+`looks/toys.blood` has what they share: `keys` shapes every button in each of its states, `panels` every card, and `easily_read` moves
+words that are hard to read towards black or white until they are not. `looks/toys_tests.blood` asks every part of each look, in every
+palette, by day and by night, whether it can be read on what lies behind it: `Proof` there wraps any look of yours in the same question.
+
 ### Looks people know
 
 Four looks start from interfaces many have worked in, each with a palette of its own that comes first:

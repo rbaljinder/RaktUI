@@ -47,6 +47,8 @@ fn Theme.give_of(t: rakt.Theme, skin: rakt.PartId, asks: bool = false) -> f32 {
     if t.motion == .Still || t.manner.forged || t.manner.cell_w > 0.0 { return 0.0 }
     let p = t.part(skin)
     let q = t.part_in(skin, .Press)
+    // One that is pressed in or down does not get smaller as well.
+    if q.rule == .Bevel || q.shift_y != p.shift_y { return 0.0 }
     if p.w > 0.0 && p.h > 0.0 {
         let (w, h) = (1.0 - q.w / p.w, 1.0 - q.h / p.h)
         if w > 0.004 && h > 0.004 && (w - h).abs() < 0.01 { return w }
@@ -78,7 +80,7 @@ fn Wear.radii(x: Wear, p: rakt.Part) -> ui.CornerRadii {
 
 /// The box itself: fill, even border and corners.
 pub fn Part.style(p: rakt.Part, radii: ui.CornerRadii) -> ui.Style {
-    let even = p.even_edge() && p.edge.top > 0.0 && !p.dashed && p.rule == .None
+    let even = p.even_edge() && p.edge.top > 0.0 && !p.dashed && p.plain_edge()
     ui.Style {
         radii: .Some(radii)
         bg: .Some(p.bg ?? ui.Color.clear())
@@ -92,7 +94,7 @@ pub fn Part.style(p: rakt.Part, radii: ui.CornerRadii) -> ui.Style {
 fn Part.outer_style(p: rakt.Part, radii: ui.CornerRadii) -> ui.Style {
     let st = ui.Style { radii: .Some(radii), bg: .Some(ui.Color.clear()), ease: .Some(rakt.EASE_HOVER) }
     for s in p.shadows {
-        if soft(s) && s.spread == 0.0 {
+        if soft(s) && s.spread == 0.0 && p.halo <= 0.0 {
             return ui.Style { shadow_blur: s.blur, shadow_dy: s.y, shadow_alpha: shade_alpha(s.color), ..st }
         }
     }
@@ -148,7 +150,7 @@ fn paint_outside<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, 
             // One that is even all round is a ring that reaches just under the box, not to darken it while it fades in.
             let _ = if s.x == x && s.y == y && s.spread > 0.0 { v.paint_rect(ui.PaintRect { at, fill: ui.Color.clear(), radius, border_w: s.spread + 1.0, border_color: s.color }) }
                 else { v.paint_rect(ui.PaintRect { at, fill: s.color, radius }) }
-        } else if soft(s) && pale(s.color) && p.bg is .Some(fill) && fill.a >= 1.0 {
+        } else if soft(s) && (pale(s.color) || p.halo > 0.0) && p.bg is .Some(fill) && fill.a >= 1.0 {
             glow(mut v, s, radii, w, h)
         }
     }
@@ -178,6 +180,7 @@ fn cast_shade<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32, ink: ui.Co
 
 /// The soft shadows beyond the first, which the box's own style carries, or all of them where its face moves in it.
 fn soft_shadows<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, wear: Wear) {
+    if p.halo > 0.0 { return }
     let taken = wear.give is .Some(_)
     let i: u64 = 0
     for s in p.shadows {
@@ -224,7 +227,7 @@ fn Part.side_ink(p: rakt.Part) -> Option<ui.Color> {
 
 /// The colour of borders that differ by side on a round box with a flat, solid fill, which `rim_fill` can draw exactly.
 fn Part.rimmed(p: rakt.Part, radii: ui.CornerRadii, wear: Wear) -> Option<ui.Color> {
-    if p.dashed || p.rule != .None || p.even_edge() || radii.tl <= 0.0 || p.gradient is .Some(_) { return .None }
+    if p.dashed || !p.plain_edge() || p.even_edge() || radii.tl <= 0.0 || p.gradient is .Some(_) { return .None }
     // A border on the left alone is a crescent of its own.
     if p.edge.top + p.edge.bottom + p.edge.right == 0.0 { return .None }
     let fill = wear.bg ?? p.bg ?? ui.Color.clear()
@@ -282,7 +285,13 @@ fn rim_fill<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, w: f3
 /// A frame of box-drawing lines: each side's runs through the middle of its border, which is a character cell wide, and meets
 /// the next in the corner cell as the characters would.
 fn ruled<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32) {
-    if p.rule == .Plate { return plate_edge(mut v, p, w, h) }
+    match p.rule {
+        .Plate => return plate_edge(mut v, p, w, h)
+        .Bevel => return bevel_edge(mut v, p, w, h)
+        .Ticks => return ticked_edge(mut v, p, w, h)
+        .Glaze => return glaze(mut v, p, w, h)
+        _ => ()
+    }
     let width: f32 = if p.rule == .Heavy { 2.0 } else { 1.0 }
     let lines: u64 = if p.rule == .Double { 2 } else { 1 }
     for i in 0..lines {
@@ -324,6 +333,61 @@ fn plate_edge<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32) {
     } }
 }
 
+/// The edge of a key, a point to each step: the outer one in its ink, those within half of it over the fill.
+fn bevel_edge<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32) {
+    let steps = p.edge.top.ceil().to_u64()
+    let fill = p.bg ?? ui.Color.clear()
+    for i in 0..steps {
+        let at = i.to_f32()
+        let wide = std.f32.min(1.0, p.edge.top - at)
+        for (side, ink) in [(0u64, p.ink[0]), (3, p.ink[3]), (2, p.ink[2]), (1, p.ink[1])] {
+            let .Some(c) = ink else { continue }
+            let there = match side {
+                0 => ui.Rect.new(at, at, w - at * 2.0, wide)
+                3 => ui.Rect.new(at, at, wide, h - at * 2.0)
+                2 => ui.Rect.new(at, h - at - wide, w - at * 2.0, wide)
+                _ => ui.Rect.new(w - at - wide, at, wide, h - at * 2.0)
+            }
+            let _ = v.paint_rect(ui.PaintRect { at: there, fill: if i == 0 || fill.a < 1.0 { c } else { halfway(c, fill) } })
+        }
+    }
+}
+
+/// Between two colours as they are written, not as they shine.
+fn halfway(a: ui.Color, b: ui.Color) -> ui.Color {
+    ui.Color { r: linear((encoded(a.r) + encoded(b.r)) / 2.0), g: linear((encoded(a.g) + encoded(b.g)) / 2.0), b: linear((encoded(a.b) + encoded(b.b)) / 2.0), a: 1.0 }
+}
+
+/// How far the lines of a frame go on past its corners.
+const TICK: f32 = 5.0
+
+/// The frame of a drawing: a hairline on each side that has one, and at each corner a cross. A dashed one is dashed between them.
+fn ticked_edge<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32) {
+    let k = p.edge.top
+    let .Some(ink) = p.ink[0] else { return }
+    if !p.dashed { for at in [ui.Rect.new(0.0, 0.0, w, k), ui.Rect.new(0.0, h - k, w, k), ui.Rect.new(0.0, 0.0, k, h), ui.Rect.new(w - k, 0.0, k, h)] { let _ = v.paint_rect(ui.PaintRect { at, fill: ink }) } }
+    // A small box has none: they would reach into its neighbours.
+    if w < 180.0 || h < 72.0 { return }
+    let mark = p.ink[1] ?? ink
+    for y in [0.0f32, h - k] { for x in [0.0f32, w - k] {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - TICK, y, TICK * 2.0 + k, k), fill: mark })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - TICK, k, TICK * 2.0 + k), fill: mark })
+    } }
+}
+
+/// A light on the upper half, as on glazed clay or a boiled sweet.
+fn glaze<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32) {
+    let e = p.edge.top + 2.0
+    let tall = ((h - e * 2.0) * 0.32).floor()
+    if tall < 2.0 || w < 12.0 { return }
+    // On a dark ground the same light would be a plate: it is as strong as what it falls on is light.
+    let bed = p.bg ?? ui.Color.clear()
+    let much = 0.05 + 0.3 * (bed.r * 0.2126 + bed.g * 0.7152 + bed.b * 0.0722)
+    let radius = std.f32.min(ui.nonneg_f32(p.radii.tl - e), tall / 2.0)
+    let aside = e + std.f32.min(2.0, radius)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(aside, e, w - aside * 2.0, tall), fill: ui.Color.from_rgb(0xffffff, much), radius })
+}
+
 fn on_dot(at: f32) -> f32 { (at * 2.0 + 0.5).floor() / 2.0 }
 
 /// The light along an inside edge: the whole inside in its colour, then the fill again, moved over by the light's offset,
@@ -349,8 +413,9 @@ fn lights<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, size: O
 /// Borders that differ by side, and the shadows and rings drawn inside the box.
 fn edges<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>, wear: Wear) {
     if p.dashed && p.even_edge() && p.edge.top > 0.0 && p.ink[0] is .Some(_) { dashes(mut v, p, radii, size) }
+    if p.dashed && !p.even_edge() && p.plain_edge() && size is .Some((w, h)) { dashed_sides(mut v, p, w, h) }
     let rimmed = size is .Some(_) && p.rimmed(radii, wear) is .Some(_)
-    if !p.even_edge() && !rimmed && p.rule == .None {
+    if !p.even_edge() && !rimmed && !p.dashed && p.plain_edge() {
         if p.edge.top > 0.0 && p.ink[0] is .Some(c) { bar(mut v, "edge-t", .Fill, .Fixed { pt: p.edge.top }, .Start, .Start, c) }
         let foot = p.edge.top + p.edge.left + p.edge.right == 0.0 && radii.bl > 0.0
         if foot && p.edge.bottom > 0.0 && size is .Some((w, h)) && p.ink[2] is .Some(c) { edge_crescent(mut v, w, h, true, radii.bl, p.edge.bottom, c) }
@@ -384,6 +449,26 @@ fn edges<Msg>(mut v: ui.View<Msg>, p: rakt.Part, radii: ui.CornerRadii, size: Op
         if out > 0.0 { inner_ring(mut v, 99, radii, ui.Insets.zero(), 0.0 - p.ring_off, color) }
         else { inner_ring(mut v, 99, radii, ui.Insets.all(0.0 - out), p.ring_w, color) }
     }
+}
+
+/// Dashed borders that differ by side, or are on one alone, each a line of its own.
+fn dashed_sides<Msg>(mut v: ui.View<Msg>, p: rakt.Part, w: f32, h: f32) {
+    let wide = [p.edge.top, p.edge.right, p.edge.bottom, p.edge.left]
+    v.canvas("edge-dashes", ui.Size { w, h }) { c, _ =>
+        for i in 0..4 {
+            if wide[i] <= 0.0 { continue }
+            let .Some(ink) = p.ink[i] else { continue }
+            let k = wide[i] / 2.0
+            let (a, b) = match i {
+                0 => (ui.canvas.Pt.new(0.0, k), ui.canvas.Pt.new(w, k))
+                1 => (ui.canvas.Pt.new(w - k, 0.0), ui.canvas.Pt.new(w - k, h))
+                2 => (ui.canvas.Pt.new(0.0, h - k), ui.canvas.Pt.new(w, h - k))
+                _ => (ui.canvas.Pt.new(k, 0.0), ui.canvas.Pt.new(k, h))
+            }
+            c.line(a, b, ui.canvas.StrokeStyle { width: wide[i], ink, caps: ui.CAP_DASH, dash_period: 7.0, dash_duty: 4.0 / 7.0 })
+        }
+    }
+    v.decorative()
 }
 
 /// The length of one dash and its gap along `long`: as many as leave the gap nearest its own. A closed line has as many gaps
@@ -764,8 +849,20 @@ fn struck<Msg>(mut v: ui.View<Msg>, key: str, font: ui.Font, line: f32, up: f32,
     }
 }
 
+/// Letters printed twice, the first time `aside` to the right and `down`, as two inks that do not quite meet.
+fn misprinted<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, words: str, ink: ui.Color, under: ui.Color) {
+    let font = ui.Font { align: .Left, ..p.font() }
+    let w = v.measure_text(words, font)
+    let up = 0.0 - p.low()
+    v.stack(key, ui.Box.fixed(w, p.line())) { v =>
+        v.describe(0u8, words)
+        for (x, y, color) in [(p.shift_x, p.shift_y, under), (0.0, 0.0, ink)] { let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, up + y, w + font.size_pt, p.line()), color, font }) }
+    }
+}
+
 /// One line of text of a given width: `.Fill` to align it by the part's `text-align`.
 pub fn text_in<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, words: str, w: ui.Sizing, color: ui.Color) {
+    if p.cast is .Some(under) && w == .Hug && p.shift_x > 0.0 { return misprinted(mut v, key, p, if p.upper { words.upper() } else { words.clone() }, color, under) }
     if p.cast is .Some(under) && w == .Hug { return struck(mut v, key, p.font(), p.line(), 0.0 - p.low(), words, color, under) }
     let st = v.style(ui.Style { font: p.font(), color: .Some(color), ease: .Some(rakt.EASE_HOVER) })
     let line = p.line()
@@ -785,6 +882,18 @@ pub fn text_in<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, words: str, w: 
 /// Text that wraps to the width it is given. The part must be extracted as `prose`.
 pub fn prose<Msg>(mut v: ui.View<Msg>, key: str, p: rakt.Part, words: str) {
     let st = v.style(ui.Style { font: p.font(), color: .Some(p.fg), ease: .Some(rakt.EASE_HOVER) })
+    if p.cast is .Some(under) && p.shift_x > 0.0 {
+        let said = if p.upper { words.upper() } else { words.clone() }
+        // Both as wide, for them to wrap alike.
+        v.stack(key, ui.Box { w: .Fill, h: .Hug }) { v =>
+            v.col("under", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: p.shift_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                v.decorative()
+                v.text_box("text", said, .Fill, .Hug, v.style(ui.Style { font: p.font(), color: .Some(under), lift: p.shift_y }))
+            }
+            v.col("over", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: p.shift_x, bottom: 0.0 } }) { v => v.text_box("text", said, .Fill, .Hug, st) }
+        }
+        return
+    }
     if p.upper { v.text_box(key, words.upper(), .Fill, .Hug, st) } else { v.text_box(key, words, .Fill, .Hug, st) }
 }
 

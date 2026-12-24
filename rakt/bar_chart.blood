@@ -62,13 +62,13 @@ fn bar_layout(t: rakt.Theme, n: u64, series: Vec<rakt.ChartSeries>, state: rakt.
     BarLayout { plot: ChartPlot { w, h, left, wide, tall, y: move y, right: .None }, bands, words: gutter.words }
 }
 
-/// Which side of a bar is away from the zero line, and so has round corners.
+/// Which side of a bar is away from the zero line, and so has round corners. Inside a stack none is, `Upright` or `Lying`.
 @derive(Copy, Eq)
-enum BarTip { None, Top, Bottom, Left, Right }
+enum BarTip { Upright, Lying, Top, Bottom, Left, Right }
 
 /// A bar with its far corners round by about 4, or as the look has it. The browser's are quadratic curves, which come nearest to a round corner a
 /// little smaller.
-fn bar_block(mut out: Vec<ChartMark>, t: rakt.Theme, x: f64, y: f64, w: f64, h: f64, tip: BarTip, ink: ui.Color) {
+fn bar_block(mut out: Vec<ChartMark>, t: rakt.Theme, x: f64, y: f64, w: f64, h: f64, tip: BarTip, ink: ui.Color, other: ui.Color) {
     if w <= 0.0 || h <= 0.0 { return }
     if t.manner.plot == "braille" { return out.push(ChartMark.Dotted { at: chart_rect(x, y, w, h), ink, tip }) }
     if t.manner.fire > 0.0 && tip != .Bottom {
@@ -76,17 +76,61 @@ fn bar_block(mut out: Vec<ChartMark>, t: rakt.Theme, x: f64, y: f64, w: f64, h: 
         out.push(ChartMark.Fire { top: [ChartPt { x, y }, ChartPt { x: a, y }], foot: [ChartPt { x, y: b }, ChartPt { x: a, y: b }], ink, base: t.surface(), line: true, loft: tip == .Top })
         return
     }
-    let r = std.f64.min(t.manner.bar_round.to_f64(), std.f64.min(w / 2.0, h / 2.0))
-    let round: f32 = if tip == .None { 0.0 } else { (r * 0.8536).to_f32() }
+    if t.manner.blocks > 0.0 {
+        let along = tip == .Left || tip == .Right || tip == .Lying
+        let (long, step) = (if along { w } else { h }, t.manner.blocks.to_f64())
+        for i in 0..std.f64.ceil(long / step).to_u64() {
+            let from = i.to_f64() * step
+            let part = std.f64.min(step - BLOCK_GAP.to_f64(), long - from)
+            if part <= 0.0 { continue }
+            // They are counted from where the bar stands.
+            let at = if along { chart_rect(if tip == .Left { x + w - from - part } else { x + from }, y, part, h) }
+                else { chart_rect(x, if tip == .Bottom { y + from } else { y + h - from - part }, w, part) }
+            out.push(ChartMark.Block { at, ink, radius: 0.0 })
+        }
+        return
+    }
+    if t.manner.overprint > 0.0 { return bar_twice(mut out, t, x, y, w, h, tip, ink, other) }
+    let edge = rim_of(t, ink, t.surface())
+    let by = RIM.to_f64()
+    if edge != ink && w > by * 3.0 && h > by * 3.0 {
+        bar_plain(mut out, t.manner.bar_round.to_f64(), x, y, w, h, tip, edge)
+        return bar_plain(mut out, t.manner.bar_round.to_f64() - by, x + by, y + by, w - by * 2.0, h - by * 2.0, tip, ink)
+    }
+    bar_plain(mut out, t.manner.bar_round.to_f64(), x, y, w, h, tip, edge)
+}
+
+fn bar_plain(mut out: Vec<ChartMark>, bend: f64, x: f64, y: f64, w: f64, h: f64, tip: BarTip, ink: ui.Color) {
+    let r = std.f64.max(0.0, std.f64.min(bend, std.f64.min(w / 2.0, h / 2.0)))
+    let round: f32 = if tip == .Upright || tip == .Lying { 0.0 } else { (r * 0.8536).to_f32() }
     out.push(ChartMark.Block { at: chart_rect(x, y, w, h), ink, radius: round })
     match tip {
-        .None => ()
+        .Upright | .Lying => ()
         .Top => out.push(ChartMark.Block { at: chart_rect(x, y + r, w, h - r), ink, radius: 0.0 })
         .Bottom => out.push(ChartMark.Block { at: chart_rect(x, y, w, h - r), ink, radius: 0.0 })
         .Left => out.push(ChartMark.Block { at: chart_rect(x + r, y, w - r, h), ink, radius: 0.0 })
         .Right => out.push(ChartMark.Block { at: chart_rect(x, y, w - r, h), ink, radius: 0.0 })
     }
 }
+
+/// A bar of two inks: its own, and along one side a strip of the other that lies half over it. Both are as long as it is.
+fn bar_twice(mut out: Vec<ChartMark>, t: rakt.Theme, x: f64, y: f64, w: f64, h: f64, tip: BarTip, ink: ui.Color, other: ui.Color) {
+    let lying = tip == .Left || tip == .Right || tip == .Lying
+    let thick = if lying { h } else { w }
+    let off = std.f64.min(t.manner.overprint.to_f64(), std.f64.floor(thick / 4.0))
+    for (from, many, print) in [(0.0f64, thick - off * 2.0, ink), (thick - off * 2.0, off, overprinted(ink, other)), (thick - off, off, other)] {
+        if many <= 0.0 { continue }
+        out.push(ChartMark.Block { at: if lying { chart_rect(x, y + from, w, many) } else { chart_rect(x + from, y, many, h) }, ink: print, radius: 0.0 })
+    }
+}
+
+/// The colour of one ink over another: what either lets through of the light.
+fn overprinted(a: ui.Color, b: ui.Color) -> ui.Color {
+    ui.Color { r: linear_of(srgb_of(a.r) * srgb_of(b.r)), g: linear_of(srgb_of(a.g) * srgb_of(b.g)), b: linear_of(srgb_of(a.b) * srgb_of(b.b)), a: 1.0 }
+}
+
+/// The ink that is printed beside `ink`: the second of the charts, or the first beside that one.
+fn second_ink(t: rakt.Theme, ink: ui.Color) -> ui.Color { if ink == t.series(1) { t.series(0) } else { t.series(1) } }
 
 fn chart_rect(x: f64, y: f64, w: f64, h: f64) -> ui.Rect { ui.Rect.new(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()) }
 
@@ -129,12 +173,13 @@ fn bar_marks(t: rakt.Theme, run: BarLayout, labels: Vec<str>, series: Vec<rakt.C
             let k = shown[j]
             let x = series[k].at(i) ?? 0.0
             if x == 0.0 { continue }
-            let solid = chart_ink(t, k, series[k].color)
-            let ink = if state.hover is .None || lit { solid } else { chart_blend(solid, 0.72, base) }
+            let solid = if t.manner.assorted && shown.len() == 1 && series[k].color is .None { t.series(i % 6) } else { chart_ink(t, k, series[k].color) }
+            let beside = second_ink(t, solid)
+            let (ink, other) = if state.hover is .None || lit { (solid, beside) } else { (chart_blend(solid, 0.72, base), chart_blend(beside, 0.72, base)) }
             let start = bands.bar_start(i)
             if !spec.stacked {
                 let off = start + j.to_f64() * (one + gap)
-                bar_from_zero(mut out, t, p, across, off, one, x, ink)
+                bar_from_zero(mut out, t, p, across, off, one, x, ink, other)
                 continue
             }
             // The one furthest from the zero line is round, the rest stand half a point apart.
@@ -146,7 +191,7 @@ fn bar_marks(t: rakt.Theme, run: BarLayout, labels: Vec<str>, series: Vec<rakt.C
             let from = if x > 0.0 { up } else { down }
             let a = if across { p.left + p.y.share(from) * p.wide } else { p.at(from) }
             let b = if across { p.left + p.y.share(from + x) * p.wide } else { p.at(from + x) }
-            parts.push(StackPart { lo: std.f64.min(a, b), hi: std.f64.max(a, b), last, up: x > 0.0, ink })
+            parts.push(StackPart { lo: std.f64.min(a, b), hi: std.f64.max(a, b), last, up: x > 0.0, ink, other })
             if x > 0.0 { up = from + x } else { down = from + x }
         }
         if spec.stacked { stack_marks(mut out, t, parts, across, bands.bar_start(i), bands.bar, base, grid_ink(t, spec.base), if across { p.left + p.y.share(0.0) * p.wide } else { p.at(0.0) }) }
@@ -164,29 +209,29 @@ fn bar_marks(t: rakt.Theme, run: BarLayout, labels: Vec<str>, series: Vec<rakt.C
 }
 
 /// A bar from the zero line to `x`, `thick` wide at `off` along the labels.
-fn bar_from_zero(mut out: Vec<ChartMark>, t: rakt.Theme, p: ChartPlot, across: bool, off: f64, thick: f64, x: f64, ink: ui.Color) {
+fn bar_from_zero(mut out: Vec<ChartMark>, t: rakt.Theme, p: ChartPlot, across: bool, off: f64, thick: f64, x: f64, ink: ui.Color, other: ui.Color) {
     if across {
         let x0 = p.left + p.y.share(std.f64.min(0.0, x)) * p.wide
         let x1 = p.left + p.y.share(std.f64.max(0.0, x)) * p.wide
-        bar_block(mut out, t, x0, off, x1 - x0, thick, if x > 0.0 { .Right } else { .Left }, ink)
+        bar_block(mut out, t, x0, off, x1 - x0, thick, if x > 0.0 { .Right } else { .Left }, ink, other)
     } else {
         let y0 = p.at(std.f64.max(0.0, x))
         let y1 = p.at(std.f64.min(0.0, x))
-        bar_block(mut out, t, off, y0, thick, y1 - y0, if x > 0.0 { .Top } else { .Bottom }, ink)
+        bar_block(mut out, t, off, y0, thick, y1 - y0, if x > 0.0 { .Top } else { .Bottom }, ink, other)
     }
 }
 
 /// One part of a stack on the screen: where it runs along the values, and whether it is the last from the zero line.
 @derive(Copy)
-struct StackPart { lo: f64, hi: f64, last: bool, up: bool, ink: ui.Color }
+struct StackPart { lo: f64, hi: f64, last: bool, up: bool, ink: ui.Color, other: ui.Color }
 
 /// A label's stack, `thick` wide at `off` along the labels, with half a point between its parts.
 fn stack_marks(mut out: Vec<ChartMark>, t: rakt.Theme, parts: Vec<StackPart>, across: bool, off: f64, thick: f64, base: ui.Color, rule: ui.Color, zero: f64) {
     for q in parts {
         if across {
-            bar_block(mut out, t, q.lo, off, q.hi - q.lo, thick, if !q.last { .None } else if q.up { .Right } else { .Left }, q.ink)
+            bar_block(mut out, t, q.lo, off, q.hi - q.lo, thick, if !q.last { .Lying } else if q.up { .Right } else { .Left }, q.ink, q.other)
         } else {
-            bar_block(mut out, t, off, q.lo, thick, q.hi - q.lo, if !q.last { .None } else if q.up { .Top } else { .Bottom }, q.ink)
+            bar_block(mut out, t, off, q.lo, thick, q.hi - q.lo, if !q.last { .Upright } else if q.up { .Top } else { .Bottom }, q.ink, q.other)
         }
     }
     // Boxes stand on whole pixels, and the space between two parts seldom does. It is drawn as the half points it falls on,
@@ -257,8 +302,9 @@ fn composed_marks(t: rakt.Theme, run: RunLayout, labels: Vec<str>, series: Vec<r
             let y0 = if s.right { p.at_right(0.0) } else { p.at(0.0) }
             let y1 = if s.right { p.at_right(x) } else { p.at(x) }
             let tall = (y1 - y0).abs()
-            if tall > 0.0 && t.manner.plot == "braille" { bar_block(mut out, t, bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall, if x > 0.0 { .Top } else { .Bottom }, chart_ink(t, bars[j], s.color)) }
-            else if tall > 0.0 { out.push(ChartMark.Block { at: chart_rect(bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall), ink: chart_ink(t, bars[j], s.color), radius: std.f64.min(3.0, tall / 2.0).to_f32() }) }
+            let ink = chart_ink(t, bars[j], s.color)
+            if tall > 0.0 && (t.manner.blocks > 0.0 || t.manner.overprint > 0.0 || t.manner.rimmed || t.manner.plot == "braille") { bar_block(mut out, t, bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall, if x < 0.0 { .Bottom } else { .Top }, ink, second_ink(t, ink)) }
+            else if tall > 0.0 { out.push(ChartMark.Block { at: chart_rect(bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall), ink, radius: std.f64.min(3.0, tall / 2.0).to_f32() }) }
         }
     }
     for k in 0..series.len() {
@@ -266,7 +312,7 @@ fn composed_marks(t: rakt.Theme, run: RunLayout, labels: Vec<str>, series: Vec<r
         let ink = chart_ink(t, k, series[k].color)
         let pts: Vec<ChartPt> = []
         for i in 0..n { if series[k].at(i) is .Some(x) { pts.push(ChartPt { x: mids[i], y: if series[k].right { p.at_right(x) } else { p.at(x) } }) } }
-        stroke_through(mut out, pts, true, 2.2, ink)
+        stroke_through(mut out, pts, true, 2.2, rim_of(t, ink, t.surface()))
         for q in pts { chart_dot(mut out, q.x, q.y, 3.25, t.surface(), ink, 1.75) }
     }
     for r in spec.references { if !r.upright { let (a, b) = bar_reference(p, r, false); reference_words(mut out, t, r, a, b, .Some(base)) } }

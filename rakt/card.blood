@@ -24,6 +24,31 @@ pub struct CardSpec {
 
 fn CardSpec.room(s: CardSpec) -> ui.Box { ui.Box { h: if s.tall { .Fill } else { .Hug } } }
 
+/// The same for a card that opens with a head: where titles stand in bands, that is as near its edge as the band says.
+fn CardSpec.headed(s: CardSpec, t: rakt.Theme, titled: bool) -> ui.Box { ui.Box { pad: banded(t, t.part(s.skin()), titled), ..s.room() } }
+
+/// The insets of a box `p` whose first line is a title.
+fn banded(t: rakt.Theme, p: rakt.Part, titled: bool) -> ui.Insets {
+    let pad = p.insets()
+    if t.manner.band > 0.0 && titled && p.pad.top > 0.0 { ui.Insets { top: p.edge.top + t.manner.band, ..pad } } else { pad }
+}
+
+/// The band behind the title that comes next, `size` as it was laid out, in a box that wears `p`: from edge to edge, and up to the top.
+fn title_band<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, p: rakt.Part, head: rakt.Part, size: (f32, f32)) {
+    let by = t.manner.band
+    let .Some(fill) = head.bg else { return }
+    if by <= 0.0 || size.0 <= 0.0 { return }
+    let at = ui.Rect.new(0.0 - p.pad.left, 0.0 - by, size.0 + p.pad.left + p.pad.right, size.1 + by * 2.0)
+    let radius = ui.nonneg_f32(p.radii.tl - p.edge.top)
+    let _ = v.paint_rect(ui.PaintRect { at, fill, radius })
+    // Round above alone.
+    if radius > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y + at.h - radius, at.w, radius), fill }) }
+    if head.edge.bottom > 0.0 && head.ink[2] is .Some(line) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y + at.h, at.w, head.edge.bottom), fill: line }) }
+}
+
+/// Whether the card's title stands in a band.
+fn CardSpec.bands(s: CardSpec, t: rakt.Theme) -> bool { t.manner.band > 0.0 && !s.nested && s.variant != .Ghost && s.title.len() > 0 }
+
 fn CardSpec.skin(s: CardSpec) -> rakt.PartId {
     if s.nested { rakt.parts.layout.CARD_GROUP } else if s.nav { rakt.parts.layout.CARD_NAV } else { rakt.parts.layout.CARD_DEFAULT.plus(card_ix(s.variant) * 4) }
 }
@@ -34,9 +59,9 @@ fn card_ix(x: CardVariant) -> u64 { match x { .Default => 0, .Subtle => 1, .Elev
 @inline
 pub fn card<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: CardSpec, body: |mut ui.View<Msg>| -> ()) {
     let p = t.part(spec.skin())
-    let d = rakt.open(mut v, t, key, p, .Col, spec.room(), rakt.Wear {})
+    let d = rakt.open(mut v, t, key, p, .Col, spec.headed(t, spec.bands(t)), rakt.Wear {})
     let above = rakt.titled(t, p) && spec.title.len() > 0
-    if !above { card_words(mut v, t, spec) } else if spec.said.len() > 0 { card_said(mut v, t, spec) }
+    if spec.bands(t) && !above { card_banded(mut v, t, spec) } else if !above { card_words(mut v, t, spec) } else if spec.said.len() > 0 { card_said(mut v, t, spec) }
     body(mut v)
     if above { rakt.close_titled(mut v, t, move d, p, card_title_part(t, spec), spec.title, rakt.Wear {}) } else { rakt.close(mut v, move d, p, rakt.Wear {}) }
 }
@@ -44,7 +69,7 @@ pub fn card<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: CardSpec, b
 /// The card's box alone, for a `card_head`, the content and a `card_foot`.
 @inline
 pub fn card_frame<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: CardSpec, body: |mut ui.View<Msg>| -> ()) {
-    let d = rakt.open(mut v, t, key, t.part(spec.skin()), .Col, spec.room(), rakt.Wear {})
+    let d = rakt.open(mut v, t, key, t.part(spec.skin()), .Col, spec.headed(t, !spec.nested && spec.variant != .Ghost), rakt.Wear {})
     body(mut v)
     rakt.close(mut v, move d, t.part(spec.skin()), rakt.Wear {})
 }
@@ -63,15 +88,19 @@ pub fn card_press<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, spec: CardS
 /// The title with its count, what `end` draws at the right of them, or under them where there is no room, and the words.
 @inline
 pub fn card_head<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: CardSpec, end: |mut ui.View<Msg>| -> ()) {
-    let p = t.part(if spec.ruled { rakt.parts.layout.CARD_HEAD_RULED } else { rakt.parts.layout.CARD_HEAD })
-    let wide = match t.size_of(v.scope_id().child("head")) { .Some(s) => s.0, .None => 0.0 }
-    let below = v.open_stack("head", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: p.margin.bottom } })
+    let skin = t.part(if spec.ruled { rakt.parts.layout.CARD_HEAD_RULED } else { rakt.parts.layout.CARD_HEAD })
+    let bands = spec.bands(t)
+    let p = if bands { rakt.Part { bg: .None, edge: ui.Insets.zero(), pad: ui.Insets.zero(), ..skin.to_owned() } } else { skin.to_owned() }
+    let (wide, high) = t.size_of(v.scope_id().child("head")) ?? (0.0, 0.0)
+    let foot = p.margin.bottom + (if bands { t.manner.band } else { 0.0 })
+    let below = v.open_stack("head", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: foot } })
+    if bands { title_band(mut v, t, t.part(spec.skin()), skin, (wide, high - foot)) }
     let d = rakt.open(mut v, t, "row", p, .Col, ui.Box {}, rakt.Wear {})
     let ends = match t.size_of(v.scope_id().child("line").child("end")) { .Some(s) => s.0, .None => 0.0 }
     let under = wide > 0.0 && ends > 0.0 && card_name_width(mut v, t, spec) + p.gap + ends > wide - p.insets().left - p.insets().right
     let line = if under { v.open_col("line", ui.Box { gap: p.gap }) } else { v.open_row("line", ui.Box { align: .Center, justify: .SpaceBetween }) }
     v.row("name", ui.Box { w: .Hug, align: .Center, gap: p.gap }) { v =>
-        if spec.title.len() > 0 { rakt.text(mut v, "title", card_title_part(t, spec), spec.title) }
+        if spec.title.len() > 0 { let name = card_title_part(t, spec); rakt.text_in(mut v, "title", name, spec.title, .Hug, if bands { skin.fg } else { name.fg }) }
         if spec.count.len() > 0 {
             let n = t.part(rakt.parts.layout.CARD_COUNT)
             rakt.box(mut v, t, "count", n, .Row, ui.Box { w: .Hug, h: .Fixed { pt: n.h }, align: .Center }) { v => rakt.text(mut v, "t", n, spec.count) }
@@ -129,6 +158,18 @@ fn card_title_part(t: rakt.Theme, spec: CardSpec) -> view rakt.Part {
 fn card_said<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: CardSpec) {
     let p = t.part(if spec.nav { rakt.parts.layout.CARD_NAV_SAID } else { rakt.parts.layout.CARD_SAID_DEFAULT })
     v.col("said", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: p.margin.bottom } }) { v => rakt.prose(mut v, "t", p, spec.said) }
+}
+
+/// The title in its band, and the words under it.
+fn card_banded<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: CardSpec) {
+    let head = t.part(rakt.parts.layout.CARD_HEAD)
+    let foot = t.manner.band + head.margin.bottom
+    let (wide, high) = t.size_of(v.scope_id().child("name")) ?? (0.0, 0.0)
+    v.stack("name", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: foot } }) { v =>
+        title_band(mut v, t, t.part(spec.skin()), head, (wide, high - foot))
+        rakt.prose(mut v, "title", rakt.Part { fg: head.fg, ..card_title_part(t, spec).to_owned() }, spec.title)
+    }
+    if spec.said.len() > 0 { card_said(mut v, t, spec) }
 }
 
 fn card_words<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, spec: CardSpec) {

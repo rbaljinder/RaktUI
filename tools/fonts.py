@@ -41,9 +41,17 @@ WEIGHTS = {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}
 STATIC = {"barlow": {400: "barlow-400", 600: "barlow-600"}, "barlowsc": {700: "barlow-semi-condensed-700"},
           "plexmono": {400: "ibm-plex-mono-400", 500: "ibm-plex-mono-500"}}
 
-# Display faces of one weight that a look here brings, from the npm packages @fontsource/new-rocker and @fontsource/black-ops-one.
+# Display faces of one weight that a look here brings, from the npm packages of the same names, @fontsource/new-rocker and so on.
 FACES = os.path.join(HERE, "faces")
-DISPLAY = {"rocker": "new-rocker-latin-400-normal", "blackops": "black-ops-one-latin-400-normal"}
+DISPLAY = {"rocker": "new-rocker-latin-400-normal", "blackops": "black-ops-one-latin-400-normal", "bowlby": "bowlby-one-latin-400-normal",
+           "sharetech": "share-tech-mono-latin-400-normal", "pressstart": "press-start-2p-latin-400-normal", "jersey": "jersey-15-latin-400-normal"}
+# Those of several weights, each in a file of its own, and those that vary (@fontsource-variable/...).
+WEIGHED = {"saira": {400: "saira-semi-condensed-latin-400-normal", 600: "saira-semi-condensed-latin-600-normal"},
+           "chakra": {400: "chakra-petch-latin-400-normal", 600: "chakra-petch-latin-600-normal"}}
+VARIED = {"bricolage": "bricolage-grotesque-latin-wght-normal",
+          "fredoka": "fredoka-latin-wght-normal", "nunito": "nunito-latin-wght-normal"}
+# A cut goes by a name of its own where the font's is reserved.
+RESERVED = {"plexmono": "mono", "rocker": "scorch", "bowlby": "poster", "sharetech": "drafting", "pressstart": "cabinet", "saira": "plan"}
 
 # Variable faces from npm that a look here brings: @fontsource-variable/geist.
 OWN_VARIABLE = {"geist": "geist-latin-wght-normal"}
@@ -86,6 +94,10 @@ def source(family, weight, italic=False):
         return f"{FACES}/{OWN_VARIABLE[family]}.woff2", weight
     if family in DISPLAY:
         return f"{FACES}/{DISPLAY[family]}.woff2", None
+    if family in VARIED:
+        return f"{FACES}/{VARIED[family]}.woff2", weight
+    if family in WEIGHED:
+        return f"{FACES}/{WEIGHED[family][nearest(list(WEIGHED[family]), weight)]}.woff2", None
     if family in STATIC:
         return f"{SRC}/{STATIC[family][nearest(list(STATIC[family]), weight)]}.woff2", None
     if family == "sys.sans":
@@ -220,6 +232,10 @@ def cut(spec):
     if family == "newsreader":
         arrows = arrows.replace("Sans", "Serif")
     borrow(font, arrows, ARROWS, STAND_INS.get(family, (1.0, 1.0))[heavy])
+    # A face without a minus writes it as a dash.
+    for table in font["cmap"].tables:
+        if table.isUnicode() and 0x2212 not in table.cmap and 0x2013 in table.cmap:
+            table.cmap[0x2212] = table.cmap[0x2013]
     upm = font["head"].unitsPerEm
     want = [] if features == "-" else features.split("+")
     if want and "GSUB" in font and family in RAISES:
@@ -288,7 +304,7 @@ def cut(spec):
         os2.usBreakChar = getattr(os2, "usBreakChar", 32)
         os2.version = 4
     os2.fsSelection |= 1 << 7
-    name = "Rakt " + spec.replace("plexmono", "mono").replace("rocker", "scorch").replace("/", " ")  # "Plex" and "New Rocker" are reserved names
+    name = "Rakt " + spec.replace(family, RESERVED.get(family, family)).replace("/", " ")
     for record in list(font["name"].names):
         if record.nameID in (1, 4, 16):
             record.string = name

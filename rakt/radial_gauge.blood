@@ -64,15 +64,22 @@ pub fn radial_gauge<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, value: f6
     let base = spec.base ?? t.ground()
     let held = spec.held(value)
     let tone = spec.reads(value)
-    let ink = if tone == .Accent { t.accent() } else if tone == .Neutral { oklab_mix(t.surface(), t.ink(), 0.78) } else { chart_tone(t, tone) }
-    let marks: Vec<ChartMark> = [ChartMark.Arc { o, r: r.to_f32(), from: from.to_f32(), to: (from + whole).to_f32(), width: spec.thickness, ink: if t.manner.dials || t.manner.fire > 0.0 { t.part(rakt.parts.charts.LIST_TRACK).bg ?? base } else { oklab_mix(base, t.raised(), 0.76) }, round: t.manner.fire <= 0.0 }]
+    let ink = if tone == .Accent { if t.manner.assorted { t.series(1) } else { t.accent() } } else if tone == .Neutral { oklab_mix(t.surface(), t.ink(), 0.78) } else { chart_tone(t, tone) }
+    let way = ChartMark.Arc { o, r: r.to_f32(), from: from.to_f32(), to: (from + whole).to_f32(), width: spec.thickness, ink: if t.manner.dials || t.manner.fire > 0.0 { t.part(rakt.parts.charts.LIST_TRACK).bg ?? base } else { oklab_mix(base, t.raised(), 0.76) }, round: t.manner.fire <= 0.0 && t.manner.blocks <= 0.0 }
+    let marks: Vec<ChartMark> = []
+    if t.manner.blocks <= 0.0 { marks.push(way) } else { arc_blocks(mut marks, t, o, r, from, from + whole, 1.0, spec.thickness, t.part(rakt.parts.charts.LIST_TRACK).bg ?? base) }
     let share = chart_moved(mut v, "$key-share", spec.share(value), 0.0, t.size_of(v.scope_id().child(key)) is .Some(_))
     if share > 0.0 && t.manner.fire > 0.0 {
         let end = from + whole * share
         let (x, y, by) = (std.f64.cos(end), std.f64.sin(end), thick / 2.0 + 3.0)
         marks.push(ChartMark.Ring { o, r: r.to_f32(), from: from.to_f32(), to: end.to_f32(), width: spec.thickness, ink, base: t.surface() })
         marks.push(chart_line(ChartPt { x: o.x + x * (r - by), y: o.y + y * (r - by) }, ChartPt { x: o.x + x * (r + by), y: o.y + y * (r + by) }, 2.5, mark_of(ink, t.surface())))
-    } else if share > 0.0 { marks.push(ChartMark.Arc { o, r: r.to_f32(), from: from.to_f32(), to: (from + whole * share).to_f32(), width: spec.thickness, ink, round: true }) }
+    } else if share > 0.0 && t.manner.blocks > 0.0 { arc_blocks(mut marks, t, o, r, from, from + whole, share, spec.thickness, ink)
+    } else if share > 0.0 && rim_of(t, ink, t.surface()) != ink {
+        marks.push(ChartMark.Arc { o, r: r.to_f32(), from: from.to_f32(), to: (from + whole * share).to_f32(), width: spec.thickness, ink: rim_of(t, ink, t.surface()), round: true })
+        marks.push(ChartMark.Arc { o, r: r.to_f32(), from: from.to_f32(), to: (from + whole * share).to_f32(), width: spec.thickness - RIM * 2.0, ink, round: true })
+    } else if share > 0.0 { marks.push(ChartMark.Arc { o, r: r.to_f32(), from: from.to_f32(), to: (from + whole * share).to_f32(), width: spec.thickness, ink, round: t.manner.overprint <= 0.0 })
+        if t.manner.overprint > 0.0 { arc_twice(mut marks, t, o, r, from, from + whole * share, spec.thickness, ink) } }
     if spec.ends {
         let p = t.part(rakt.parts.charts.GAUGE_END)
         for end in [(from, spec.min), (from + whole, spec.most())] {
@@ -88,10 +95,32 @@ pub fn radial_gauge<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, value: f6
         let center = t.part(if spec.half { rakt.parts.charts.GAUGE_CENTER_HALF } else { rakt.parts.charts.GAUGE_CENTER })
         v.col("center", ui.Box { h: .Fill, pad: center.insets(), align: .Center, justify: if spec.half { .End } else { .Center } }) { v =>
             v.decorative()
-            rakt.text(mut v, "value", t.part(rakt.parts.charts.GAUGE_VALUE), said)
+            rakt.text(mut v, "value", fitted_part(mut v, t.part(rakt.parts.charts.GAUGE_VALUE), said, (r * 2.0 - thick).to_f32()), said)
             if spec.label.len() > 0 { gauge_line(mut v, "label", t.part(rakt.parts.charts.GAUGE_LABEL), spec.label) }
             if spec.sublabel.len() > 0 { gauge_line(mut v, "sub", t.part(rakt.parts.charts.GAUGE_SUB), spec.sublabel) }
         }
+    }
+}
+
+/// The second ink along the inside of an arc, half over it.
+fn arc_twice(mut out: Vec<ChartMark>, t: rakt.Theme, o: ChartPt, r: f64, from: f64, to: f64, width: f32, ink: ui.Color) {
+    let (other, off) = (second_ink(t, ink), std.f32.min(t.manner.overprint, width / 3.0))
+    let edge = (r - width.to_f64() / 2.0).to_f32()
+    out.push(ChartMark.Arc { o, r: edge + off / 2.0, from: from.to_f32(), to: to.to_f32(), width: off, ink: overprinted(ink, other), round: false })
+    out.push(ChartMark.Arc { o, r: edge - off / 2.0, from: from.to_f32(), to: to.to_f32(), width: off, ink: other, round: false })
+}
+
+/// `share` of an arc in blocks, wider apart than those of a bar: they turn.
+fn arc_blocks(mut out: Vec<ChartMark>, t: rakt.Theme, o: ChartPt, r: f64, from: f64, to: f64, share: f64, width: f32, ink: ui.Color) {
+    let n = std.f64.round((to - from) * r / std.f64.max(t.manner.blocks.to_f64(), 9.0))
+    if n < 1.0 { return }
+    let step = (to - from) / n
+    let gap = 3.0 / r
+    let end = from + (to - from) * share
+    for i in 0..n.to_u64() {
+        let a = from + step * i.to_f64() + gap / 2.0
+        let b = std.f64.min(a + step - gap, end)
+        if b > a { out.push(ChartMark.Arc { o, r: r.to_f32(), from: a.to_f32(), to: b.to_f32(), width, ink, round: false }) }
     }
 }
 

@@ -1,0 +1,131 @@
+/// Blocks, second inks, rims, bands and woven grounds: each does what it says, and none is there unless a look asks for it.
+namespace rakt
+
+fn block_ends(marks: Vec<ChartMark>, across: bool) -> (f64, f64) {
+    let lo: f64 = 1.0e9
+    let hi: f64 = -1.0e9
+    for m in marks {
+        if m is .Block { at, ink, radius } {
+            let _ = (ink, radius)
+            let (a, b) = if across { (at.x.to_f64(), (at.x + at.w).to_f64()) } else { (at.y.to_f64(), (at.y + at.h).to_f64()) }
+            lo = std.f64.min(lo, a)
+            hi = std.f64.max(hi, b)
+        }
+    }
+    (lo, hi)
+}
+
+test "only the looks that ask for them have blocks, inks, rims, bands or a weave" {
+    provide { std.sys.Host } {
+        for look in rakt.LOOKS {
+            for mode in [rakt.Mode.Light, rakt.Mode.Dark] {
+                let m = rakt.Theme.load("assets", look, "sky", mode)?.manner
+                assert (m.blocks > 0.0) == (look == "arcade" || look == "floppy")
+                assert (m.overprint > 0.0) == (look == "riso")
+                assert m.assorted == (look == "gumdrop") && m.rimmed == (look == "gumdrop")
+                assert (m.band > 0.0) == (look == "floppy")
+                assert (m.weave.len() > 0) == (look == "riso" || look == "blueprint" || look == "arcade" || look == "gumdrop")
+            }
+        }
+        let m = rakt.Manner { blocks: 6.0, overprint: 5.0, assorted: true, rimmed: true, band: 8.0, weave: "grid", weave_step: 12.0, weave_ink: 0.25 }
+        let read = rakt.Manner.read(m.written())
+        assert read.blocks == 6.0 && read.overprint == 5.0 && read.assorted && read.rimmed && read.band == 8.0
+        assert read.weave == "grid" && read.weave_step == 12.0 && read.weave_ink == 0.25
+    }
+}
+
+test "a bar of blocks or of two inks is as long as a whole one, on every side it may stand" {
+    provide { std.sys.Host } {
+        for look in ["lumen", "arcade", "riso", "gumdrop"] {
+            let t = rakt.Theme.load("assets", look, "sky", .Light)?
+            for tip in [BarTip.Top, BarTip.Bottom, BarTip.Left, BarTip.Right, BarTip.Upright, BarTip.Lying] {
+                for long in [3.0f64, 5.5, 41.0, 100.25] {
+                    let along = tip == .Left || tip == .Right || tip == .Lying
+                    let marks: Vec<ChartMark> = []
+                    bar_block(mut marks, t, 10.0, 20.0, if along { long } else { 24.0 }, if along { 24.0 } else { long }, tip, t.series(0), second_ink(t, t.series(0)))
+                    let (lo, hi) = block_ends(marks, along)
+                    let from = if along { 10.0 } else { 20.0 }
+                    // The last block may have been a gap.
+                    let slack = if t.manner.blocks > 0.0 { BLOCK_GAP.to_f64() + 0.01 } else { 0.01 }
+                    assert lo >= from - 0.01 && hi <= from + long + 0.01
+                    assert hi - lo >= long - slack
+                }
+            }
+        }
+    }
+}
+
+test "where two inks lie over each other there is a third, darker than both" {
+    provide { std.sys.Host } {
+        let t = rakt.Theme.load("assets", "riso", "sky", .Light)?
+        let (a, b) = (t.series(0), second_ink(t, t.series(0)))
+        assert a != b && second_ink(t, b) != b
+        let both = overprinted(a, b)
+        let white = ui.Color.from_rgb(0xffffff, 1.0)
+        assert rakt.contrast(both, white) > rakt.contrast(a, white) && rakt.contrast(both, white) > rakt.contrast(b, white)
+    }
+}
+
+test "what a rimmed look draws in a chart stands out by three to one, in every palette" {
+    provide { std.sys.Host } {
+        for palette in ["strawberry", "blueberry", "amber", "sky", "lime"] {
+            for mode in [rakt.Mode.Light, rakt.Mode.Dark] {
+                let t = rakt.Theme.load("assets", "gumdrop", palette, mode)?
+                for i in 0..6 { assert rakt.contrast(rim_of(t, t.series(i), t.surface()), t.surface()) >= 3.0 }
+            }
+        }
+        let plain = rakt.Theme.load("assets", "lumen", "sky", .Light)?
+        for i in 0..6 { assert rim_of(plain, plain.series(i), plain.surface()) == plain.series(i) }
+    }
+}
+
+enum ToyMsg { Other }
+
+struct ToyDesk { t: rakt.Theme, wide: f32 }
+
+fn toy_desk(s: ToyDesk, mut v: ui.View<ToyMsg>) {
+    v.stack("all", ui.Box { w: .Fill, h: .Fill }) { v => woven_ground(mut v, s.t, 400.0, 300.0) }
+}
+
+test "a ground is woven in the looks that say so, and told to nobody" {
+    provide { std.sys.Host } {
+        for (look, drawn) in [("lumen", false), ("blueprint", true), ("riso", true), ("arcade", true), ("gumdrop", true)] {
+            let s = ToyDesk { t: rakt.Theme.load("assets", look, "sky", .Dark)?, wide: 400.0 }
+            let w = ui.Scene.open<ToyMsg>(1024u64, 400.0, 300.0)
+            w.prefer(.Instant)
+            let sh = ui.Window.headless(.Dark)
+            let _ = w.step_with(s, mut sh, ui.OutlineText {}, toy_desk)
+            assert (w.slab.v.decl.strokes.len() + w.slab.v.decl.paints.len() > 0) == drawn
+        }
+    }
+}
+
+struct Dial { t: rakt.Theme, words: str }
+
+fn dial(s: Dial, mut v: ui.View<ToyMsg>) {
+    v.col("all", ui.Box { w: .Fill, h: .Fill }) { v =>
+        let fits = fitted_part(mut v, s.t.part(rakt.parts.charts.GAUGE_VALUE), s.words, 60.0)
+        v.rect("said", ui.Box { w: .Fixed { pt: fits.size }, h: .Fixed { pt: v.measure_text(s.words, fits.font()) } })
+    }
+}
+
+test "a figure in a ring is set smaller before it is cut off" {
+    provide { std.sys.Host } {
+        for look in ["lumen", "arcade"] {
+            for (words, whole) in [("1", true), ("1,250,000", false)] {
+                let s = Dial { t: rakt.Theme.load("assets", look, "sky", .Dark)?, words: words.clone() }
+                let w = ui.Scene.open<ToyMsg>(256u64, 400.0, 300.0)
+                let sh = ui.Window.headless(.Dark)
+                let _ = w.step_with(s, mut sh, ui.OutlineText {}, dial)
+                let sizes: Vec<(f32, f32)> = []
+                for i in 0..w.slab.v.decl.w.len() {
+                    if w.slab.v.decl.w[i] is .Fixed { pt: a } && w.slab.v.decl.h[i] is .Fixed { pt: b } { sizes.push((a, b)) }
+                }
+                assert sizes.len() == 1
+                let (size, long) = sizes[0]
+                assert (size == s.t.part(rakt.parts.charts.GAUGE_VALUE).size) == whole
+                assert long <= 60.0 || size <= 8.0
+            }
+        }
+    }
+}

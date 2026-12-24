@@ -30,11 +30,11 @@ ALL = [
     ('meridian', 'familiar', 'dusk', 'dark', 'Cold near-black, hairlines and tight small type. After Linear.'),
     ('leaf', 'familiar', 'ribbon', 'light', 'A white page with a warm grey side and almost no borders. After Notion.'),
     ('delta', 'familiar', 'onyx', 'dark', 'Black, white and one-pixel frames. After Vercel.'),
-    ('floppy', 'loud', 'floppy', 'light', 'Grey plates, navy title bars and a teal desktop, from when software came in a box.'),
-    ('riso', 'loud', 'riso', 'light', 'Two inks on cream paper, printed a little out of register.'),
-    ('blueprint', 'loud', 'blueprint', 'dark', 'White lines on Prussian blue, measured and lettered by hand.'),
-    ('arcade', 'loud', 'arcade', 'dark', 'Neon on deep violet, and figures like high scores.'),
-    ('gumdrop', 'loud', 'gumdrop', 'light', 'Big round letters, and buttons that go down when you press them.'),
+    ('floppy', 'loud', 'desktop', 'light', 'Grey keys that press in, navy title bars and a teal desk, from when software came in a box.'),
+    ('riso', 'loud', 'bubblegum', 'light', 'Two inks on cream paper, printed a little out of register. Where they meet there is a third.'),
+    ('blueprint', 'loud', 'cyanotype', 'dark', 'White lines on drafting blue, with crossed corners and a faint grid.'),
+    ('arcade', 'loud', 'neon', 'dark', 'Neon on deep violet, meters built of lit blocks, and figures like high scores.'),
+    ('gumdrop', 'loud', 'strawberry', 'light', 'Big round letters, and buttons that go down when you press them.'),
 ]
 LOOKS = [l for l in ALL if (root / f'assets/themes/{l[0]}-light').exists()]
 IDS = [l[0] for l in LOOKS]
@@ -44,7 +44,8 @@ FRONT = [i for i in ['lumen', 'workshop', 'plain', 'meridian', 'leaf', 'graphite
 OWN = [o for o in [
     ('brimstone', '#ff6a1f', 'brimstone'), ('bile', '#a6d61c', 'brimstone'), ('bone', '#d8d3cb', 'vein'),
     ('soot', '#8a8a8a', 'plain'), ('dusk', '#5e6ad2', 'meridian'), ('ribbon', '#1f7ae0', 'leaf'), ('onyx', '#111111', 'delta'),
-    ('floppy', '#000080', 'floppy'), ('riso', '#ff48b0', 'riso'), ('blueprint', '#1f4e9c', 'blueprint'), ('arcade', '#ff2fd0', 'arcade'), ('gumdrop', '#ff7ab8', 'gumdrop'),
+    ('desktop', '#000080', 'floppy'), ('bubblegum', '#ff48b0', 'riso'), ('citrus', '#ff8f3a', 'riso'), ('cyanotype', '#1f4e9c', 'blueprint'), ('neon', '#ff2fd0', 'arcade'),
+    ('strawberry', '#ff7ab8', 'gumdrop'), ('blueberry', '#6aa9f0', 'gumdrop'),
 ] if o[2] in IDS]
 
 CSS = '''

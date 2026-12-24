@@ -132,7 +132,8 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
 - In a narrow breakdown every meter is as long as the next, so they can be compared; in mistri each ends where its own figure begins.
 - A stat that does something has its ring round its corners; mistri's is cut off there. The ring of a focused photo in a mosaic is
   whole; mistri's is cut at the edge of the whole.
-- A gallery's card is rounded by 24 points at most; in the Gallery look mistri's is a circle, which cuts its title and caption.
+- A gallery's card is rounded by 24 points at most, by the reference too; in the Gallery look mistri's is a circle, which cuts its
+  title and caption.
 - A mosaic's border follows the rounding of the whole; mistri's is cut off at the corners.
 - A heatmap in a narrow place gets narrower cells, down to 14 points; mistri's are 30 and scroll sideways.
 - The hours of a schedule board stand at their lines; mistri's stand higher, as the head over them is only as high as its padding.
@@ -155,6 +156,13 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
   - The bar for ticked rows of a table stands under the last row; mistri's lies over it. In a narrow table the box that ticks every row
     stands over the rows' own, the list to sort by and the button for the columns are of one height, and a value that can be edited
     stands at the end of its line like the others.
+  - The words of a table's head begin where the values under them do, and end there in a column set to the right: the arrow and the
+    menu's button stand before them. mistri's end 40 points short of the figures.
+  - What stands at the end of an alert's or a drawer's head, and a toast's cross, are on the middle of the title, however high a look
+    makes them. So is a small drop zone's button, a line beside a pictogram, and a step's name beside its mark.
+  - A field that must be given stands level with one that need not; mistri's star pushes it 3 points down.
+  - On a phone the links of a menu's panel, steps with something said about them and the arrows of a record's quick view go under each
+    other, and the bar for picked things says "selected" beside its count.
 - The names along a chart's axis stand at even steps from the first; mistri always names the last, one step away or five.
 - **To be read.** The tools of the lightbox have its dark ground by day too; mistri's are white on white. A figure in a heatmap is in the
   one of the look's two inks that is read more easily on its cell; mistri changes to white at 58 of 100. The name of a chart's target
@@ -164,7 +172,7 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
   as from the foot; CSS centres the line, and leaves a face such as Barlow up to a point low. The tick boxes and the menu buttons of
   a table's rows stand in the middle too. The comparison puts all of it back where CSS has it (`gallery --like-css`,
   `Theme.like_css`), so the table above says nothing about it; `OPTICAL=1` leaves it as it is shipped. `python3 tools/words.py` measures the
-  ink and fails when it is more than 0.95 points off. It does in Storefront's boards: the head of a column has 3 points over its words and 1 under them.
+  ink and fails when it is more than 0.95 points off.
 - A date and time picker can start its weeks on Monday; mistri's cannot be told.
 
 ## Known limits
