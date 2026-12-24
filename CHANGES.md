@@ -4,7 +4,22 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `ac074315`
+## Next, after `3705c863`
+
+**Write instead**
+
+- `ui.Keys`, which `keys` in `raktui.InputSpec`, `raktui.TextFieldSpec` and `raktui.Entry` takes to say which keyboard a phone shows, is
+  `raktui.Keys`: `keys: .Email` stays as it is, `keys: ui.Keys.Email` is `keys: raktui.Keys.Email`. `ui.GivenFile` in `raktui.file_rows` is
+  `raktui.GivenFile`.
+
+**New**
+
+- RaktUI works in an app that has Blood's own toolkit: take it from `plain/raktui`. What is different there, and how to go about it, is in
+  [toolkit](docs/toolkit.md).
+- An app with a window loop of its own, such as `ui.app.Runner`, says `t.fonts()` before its first frame and `t.after(…)` after each turn.
+  `tools/start.py --from window` starts one.
+
+## `3705c863`, 24 December 2026, after `ac074315`
 
 **New**
 

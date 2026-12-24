@@ -1,0 +1,197 @@
+/// A plan someone or something proposes, let through one step at a time: every step shows what it changes, nothing runs
+/// before it is approved, and what has run is written down below.
+namespace raktui
+
+pub struct PlanChange { pub field: str, pub before: str, pub after: str }
+
+pub struct PlanStep {
+    /// No two steps of a plan share one.
+    pub id: str
+    pub title: str
+    /// Why it is proposed.
+    pub why: str
+    pub changes: Vec<PlanChange>
+}
+
+@derive(Copy, Eq, Show)
+pub enum StepFate { Applied, Refused, Declined }
+
+fn StepFate.word(f: StepFate) -> str { match f { .Applied => "applied", .Refused => "refused", .Declined => "declined" } }
+
+/// What became of a step, and what is said about it.
+@derive(Eq)
+pub struct PlanReceipt { pub step: str, pub fate: StepFate, pub said: str }
+
+/// A plan under review. Make a new one for each proposal.
+pub struct PlanState {
+    pub steps: Vec<PlanStep>
+    /// What has happened, oldest first.
+    pub log: Vec<PlanReceipt> = []
+    /// A step is being applied: nothing else is until it is answered.
+    pub working: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum PlanEvent { Approve, Stop }
+
+/// Whether the plan can be followed at all: its steps can be told apart and each changes something.
+pub fn PlanState.sound(s: PlanState) -> bool {
+    for i in 0..s.steps.len() {
+        if s.steps[i].id.len() == 0 || s.steps[i].changes.len() == 0 { return false }
+        for j in 0..i { if s.steps[j].id == s.steps[i].id { return false } }
+    }
+    true
+}
+
+pub fn PlanState.is_done(s: PlanState, id: str) -> bool {
+    for r in s.log { if r.fate == .Applied && r.step == id { return true } }
+    false
+}
+
+pub fn PlanState.stopped(s: PlanState) -> bool {
+    for r in s.log { if r.fate == .Declined { return true } }
+    false
+}
+
+/// The step that waits for approval, or none when the plan is through.
+pub fn PlanState.next(s: PlanState) -> Option<u64> {
+    for i in 0..s.steps.len() { if !s.is_done(s.steps[i].id) { return .Some(i) } }
+    .None
+}
+
+/// How many steps have been applied, one that was applied twice counted once.
+pub fn PlanState.applied(s: PlanState) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.log.len() {
+        if s.log[i].fate != .Applied { continue }
+        let again = false
+        for j in 0..i { if s.log[j].fate == .Applied && s.log[j].step == s.log[i].step { again = true } }
+        if !again { n += 1 }
+    }
+    n
+}
+
+/// Takes a press. The answer is the step to apply now, if there is one: apply it and hand the outcome to `answer`.
+pub fn PlanState.take(mut s: PlanState, ev: PlanEvent) -> Option<u64> {
+    if s.working || s.stopped() { return .None }
+    let .Some(i) = s.next() else { return .None }
+    if ev == .Stop {
+        s.log.push(PlanReceipt { step: s.steps[i].id.clone(), fate: .Declined, said: "Remaining steps declined" })
+        return .None
+    }
+    s.working = true
+    .Some(i)
+}
+
+/// Writes down how the step that was being applied went. `said` is what the log says of it.
+pub fn PlanState.answer(mut s: PlanState, worked: bool, said: str) {
+    if !s.working { return }
+    s.working = false
+    let .Some(i) = s.next() else { return }
+    let words = if said.len() > 0 || worked { said.clone() } else { "Step failed. Review before retrying." }
+    s.log.push(PlanReceipt { step: s.steps[i].id.clone(), fate: if worked { .Applied } else { .Refused }, said: words })
+}
+
+/// The plan, the step that waits set off from the rest, and the buttons that approve it or stop here.
+pub fn plan_review<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, title: str, s: PlanState, send: |PlanEvent| -> Msg) {
+    if !s.sound() { return work_said(mut v, key, t.part(raktui.parts.workspace.PLAN_INVALID), t.say("Invalid proposal. Request a new plan.")) }
+    let next: Option<u64> = if s.stopped() { .None } else { s.next() }
+    let failed = s.log.len() > 0 && s.log[s.log.len() - 1].fate == .Refused
+    v.col(key, ui.Box {}) { v =>
+        v.describe(0u8, title)
+        let tools = t.part(raktui.parts.workspace.TOOLS)
+        let head = t.part(raktui.parts.workspace.PLAN_TITLE)
+        v.row("head", ui.Box { align: .Center, gap: tools.gap }) { v =>
+            v.col("title", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, ..head.margin } }) { v => raktui.text(mut v, "words", head, title) }
+            raktui.text(mut v, "count", t.part(raktui.parts.workspace.SAID), if s.stopped() { t.say("Stopped") } else { t.say_of("{done} of {all} applied", [("done", "${s.applied()}"), ("all", "${s.steps.len()}")]) })
+        }
+        let apart = t.part(raktui.parts.workspace.STEP).margin.bottom
+        v.col("steps", ui.Box { gap: apart }) { v =>
+            for i in 0..s.steps.len() { plan_step(mut v, t, s.steps[i], i, s.is_done(s.steps[i].id), next == .Some(i)) }
+        }
+        let history = t.part(raktui.parts.workspace.HISTORY_TITLE)
+        let below = apart
+        if failed {
+            let p = t.part(raktui.parts.workspace.PLAN_PROBLEM)
+            v.col("problem", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: work_most(apart, p.margin.top), bottom: 0.0 } }) { v => raktui.prose(mut v, "words", p, s.log[s.log.len() - 1].said) }
+            below = p.margin.bottom
+        }
+        if next is .Some(_) {
+            v.col("act", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: below, bottom: 0.0 } }) { v =>
+                let approve = if s.working { t.say("Applying…") } else if failed { t.say("Retry step") } else { t.say_of("Approve step {n}", [("n", "${s.applied() + 1}")]) }
+                let bar = WorkBar { lead: t.say("Review each change before it runs."), lead_part: raktui.parts.workspace.SAID, base: raktui.parts.workspace.PLAIN, gap: tools.gap }
+                work_bar(mut v, t, "bar", bar, [
+                    WorkItem { label: t.say("Stop plan"), disabled: s.working, msg: .Some(send(.Stop)) }
+                    WorkItem { label: approve, main: true, disabled: s.working, msg: .Some(send(.Approve)) }
+                ])
+            }
+            below = 0.0
+        }
+        if s.log.len() > 0 { plan_history(mut v, t, s.log, work_most(below, history.margin.top)) }
+    }
+}
+
+/// Where the button that approves the next step stands, for the keyboard to stay at from step to step.
+pub fn plan_approve(t: raktui.Theme, scope: ui.Id, key: str) -> Option<ui.Id> { work_act(t, scope.child(key).child("act"), "bar", 1) }
+
+fn plan_step<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, step: PlanStep, i: u64, done: bool, now: bool) {
+    let p = t.part(if now { raktui.parts.workspace.STEP_NOW } else { raktui.parts.workspace.STEP })
+    raktui.box(mut v, t, "step$i", p, .Row, ui.Box { align: .Start }) { v =>
+        if now { v.describe(ui.SELECTED, step.title) }
+        work_disc(mut v, t, t.part(if now { raktui.parts.workspace.STEP_DISC_NOW } else { raktui.parts.workspace.STEP_DISC }), if done { "✓" } else { "${i + 1}" })
+        v.col("what", ui.Box {}) { v =>
+            raktui.prose(mut v, "title", t.part(raktui.parts.workspace.STEP_TITLE), step.title)
+            let why = t.part(raktui.parts.workspace.STEP_WHY)
+            // Two margins that meet are one, the wider.
+            let below = if step.changes.len() > 0 { 0.0 } else { why.margin.bottom }
+            v.col("why", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: why.margin.top, bottom: below } }) { v => raktui.prose(mut v, "words", why, step.why) }
+            for n in 0..step.changes.len() { plan_change(mut v, t, step.changes[n], n, if n == 0 { why.margin.bottom } else { 0.0 }) }
+        }
+    }
+}
+
+/// A number or a tick on a round plate.
+fn work_disc<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, said: str) {
+    raktui.box(mut v, t, "disc", p, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "words", p, said) }
+}
+
+fn plan_change<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: PlanChange, n: u64, above: f32) {
+    let row = t.part(raktui.parts.workspace.CHANGE)
+    let key = "change$n"
+    let room = work_room(mut v, t, key)
+    let parts: [(str, raktui.PartId); 4] = [
+        (c.field.clone(), raktui.parts.workspace.CHANGE_FIELD), (c.before.clone(), raktui.parts.workspace.CHANGE_OLD), (if raktui.from_right(v) { "←" } else { "→" }, raktui.parts.workspace.CHANGE_FIELD), (c.after.clone(), raktui.parts.workspace.CHANGE_NEW)
+    ]
+    // A browser's widths are whole sixty-fourths, and what these leave over adds up along the line.
+    let wide = [(v.measure_text(one.0, t.part(one.1).font()) * 64.0).floor() / 64.0 for one in parts]
+    let lines = work_lines(wide, room, row.gap)
+    // The gap above belongs to the row, also above the first.
+    let whole = v.open_stack(key, ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, bottom: 0.0, top: work_most(row.margin.top, above) } })
+    v.col("lines", ui.Box { gap: row.gap }) { v =>
+        for l in 0..lines.len() {
+            v.row_ix(l, ui.Box { align: .Center, gap: row.gap }) { v =>
+                for i in lines[l].0..lines[l].1 {
+                    // Wider than the whole row, it breaks into lines of its own.
+                    v.col_ix(i, ui.Box { w: if wide[i] > room { .Fill } else { .Fixed { pt: wide[i] } } }) { v =>
+                        let p = t.part(parts[i].1)
+                        if wide[i] > room { work_prose(mut v, t, "words", p, parts[i].0) } else { marked(mut v, t, "words", p, parts[i].0) }
+                        if i == 2 { v.decorative() }
+                    }
+                }
+            }
+        }
+    }
+    v.end(move whole)
+}
+
+fn plan_history<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, log: [PlanReceipt], above: f32) {
+    let head = t.part(raktui.parts.workspace.HISTORY_TITLE)
+    let line = t.part(raktui.parts.workspace.HISTORY_LINE)
+    v.col("history", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, bottom: 0.0, top: above } }) { v =>
+        v.describe(0u8, t.say("Execution history"))
+        v.col("title", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: head.margin.bottom } }) { v => raktui.text(mut v, "words", head, t.say("Execution history")) }
+        v.col("lines", ui.Box { gap: line.margin.bottom }) { v =>
+            for i in 0..log.len() { raktui.prose(mut v, "line$i", line, "${log[i].step} · ${log[i].fate.word()} · ${log[i].said}") }
+        }
+    }
+}

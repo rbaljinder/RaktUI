@@ -1,0 +1,622 @@
+/// Importing a CSV in three steps: give it, say what each column is, check every row and commit.
+namespace raktui
+
+pub struct CsvSpec {
+    /// The app reads Excel workbooks too, and gives their sheets to `CsvWizard.open_sheets`: the words then offer it.
+    pub workbooks: bool = false
+    /// Offers a sample to try the wizard with.
+    pub samples: bool = false
+    /// Commit goes by a plan: what would happen to each row is asked for and shown first.
+    pub plans: bool = false
+    /// The field that names a record in the other system, shown beside each row's number.
+    pub known_by: Option<u64> = .None
+    pub commit: str = "Commit import"
+}
+
+/// The most rows the check draws. The counts over it, and the import, go by every row.
+const CSV_SHOWN: u64 = 200
+
+/// `fields` is what the import can fill.
+pub fn csv_wizard<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, spec: CsvSpec, send: |move raktui.CsvEvent| -> Msg) {
+    let p = t.part(raktui.parts.workflows.WIZARD)
+    let wear = raktui.Wear { clip: true }
+    let whole = raktui.open(mut v, t, key, p, .Col, ui.Box {}, wear)
+    raktui.box(mut v, t, "head", t.part(raktui.parts.workflows.WIZARD_HEAD), .Col, ui.Box {}) { v => csv_steps(mut v, t, s.step, send) }
+    let page = t.part(raktui.parts.workflows.WIZARD_STEP)
+    let body = v.open_col("page", ui.Box { style: raktui.dawning(mut v, s.step), gap: page.row_gap, pad: page.insets() })
+    if s.step == 0 { csv_source(mut v, t, s, spec, send) }
+    else if s.step == 1 { csv_columns(mut v, t, fields, s, send) }
+    else if s.done is .Some(out) { csv_finished(mut v, t, out, send(.Again)) }
+    else { csv_checked(mut v, t, fields, s, spec, send) }
+    v.end(move body)
+    raktui.close(mut v, move whole, p, wear)
+}
+
+fn csv_steps<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, now: u64, send: |move raktui.CsvEvent| -> Msg) {
+    let steps: [(str, str); 3] = [(t.say("Source CSV"), t.say("Paste, upload, or load sample")), (t.say("Column mapping"), t.say("Match headers to target schema")), (t.say("Dry run and commit"), t.say("Validate types & commit import"))]
+    v.row("steps", ui.Box { gap: t.part(raktui.parts.workflows.STEPS_ROW).gap, align: .Center }) { v =>
+        v.describe(0u8, t.say("Import progress"))
+        // On a phone there is room for what one step is called, the one being taken, and none for what it is about.
+        let small = v.width() <= FINGER_ROOM
+        for i in 0..3 {
+            let nth: u64 = if i < now { 0 } else if i == now { 1 } else { 2 }
+            let whole = small && nth == 1
+            v.row_ix(i, ui.Box { w: if i == 2 || whole { .Hug } else { .Fill }, gap: t.part(raktui.parts.workflows.STEP_ITEM).gap, align: .Center }) { v =>
+                raktui.press(mut v, t, "go", raktui.parts.workflows.STEP_PRESS, ui.Box { w: .Hug, align: .Center }, steps[i].0, if nth == 1 { ui.SELECTED } else { 0u8 }, raktui.Wear {}, send(.Step { ix: i })) { v, _, _ => csv_step(mut v, t, i, steps[i].0, steps[i].1, nth * 3, small) }
+                let rail = t.part(raktui.parts.workflows.WIZ_RAIL_DONE.plus(nth * 3))
+                if i < 2 && rail.present { raktui.box(mut v, t, "rail", rail, .Row, ui.Box { w: if whole { .Fixed { pt: CSV_RAIL } } else { .Fill }, h: .Fixed { pt: rail.h } }) { _v => } }
+            }
+        }
+    }
+}
+
+/// The rail after a step whose name takes the room there is.
+const CSV_RAIL: f32 = 16.0
+
+fn csv_step<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, title: str, said: str, at: u64, small: bool) {
+    let dot = t.part(raktui.parts.workflows.WIZ_DOT_DONE.plus(at))
+    raktui.box(mut v, t, "dot", dot, .Row, ui.Box { w: .Fixed { pt: dot.w }, h: .Fixed { pt: dot.h }, align: .Center, justify: .Center }) { v =>
+        if at == 0 { raktui.icon(mut v, "check", raktui.icons.CHECK, 12.0, dot.fg, .Bold) } else { raktui.text(mut v, "nth", dot, "${i + 1}") }
+    }
+    v.decorative()
+    if small && at != 3 { return }
+    v.col("copy", ui.Box { w: .Hug, gap: t.part(raktui.parts.workflows.STEP_COPY).row_gap }) { v =>
+        raktui.text(mut v, "title", t.part(raktui.parts.workflows.WIZ_TITLE_DONE.plus(at)), title)
+        if !small { raktui.text(mut v, "said", t.part(raktui.parts.workflows.STEP_TOLD), said) }
+    }
+}
+
+fn csv_rows(t: raktui.Theme, n: u64) -> str { t.count("{n} row", "{n} rows", n) }
+
+/// A step's title and what it is about, `w` wide.
+fn csv_copy<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, title: str, runs: Vec<raktui.Run>, w: f32) {
+    v.col("copy", ui.Box { w: .Fixed { pt: w }, gap: t.part(raktui.parts.workflows.COPY).row_gap }) { v =>
+        raktui.block(mut v, t, "title", raktui.parts.workflows.CSV_TITLE, title)
+        raktui.rich(mut v, t, "said", t.part(raktui.parts.workflows.CSV_DESC), runs)
+    }
+}
+
+fn csv_source<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: raktui.CsvWizard, spec: CsvSpec, send: |move raktui.CsvEvent| -> Msg) {
+    let bar = t.part(raktui.parts.workflows.TOOLBAR)
+    let words = raktui.parts.workflows.CSV_DESC
+    let chip = raktui.parts.workflows.CSV_CODE
+    let drop: Option<f32> = .Some(t.part(chip).y)
+    let asks = if spec.workbooks {
+        if spec.samples { t.say("Upload a {csv} or {xlsx} file, paste comma-separated rows directly, or load sample records to test dry-run validation.") } else { t.say("Upload a {csv} or {xlsx} file or paste comma-separated rows directly.") }
+    } else if spec.samples { t.say("Upload a {csv} file, paste comma-separated rows directly, or load sample records to test dry-run validation.") } else { t.say("Upload a {csv} file or paste comma-separated rows directly.") }
+    let runs = t.say_runs(asks, words, [("csv", raktui.Run { said: ".csv", part: chip, chip: true, drop }), ("xlsx", raktui.Run { said: ".xlsx", part: chip, chip: true, drop })])
+    let id = v.scope_id().child("bar")
+    let room = (t.size_of(id) ?? (t.part(raktui.parts.workflows.TOOLBAR).w, 0.0)).0
+    let acts = (t.size_of(id.child("line").child("acts")) ?? (0.0, 0.0)).0
+    // The words are wider than their most, so they take it, and the buttons go under them when what is left is too little.
+    let most = t.part(raktui.parts.workflows.COPY).w
+    let w = if room < most { room } else { most }
+    let small = v.width() <= FINGER_ROOM
+    let under = small || room - w - bar.gap < acts + 0.05
+    let loaded = s.text.text.len() > 0 || s.file.len() > 0
+    let shelf = v.open_stack("bar", ui.Box {})
+    let line = if under { v.open_col("line", ui.Box { gap: bar.row_gap }) } else { v.open_row("line", ui.Box { justify: .SpaceBetween, align: .Start }) }
+    csv_copy(mut v, t, t.say("Provide source data"), runs, w)
+    let hold = v.open_stack("acts", ui.Box { w: .Hug, h: .Hug })
+    let row = v.open_row("row", ui.Box { w: .Hug, gap: t.part(raktui.parts.workflows.SOURCE_ACTIONS).gap })
+    if spec.samples { raktui.button(mut v, t, "sample", t.say("Load sample dataset"), raktui.ButtonSpec { variant: .Soft, size: .Sm, leading: raktui.icons.SPARKLE, icon_weight: .Bold }, send(.Sample)) }
+    if loaded { raktui.button(mut v, t, "clear", t.say("Clear"), raktui.ButtonSpec { variant: .Ghost, size: .Sm, leading: raktui.icons.TRASH }, send(.Clear)) }
+    v.end(move row)
+    v.end(move hold)
+    v.end(move line)
+    v.end(move shelf)
+    csv_drop(mut v, t, s.file, spec.workbooks, send)
+    if s.sheets.len() > 1 { csv_sheets(mut v, t, s, true, send) }
+    if s.unread.len() > 0 { raktui.callout(mut v, t, "unread", raktui.CalloutSpec { tone: .Critical, title: t.say("This workbook could not be read"), said: s.unread.clone() }, .None) }
+    raktui.text_area(mut v, t, "raw", raktui.FieldFrame { label: t.say("Raw CSV Content") }, s.text, raktui.TextAreaSpec { placeholder: "column_a,column_b\nvalue_1,value_2", rows: 7, mono: true }) { move d => send(.Write(move d)) }
+    if s.parsed.problem.len() > 0 { raktui.callout(mut v, t, "broken", raktui.CalloutSpec { tone: .Critical, title: t.say("This CSV could not be read to the end"), said: s.parsed.problem.clone() }, .None) }
+    let go = raktui.ButtonSpec { variant: .Primary, trailing: raktui.icons.ARROW_RIGHT, icon_weight: .Bold, block: small, disabled: !s.has_rows() }
+    let foot = csv_foot_open(mut v, t)
+    csv_found(mut v, t, s.parsed)
+    raktui.button(mut v, t, "go", t.say("Map columns"), go, send(.Step { ix: 1 }))
+    raktui.close(mut v, move foot, t.part(raktui.parts.workflows.CSV_FOOT), raktui.Wear {})
+}
+
+/// On a phone the things in it stand one under the other, the buttons as wide as the page.
+fn csv_foot_open<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) -> raktui.Drawn {
+    let p = t.part(raktui.parts.workflows.CSV_FOOT)
+    let (flow, b) = if v.width() <= FINGER_ROOM { (raktui.Flow.Col, ui.Box { gap: t.part(raktui.parts.workflows.FOOT_END).gap }) } else { (raktui.Flow.Row, ui.Box { align: .Center, justify: .SpaceBetween }) }
+    raktui.open(mut v, t, "foot", p, flow, b, raktui.Wear {})
+}
+
+fn csv_drop<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, file: str, workbooks: bool, send: |move CsvEvent| -> Msg) {
+    let kinds = if workbooks { t.say(".csv or .xlsx") } else { ".csv" }
+    let held = file.len() > 0
+    let title = if held { t.say_of("Loaded {file}", [("file", "${file}")]) } else { t.say_of("Drop a {kinds} file here, or click to browse", [("kinds", "${kinds}")]) }
+    let id = v.scope_id().child("takes")
+    let takes = v.open_stack("takes", ui.Box { w: .Fill, h: .Hug })
+    raktui.press(mut v, t, "drop", raktui.parts.workflows.DROP, ui.Box { align: .Center, justify: .Center }, title, 0u8, raktui.Wear { bg: if t.live.held == id { t.part_in(raktui.parts.workflows.DROP, .Hover).bg } else { .None } }, send(.Browse(id))) { v, _, _ =>
+        let disc = t.part(raktui.parts.workflows.DROP_ICON)
+        raktui.box(mut v, t, "icon", disc, .Row, ui.Box { w: .Fixed { pt: disc.w }, h: .Fixed { pt: disc.h }, align: .Center, justify: .Center }) { v =>
+            let glyph = t.part(if held { raktui.parts.workflows.DROP_GLYPH_FILE } else { raktui.parts.workflows.DROP_GLYPH }).w
+            raktui.icon(mut v, "glyph", if held { raktui.icons.FILE_CSV } else { raktui.icons.UPLOAD_SIMPLE }, glyph, disc.fg, .Bold)
+        }
+        v.decorative()
+        let said = if held { t.say_of("Click or drop another {kinds} file to replace", [("kinds", "${kinds}")]) } else if workbooks { t.say("Supports Excel (.xlsx) workbooks and RFC-4180 CSV text") } else { t.say("Supports RFC-4180 CSV text") }
+        let (first, second) = (t.part(raktui.parts.workflows.DROP_FIRST), t.part(raktui.parts.workflows.DROP_SECOND))
+        let small = v.width() <= FINGER_ROOM
+        v.col("copy", ui.Box { w: if small { .Fill } else { .Hug }, gap: t.part(raktui.parts.workflows.DROP_COPY).row_gap }) { v =>
+            if small {
+                raktui.prose(mut v, "title", first, title)
+                raktui.prose(mut v, "said", second, said)
+            } else {
+                raktui.text(mut v, "title", first, title)
+                raktui.text(mut v, "said", second, said)
+            }
+        }
+    }
+    v.end(move takes)
+    raktui.takes_files(mut v) { move files => send(.Give(files[0].clone())) }
+}
+
+fn csv_sheets<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: raktui.CsvWizard, named: bool, send: |move raktui.CsvEvent| -> Msg) {
+    let options: Vec<raktui.ListOption> = [raktui.ListOption { label: "${x.name} (${csv_rows(t, x.rows)})" } for x in s.sheets]
+    v.row("sheets", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.workflows.SHEETS).gap }) { v =>
+        if named { raktui.text(mut v, "label", t.part(raktui.parts.workflows.SCHEMA_LABEL), t.say("Worksheet")) }
+        raktui.badge(mut v, t, "count", "${s.sheets.len()} sheets", raktui.BadgeSpec { pill: true })
+        raktui.select(mut v, t, "sheet", t.say("Select worksheet"), options, .Some(s.sheet), s.sheet_list, raktui.SelectSpec { size: .Sm }) { move p => send(.Sheet(move p)) }
+    }
+}
+
+/// What the text turned out to hold.
+fn csv_found<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, parsed: raktui.CsvParsed) {
+    if parsed.headers.len() == 0 {
+        v.row("found", ui.Box { w: .Fill }) { v => raktui.block(mut v, t, "none", raktui.parts.workflows.NOTE, t.say("Paste or upload CSV rows with a header line to continue.")) }
+        return
+    }
+    v.row("found", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.workflows.FOOT_START).gap }) { v =>
+        raktui.badge(mut v, t, "columns", t.count("{n} column", "{n} columns", parsed.headers.len()), raktui.BadgeSpec { tone: .Good, pill: true })
+        raktui.badge(mut v, t, "rows", t.count("{n} data row", "{n} data rows", parsed.rows.len()), raktui.BadgeSpec { tone: if parsed.rows.len() > 0 { .Accent } else { .Warning }, pill: true })
+        if parsed.delimiter != ',' { raktui.badge(mut v, t, "by", if parsed.delimiter == ';' { t.say("Semicolon-separated") } else { t.say("Tab-separated") }, raktui.BadgeSpec { pill: true }) }
+    }
+}
+
+fn csv_columns<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, send: |move raktui.CsvEvent| -> Msg) {
+    let bar = t.part(raktui.parts.workflows.TOOLBAR)
+    let room = (t.size_of(v.scope_id().child("bar")) ?? (bar.w, 0.0)).0
+    let most = t.part(raktui.parts.workflows.COPY).w
+    let runs: Vec<raktui.Run> = [raktui.Run { said: t.say("Columns were auto-matched by header similarity. Ensure all required schema fields are mapped before running dry-run validation."), part: raktui.parts.workflows.CSV_DESC }]
+    let shelf = v.open_stack("bar", ui.Box {})
+    let small = v.width() <= FINGER_ROOM
+    let line = if small { v.open_col("line", ui.Box { gap: bar.row_gap }) } else { v.open_row("line", ui.Box { justify: .SpaceBetween, align: .Start }) }
+    csv_copy(mut v, t, t.say("Map CSV columns to target schema"), runs, if small { room } else if room < most * 1.3 { room / 1.3 } else { most })
+    raktui.button(mut v, t, "match", t.say("Auto-Match"), raktui.ButtonSpec { size: .Sm, leading: raktui.icons.ARROWS_LEFT_RIGHT }, send(.Match))
+    v.end(move line)
+    v.end(move shelf)
+    let tray = t.part(raktui.parts.workflows.SCHEMA)
+    if s.file.len() > 0 || s.sheets.len() > 1 {
+        let d = raktui.open(mut v, t, "file", tray, .Row, ui.Box { align: .Center, justify: .SpaceBetween }, raktui.Wear {})
+        raktui.text(mut v, "name", t.part(raktui.parts.workflows.SCHEMA_LABEL), "${if s.file.len() > 0 { s.file } else { t.say("Imported data") }} · ${csv_rows(t, s.parsed.rows.len())}")
+        if s.sheets.len() > 1 { csv_sheets(mut v, t, s, false, send) }
+        raktui.close(mut v, move d, tray, raktui.Wear {})
+    }
+    raktui.box(mut v, t, "schema", tray, .Col, ui.Box {}) { v => csv_schema(mut v, t, fields, s) }
+    let doubled = s.doubled(fields)
+    if doubled.len() > 0 { raktui.callout(mut v, t, "doubled", raktui.CalloutSpec { tone: .Critical, title: t.say("Duplicate column mapping"), said: t.say_of("Each target field can only be mapped once: {doubled}.", [("doubled", "${doubled}")]) }, .None) }
+    if small { csv_map_small(mut v, t, fields, s, send) } else { csv_map(mut v, t, fields, s, send) }
+    let back = send(.Step { ix: 0 })
+    let missing = s.missing(fields)
+    let foot = csv_foot_open(mut v, t)
+    raktui.button(mut v, t, "back", t.say("Back"), raktui.ButtonSpec { leading: raktui.icons.ARROW_LEFT, icon_weight: .Bold, block: small }, move back)
+    let end = csv_foot_end(mut v, t)
+    if missing.len() > 0 { raktui.text(mut v, "missing", t.part(raktui.parts.workflows.MISSING), t.say_of("Missing required: {missing}", [("missing", "${missing}")])) }
+    raktui.button(mut v, t, "go", t.say("Run dry-run validation"), raktui.ButtonSpec { variant: .Primary, trailing: raktui.icons.ARROW_RIGHT, icon_weight: .Bold, block: small, disabled: !s.is_mapped(fields) }, send(.Step { ix: 2 }))
+    v.end(move end)
+    raktui.close(mut v, move foot, t.part(raktui.parts.workflows.CSV_FOOT), raktui.Wear {})
+}
+
+fn csv_foot_end<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) -> ui.Group {
+    let gap = t.part(raktui.parts.workflows.FOOT_END).gap
+    if v.width() <= FINGER_ROOM { v.open_col("end", ui.Box { gap }) } else { v.open_row("end", ui.Box { w: .Hug, align: .Center, gap }) }
+}
+
+/// The fields there are to fill, and how each stands.
+fn csv_schema<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard) {
+    let needed: u64 = 0
+    let met: u64 = 0
+    for i in 0..fields.len() { if fields[i].required { needed += 1; if s.fills(i) > 0 { met += 1 } } }
+    let gap = t.part(raktui.parts.workflows.SCHEMA_PILLS).gap
+    let room = (t.size_of(v.scope_id().child("pills")) ?? (t.part(raktui.parts.workflows.SCHEMA_PILLS).w, 0.0)).0
+    let label = t.part(raktui.parts.workflows.SCHEMA_LABEL)
+    let tally = t.part(raktui.parts.workflows.SCHEMA_TALLY)
+    let (name, told) = (t.say("Target schema fields"), t.say_of("{met} of {needed} required mapped", [("met", "${met}"), ("needed", "${needed}")]))
+    let under = v.measure_text(name, label.font()) + gap + v.measure_text(told, tally.font()) > room
+    let head = if under { v.open_col("head", ui.Box { h: .Hug }) } else { v.open_row("head", ui.Box { align: .Center, justify: .SpaceBetween }) }
+    raktui.text(mut v, "label", label, name)
+    raktui.text(mut v, "tally", tally, told)
+    v.end(move head)
+    let marks: Vec<(str, raktui.BadgeSpec)> = []
+    let widths: Vec<f32> = []
+    for i in 0..fields.len() {
+        let n = s.fills(i)
+        let mark = raktui.BadgeSpec {
+            tone: if n > 1 { .Critical } else if n == 1 { .Good } else if fields[i].required { .Warning } else { .Neutral }
+            icon: if n == 1 { raktui.icons.CHECK } else if fields[i].required { raktui.icons.WARNING } else { "" }
+            icon_weight: .Bold
+        }
+        let said = if fields[i].required { "${fields[i].label} *" } else { fields[i].label.clone() }
+        widths.push(raktui.badge_width(mut v, t, said, mark))
+        marks.push((move said, move mark))
+    }
+    let lines = filter_lines(widths, gap, room)
+    v.stack("pills", ui.Box {}) { v =>
+        v.col("lines", ui.Box { gap }) { v =>
+            for n in 0..lines.len() {
+                v.row_ix(n, ui.Box { gap, align: .Center }) { v => for i in lines[n]..(if n + 1 < lines.len() { lines[n + 1] } else { marks.len() }) { raktui.badge(mut v, t, "b$i", marks[i].0, marks[i].1) } }
+            }
+        }
+    }
+}
+
+/// The widths of a table's columns, whose contents are `own` wide, in `room`: what is over goes to those that `grow`, by
+/// how wide they are, as a browser shares it.
+fn csv_widths(own: Vec<f32>, grow: Vec<bool>, room: f32) -> Vec<f32> {
+    let all: f32 = 0.0
+    let part: f32 = 0.0
+    for i in 0..own.len() { all += own[i]; if grow[i] { part += own[i] } }
+    if all >= room || part <= 0.0 { return own.clone() }
+    [if grow[i] { own[i] * (1.0 + (room - all) / part) } else { own[i] } for i in 0..own.len()]
+}
+
+fn csv_cased(p: raktui.Part, said: str) -> str { if p.upper { said.upper() } else { said.clone() } }
+
+/// How far from its row's middle the middle of `p` stands in a browser, whose table cells hang text on a baseline.
+fn csv_off(p: raktui.Part, row: f32) -> f32 { p.y + p.h / 2.0 - row / 2.0 }
+
+/// Borders of a table are shared, half in each of two rows. The row that was measured is the first, which holds half the
+/// header's, and that can be thicker: by this much it is taller than one between two rows.
+fn csv_extra(t: raktui.Theme) -> f32 { (t.part(raktui.parts.workflows.TH).edge.bottom - t.part(raktui.parts.workflows.TD).edge.bottom) / 2.0 }
+
+/// `body`'s column of a row, its content in the middle but for `off`.
+@inline
+fn csv_cell_at<Msg>(mut v: ui.View<Msg>, key: str, w: f32, pad: ui.Insets, off: f32, body: |mut ui.View<Msg>| -> ()) {
+    let clip = v.style(ui.Style { clip_children: true })
+    let cell = v.open_row(key, ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fill, align: .Center, pad: ui.Insets { left: pad.left, right: pad.right, top: ui.nonneg_f32(off * 2.0), bottom: ui.nonneg_f32(-off * 2.0) } })
+    body(mut v)
+    v.end(move cell)
+}
+
+fn csv_rule<Msg>(mut v: ui.View<Msg>, p: raktui.Part) { csv_rule_at(mut v, "line", p) }
+
+fn csv_rule_at<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part) {
+    let st = v.style(ui.Style { bg: p.ink[2] })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: p.edge.bottom } })
+}
+
+fn csv_map<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, send: |move raktui.CsvEvent| -> Msg) {
+    let frame = t.part(raktui.parts.workflows.TABLE)
+    let th = t.part(raktui.parts.workflows.TH)
+    let td = t.part(raktui.parts.workflows.TD)
+    let heads: [str; 4] = [t.say("CSV Header"), t.say("Sample values"), "", t.say("Target schema field")]
+    let id = v.scope_id().child("map")
+    let room = (t.size_of(id) ?? (frame.w, 0.0)).0 - frame.edge.left - frame.edge.right
+    let own: Vec<f32> = [th.pad.left + th.pad.right + v.measure_text(csv_cased(th, x), th.font()) for x in heads]
+    let column = t.part(raktui.parts.workflows.COLUMN)
+    let nth = t.part(raktui.parts.workflows.COLUMN_NTH)
+    let sides = td.pad.left + td.pad.right
+    let rows = id.child("in").child("rows")
+    for i in 0..s.parsed.headers.len() {
+        let line = rows.index(i).child("cells")
+        let name = v.measure_text("#${i + 1}", nth.font()) + column.gap + v.measure_text(s.parsed.headers[i], column.font()) + sides
+        let samples = (t.size_of(line.child("samples").child("own")) ?? (0.0, 0.0)).0 + sides
+        let choice = (t.size_of(line.child("choice").child("own")) ?? (0.0, 0.0)).0 + sides
+        if name > own[0] { own[0] = name }
+        if samples > own[1] { own[1] = samples }
+        if choice > own[3] { own[3] = choice }
+    }
+    own[2] = t.part(raktui.parts.workflows.ARROW).w
+    if own[3] < CSV_CHOICE { own[3] = CSV_CHOICE }
+    let all = own[0] + own[1] + own[2] + own[3]
+    if all > room { own[1] = if own[1] - (all - room) > 80.0 { own[1] - (all - room) } else { 80.0 } }
+    let grow: Vec<bool> = [true, true, false, true]
+    let w = csv_widths(own, grow, room)
+    raktui.box(mut v, t, "map", frame, .Col, ui.Box {}) { v =>
+        let st = v.style(ui.Style { bg: th.bg, radius: ui.nonneg_f32(frame.radii.tl - frame.edge.top) })
+        v.row("head", ui.Box { style: st, h: .Fixed { pt: th.h - th.edge.bottom / 2.0 } }) { v =>
+            for i in 0..4 { csv_cell_at(mut v, "h$i", w[i], th.pad, 0.0) { v => raktui.text(mut v, "t", th, heads[i]) } }
+        }
+        csv_rule(mut v, th)
+        v.col("rows", ui.Box {}) { v => for i in 0..s.parsed.headers.len() { csv_map_row(mut v, t, fields, s, i, w, send) } }
+    }
+}
+
+/// The same on a phone: each column's name and what is in it, over the field it goes to.
+fn csv_map_small<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, send: |move raktui.CsvEvent| -> Msg) {
+    let td = t.part(raktui.parts.workflows.TD)
+    let gap = t.part(raktui.parts.workflows.MAP_ROW).gap
+    raktui.box(mut v, t, "map", t.part(raktui.parts.workflows.TABLE), .Col, ui.Box {}) { v =>
+        for i in 0..s.parsed.headers.len() {
+            if i > 0 { csv_rule_at(mut v, "over$i", td) }
+            v.col_ix(i, ui.Box { gap, pad: td.pad }) { v =>
+                csv_named(mut v, t, s, i)
+                csv_samples(mut v, t, s.parsed.rows, i)
+                csv_choice(mut v, t, fields, s, i, true, send)
+            }
+        }
+    }
+}
+
+fn csv_named<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: raktui.CsvWizard, i: u64) {
+    let p = t.part(raktui.parts.workflows.COLUMN)
+    v.row("own", ui.Box { w: .Hug, align: .Center, gap: p.gap }) { v =>
+        raktui.text(mut v, "nth", t.part(raktui.parts.workflows.COLUMN_NTH), "#${i + 1}")
+        raktui.text(mut v, "words", p, s.parsed.headers[i])
+    }
+}
+
+/// The least the column of choices is wide, `15rem` in the stylesheet.
+const CSV_CHOICE: f32 = 240.0
+
+fn csv_map_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, i: u64, w: Vec<f32>, send: |move raktui.CsvEvent| -> Msg) {
+    let td = t.part(raktui.parts.workflows.TD)
+    let field = s.mapping[i]
+    let extra = csv_extra(t)
+    let around = td.h + extra
+    let row = v.open_col_ix(i, ui.Box { h: .Fixed { pt: td.h - extra } })
+    let faint = v.style(ui.Style { opacity: if field is .None { 0.62 } else { 1.0 } })
+    let cells = v.open_row("cells", ui.Box { style: faint, h: .Fill })
+    csv_cell_at(mut v, "name", w[0], td.pad, csv_off(t.part(raktui.parts.workflows.COLUMN), around)) { v => csv_named(mut v, t, s, i) }
+    csv_cell_at(mut v, "samples", w[1], td.pad, csv_off(t.part(raktui.parts.workflows.SAMPLES), around)) { v => csv_samples(mut v, t, s.parsed.rows, i) }
+    csv_cell_at(mut v, "arrow", w[2], td.pad, csv_off(t.part(raktui.parts.workflows.ARROW_GLYPH), around)) { v => raktui.icon(mut v, "glyph", raktui.icons.ARROW_RIGHT, t.part(raktui.parts.workflows.ARROW_GLYPH).w, t.part(raktui.parts.workflows.ARROW).fg) }
+    csv_cell_at(mut v, "choice", w[3], td.pad, csv_off(t.part(raktui.parts.workflows.MAP_ROW), around)) { v => csv_choice(mut v, t, fields, s, i, false, send) }
+    v.end(move cells)
+    csv_rule(mut v, td)
+    v.end(move row)
+}
+
+fn csv_samples<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, rows: Vec<Vec<str>>, column: u64) {
+    v.stack("own", ui.Box { w: .Hug, h: .Hug }) { v =>
+        v.row("row", ui.Box { w: .Hug, gap: t.part(raktui.parts.workflows.SAMPLES).gap }) { v =>
+            let any = false
+            for r in 0..2 {
+                if r >= rows.len() || rows[r][column].len() == 0 { continue }
+                raktui.code(mut v, t, "s$r", rows[r][column])
+                any = true
+            }
+            if !any { raktui.text(mut v, "none", t.part(raktui.parts.workflows.NOTE), t.say("Empty")) }
+        }
+    }
+}
+
+fn csv_choice<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, i: u64, whole: bool, send: |move raktui.CsvEvent| -> Msg) {
+    let options: Vec<raktui.ListOption> = [raktui.ListOption { label: t.say("— Ignore column —") }]
+    for f in fields { options.push(raktui.ListOption { label: "${f.label}${if f.required { " *" } else { "" }} (${f.kind.name()})" }) }
+    let chosen: u64 = match s.mapping[i] { .Some(f) => f + 1, .None => 0 }
+    let w: ui.Sizing = if whole { .Fill } else { .Hug }
+    let hold = v.open_stack("own", ui.Box { w, h: .Hug })
+    let row = v.open_row("row", ui.Box { w, align: .Center, gap: t.part(raktui.parts.workflows.MAP_ROW).gap })
+    raktui.select(mut v, t, "field", t.say_of("Target schema field for {name}", [("name", "${s.parsed.headers[i]}")]), options, .Some(chosen), s.lists[i], raktui.SelectSpec { size: .Sm, framed: whole }) { move picked => send(.Map(move picked)) }
+    if s.mapping[i] is .Some(f) { raktui.badge(mut v, t, "kind", fields[f].kind.name(), raktui.BadgeSpec { tone: .Good, pill: true, icon: raktui.icons.CHECK, icon_weight: .Bold }) }
+    v.end(move row)
+    v.end(move hold)
+}
+
+fn csv_finished<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, out: raktui.CsvResult, move again: Msg) {
+    let n = out.records.len()
+    let said = if out.skipped > 0 { t.say_of("{valid} clean rows committed and {skipped} rows with validation issues were skipped.", [("valid", "${out.valid}"), ("skipped", "${out.skipped}")]) } else { t.say_of("All {n} rows passed dry-run checks and were committed cleanly.", [("n", "${n}")]) }
+    raktui.empty_state_with(mut v, t, "done", raktui.EmptyStateSpec { title: t.count("Import committed — {n} record imported", "Import committed — {n} records imported", n), said, icon: raktui.icons.CHECK_CIRCLE, icon_px: .Some(28.0), icon_weight: .Bold }) { v =>
+        raktui.button(mut v, t, "again", t.say("Import another CSV"), raktui.ButtonSpec {}, move again)
+    }
+}
+
+fn csv_checked<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, spec: CsvSpec, send: |move raktui.CsvEvent| -> Msg) {
+    let (flawed, cells) = s.flaws()
+    let n = s.rows.len()
+    let stats: Vec<(str, str)> = [
+        (t.say("Total rows"), "$n")
+        (t.say("Valid rows"), "${n - flawed}")
+        (t.say("Warnings / type mismatches"), if cells > 0 { "$flawed (${t.count("{n} cell", "{n} cells", cells)})" } else { "$flawed " })
+    ]
+    let small = v.width() <= FINGER_ROOM
+    let apart = t.part(raktui.parts.workflows.STATS).gap
+    let grid = if small { v.open_col("stats", ui.Box { gap: apart }) } else { v.open_row("stats", ui.Box { gap: apart }) }
+    for i in 0..3 {
+        let tone: u64 = if i == 2 && flawed == 0 { 0 } else { i }
+        raktui.box(mut v, t, "stat$i", t.part(raktui.parts.workflows.STAT.plus(tone)), .Col, ui.Box {}) { v =>
+            raktui.text(mut v, "label", t.part(raktui.parts.workflows.STAT_LABEL), stats[i].0)
+            raktui.text(mut v, "value", t.part(raktui.parts.workflows.STAT_VALUE.plus(tone)), stats[i].1)
+        }
+    }
+    v.end(move grid)
+    let bar = t.part(raktui.parts.workflows.CONTROLS)
+    let every = send(.Only { flawed: false })
+    let some = send(.Only { flawed: true })
+    let skip = send(.Skip)
+    let row = if small { v.open_col("controls", ui.Box { gap: bar.gap }) } else { v.open_row("controls", ui.Box { align: .Center, justify: .SpaceBetween, gap: bar.gap }) }
+    raktui.box(mut v, t, "filter", t.part(raktui.parts.workflows.FILTER), .Row, ui.Box { w: .Hug, align: .Center }) { v =>
+        raktui.button(mut v, t, "all", t.say_of("All rows ({n})", [("n", "${n}")]), raktui.ButtonSpec { size: .Xs, variant: if s.only { .Ghost } else { .Secondary } }, move every)
+        raktui.button(mut v, t, "some", t.say_of("Issues only ({flawed})", [("flawed", "${flawed}")]), raktui.ButtonSpec { size: .Xs, variant: if s.only { .Secondary } else { .Ghost }, disabled: flawed == 0 }, move some)
+    }
+    if flawed > 0 { check_line(mut v, t, "skip", t.count("Skip {n} row with issues on commit", "Skip {n} rows with issues on commit", flawed), if s.skip { .On } else { .Off }, raktui.CheckboxSpec { size: .Sm }, .Hug, false, move skip) }
+    v.end(move row)
+    if s.problem.len() > 0 { raktui.callout(mut v, t, "failed", raktui.CalloutSpec { tone: .Critical, title: t.say("Import plan error"), said: s.problem.clone() }, .None) }
+    csv_preview(mut v, t, fields, s, spec, send)
+    let of = if s.only { flawed } else { n }
+    if of > CSV_SHOWN { raktui.block(mut v, t, "capped", raktui.parts.workflows.NOTE, t.say_of("Showing the first {n} of {all} rows. Every row is validated and counted above, whether or not it is drawn here.", [("n", "${CSV_SHOWN}"), ("all", "${of}")])) }
+
+    let count = s.count()
+    let foot = csv_foot_open(mut v, t)
+    raktui.button(mut v, t, "back", t.say("Back to Mapping"), raktui.ButtonSpec { leading: raktui.icons.ARROW_LEFT, icon_weight: .Bold, block: small }, send(.Step { ix: 1 }))
+    if spec.plans {
+        let staged = s.plan is .Some(_)
+        let end = csv_foot_end(mut v, t)
+        raktui.button(mut v, t, "plan", if staged { t.say("Re-plan") } else { t.say("Preview plan") }, raktui.ButtonSpec { variant: if staged { .Secondary } else { .Primary }, block: small, disabled: s.busy || count == 0 }, send(.Plan))
+        if staged { raktui.button(mut v, t, "apply", t.say("Apply plan"), raktui.ButtonSpec { variant: .Primary, leading: raktui.icons.CHECK, icon_weight: .Bold, block: small, disabled: s.busy }, send(.Apply)) }
+        v.end(move end)
+    } else {
+        raktui.button(mut v, t, "commit", "${t.say(spec.commit)} (${csv_rows(t, count)})", raktui.ButtonSpec { variant: .Primary, leading: raktui.icons.CHECK, icon_weight: .Bold, block: small, disabled: count == 0 }, send(.Commit))
+    }
+    raktui.close(mut v, move foot, t.part(raktui.parts.workflows.CSV_FOOT), raktui.Wear {})
+}
+
+/// A row as the preview says it.
+struct CsvPlace { ix: u64, known_as: str, status: str, mark: raktui.BadgeSpec, why: str }
+
+fn csv_place(t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, spec: CsvSpec, ix: u64) -> CsvPlace {
+    let row = s.rows[ix]
+    let known = ""
+    if spec.known_by is .Some(f) { for i in 0..s.used.len() { if s.used[i] == f { known = row.raw[i].clone() } } }
+    if s.plan is .Some(plan) {
+        for one in plan {
+            if one.row != ix + 1 { continue }
+            let (said, tone) = match one.deed { .Create => (t.say("Create"), raktui.Tone.Good), .Update => (t.say("Update"), raktui.Tone.Info), .Skip => (t.say("Skip"), raktui.Tone.Warning), .Error => (t.say("Error"), raktui.Tone.Critical) }
+            return CsvPlace { ix, known_as: if one.known_as.len() > 0 { one.known_as.clone() } else { move known }, status: said, mark: raktui.BadgeSpec { tone, fill: true }, why: one.why.clone() }
+        }
+    }
+    let grave = false
+    for i in 0..row.problems.len() { if row.problems[i].len() > 0 && fields[s.used[i]].required { grave = true } }
+    let clean = row.clean()
+    let (said, tone, icon) = if clean { (t.say("Valid"), raktui.Tone.Good, raktui.icons.CHECK) } else if grave { (t.say("Type error"), raktui.Tone.Critical, raktui.icons.WARNING) } else { (t.say("Warning"), raktui.Tone.Warning, raktui.icons.WARNING) }
+    CsvPlace { ix, known_as: move known, status: said, mark: raktui.BadgeSpec { tone, icon, icon_weight: .Bold, fill: true }, why: "" }
+}
+
+/// The most a column is wide, `30rem` in the stylesheet, and the least the one of row numbers is, `3rem`.
+const CSV_WIDEST: f32 = 480.0
+const CSV_NUMBER: f32 = 48.0
+
+fn csv_preview<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, spec: CsvSpec, send: |move raktui.CsvEvent| -> Msg) {
+    let frame = t.part(raktui.parts.workflows.PREVIEW)
+    let th = t.part(raktui.parts.workflows.PREVIEW_TH)
+    let td = t.part(raktui.parts.workflows.PREVIEW_TD)
+    let name = t.part(raktui.parts.workflows.PREVIEW_NAME)
+    let kind = t.part(raktui.parts.workflows.PREVIEW_KIND)
+    let value = t.part(raktui.parts.workflows.CELL_VALUE)
+    let said = t.part(raktui.parts.workflows.CELL_SAID)
+    let room = (t.size_of(v.scope_id().child("preview")) ?? (frame.w, 0.0)).0 - frame.edge.left - frame.edge.right
+    let sides = td.pad.left + td.pad.right
+    let own: Vec<f32> = [th.pad.left + th.pad.right + v.measure_text(csv_cased(th, t.say("Row")), th.font()), th.pad.left + th.pad.right + v.measure_text(csv_cased(th, t.say("Status")), th.font())]
+    for f in s.used { own.push(th.pad.left + th.pad.right + v.measure_text(csv_cased(th, fields[f].label), name.font()) + kind.margin.left + v.measure_text(fields[f].kind.name(), kind.font())) }
+    if own[0] < CSV_NUMBER { own[0] = CSV_NUMBER }
+    let places: Vec<CsvPlace> = []
+    for ix in 0..s.rows.len() {
+        if s.only && s.rows[ix].clean() { continue }
+        if places.len() == CSV_SHOWN { break }
+        let at = csv_place(t, fields, s, spec, ix)
+        let number = csv_number_width(mut v, t, at) + sides
+        let status = raktui.badge_width(mut v, t, at.status, at.mark)
+        let why = if at.why.len() > 0 { v.measure_text(at.why, t.part(raktui.parts.workflows.REASON).font()) } else { 0.0 }
+        if number > own[0] { own[0] = number }
+        if (if why > status { why } else { status }) + sides > own[1] { own[1] = (if why > status { why } else { status }) + sides }
+        for i in 0..s.used.len() {
+            let raw = s.rows[ix].raw[i]
+            let problem = s.rows[ix].problems[i]
+            let a = v.measure_text(if raw.len() > 0 { raw.clone() } else { "empty" }, value.font())
+            let b = if problem.len() > 0 { v.measure_text(problem, said.font()) } else { 0.0 }
+            let w = (if a > b { a } else { b }) + sides
+            if w > own[i + 2] { own[i + 2] = if w < CSV_WIDEST { w } else { CSV_WIDEST } }
+        }
+        places.push(move at)
+    }
+    let grow: Vec<bool> = [i > 0 for i in 0..own.len()]
+    let w = csv_widths(own, grow, room)
+    let all: f32 = 0.0
+    for one in w { all += one }
+    let whole = raktui.open(mut v, t, "preview", frame, .Col, ui.Box {}, raktui.Wear {})
+    let rows = raktui.scroll_open(mut v, t, "rows", t.say("Rows as they would be imported"), s.across, raktui.ScrollSpec { wide: if all > room + 0.5 { all } else { 0.0 }, bare: true })
+    csv_preview_rows(mut v, t, fields, s, places, w)
+    raktui.scroll_close(mut v, t, move rows) { act => send(.Across(act)) }
+    raktui.close(mut v, move whole, frame, raktui.Wear {})
+}
+
+fn csv_number_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: CsvPlace) -> f32 {
+    let w = v.measure_text("#${at.ix + 1}", t.part(raktui.parts.workflows.NUM).font())
+    if at.known_as.len() == 0 { w } else { w + csv_known_gap(t) + csv_known_width(mut v, t, at.known_as) }
+}
+
+/// The name's badge, which speaks in the row number's typeface.
+fn csv_known_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, said: str) -> f32 {
+    let p = t.part(raktui.parts.workflows.EXT_BADGE)
+    let led = t.part(raktui.parts.workflows.EXT_LED)
+    p.insets().left + p.insets().right + (if led.present { led.w + p.gap } else { 0.0 }) + v.measure_text(said, t.part(raktui.parts.workflows.EXT_WORDS).font())
+}
+
+/// The space between a row's number and its name: a word space and the margin.
+fn csv_known_gap(t: raktui.Theme) -> f32 {
+    let num = t.part(raktui.parts.workflows.PLAN_NUM)
+    t.part(raktui.parts.workflows.EXT_REF).x - num.x - num.w
+}
+
+fn csv_preview_rows<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, places: Vec<CsvPlace>, w: Vec<f32>) {
+    let th = t.part(raktui.parts.workflows.PREVIEW_TH)
+    let tall = th.h - th.edge.bottom / 2.0
+    let st = v.style(ui.Style { bg: th.bg })
+    v.row("head", ui.Box { style: st, h: .Fixed { pt: tall } }) { v =>
+        csv_cell_at(mut v, "row", w[0], th.pad, 0.0) { v => raktui.text(mut v, "t", th, t.say("Row")) }
+        csv_cell_at(mut v, "status", w[1], th.pad, 0.0) { v => raktui.text(mut v, "t", th, t.say("Status")) }
+        let name = t.part(raktui.parts.workflows.PREVIEW_NAME)
+        let kind = t.part(raktui.parts.workflows.PREVIEW_KIND)
+        for i in 0..s.used.len() {
+            let f = fields[s.used[i]]
+            csv_cell_at(mut v, "f$i", w[i + 2], th.pad, csv_off(name, tall)) { v =>
+                raktui.text(mut v, "name", name, f.label)
+                let off = (csv_off(kind, tall) - csv_off(name, tall)) * 2.0
+                v.col("kind", ui.Box { w: .Hug, pad: ui.Insets { left: kind.margin.left, right: 0.0, top: ui.nonneg_f32(off), bottom: ui.nonneg_f32(-off) } }) { v => raktui.text(mut v, "t", kind, f.kind.name()) }
+            }
+        }
+    }
+    csv_rule(mut v, th)
+    for n in 0..places.len() { csv_preview_row(mut v, t, fields, s, places[n], n, w) }
+}
+
+fn csv_preview_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, fields: Vec<raktui.CsvField>, s: raktui.CsvWizard, at: CsvPlace, n: u64, w: Vec<f32>) {
+    let td = t.part(raktui.parts.workflows.PREVIEW_TD)
+    let row = s.rows[at.ix]
+    let known = at.known_as.len() > 0
+    let around = td.pad.top + td.pad.bottom + td.edge.bottom
+    let first = if known { t.part(raktui.parts.workflows.PLAN_TD).h } else { td.h }
+    let tall = first - csv_extra(t)
+    let gap = t.part(raktui.parts.workflows.CELL).row_gap
+    let two = t.part(raktui.parts.workflows.CELL_VALUE).h + gap + t.part(raktui.parts.workflows.CELL_SAID).line() + around
+    if !row.clean() && two > tall { tall = two }
+    let badge = t.part(raktui.parts.display.BADGE_NEUTRAL_PLAIN.plus(at.mark.tone.ix() * 3)).h
+    let why = badge + t.part(raktui.parts.workflows.STATUS).row_gap + t.part(raktui.parts.workflows.REASON).line() + around
+    if at.why.len() > 0 && why > tall { tall = why }
+    v.col_ix(n, ui.Box { h: .Fixed { pt: tall } }) { v =>
+        v.row("cells", ui.Box { h: .Fill }) { v =>
+            let num = t.part(if known { raktui.parts.workflows.PLAN_NUM } else { raktui.parts.workflows.NUM })
+            csv_cell_at(mut v, "row", w[0], td.pad, csv_off(num, first + csv_extra(t))) { v => csv_number_cell(mut v, t, at) }
+            csv_cell_at(mut v, "status", w[1], td.pad, 0.0) { v =>
+                v.col("own", ui.Box { gap: t.part(raktui.parts.workflows.STATUS).row_gap }) { v =>
+                    raktui.badge(mut v, t, "mark", at.status, at.mark)
+                    if at.why.len() > 0 { raktui.text(mut v, "why", t.part(raktui.parts.workflows.REASON), at.why) }
+                }
+            }
+            for i in 0..row.raw.len() { csv_value(mut v, t, row.raw[i], row.problems[i], fields[s.used[i]].required, i, w[i + 2]) }
+        }
+        csv_rule(mut v, td)
+    }
+}
+
+fn csv_number_cell<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: CsvPlace) {
+    let known = at.known_as.len() > 0
+    let num = t.part(if known { raktui.parts.workflows.PLAN_NUM } else { raktui.parts.workflows.NUM })
+    raktui.text(mut v, "nth", num, "#${at.ix + 1}")
+    if !known { return }
+    let tag = t.part(raktui.parts.workflows.EXT_REF)
+    let badge = t.part(raktui.parts.workflows.EXT_BADGE)
+    let off = (tag.y + badge.y + badge.h / 2.0 - num.y - num.h / 2.0) * 2.0
+    v.row("known", ui.Box { w: .Hug, pad: ui.Insets { left: csv_known_gap(t), right: 0.0, top: ui.nonneg_f32(off), bottom: ui.nonneg_f32(-off) } }) { v =>
+        raktui.box(mut v, t, "as", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v =>
+            let led = t.part(raktui.parts.workflows.EXT_LED)
+            if led.present { dot(mut v, "led", led) }
+            raktui.text(mut v, "words", t.part(raktui.parts.workflows.EXT_WORDS), at.known_as)
+        }
+    }
+}
+
+/// A cell as the file has it, and under it what is wrong with it.
+fn csv_value<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, raw: str, problem: str, grave: bool, i: u64, w: f32) {
+    let p = t.part(if problem.len() == 0 { raktui.parts.workflows.PREVIEW_TD } else if grave { raktui.parts.workflows.PREVIEW_WRONG } else { raktui.parts.workflows.PREVIEW_ODD })
+    // The line under a row is the row's own.
+    let skin = raktui.Part { edge: ui.Insets.zero(), ..p.to_owned() }
+    raktui.box(mut v, t, "c$i", skin, .Col, ui.Box { w: .Fixed { pt: w }, h: .Fill, justify: .Center, gap: t.part(raktui.parts.workflows.CELL).row_gap }) { v =>
+        let value = t.part(if raw.len() > 0 { raktui.parts.workflows.CELL_VALUE } else { raktui.parts.workflows.CELL_EMPTY })
+        raktui.text_in(mut v, "value", value, if raw.len() > 0 { raw } else { "empty" }, .Fill, if raw.len() > 0 { p.fg } else { value.fg })
+        if problem.len() > 0 { raktui.text_in(mut v, "problem", t.part(raktui.parts.workflows.CELL_SAID), problem, .Fill, p.fg) }
+    }
+}

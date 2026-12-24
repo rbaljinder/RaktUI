@@ -1,0 +1,221 @@
+/// Changes people have proposed to a document, each beside what it would replace: the ones that wait for a decision, then
+/// the ones that have it, with who decided and why.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum ProposalStatus {
+    Pending
+    Accepted
+    Rejected
+    /// What it would replace has changed since.
+    Stale
+}
+
+fn ProposalStatus.ix(s: ProposalStatus) -> u64 { match s { .Pending => 0, .Stale => 1, .Accepted => 2, .Rejected => 3 } }
+
+fn ProposalStatus.waits(s: ProposalStatus) -> bool { s == .Pending || s == .Stale }
+
+pub struct ProposalItem {
+    pub id: str
+    pub status: ProposalStatus = .Pending
+    pub original: str
+    pub replacement: str
+    pub proposer: str
+    pub created: str
+    /// Who decided, and when; empty while nobody has.
+    pub reviewer: str = ""
+    pub decided: str = ""
+    pub summary: str = ""
+    pub reason: str = ""
+    /// The place in the document, which its button leads to.
+    pub anchor: str = ""
+    /// What went wrong when it was last decided.
+    pub problem: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProposalEvent {
+    Accept { ix: u64 }
+    Reject { ix: u64 }
+    /// Show its place in the document.
+    Select { ix: u64 }
+    /// One of `ProposalReviewSpec.extra`.
+    Extra { ix: u64, act: u64 }
+}
+
+pub struct ProposalReviewWords {
+    pub pending: str = "Pending review"
+    pub completed: str = "Completed"
+    pub empty: str = "No suggested changes yet."
+    pub none_pending: str = "No pending suggestions."
+    pub accept: str = "Accept"
+    pub reject: str = "Reject"
+    pub working: str = "Working…"
+    pub proposed_by: str = "Proposed by"
+    pub reviewed_by: str = "Reviewed by"
+    pub original: str = "Original"
+    pub replacement: str = "Replacement"
+    pub is_pending: str = "Pending"
+    pub is_accepted: str = "Accepted"
+    pub is_rejected: str = "Rejected"
+    pub is_stale: str = "Outdated"
+    pub inspect: str = "Show in document"
+}
+
+fn ProposalReviewWords.status(w: ProposalReviewWords, s: ProposalStatus) -> str {
+    match s { .Pending => w.is_pending.clone(), .Accepted => w.is_accepted.clone(), .Rejected => w.is_rejected.clone(), .Stale => w.is_stale.clone() }
+}
+
+pub struct ProposalReviewSpec {
+    /// Over the list; empty for none.
+    pub title: str = ""
+    /// Whoever looks may accept and reject.
+    pub reviews: bool = false
+    /// The list can lead to a proposal's place in the document.
+    pub selects: bool = false
+    /// The proposal the document shows now, by its place in the list.
+    pub active: Option<u64> = .None
+    /// The proposals a decision is on its way for, by their places.
+    pub busy: Vec<u64> = []
+    /// Closer together, with the two texts one under the other.
+    pub compact: bool = false
+    /// Buttons of the app's own on every card.
+    pub extra: Vec<str> = []
+    pub words: ProposalReviewWords = ProposalReviewWords {}
+}
+
+/// What assistive technology says of a card: its status, who proposed it and when, and who decided.
+pub fn proposal_name(t: raktui.Theme, p: ProposalItem, words: ProposalReviewWords) -> str {
+    let said = t.say_of("{status}: proposed by {name}, {when}", [("status", t.say(words.status(p.status))), ("name", p.proposer.clone()), ("when", p.created.clone())])
+    if p.reviewer.len() > 0 { said.push("${t.say_of("; reviewed by {name}", [("name", p.reviewer.clone())])}") }
+    if p.reviewer.len() > 0 && p.decided.len() > 0 { said.push(", ${p.decided}") }
+    said
+}
+
+/// The proposals in two groups, what waits first. In a window under 36rem, or `compact`, a card's two texts stand one under the other.
+pub fn proposal_review<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, items: Vec<ProposalItem>, spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    v.col(key, ui.Box { gap: t.part(raktui.parts.workspace.REVIEW).row_gap }) { v =>
+        if spec.title.len() > 0 { raktui.prose(mut v, "title", t.part(raktui.parts.workspace.REVIEW_TITLE), spec.title) }
+        if items.len() == 0 { proposal_empty(mut v, t, t.say(spec.words.empty)) } else {
+            let waits = [i for i in 0..items.len() if items[i].status.waits()]
+            let done = [i for i in 0..items.len() if !items[i].status.waits()]
+            proposal_group(mut v, t, "pending", t.say(spec.words.pending), items, waits, spec, send)
+            if done.len() > 0 { proposal_group(mut v, t, "completed", t.say(spec.words.completed), items, done, spec, send) }
+        }
+    }
+}
+
+fn proposal_empty<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, said: str) {
+    let p = t.part(raktui.parts.workspace.REVIEW_EMPTY)
+    raktui.box(mut v, t, "empty", p, .Col, ui.Box {}) { v => raktui.prose(mut v, "words", p, said) }
+}
+
+fn proposal_group<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, items: [ProposalItem], which: Vec<u64>, spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    v.col(key, ui.Box { gap: t.part(raktui.parts.workspace.REVIEW_GROUP).row_gap }) { v =>
+        v.describe(0u8, name)
+        v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+            raktui.text(mut v, "name", t.part(raktui.parts.workspace.GROUP_TITLE), name)
+            let p = t.part(raktui.parts.workspace.GROUP_COUNT)
+            raktui.box(mut v, t, "count", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, min_w: COUNT_LEAST, align: .Center, justify: .Center }) { v => raktui.text(mut v, "n", p, "${which.len()}") }
+        }
+        if which.len() == 0 { proposal_empty(mut v, t, t.say(spec.words.none_pending)) } else {
+            v.col("list", ui.Box { gap: t.part(raktui.parts.workspace.REVIEW_LIST).row_gap }) { v =>
+                for i in which { proposal_entry(mut v, t, items[i], i, spec, send) }
+            }
+        }
+    }
+}
+
+/// The least a count's plate is wide, `1.5rem` in the stylesheet, and the window under which texts stack, `36rem`.
+const COUNT_LEAST: f32 = 24.0
+const REVIEW_NARROW: f32 = 576.0
+
+fn proposal_entry<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, it: ProposalItem, i: u64, spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    let active = spec.active == .Some(i)
+    let p = t.part(if active { raktui.parts.workspace.CARD_ACTIVE } else { raktui.parts.workspace.CARD }).to_owned()
+    if spec.compact {
+        let snug = t.part(raktui.parts.workspace.CARD_SNUG)
+        p.pad = snug.pad
+        p.row_gap = snug.row_gap
+    }
+    raktui.box(mut v, t, "card$i", p, .Col, ui.Box {}) { v =>
+        v.describe(if active { ui.SELECTED } else { 0u8 }, proposal_name(t, it, spec.words))
+        v.col("head", ui.Box { gap: t.part(raktui.parts.workspace.CARD_HEAD).row_gap }) { v =>
+            proposal_meta(mut v, t, it, spec, send(.Select { ix: i }))
+            proposal_byline(mut v, t, "byline", t.say(spec.words.proposed_by), it.proposer, it.created, "")
+        }
+        let words = t.part(raktui.parts.workspace.SUMMARY)
+        if it.summary.len() > 0 { raktui.prose(mut v, "summary", words, it.summary) }
+        proposal_diff(mut v, t, it, spec)
+        if it.reviewer.len() > 0 { proposal_byline(mut v, t, "decision", t.say(spec.words.reviewed_by), it.reviewer, it.decided, it.reason) }
+        else if it.reason.len() > 0 { raktui.prose(mut v, "reason", words, it.reason) }
+        if it.problem.len() > 0 {
+            let bad = t.part(raktui.parts.workspace.REVIEW_PROBLEM)
+            raktui.box(mut v, t, "problem", bad, .Col, ui.Box {}) { v => raktui.prose(mut v, "words", bad, it.problem) }
+        }
+        proposal_acts(mut v, t, it, i, spec, send)
+    }
+}
+
+fn proposal_meta<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, it: ProposalItem, spec: ProposalReviewSpec, move select: Msg) {
+    v.row("meta", ui.Box { align: .Center, gap: t.part(raktui.parts.workspace.CARD_META).gap }) { v =>
+        let badge = t.part(raktui.parts.workspace.BADGE_PENDING.plus(it.status.ix()))
+        raktui.box(mut v, t, "status", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v => raktui.text(mut v, "words", badge, t.say(spec.words.status(it.status))) }
+        if it.anchor.len() == 0 { let _ = move select } else if spec.selects {
+            let h = t.part(raktui.parts.workspace.ANCHOR).h
+            raktui.press(mut v, t, "anchor", raktui.parts.workspace.ANCHOR, ui.Box { w: .Hug, h: .Fixed { pt: h }, align: .Center }, it.anchor, 0u8, raktui.Wear {}, move select) { v, p, _ => raktui.text(mut v, "words", p, it.anchor) }
+        } else {
+            let _ = move select
+            raktui.text(mut v, "anchor", t.part(raktui.parts.workspace.ANCHOR_TEXT), it.anchor)
+        }
+    }
+}
+
+/// Who did something and when, and after a dash why.
+fn proposal_byline<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, did: str, who: str, when: str, why: str) {
+    let line = raktui.parts.workspace.BYLINE
+    let runs: Vec<raktui.Run> = [raktui.Run { said: "$did ", part: line }, raktui.Run { said: who.clone(), part: raktui.parts.workspace.AUTHOR }]
+    if when.len() > 0 {
+        runs.push(raktui.Run { said: " · ", part: line })
+        runs.push(raktui.Run { said: when.clone(), part: raktui.parts.workspace.WHEN })
+    }
+    if why.len() > 0 { runs.push(raktui.Run { said: " — $why", part: line }) }
+    raktui.rich(mut v, t, key, t.part(line), runs)
+}
+
+fn proposal_diff<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, it: ProposalItem, spec: ProposalReviewSpec) {
+    let gap = t.part(raktui.parts.workspace.DIFF).gap
+    let stacked = spec.compact || v.width() <= REVIEW_NARROW
+    let of = v.scope_id().child("panes")
+    // Two panes in a row are as high as the higher one.
+    let tall: f32 = 0.0
+    if !stacked { for k in 0..2 { if t.size_of(of.index(k).child("all")) is .Some(s) && s.1 > tall { tall = s.1 } } }
+    let both = if stacked { v.open_col("panes", ui.Box { gap }) } else { v.open_row("panes", ui.Box { gap, align: .Start }) }
+    v.describe(0u8, "${t.say(spec.words.original)} / ${t.say(spec.words.replacement)}")
+    for k in 0..2 {
+        let old = k == 0
+        let p = t.part(if old { raktui.parts.workspace.PANE_OLD } else { raktui.parts.workspace.PANE_NEW })
+        v.stack_ix(k, ui.Box {}) { v =>
+            raktui.box(mut v, t, "pane", p, .Col, ui.Box { min_h: tall }) { v =>
+                raktui.text(mut v, "name", t.part(raktui.parts.workspace.PANE_LABEL), if old { t.say(spec.words.original) } else { t.say(spec.words.replacement) })
+                work_prose(mut v, t, "words", t.part(if old { raktui.parts.workspace.PANE_WAS } else { raktui.parts.workspace.PANE_IS }), if old { it.original } else { it.replacement })
+            }
+        }
+    }
+    v.end(move both)
+}
+
+fn proposal_acts<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, it: ProposalItem, i: u64, spec: ProposalReviewSpec, send: |ProposalEvent| -> Msg) {
+    let decides = spec.reviews && it.status == .Pending
+    let shows = spec.selects && it.anchor.len() == 0
+    let busy = spec.busy.contains(i)
+    let items: Vec<WorkItem<Msg>> = []
+    if decides {
+        items.push(WorkItem { label: if busy { t.say(spec.words.working) } else { t.say(spec.words.accept) }, main: true, disabled: busy, msg: .Some(send(.Accept { ix: i })) })
+        items.push(WorkItem { label: t.say(spec.words.reject), disabled: busy, msg: .Some(send(.Reject { ix: i })) })
+    }
+    if shows { items.push(WorkItem { label: t.say(spec.words.inspect), msg: .Some(send(.Select { ix: i })) }) }
+    for n in 0..spec.extra.len() { items.push(WorkItem { label: spec.extra[n].clone(), msg: .Some(send(.Extra { ix: i, act: n })) }) }
+    if items.len() == 0 { return }
+    work_acts(mut v, t, "acts", raktui.parts.workspace.REVIEW_PLAIN, t.part(raktui.parts.workspace.REVIEW_ACTIONS).gap, move items)
+}

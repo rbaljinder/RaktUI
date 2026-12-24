@@ -1,0 +1,1470 @@
+/// Records in rows and columns: sorted by their heads, ticked, opened, grouped, paged, scrolled under a head that stays.
+/// Only the lines in sight are built, however many there are.
+namespace raktui
+
+/// What a cell shows. `Own` leaves it to the table's `own`, which draws it as `TablePiece.Cell`, `w` points wide.
+pub enum TableCell {
+    Text(str)
+    Status { said: str, tone: raktui.Tone }
+    Badge { said: str, tone: raktui.Tone }
+    Own { w: f32 }
+}
+
+/// What the app draws itself.
+@derive(Copy, Eq, Show)
+pub enum TablePiece {
+    Tools
+    Cell { row: u64, col: u64 }
+    /// What an open row shows under itself.
+    Extra { row: u64 }
+}
+
+/// A cell with no width of its own is no wider than this, its padding included, unless it ends its column.
+const TABLE_CELL_MOST: f32 = 224.0
+
+/// How many rows are measured to tell how wide a column is.
+const TABLE_SAMPLE: u64 = 60
+
+/// At this width and below, records stand in cards.
+const TABLE_NARROW: f32 = 640.0
+
+/// The place a column kept at the right leaves for the row's menu, whatever that takes.
+const TABLE_ACTS: f32 = 40.0
+
+/// Where the columns stand this frame.
+struct TableGeo {
+    /// The room there is, and what the columns take.
+    wide: f32
+    total: f32
+    along: f32
+    /// The boxes before the columns, and the menu after them.
+    expand: f32
+    check: f32
+    acts: f32
+    cols: Vec<u64> = []
+    x: Vec<f32> = []
+    w: Vec<f32> = []
+    pinned: bool = false
+    /// Rows have just been opened: what they show fades in.
+    opens: bool = false
+    /// The table's stop for the keyboard, what the pointer holds, and where the keys stand while they are the table's.
+    home: ui.Id = table_no_id()
+    held: ui.Id = table_no_id()
+    lit: Option<TableAt> = .None
+    roll: TableRoll = TableRoll {}
+}
+
+fn table_badge(cell: raktui.Tone) -> raktui.BadgeSpec { raktui.BadgeSpec { tone: cell } }
+
+/// The width of a badge's or a status's box.
+fn table_label_width<Msg>(mut v: ui.View<Msg>, p: raktui.Part, led: raktui.Part, gap: f32, said: str) -> f32 {
+    let ends = p.insets()
+    v.measure_text(if p.upper { said.upper() } else { said.clone() }, p.font()) + ends.left + ends.right + (if led.present { led.w + gap } else { 0.0 })
+}
+
+fn table_cell_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, cell: TableCell) -> f32 {
+    match cell {
+        .Text(said) => v.measure_text(said, p.font())
+        .Status { said, tone } => {
+            let q = t.part(raktui.parts.tables.STATUS_NEUTRAL.plus(tone.ix() * 2))
+            table_label_width(mut v, q, t.part(raktui.parts.tables.STATUS_DOT_NEUTRAL.plus(tone.ix() * 2)), q.gap, said)
+        }
+        .Badge { said, tone } => {
+            let q = t.part(table_badge(tone).skin())
+            table_label_width(mut v, q, t.part(raktui.parts.display.BADGE_LED_NEUTRAL.plus(tone.ix())), q.gap, said)
+        }
+        .Own { w } => w
+    }
+}
+
+fn table_cell_part(d: TableDensity, mono: bool) -> raktui.PartId { (if mono { raktui.parts.tables.TD_MONO_COMPACT } else { raktui.parts.tables.TD_COMPACT }).plus(d.ix()) }
+
+/// The width a column's head needs.
+fn table_head_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, col: u64) -> f32 {
+    let c = columns[col]
+    let p = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix()))
+    let gap = t.part(raktui.parts.tables.TH_LINE).gap
+    let w = p.pad.left + p.pad.right
+    let words = if p.upper { c.label.upper() } else { c.label.clone() }
+    if c.sortable {
+        let q = t.part(if table_sorts(state, col) is .Some(_) { raktui.parts.tables.SORT_ON } else { raktui.parts.tables.SORT })
+        // One of its two pads lies over the cell's.
+        w += v.measure_text(words, q.font()) + q.pad.left + q.gap + t.part(raktui.parts.tables.SORT_GLYPH).w
+    } else { w += v.measure_text(words, p.font()) }
+    if c.sortable || state.may_hide(columns, col) { w += gap + t.part(raktui.parts.tables.TH_MENU).w }
+    w
+}
+
+/// Which way `col` sorts the table, if it does.
+fn table_sorts(state: TableState, col: u64) -> Option<bool> { if state.sort is .Some(by) && by.col == col { .Some(by.down) } else { .None } }
+
+fn table_opens<Msg>(mut v: ui.View<Msg>, state: TableState) -> bool {
+    let n = state.open.len().to_f32()
+    v.spring("open", n, raktui.EASE_POPOVER) != n
+}
+
+/// Columns as a browser lays a table out: each as wide as its widest cell, and what is left over shared by the same measure
+/// among those without a width of their own.
+fn table_geo<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, wide: f32, cell: |u64, u64| -> TableCell) -> TableGeo {
+    let d = spec.density
+    let g = TableGeo {
+        wide, total: 0.0, along: 0.0
+        expand: if spec.expandable { t.part(raktui.parts.tables.TD_EXPAND).w } else { 0.0 }
+        check: if spec.selectable { t.part(raktui.parts.tables.TD_CHECK_COMPACT.plus(d.ix())).w } else { 0.0 }
+        acts: if !spec.acts { 0.0 } else if state.lines.len() == 0 { TABLE_ACTS } else { t.part(raktui.parts.tables.TD_ACTS_COMPACT.plus(d.ix())).w }
+        cols: state.shown(columns)
+        opens: table_opens(mut v, state)
+        held: state.held
+    }
+    // Rows from all over speak for a long table, the same ones however it is sorted, so that its columns keep their widths.
+    let n = state.lines.len()
+    let long = n > TABLE_SAMPLE && spec.total == 0
+    let speak = if long { [i * state.picked.len() / TABLE_SAMPLE for i in 0..TABLE_SAMPLE] } else { state.standing() }
+    let own: Vec<bool> = []
+    let auto: f32 = 0.0
+    let set: f32 = 0.0
+    for c in g.cols {
+        let col = columns[c]
+        if col.pinned != .No { g.pinned = true }
+        let given = state.width(columns, c)
+        if given > 0.0 {
+            set += given
+            g.w.push(given)
+            own.push(false)
+            continue
+        }
+        let p = t.part(table_cell_part(d, col.mono))
+        let ends = p.pad.left + p.pad.right
+        let most: f32 = 0.0
+        for row in speak {
+            let w = table_cell_width(mut v, t, p, cell(row, c)) + ends
+            if w > most { most = w }
+        }
+        if col.align != .Right && most > TABLE_CELL_MOST { most = TABLE_CELL_MOST }
+        let head = table_head_width(mut v, t, columns, state, spec, c)
+        if head > most { most = head }
+        let fits = state.fits(c)
+        if fits { set += most } else { auto += most }
+        g.w.push(most)
+        own.push(!fits)
+    }
+    let rest = wide - g.expand - g.check - g.acts - set - auto
+    if rest > 0.0 {
+        let share = if auto > 0.0 { (auto + rest) / auto } else if set > 0.0 { (set + rest) / set } else { 1.0 }
+        for i in 0..g.w.len() { if own[i] || auto == 0.0 { g.w[i] = g.w[i] * share } }
+    }
+    let x = g.expand + g.check
+    for w in g.w {
+        g.x.push(x)
+        x += w
+    }
+    g.total = x + g.acts
+    let most = ui.nonneg_f32(g.total - wide)
+    g.along = if state.along > most || wide == 0.0 { most } else { state.along }
+    if wide == 0.0 { g.along = 0.0 }
+    g
+}
+
+/// Where column `i` stands from the table's left edge: one that is pinned stops there, or where its neighbours begin.
+fn TableGeo.at(g: TableGeo, columns: Vec<TableColumn>, i: u64) -> f32 {
+    let x = g.x[i] - g.along
+    match columns[g.cols[i]].pinned {
+        .No => x
+        .Left => {
+            let edge: f32 = 0.0
+            for j in 0..i { if columns[g.cols[j]].pinned == .Left { edge += g.w[j] } }
+            if x < edge { edge } else { x }
+        }
+        .Right => {
+            let edge = g.wide - (if g.acts > 0.0 { TABLE_ACTS } else { 0.0 })
+            for j in i..g.w.len() { if columns[g.cols[j]].pinned == .Right { edge -= g.w[j] } }
+            if x > edge { edge } else { x }
+        }
+    }
+}
+
+fn table_left(x: f32) -> ui.Insets { ui.Insets { left: ui.nonneg_f32(x), top: 0.0, right: 0.0, bottom: 0.0 } }
+
+fn table_fill<Msg>(mut v: ui.View<Msg>, key: str, x: f32, w: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color) })
+    v.row(key, ui.Box { h: .Fill, pad: table_left(x) }) { v =>
+        v.rect("r", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fill })
+        v.decorative()
+    }
+}
+
+/// A line of `h` across the bottom or the top of the box it is in.
+fn table_rule<Msg>(mut v: ui.View<Msg>, key: str, h: f32, up: f32, top: bool, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color) })
+    v.col(key, ui.Box { h: .Fill, justify: if top { .Start } else { .End }, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: up } }) { v =>
+        v.rect("r", ui.Box { style: st, w: .Fill, h: .Fixed { pt: h } })
+        v.decorative()
+    }
+}
+
+/// The lines a head closes on: the browser draws them inside its bottom edge, the first over the rest.
+fn table_head_rules<Msg>(mut v: ui.View<Msg>, p: raktui.Part) {
+    let i = p.shadows.len()
+    while i > 0 {
+        i -= 1
+        let s = p.shadows[i]
+        if s.inset && s.y < 0.0 { table_rule(mut v, "rule-$i", 0.0 - s.y, 0.0, false, s.color) }
+    }
+}
+
+/// One line of cells: `lead` draws the boxes before the columns, `each` a column's cell, `acts` the row's menu. Cells that
+/// stay stand on `stay`.
+@inline
+fn table_run<Msg>(
+    mut v: ui.View<Msg>, columns: Vec<TableColumn>, g: TableGeo, stay: Option<ui.Color>, pad: ui.Insets,
+    lead: |mut ui.View<Msg>| -> (), each: |mut ui.View<Msg>, u64| -> (), acts: |mut ui.View<Msg>| -> (),
+) {
+    // Wider than the row it ends, a cell runs over the row's start: that is how one stands left of the table's edge.
+    let before = g.expand + g.check
+    if before > g.along {
+        v.row("lead", ui.Box { w: .Fixed { pt: before - g.along }, h: .Fill, justify: .End }) { v =>
+            v.row("in", ui.Box { w: .Fixed { pt: before }, h: .Fill, pad }) { v => lead(mut v) }
+        }
+    }
+    let n = g.cols.len()
+    for turn in 0..n * 2 {
+        // Those that stay come second, over the rest and over the menus.
+        let i = turn % n
+        let pin = columns[g.cols[i]].pinned
+        if (pin == .No) == (turn >= n) { continue }
+        let x = g.at(columns, i)
+        if x + g.w[i] <= 0.0 { continue }
+        if pin != .No {
+            if stay is .Some(c) { table_fill(mut v, "ground-$i", x, g.w[i], c) }
+        }
+        v.row_at("cell", i, ui.Box { w: .Fixed { pt: x + g.w[i] }, h: .Fill, justify: .End }) { v =>
+            v.stack("in", ui.Box { w: .Fixed { pt: g.w[i] }, h: .Fill, pad }) { v => each(mut v, i) }
+        }
+    }
+    if g.acts > 0.0 {
+        let x = if g.wide > 0.0 { g.wide - g.acts } else { g.total - g.acts }
+        if stay is .Some(c) { table_fill(mut v, "acts-ground", x, g.acts, c) }
+        v.row("acts", ui.Box { h: .Fill, pad: table_left(x) }) { v => v.stack("in", ui.Box { w: .Fixed { pt: g.acts }, h: .Fill, pad }) { v => acts(mut v) } }
+    }
+}
+
+/// A small control that is only an icon, the size its part is.
+fn table_tap<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, skin: raktui.PartId, glyph: str, px: f32, open: bool, move msg: Msg) {
+    let p = t.part(skin)
+    raktui.press(mut v, t, key, skin, table_square(p), label, if open { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, move msg) { v, q, _ => raktui.icon(mut v, "glyph", glyph, table_whole(p.w, px), q.fg, .Bold) }
+}
+
+/// The same, in a line of the table.
+fn table_tap_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, key: str, label: str, skin: raktui.PartId, glyph: str, px: f32, open: bool, send: |move TableEvent| -> Msg, move ev: TableEvent) {
+    let id = v.scope_id().child(key)
+    let p = t.part_in(skin, touch.state(t, mut v, id))
+    let d = table_open(mut v, t, touch, key, p, table_square(p), label, if open { ui.EXPANDED } else { 0u8 }, send(ev.clone()))
+    if ev is .Expand { .. } { turn_caret(mut v, "glyph", open, table_whole(p.w, px), p.fg, .Bold) }
+    else { raktui.icon(mut v, "glyph", glyph, table_whole(p.w, px), p.fg, .Bold) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    table_zone(mut v, touch, id, send, move ev)
+}
+
+fn table_square(p: raktui.Part) -> ui.Box { ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() } }
+
+/// A browser draws a picture on whole points of the screen, so one of a fractional size comes out a little smaller in `room`.
+fn table_whole(room: f32, px: f32) -> f32 { ((room + px).round() - (room - px).round()) / 2.0 }
+
+fn table_justify(a: TableAlign) -> ui.Justify { match a { .Left => .Start, .Center => .Center, .Right => .End } }
+
+/// A box `h` high whose middle is `off` below the middle of the box it is in, `w` wide and centred in `room`.
+fn table_centred(room: f32, off: f32) -> ui.Box {
+    ui.Box { w: .Fixed { pt: room }, h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: ui.nonneg_f32(off * 2.0), bottom: ui.nonneg_f32(0.0 - off * 2.0) } }
+}
+
+/// How far below the middle of a row's cell a tick box stands: in CSS it sits on the line of its cell's words, wherever that falls.
+fn table_check_off(t: raktui.Theme) -> f32 {
+    if !t.as_css { return 0.0 }
+    let p = t.part(raktui.parts.tables.CHECK)
+    p.y + p.h / 2.0 - (t.part(raktui.parts.tables.TR_COMFORTABLE).h - 0.5) / 2.0
+}
+
+/// How far a label stands below the middle of the line it is in.
+fn table_label_off(t: raktui.Theme, of: raktui.PartId) -> f32 {
+    if !t.as_css { return 0.0 }
+    let p = t.part(of)
+    p.y + p.h / 2.0 - t.part(of.plus(1)).h / 2.0
+}
+
+fn table_head<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, g: TableGeo, mut spot: ui.Id, send: |move TableEvent| -> Msg,
+) {
+    let head = t.part(raktui.parts.tables.HEAD)
+    let p = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix()))
+    let from = (t.place_of(v.scope_id().child("head")) ?? ui.Rect.zero()).x
+    v.stack("head", ui.Box { style: v.style(ui.Style { bg: head.bg, clip_children: true }), h: .Fixed { pt: p.h } }) { v =>
+        let stay: Option<ui.Color> = if t.part(raktui.parts.tables.TH_ACTS_COMFORTABLE).bg is .Some(c) { .Some(c) } else { head.bg }
+        table_run(mut v, columns, g, stay, ui.Insets.zero(), { v => table_head_lead(mut v, t, state, g, send) }, { v, i => table_head_cell(mut v, t, columns, state, spec, g, i, from, mut spot, send) }, { _v => })
+        table_head_rules(mut v, head)
+        for i in 0..g.cols.len() { table_edge(mut v, t, g.cols[i], i, g.at(columns, i), g.w[i], from, g, state.grip, send) }
+        if state.carry is .Some(c) { table_carried(mut v, t, columns, spec, g, c) }
+    }
+}
+
+fn table_head_lead<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, g: TableGeo, send: |move TableEvent| -> Msg) {
+    if g.expand > 0.0 { v.spacer("expand", .Fixed { pt: g.expand }, .Fill) }
+    if g.check > 0.0 {
+        let q = t.part(raktui.parts.tables.CHECK_HEAD)
+        let off = if t.as_css { q.y + q.h / 2.0 - t.part(raktui.parts.tables.TH_COMFORTABLE).h / 2.0 } else { 0.0 }
+        v.row("check", table_centred(g.check, off)) { v => table_tick_all(mut v, t, g.touch(.None, .Check), state, send) }
+    }
+}
+
+/// The table's own box to tick, a little smaller than a form's.
+fn table_box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, key: str, name: str, check: raktui.Check, held: bool, send: |move TableEvent| -> Msg, move ev: TableEvent) {
+    let skin = if held { raktui.parts.tables.TICK_HELD } else { match check { .Off => raktui.parts.tables.TICK_OFF, .On => raktui.parts.tables.TICK_ON, .Some => raktui.parts.tables.TICK_SOME } }
+    let mark = t.part(if held { raktui.parts.tables.TICK_MARK_HELD } else { raktui.parts.tables.TICK_MARK })
+    let rest = t.part(skin)
+    let id = v.scope_id().child(key)
+    let state = if held { raktui.State.Rest } else { touch.state(t, mut v, id) }
+    let p = t.part_in(skin, state)
+    let written = t.manner.check[0].len() > 0
+    let wide = if written { raktui.letters(t.manner.check[0]).to_f32() * t.manner.cell_w } else { rest.w }
+    let outer = v.open_stack(key, ui.Box { w: .Fixed { pt: wide }, h: .Fixed { pt: rest.h } })
+    if !held && touch.home.is_none() { v.on_click(send(ev.clone())) }
+    v.describe(check.flags() | (if held { ui.DISABLED } else { 0u8 }), name)
+    if written { let _ = check_written(mut v, t, "in", p, check) }
+    else if t.manner.forged { box_forged(mut v, t, "in", p, p.fg, check, held, state) }
+    else { v.row("in", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+        let give = t.give_of(skin)
+        let at = if give > 0.0 { v.spring("give", if state == .Press { 1.0 } else { 0.0 }, raktui.EASE_PRESS) } else { 0.0 }
+        let off = if give > 0.0 { t.give_in(rest.w, give, at) * 2.0 } else { 0.0 }
+        raktui.box(mut v, t, "face", p, .Row, ui.Box { w: .Fixed { pt: rest.w - off }, h: .Fixed { pt: rest.h - off }, align: .Center, justify: .Center, pad: ui.Insets.zero() }) { v =>
+            if check != .Off { raktui.icon(mut v, "mark", if check == .Some { raktui.icons.MINUS } else { raktui.icons.CHECK }, mark.w * (1.0 - give * at), p.fg, .Bold) }
+        }
+    } }
+    v.end(move outer)
+    if !held { table_zone(mut v, touch, id, send, move ev) }
+}
+
+fn table_tick_all<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, state: TableState, send: |move TableEvent| -> Msg) {
+    table_box(mut v, t, touch, "all", t.say("Select all visible rows"), state.all(), false, send, .TickAll)
+}
+
+fn table_head_cell<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, g: TableGeo, i: u64, from: f32, mut spot: ui.Id, send: |move TableEvent| -> Msg,
+) {
+    let col = g.cols[i]
+    let c = columns[col]
+    let p = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix()))
+    let within = v.scope_id()
+    let touch = g.touch(.None, .Cell { col })
+    // The words of a head line up with the values under them, so what else is in it stands on their other side.
+    let right = c.align == .Right
+    let sort = t.part(raktui.parts.tables.SORT).insets()
+    let pad = ui.Insets { left: p.pad.left - (if c.sortable && !right { sort.left } else { 0.0 }), top: 0.0, right: p.pad.right - (if c.sortable && right { sort.right } else { 0.0 }), bottom: 0.0 }
+    v.row("line", ui.Box { h: .Fill, align: .Center, justify: table_justify(c.align), gap: t.part(raktui.parts.tables.TH_LINE).gap, pad }) { v =>
+        for k in 0..2 {
+            if (k == 0) != right {
+                if c.sortable { table_sort(mut v, t, touch, columns, col, table_sorts(state, col), state, g, from, send) } else { raktui.text(mut v, "label", p, c.label) }
+            } else if c.sortable || state.may_hide(columns, col) {
+                let id = v.scope_id().child("menu")
+                let open = state.menu is .Some(of) && of == TableMenu.Column { col }
+                if open { spot = id }
+                table_head_menu(mut v, t, touch, t.say_of("{label} column options", [("label", "${c.label}")]), open, open || v.hover_within(within), send, .MenuOf { of: .Column { col }, ev: .Open })
+            }
+        }
+    }
+    // A head is carried by any of it. The whole of it is hovered too, not just what can be pressed in it.
+    let id = v.scope_id().child("line")
+    v.on_input { move e => table_reply(e.kind is .Move, table_head_held(e, touch, id, .LetGo, columns, col, state, g, from), send) }
+    raktui.tab_skip(mut v)
+    if touch.lit && !c.sortable { table_lit(mut v, t) }
+}
+
+/// The keys stand here: the ring mistri puts on what has the keyboard, inside the cell.
+fn table_lit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) {
+    let p = t.part_in(raktui.parts.tables.EDIT, .Focus)
+    inner_ring(mut v, 97, p.radii, ui.Insets.all(1.0), if p.ring_w > 0.0 { p.ring_w } else { 2.0 }, p.ring ?? t.accent())
+}
+
+/// How near an end of the table a carried head scrolls it.
+const TABLE_BRINK: f32 = 24.0
+
+/// How far a head goes before it is carried.
+const TABLE_SLACK: f32 = 4.0
+
+/// What the pointer does to a column's head: `ev` when it is pressed and let go, or another place among the columns when it is
+/// carried there. `from` is where the head stands in the window.
+fn table_head_held(e: ui.InputEvent, h: TableTouch, id: ui.Id, ev: TableEvent, columns: Vec<TableColumn>, col: u64, s: TableState, g: TableGeo, from: f32) -> Option<TableEvent> {
+    match e.kind {
+        .Move => {
+            if s.held != id { return .None }
+            if s.carry is .None && (e.x - s.grip).abs() < TABLE_SLACK { return .None }
+            let x = e.rect.x + e.x - from
+            // Near an end the columns come along.
+            let step = if x < TABLE_BRINK { 0.0 - TABLE_BRINK / 2.0 } else if x > g.wide - TABLE_BRINK { TABLE_BRINK / 2.0 } else { 0.0 }
+            .Some(.Carry { carry: TableCarry { col, x, to: table_landing(columns, g, col, x) }, along: table_between(g.along + step, g.roll.x_most) })
+        }
+        .Key { key: .Escape, .. } if s.carry is .Some(_) => .Some(.LetGo)
+        .Up { .. } if s.carry is .Some(_) => .Some(.Land)
+        _ => table_pressed(e, h, id, ev)
+    }
+}
+
+/// The place among the columns shown that `x` is nearest the start of, in the columns that stay on the same side as `col`.
+fn table_landing(columns: Vec<TableColumn>, g: TableGeo, col: u64, x: f32) -> u64 {
+    let to: Option<u64> = .None
+    let last: u64 = 0
+    for i in 0..g.cols.len() {
+        if columns[g.cols[i]].pinned != columns[col].pinned { continue }
+        if to is .None && x < g.at(columns, i) + g.w[i] / 2.0 { to = .Some(i) }
+        last = i + 1
+    }
+    let at = to ?? last
+    // Beside itself is where it is already.
+    for i in 0..g.cols.len() { if g.cols[i] == col && at == i + 1 { return i } }
+    at
+}
+
+fn table_sort<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, columns: Vec<TableColumn>, col: u64, by: Option<bool>, state: TableState, g: TableGeo, from: f32, send: |move TableEvent| -> Msg,
+) {
+    let c = columns[col]
+    let on = by is .Some(_)
+    let skin = if on { raktui.parts.tables.SORT_ON } else { raktui.parts.tables.SORT }
+    let told = match by { .Some(down) => if down { t.say(", sorted descending") } else { t.say(", sorted ascending") }, .None => "" }
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    let id = v.scope_id().child("sort")
+    let now = if state.carry is .Some(_) { raktui.State.Rest } else { touch.state(t, mut v, id) }
+    let p = t.part_in(skin, now)
+    let d = table_open(mut v, t, touch, "sort", p, b, "${c.label}$told", 0u8, send(.Sort { col }))
+    if c.align != .Right { raktui.text(mut v, "label", p, c.label) }
+    let q = t.part_in(if on { raktui.parts.tables.SORT_GLYPH_ON } else { raktui.parts.tables.SORT_GLYPH }, now)
+    let glyph = match by { .Some(down) => if down { raktui.icons.ARROW_DOWN } else { raktui.icons.ARROW_UP }, .None => raktui.icons.ARROWS_DOWN_UP }
+    raktui.icon(mut v, "glyph", glyph, q.w, q.fg, if on { .Bold } else { .Regular })
+    if c.align == .Right { raktui.text(mut v, "label", p, c.label) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    v.on_input { move e => table_reply(e.kind is .Move, table_head_held(e, touch, id, .Sort { col }, columns, col, state, g, from), send) }
+    raktui.tab_skip(mut v)
+}
+
+/// The head being carried, under the pointer, and a line where it would be set down. mistri moves columns in a panel only.
+fn table_carried<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo, c: TableCarry) {
+    let p = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix()))
+    let w: f32 = 0.0
+    for i in 0..g.cols.len() { if g.cols[i] == c.col { w = g.w[i] } }
+    let x = c.x - w / 2.0
+    let st = v.style(ui.Style { bg: .Some(t.raised()), opacity: 0.92, border_w: 1.0, border: .Some(t.line_strong()), radius: 4.0 })
+    v.row("carried", ui.Box { h: .Fill, pad: table_left(x) }) { v =>
+        v.row("box", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fill, align: .Center, justify: table_justify(columns[c.col].align), pad: ui.Insets { left: p.pad.left, right: p.pad.right, top: 0.0, bottom: 0.0 } }) { v => raktui.text(mut v, "label", p, columns[c.col].label) }
+        v.decorative()
+    }
+}
+
+/// Where in the grid a carried column would be set down.
+fn table_mark_x(columns: Vec<TableColumn>, g: TableGeo, c: TableCarry) -> f32 {
+    if c.to < g.cols.len() { return g.at(columns, c.to) }
+    let last = g.cols.len() - 1
+    g.at(columns, last) + g.w[last]
+}
+
+/// The button of a column's menu, seen when the pointer is on the head. The keys open the menu with Alt and the down arrow.
+fn table_head_menu<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, label: str, open: bool, near: bool, send: |move TableEvent| -> Msg, move ev: TableEvent) {
+    let id = v.scope_id().child("menu")
+    let state = TableTouch { lit: false, ..touch }.state(t, mut v, id)
+    let p = t.part_in(raktui.parts.tables.TH_MENU_OWN, state).to_owned()
+    if state == .Rest {
+        // Shown without the pointer on it, it is what the keyboard finds there but for the ring.
+        let shown = t.part_in(raktui.parts.tables.TH_MENU_OWN, .Focus)
+        p = if near { raktui.Part { ring: .None, ring_w: 0.0, ..shown.to_owned() } } else { raktui.Part { bg: .None, fg: ui.Color.clear(), ink: [.None, .None, .None, .None], shadows: [], ..p } }
+    }
+    let b = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }
+    let d = table_open(mut v, t, touch, "menu", p, b, label, if open { ui.EXPANDED } else { 0u8 }, send(ev.clone()))
+    raktui.icon(mut v, "glyph", raktui.icons.CARET_DOWN, t.part(raktui.parts.tables.TH_MENU_GLYPH).w, p.fg, .Bold)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    table_zone(mut v, touch, id, send, move ev)
+}
+
+/// The edge of a column, to take hold of and drag. Two presses give the column its own width back.
+fn table_edge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, col: u64, i: u64, x: f32, w: f32, from: f32, g: TableGeo, grip: f32, send: |move TableEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.HANDLE)
+    let at = x + w - p.w / 2.0
+    if at < 0.0 { return }
+    let head = v.scope_id()
+    let cell = head.child("cell").index(i).child("in")
+    v.stack_at("edge", col, ui.Box { h: .Fill }) { v =>
+        let id = v.scope_id().child("place").child(raktui.RESIZE_ACROSS)
+        let state = if g.held == id { raktui.State.Press } else { t.state(mut v, id) }
+        let line = t.part_in(raktui.parts.tables.HANDLE_HELD, state)
+        let near = v.hover_within(cell)
+        v.row("place", ui.Box { h: .Fill, pad: table_left(at) }) { v =>
+            v.stack(raktui.RESIZE_ACROSS, ui.Box { w: .Fixed { pt: p.w }, h: .Fill }) { v =>
+                if state != .Rest || near {
+                    let ink = if state == .Rest { t.line_strong() } else { line.bg ?? t.accent() }
+                    v.col("in", ui.Box { h: .Fill, pad: ui.Insets { left: line.x, top: line.y, right: 0.0, bottom: 0.0 } }) { v =>
+                        v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(ink) }), w: .Fixed { pt: line.w }, h: .Fixed { pt: line.h } })
+                    }
+                }
+            }
+            v.decorative()
+            v.on_input { move e => table_reply(e.kind is .Move, table_edge_held(e, col, id, x, p.w, from, grip, g), send) }
+            raktui.grab(mut v, .Across)
+            raktui.tab_skip(mut v)
+        }
+    }
+}
+
+/// What the pointer does to a column's edge: it carries it along, or presses it twice for the column to fit what is in it.
+fn table_edge_held(e: ui.InputEvent, col: u64, id: ui.Id, x: f32, w: f32, from: f32, grip: f32, g: TableGeo) -> Option<TableEvent> {
+    match e.kind {
+        .Down { button, clicks } if button is .Left => .Some(if clicks > 1u32 { TableEvent.Fit { col } } else { .Hold { id, at: .None, grip: e.x - w / 2.0, home: g.home } })
+        .Move if g.held == id => .Some(.Width { col, to: e.rect.x + e.x - grip - from - x })
+        .Up { .. } | .Cancel => .Some(.LetGo)
+        _ => g.roll.turned(e)
+    }
+}
+
+/// The boxes a row begins with. All of the cell round one can be pressed.
+fn table_lead<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, g: TableGeo, row: u64, send: |move TableEvent| -> Msg) {
+    if g.expand > 0.0 {
+        let touch = g.touch(.Some(.Row { row }), .Expand)
+        v.row("expand", ui.Box { w: .Fixed { pt: g.expand }, h: .Fill, align: .Center, pad: table_left(t.part(raktui.parts.tables.EXPAND).x) }) { v => table_expand(mut v, t, touch, raktui.parts.tables.EXPAND, state.is_open(row), row, send) }
+        table_zone(mut v, touch, v.scope_id().child("expand"), send, .Expand { row })
+    }
+    if g.check > 0.0 {
+        let touch = g.touch(.Some(.Row { row }), .Check)
+        v.row("check", table_centred(g.check, table_check_off(t))) { v => table_tick(mut v, t, touch, state, row, send) }
+        table_zone(mut v, touch, v.scope_id().child("check"), send, .Tick { row, reach: false })
+    }
+}
+
+fn table_tick<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, state: TableState, row: u64, send: |move TableEvent| -> Msg) {
+    v.stack("tick", ui.Box { w: .Hug, h: .Hug }) { v =>
+        table_box(mut v, t, touch, "box", t.say_of("Select row {n}", [("n", "${row + 1}")]), if state.is_picked(row) { .On } else { .Off }, false, send, .Tick { row, reach: false })
+        if !touch.home.is_none() { return }
+        // Shift reaches from the row ticked last to this one.
+        v.on_input { move ev =>
+            if !(ev.mods.shift) { return .Pass }
+            match ev.kind {
+                .Down { button, .. } => if button == .Left { .Send(send(.Tick { row, reach: true })) } else { .Pass }
+                .Key { key, repeat } => if key != .Space { .Pass } else if repeat { .Take } else { .Send(send(.Tick { row, reach: true })) }
+                _ => .Pass
+            }
+        }
+    }
+}
+
+fn table_expand<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, skin: raktui.PartId, open: bool, row: u64, send: |move TableEvent| -> Msg) {
+    table_tap_in(mut v, t, touch, "open", if open { t.say("Collapse row") } else { t.say("Expand row") }, skin, "", t.part(raktui.parts.tables.EXPAND_GLYPH).w, open, send, .Expand { row })
+}
+
+/// What stands in a cell, in the middle of its line and cut short where the column ends.
+fn table_said<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, align: TableAlign, cell: TableCell, picked: bool = false) {
+    match cell {
+        .Text(said) => {
+            let q = p.clone()
+            q.center = align == .Center
+            q.right = align == .Right
+            let first = v.decl.len()
+            raktui.text_in(mut v, "words", q, said, .Fill, q.fg)
+            if !t.as_css { raktui.even_from(mut v, first) }
+        }
+        .Status { said, tone } => {
+            v.row("label", table_placed(align, table_label_off(t, raktui.parts.tables.IN_STATUS))) { v => table_status(mut v, t, said, tone, picked) }
+        }
+        .Badge { said, tone } => {
+            v.row("label", table_placed(align, table_label_off(t, table_badge_in(t, tone)))) { v => table_mark(mut v, t, said, tone, picked) }
+        }
+        .Own { .. } => ()
+    }
+}
+
+/// Where a badge sits on its line: one that is a dot and a word, as words do; one with a ground, a little higher.
+fn table_badge_in(t: raktui.Theme, tone: raktui.Tone) -> raktui.PartId {
+    if t.part(raktui.parts.display.BADGE_LED_NEUTRAL.plus(tone.ix())).present { raktui.parts.tables.IN_HIGH } else { raktui.parts.tables.IN_BADGE }
+}
+
+/// `raktui.badge`, on the ground it comes out with over a row: most let the row's through.
+fn table_mark<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, said: str, tone: raktui.Tone, picked: bool) {
+    let spec = table_badge(tone)
+    let q = t.part((if picked { raktui.parts.tables.MARK_ON_NEUTRAL } else { raktui.parts.tables.MARK_NEUTRAL }).plus(tone.ix() * 3))
+    let p = raktui.Part { bg: q.bg, ink: q.ink, ..t.part(spec.skin()).to_owned() }
+    raktui.box(mut v, t, "badge", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center, gap: badge_gap(t, p, spec) }) { v => badge_inside(mut v, t, p, said, spec) }
+}
+
+/// `raktui.status_dot`, in the quieter ink some looks give one in a cell.
+fn table_status<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, said: str, tone: raktui.Tone, picked: bool) {
+    let p = t.part(if picked { raktui.parts.tables.STATUS_ON_NEUTRAL.plus(tone.ix() * 3) } else { raktui.parts.tables.STATUS_NEUTRAL.plus(tone.ix() * 2) })
+    let led = t.part(raktui.parts.tables.STATUS_DOT_NEUTRAL.plus(tone.ix() * 2))
+    raktui.box(mut v, t, "status", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        if led.present { dot(mut v, "dot", led) }
+        raktui.text(mut v, "t", p, said)
+    }
+}
+
+fn table_placed(align: TableAlign, off: f32) -> ui.Box {
+    ui.Box { h: .Fill, align: .Center, justify: table_justify(align), pad: ui.Insets { left: 0.0, right: 0.0, top: ui.nonneg_f32(off * 2.0), bottom: ui.nonneg_f32(0.0 - off * 2.0) } }
+}
+
+/// How the lines of a table lie on each other. A browser draws a rule half in the line above it and half in the one below.
+@derive(Copy)
+struct TableSeam {
+    above: Option<ui.Color>
+    below: Option<ui.Color>
+    /// How much of either rule falls in this line: all of the lower one, in a card.
+    over: f32 = 0.0
+    under: f32 = 1.0
+}
+
+/// A rule is whole dots of the screen, and so are its halves; of an odd number the line above has one more.
+fn table_seam_of(t: raktui.Theme, above: Option<ui.Color>, below: Option<ui.Color>) -> TableSeam {
+    let dots = std.f32.max((t.live.dots + 0.01).floor(), 1.0)
+    let over = (dots / 2.0).floor()
+    TableSeam { above: if over > 0.0 { above } else { .None }, below, over: over / t.live.dots, under: (dots - over) / t.live.dots }
+}
+
+fn TableSeam.pad(s: TableSeam) -> ui.Insets {
+    ui.Insets { left: 0.0, right: 0.0, top: if s.above is .Some(_) { s.over } else { 0.0 }, bottom: if s.below is .Some(_) { s.under } else { 0.0 } }
+}
+
+fn table_seam<Msg>(mut v: ui.View<Msg>, s: TableSeam) {
+    if s.above is .Some(c) { table_rule(mut v, "above", s.over, 0.0, true, c) }
+    if s.below is .Some(c) { table_rule(mut v, "below", s.under, 0.0, false, c) }
+}
+
+fn table_row_skin(state: TableState, row: u64, ix: u64) -> raktui.PartId {
+    if state.is_picked(row) { raktui.parts.tables.ROW_PICKED } else if ix % 2 == 1 { raktui.parts.tables.ROW_EVEN } else { raktui.parts.tables.ROW_ODD }
+}
+
+/// Opens a line: a control when the row can be opened, and hovered as a whole either way.
+fn table_open_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, name: str, spec: TableSpec, state: TableState, row: u64, held: ui.Id, grid: bool, b: ui.Box, skin: raktui.PartId, said: str, send: |move TableEvent| -> Msg) -> (ui.Group, raktui.State) {
+    let id = v.id_at(name, row)
+    let now = if held == id && spec.pressable { raktui.State.Press } else { t.state(mut v, id) }
+    let p = t.part_in(skin, now)
+    let g = v.open_stack_at(name, row, ui.Box { style: v.style(ui.Style { bg: p.bg, clip_children: true }), ..b })
+    if spec.pressable && !grid { v.on_click(send(.Open { row })) }
+    v.describe((if state.is_picked(row) { ui.SELECTED } else { 0u8 }) | (if state.is_open(row) { ui.EXPANDED } else { 0u8 }), said)
+    (move g, now)
+}
+
+fn table_row_said(t: raktui.Theme, columns: Vec<TableColumn>, g: Vec<u64>, row: u64, cell: |u64, u64| -> TableCell) -> str {
+    for c in g {
+        match cell(row, c) {
+            .Text(said) => return said
+            .Status { said, .. } => return said
+            .Badge { said, .. } => return said
+            .Own { .. } => continue
+        }
+    }
+    t.say_of("Row {n} of {all} columns", [("n", "${row + 1}"), ("all", "${columns.len()}")])
+}
+
+fn table_row<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, g: TableGeo, row: u64, ix: u64, seam: TableSeam,
+    mut spot: ui.Id, cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let skin = table_row_skin(state, row, ix)
+    let b = ui.Box { h: .Fixed { pt: t.part(raktui.parts.tables.TR_COMPACT.plus(spec.density.ix())).h } }
+    let (group, now) = table_open_row(mut v, t, "row", spec, state, row, g.held, true, b, skin, table_row_said(t, columns, g.cols, row, cell), send)
+    let p = t.part_in(skin, now)
+    let kept = t.part(raktui.parts.tables.STAY_ODD)
+    table_run(mut v, columns, g, .Some(p.bg ?? kept.bg ?? t.surface()), seam.pad(), { v => table_lead(mut v, t, state, g, row, send) }, { v, i => table_cell(mut v, t, columns, i, state, spec, g, row, cell, send, own) }, { v => table_row_menu(mut v, t, state, row, g, spec.density, mut spot, send) })
+    table_seam(mut v, seam)
+    table_ring(mut v, p)
+    v.end(move group)
+    let id = v.id_at("row", row)
+    v.on_input { move e => table_reply(e.kind is .Move, table_row_pressed(e, columns, spec, g, row, id), send) }
+    raktui.tab_skip(mut v)
+}
+
+/// What the pointer does to a row, away from what can be pressed in it: the keys go to the cell, and the row opens. With Shift
+/// it ticks every row from the one ticked last.
+fn table_row_pressed(e: ui.InputEvent, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo, row: u64, id: ui.Id) -> Option<TableEvent> {
+    match e.kind {
+        .Down { button, .. } if button is .Left => .Some(.Hold { id, at: .Some(TableAt { line: .Some(.Row { row }), stop: g.stop_at(columns, e.x) }), grip: e.x, home: g.home })
+        .Up { .. } => .Some(if !table_over(e) { TableEvent.LetGo } else if e.mods.shift && spec.selectable { .Tick { row, reach: true } } else if spec.pressable { .Open { row } } else { .LetGo })
+        .Cancel => .Some(.LetGo)
+        _ => g.roll.turned(e)
+    }
+}
+
+/// The stop under `x`.
+fn TableGeo.stop_at(g: TableGeo, columns: Vec<TableColumn>, x: f32) -> TableStop {
+    if g.acts > 0.0 && x >= g.wide - g.acts { return .Acts }
+    // Those that stay are over the rest.
+    for stay in [true, false] {
+        for i in 0..g.cols.len() {
+            let from = g.at(columns, i)
+            if (columns[g.cols[i]].pinned != .No) == stay && x >= from && x < from + g.w[i] { return .Cell { col: g.cols[i] } }
+        }
+    }
+    if x < g.expand - g.along { .Expand } else if x < g.expand + g.check - g.along { .Check } else { .Cell { col: if g.cols.len() > 0 { g.cols[g.cols.len() - 1] } else { 0 } } }
+}
+
+fn table_cell_pad(q: raktui.Part) -> ui.Insets { ui.Insets { left: q.pad.left, right: q.pad.right, top: 0.0, bottom: 0.0 } }
+
+fn table_cell<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, i: u64, state: TableState, spec: TableSpec, g: TableGeo, row: u64,
+    cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let col = g.cols[i]
+    let c = columns[col]
+    let q = t.part(table_cell_part(spec.density, c.mono)).to_owned()
+    // What a row starts with is a little heavier.
+    if i == 0 && !c.mono && !spec.selectable && !spec.expandable { q.face = t.part(raktui.parts.tables.TD_FIRST).face }
+    let said = cell(row, col)
+    let touch = g.touch(.Some(.Row { row }), .Cell { col })
+    let box = v.open_row("in", ui.Box { h: .Fill, align: .Center, pad: table_cell_pad(q) })
+    if said is .Own { .. } { own(mut v, .Cell { row, col }) } else if c.editable {
+        table_editable(mut v, t, q, touch, columns, state, g.cols, row, col, c.align, cell, send)
+    } else { table_said(mut v, t, q, c.align, said, state.is_picked(row)) }
+    v.end(move box)
+    if touch.lit && !c.editable { table_lit(mut v, t) }
+}
+
+/// The ring of a row that has the keyboard: the browser's lies outside it, over the lines above and below.
+fn table_ring<Msg>(mut v: ui.View<Msg>, p: raktui.Part) {
+    if p.ring is .Some(c) && p.ring_w > 0.0 {
+        table_rule(mut v, "ring-top", p.ring_w, 0.0, true, c)
+        table_rule(mut v, "ring-under", p.ring_w, 0.0, false, c)
+    }
+}
+
+fn table_row_menu<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, row: u64, g: TableGeo, d: TableDensity, mut spot: ui.Id, send: |move TableEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.ROW_MENU)
+    let off = if t.as_css { p.y + p.h / 2.0 - (t.part(raktui.parts.tables.TR_COMFORTABLE).h - 0.5) / 2.0 } else { 0.0 }
+    let touch = g.touch(.Some(.Row { row }), .Acts)
+    let pad = ui.Insets { right: t.part(raktui.parts.tables.TD_ACTS_COMPACT.plus(d.ix())).pad.right, ..table_centred(g.acts, off).pad }
+    v.row("menu", ui.Box { justify: .End, pad, ..table_centred(g.acts, off) }) { v => table_menu_button(mut v, t, touch, state, row, mut spot, send) }
+    table_zone(mut v, touch, v.scope_id().child("menu"), send, .MenuOf { of: .Row { row }, ev: .Open })
+}
+
+fn table_menu_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, state: TableState, row: u64, mut spot: ui.Id, send: |move TableEvent| -> Msg) {
+    let id = v.scope_id().child("menu")
+    let open = state.menu is .Some(of) && of == TableMenu.Row { row }
+    if open { spot = id }
+    let ev: raktui.MenuEvent = if t.live.focus == id { .OpenLit { last: false } } else { .Open }
+    let rest = if touch.home.is_none() { raktui.parts.tables.CARD_MENU } else { raktui.parts.tables.ROW_MENU }
+    let skin = rest.plus(if state.is_picked(row) { 1 } else { 0 })
+    table_tap_in(mut v, t, touch, "menu", t.say("Row actions"), skin, raktui.icons.DOTS_THREE, t.part(raktui.parts.tables.ROW_MENU_GLYPH).w, open, send, .MenuOf { of: .Row { row }, ev })
+}
+
+/// A value that becomes a field when it is pressed, or with Enter or F2.
+fn table_editable<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, touch: TableTouch, columns: Vec<TableColumn>, state: TableState, cols: Vec<u64>, row: u64, col: u64, align: TableAlign,
+    cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg,
+) {
+    let c = columns[col]
+    let in_card = touch.home.is_none()
+    let skin = raktui.parts.tables.EDIT
+    let b = ui.Box { h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    let field = v.scope_id().child("up").child("field").child("in").child("input")
+    if state.editing is .Some(at) && at.0 == row && at.1 == col {
+        let to = if in_card { v.scope_id().child("value") } else { touch.home }
+        let q = t.part(raktui.parts.tables.EDIT_FIELD)
+        let room = ((q.h - q.line()) / 2.0).floor()
+        // The field stands on the line its words had, a little higher than they did.
+        let up = if in_card { 0.0 } else { t.part(raktui.parts.tables.EDIT).y - t.part(raktui.parts.tables.EDIT_IN).y }
+        let g = v.open_col("up", ui.Box { h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: up * 2.0 } })
+        raktui.box(mut v, t, "field", q, .Stack, ui.Box { pad: ui.Insets.zero(), ..b }) { v =>
+            raktui.typed(mut v, t.say_of("Edit {name}", [("name", "${c.label}")]), state.draft, q, ui.Insets { top: room, bottom: room, ..q.pad }, false) { move said => send(.Draft { said: move said }) }
+            v.on_key(.Enter, ui.Mods {}, send(.Commit { to, next: .None }))
+            v.on_key(.Tab, ui.Mods {}, send(.Commit { to, next: if in_card { .None } else { table_next(columns, state, cols, touch.home, row, col, false, cell) } }))
+            v.on_key(.Tab, ui.Mods { shift: true }, send(.Commit { to, next: if in_card { .None } else { table_next(columns, state, cols, touch.home, row, col, true, cell) } }))
+            v.on_key(.Escape, ui.Mods {}, send(.Leave { to }))
+            v.on_input { move ev => table_reply(false, (if ev.kind is .Blur { Option.Some(TableEvent.Commit { to: ui.Id.none(), next: .None }) } else { touch.roll.turned(ev) }), send) }
+        }
+        v.end(move g)
+        return
+    }
+    let said = cell(row, col)
+    let words = table_words(said)
+    let id = v.scope_id().child("value")
+    let q = t.part_in(skin, touch.state(t, mut v, id))
+    let d = table_open(mut v, t, touch, "value", q, b, t.say_of("{words}, edit {label}", [("words", "${words}"), ("label", "${c.label}")]), 0u8, send(.Edit { row, col, said: words.clone(), field }))
+    table_said(mut v, t, p, align, said, state.is_picked(row))
+    raktui.close(mut v, move d, q, raktui.Wear {})
+    table_zone(mut v, touch, id, send, .Edit { row, col, said: words.clone(), field })
+    if in_card { v.on_key(.F { n: 2u8 }, ui.Mods {}, send(.Edit { row, col, said: move words, field })) }
+}
+
+fn table_next(columns: Vec<TableColumn>, s: TableState, cols: Vec<u64>, grid: ui.Id, row: u64, col: u64, back: bool, cell: |u64, u64| -> TableCell) -> Option<TableNext> {
+    let .Some((row, col)) = table_edit_beside(columns, s, cols, row, col, back) else { return .None }
+    .Some(TableNext { row, col, said: table_words(cell(row, col)), field: table_field_id(grid, s, row, col, cols) })
+}
+
+/// The heading of a group of rows, which folds them away.
+fn table_group<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, g: TableGeo, ix: u64, seam: TableSeam, send: |move TableEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.GROUP_ROW)
+    let cell = t.part(raktui.parts.tables.GROUP_CELL)
+    let tall = cell.pad.top + t.part(raktui.parts.tables.GROUP).h + cell.pad.bottom + seam.pad().top + seam.pad().bottom
+    v.stack_at("group", ix, ui.Box { style: v.style(ui.Style { bg: p.bg, clip_children: true }), h: .Fixed { pt: tall } }) { v =>
+        v.row("in", ui.Box { h: .Fill, pad: ui.Insets { left: cell.pad.left, right: cell.pad.right, top: seam.pad().top, bottom: seam.pad().bottom }, align: .Center }) { v =>
+            let group = state.groups[ix]
+            let touch = TableTouch { home: g.home, held: g.held, lit: g.lit is .Some(at) && at.line == .Some(.Group { ix }), at: .Some(TableAt { line: .Some(.Group { ix }), stop: .Cell { col: 0 } }) }
+            table_fold(mut v, t, touch, group.name, group.count, !state.folded(ix), ix, send)
+        }
+        table_seam(mut v, seam)
+    }
+}
+
+/// How many, in the plain badge the table draws by itself.
+fn table_count<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, skin: raktui.PartId, n: u64) {
+    let p = t.part(skin)
+    raktui.box(mut v, t, "count", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "n", p, "$n") }
+}
+
+fn table_fold<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, name: str, count: u64, open: bool, ix: u64, send: |move TableEvent| -> Msg) {
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(raktui.parts.tables.GROUP).h }, align: .Center }
+    let id = v.scope_id().child("fold")
+    let p = t.part_in(raktui.parts.tables.GROUP, touch.state(t, mut v, id))
+    let d = table_open(mut v, t, touch, "fold", p, b, "$name, $count", if open { ui.EXPANDED } else { 0u8 }, send(.Fold { group: ix }))
+    let glyph = t.part(raktui.parts.tables.GROUP_GLYPH)
+    turn_caret(mut v, "caret", open, glyph.w, glyph.fg, .Bold)
+    raktui.text(mut v, "name", p, name)
+    table_count(mut v, t, raktui.parts.tables.GROUP_COUNT, count)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    table_zone(mut v, touch, id, send, .Fold { group: ix })
+}
+
+fn table_line<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, g: TableGeo, ix: u64,
+    mut spot: ui.Id, cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let seam = table_seam_of(t, if ix == 0 { .None } else { table_rule_of(t, state, spec, ix - 1) }, table_rule_of(t, state, spec, ix))
+    match state.lines[ix] {
+        .Row { row } => table_row(mut v, t, columns, state, spec, g, row, ix, seam, mut spot, cell, send, own)
+        .Extra { row } => table_extra(mut v, t, row, seam, g.opens, own)
+        .Group { ix: at } => table_group(mut v, t, state, g, at, seam, send)
+    }
+}
+
+/// The rule under line `ix`; the table's last row has none.
+fn table_rule_of(t: raktui.Theme, state: TableState, spec: TableSpec, ix: u64) -> Option<ui.Color> {
+    let p = match state.lines[ix] {
+        .Row { .. } => if ix + 1 == state.lines.len() && spec.summary.len() == 0 { return .None } else { t.part(raktui.parts.tables.ROW_ODD) }
+        .Extra { .. } => t.part(raktui.parts.tables.EXTRA)
+        .Group { .. } => t.part(raktui.parts.tables.GROUP_ROW)
+    }
+    if p.edge.bottom > 0.0 { p.ink[2] } else { .None }
+}
+
+fn table_extra<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, row: u64, seam: TableSeam, opens: bool, own: |mut ui.View<Msg>, move TablePiece| -> ()) {
+    let p = t.part(raktui.parts.tables.EXTRA)
+    let q = t.part(raktui.parts.tables.EXTRA_CELL)
+    v.stack_at("extra", row, ui.Box { style: v.style(raktui.eased(ui.Style { bg: p.bg, clip_children: true, fade_enter: opens }, .Some(raktui.EASE_POPOVER))), h: .Hug }) { v =>
+        let pad = ui.Insets { top: q.pad.top + seam.pad().top, bottom: q.pad.bottom + seam.pad().bottom, ..q.pad }
+        let g = v.open_col("in", ui.Box { pad, h: .Hug })
+        own(mut v, .Extra { row })
+        v.end(move g)
+        table_seam(mut v, seam)
+    }
+}
+
+/// Lines that keep the table's shape until its rows arrive.
+fn table_waiting<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo) {
+    let n: u64 = if spec.page_size > 0 && spec.page_size < 5 { spec.page_size } else { 5 }
+    let rule = t.part(raktui.parts.tables.ROW_ODD).ink[2]
+    for at in 0..n {
+        let seam = table_seam_of(t, if at == 0 { .None } else { rule }, if at + 1 == n { .None } else { rule })
+        table_waiting_line(mut v, t, columns, spec, g, at, seam)
+    }
+}
+
+fn table_waiting_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo, at: u64, seam: TableSeam) {
+    let p = t.part(if at % 2 == 1 { raktui.parts.tables.ROW_EVEN } else { raktui.parts.tables.ROW_ODD })
+    let kept = t.part(raktui.parts.tables.STAY_ODD)
+    let h = t.part(raktui.parts.tables.TR_COMPACT.plus(spec.density.ix())).h
+    v.stack_ix(at, ui.Box { style: v.style(ui.Style { bg: p.bg, clip_children: true }), h: .Fixed { pt: h } }) { v =>
+        table_run(mut v, columns, g, .Some(p.bg ?? kept.bg ?? t.surface()), seam.pad(), { v => v.spacer("lead", .Fixed { pt: g.expand + g.check }, .Fill) },
+            { v, i => table_bone(mut v, t, spec, g.w[i], (at + i) % 3) }, { _v => })
+        table_seam(mut v, seam)
+    }
+}
+
+fn table_bone<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: TableSpec, w: f32, turn: u64) {
+    let q = t.part(table_cell_part(spec.density, false))
+    v.row("in", ui.Box { h: .Fill, align: .Center, pad: table_cell_pad(q) }) { v =>
+        let share = 0.55 + turn.to_f32() * 0.15
+        raktui.skeleton(mut v, t, "bone", raktui.SkeletonSpec { w: .Fixed { pt: (w - q.pad.left - q.pad.right) * share }, h: 12.0 })
+    }
+}
+
+fn table_total<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: TableSpec, c: TableColumn, col: u64) {
+    if col >= spec.summary.len() || spec.summary[col].len() == 0 { return }
+    v.row("in", ui.Box { h: .Fill, align: .Center, pad: table_cell_pad(t.part(table_cell_part(spec.density, c.mono))) }) { v =>
+        table_said(mut v, t, t.part(if c.mono { raktui.parts.tables.TOTAL_MONO } else { raktui.parts.tables.TOTAL }), c.align, .Text(spec.summary[col].clone()))
+    }
+}
+
+/// The row under the rest: totals, in the columns they add up.
+fn table_summary<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, g: TableGeo) {
+    let p = t.part(raktui.parts.tables.TOTAL_ROW)
+    let kept = t.part(raktui.parts.tables.STAY_ODD)
+    let seam = table_seam_of(t, if state.lines.len() > 0 { table_rule_of(t, state, spec, state.lines.len() - 1) } else { .None }, .None)
+    let h = t.part(raktui.parts.tables.TR_COMPACT.plus(spec.density.ix())).h
+    v.stack("summary", ui.Box { style: v.style(ui.Style { bg: p.bg, clip_children: true }), h: .Fixed { pt: h } }) { v =>
+        table_run(mut v, columns, g, if g.pinned { .Some(p.bg ?? kept.bg ?? t.surface()) } else { .None }, seam.pad(), { v => v.spacer("lead", .Fixed { pt: g.expand + g.check }, .Fill) }, { v, i => table_total(mut v, t, spec, columns[g.cols[i]], g.cols[i]) }, { _v => })
+        table_seam(mut v, seam)
+    }
+}
+
+/// The bar for ticked rows: how many, what can be done with them, and a way to let them go. It stands under the rows, with a
+/// rule between where they scroll and the last in sight may be cut.
+fn table_bulk<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: TableSpec, count: u64, cut: bool, send: |move TableEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.BULK)
+    v.stack("bulk", ui.Box { h: .Hug }) { v =>
+        v.row("line", ui.Box { justify: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: p.margin.top, bottom: p.margin.bottom } }) { v =>
+            raktui.box(mut v, t, "bar", p, .Row, ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+                table_bulk_in(mut v, t, spec, count, send)
+            }
+        }
+        if cut { table_seam(mut v, TableSeam { above: t.part(raktui.parts.tables.ROW_ODD).ink[2], below: .None, over: 1.0 }) }
+    }
+}
+
+fn table_bulk_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: TableSpec, count: u64, send: |move TableEvent| -> Msg) {
+    let said = t.part(raktui.parts.tables.BULK_SAID)
+    v.row("said", ui.Box { w: .Hug, align: .Center, gap: said.gap }) { v =>
+        table_count(mut v, t, raktui.parts.tables.BULK_BADGE, count)
+        raktui.text(mut v, "words", said, t.count("selected", "selected", count))
+    }
+    if spec.bulk.len() > 0 {
+        let q = t.part(raktui.parts.tables.BULK_ACTS)
+        let d = raktui.open(mut v, t, "acts", q, .Row, ui.Box { w: .Hug, h: .Fixed { pt: q.h }, align: .Center }, raktui.Wear {})
+        for i in 0..spec.bulk.len() { table_bulk_act(mut v, t, i, spec.bulk[i], send(.Bulk { ix: i })) }
+        raktui.close(mut v, move d, q, raktui.Wear {})
+    }
+    table_tap(mut v, t, "clear", t.say("Clear selection"), raktui.parts.tables.BULK_CLEAR, raktui.icons.X, t.part(raktui.parts.tables.BULK_GLYPH).w, false, send(.Untick))
+}
+
+fn table_bulk_act<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, ix: u64, act: TableBulk, move msg: Msg) {
+    let b = raktui.ButtonSpec { size: .Xs, variant: if act.danger { .DangerSoft } else { .Outline }, leading: act.icon.clone() }
+    raktui.button(mut v, t, "act-$ix", act.label, b, move msg)
+}
+
+/// Which rows of how many these are, and the way to the others.
+fn table_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, spec: TableSpec, narrow: bool, send: |move TableEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.FOOT)
+    let all = if spec.total > 0 { spec.total } else { state.rows.len() }
+    let pages = state.pages(spec)
+    let page = if state.page < pages { state.page } else { pages - 1 }
+    let first = if all == 0 { 0 } else { page * spec.page_size + 1 }
+    let last = if (page + 1) * spec.page_size > all { all } else { (page + 1) * spec.page_size }
+    let told = t.say_of("Page {n} of {all}", [("n", "${page + 1}"), ("all", "${pages}")])
+    if narrow {
+        let q = t.part(raktui.parts.tables.FOOT_NARROW)
+        raktui.box(mut v, t, "foot", q, .Col, ui.Box { h: .Hug, gap: q.row_gap }) { v =>
+            v.row("counts", ui.Box { justify: .SpaceBetween, align: .Center }) { v =>
+                table_range(mut v, t, first, last, all)
+                raktui.text(mut v, "page", t.part(raktui.parts.tables.FOOT_PAGE), told)
+            }
+            v.row("pages", ui.Box { gap: q.gap }) { v => table_turn(mut v, t, page, pages, true, "", send) }
+        }
+        return
+    }
+    raktui.box(mut v, t, "foot", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center, justify: .SpaceBetween }) { v =>
+        table_range(mut v, t, first, last, all)
+        v.row("pages", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.tables.FOOT_PAGES).gap }) { v => table_turn(mut v, t, page, pages, false, told, send) }
+    }
+}
+
+fn table_range<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, first: u64, last: u64, all: u64) {
+    let p = t.part(raktui.parts.tables.FOOT_SAID)
+    let q = t.part(raktui.parts.tables.FOOT_COUNT)
+    v.row("range", ui.Box { w: .Hug, h: .Fixed { pt: p.h } }) { v =>
+        let words = t.tongue.pieces("Showing {first}–{last} of {all}")
+        for i in 0..words.len() {
+            let said = words[i].1
+            if words[i].0 { raktui.text(mut v, said, q, match said { "first" => "$first", "last" => "$last", _ => "$all" }) } else { raktui.text(mut v, "p$i", p, said) }
+        }
+    }
+    v.describe(0u8, t.say_of("Showing {first} to {last} of {all}", [("first", "${first}"), ("last", "${last}"), ("all", "${all}")]))
+}
+
+/// The buttons to the page before and the one after, with where that is between them.
+fn table_turn<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, page: u64, pages: u64, wide: bool, told: str, send: |move TableEvent| -> Msg) {
+    table_turn_button(mut v, t, "back", t.say("Prev"), t.say("Previous page"), true, page == 0, wide, send(.Page { to: if page == 0 { 0 } else { page - 1 } }))
+    if told.len() > 0 { raktui.text(mut v, "page", t.part(raktui.parts.tables.FOOT_PAGE), told) }
+    table_turn_button(mut v, t, "on", t.say("Next"), t.say("Next page"), false, page + 1 >= pages, wide, send(.Page { to: page + 1 }))
+}
+
+/// A small button with a heavier arrow than its own size of icon, as tall as a finger where the table is narrow.
+fn table_turn_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, words: str, label: str, back: bool, held: bool, wide: bool, move msg: Msg) {
+    let nth = raktui.ButtonVariant.Outline.ix() * 4
+    let skin = (if held { raktui.parts.button.HELD_PRIMARY_XS } else { raktui.parts.button.FACE_PRIMARY_XS }).plus(nth)
+    let h = t.part(if wide { raktui.parts.tables.TURN_NARROW } else { skin }).h
+    let b = ui.Box { w: if wide { .Fill } else { .Hug }, h: .Fixed { pt: h }, align: .Center, justify: .Center }
+    if held {
+        let _ = move msg
+        raktui.hold(mut v, t, key, skin, b, label, raktui.Wear {}) { v, p => table_turn_words(mut v, t, p, words, back) }
+    } else {
+        raktui.press(mut v, t, key, skin, b, label, 0u8, raktui.Wear {}, move msg) { v, p, _ => table_turn_words(mut v, t, p, words, back) }
+    }
+}
+
+fn table_turn_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, words: str, back: bool) {
+    if back { raktui.icon(mut v, "arrow", raktui.icons.CARET_LEFT, t.part(raktui.parts.tables.TURN_GLYPH).w, p.fg, .Bold) }
+    raktui.text(mut v, "words", p, words)
+    if !back { raktui.icon(mut v, "arrow", raktui.icons.CARET_RIGHT, t.part(raktui.parts.tables.TURN_GLYPH).w, p.fg, .Bold) }
+}
+
+/// The row above the table: the app's own tools, and the button that opens the panel of columns.
+fn table_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, narrow: bool, cards: bool, mut spot: ui.Id, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> ()) {
+    let p = t.part(raktui.parts.tables.TOOLS)
+    // Over cards the box that ticks them all stands over theirs.
+    let before = if cards && spec.selectable { t.part(raktui.parts.tables.SURFACE).insets().left + t.part(raktui.parts.tables.CARD_ODD).pad.left } else { 0.0 }
+    v.row("tools", ui.Box { align: .Center, justify: .SpaceBetween, gap: p.gap, min_h: p.h, pad: table_left(before) }) { v =>
+        if spec.tools || !cards {
+            let g = v.open_row("own", ui.Box { align: .Center })
+            if spec.tools { own(mut v, .Tools) }
+            v.end(move g)
+        }
+        // Cards have no head to tick or to sort by.
+        if cards && spec.selectable { table_tick_all(mut v, t, TableTouch {}, state, send) }
+        if cards { table_sort_list(mut v, t, columns, state, send) }
+        if spec.choose {
+            let id = v.scope_id().child("columns")
+            if state.choosing { spot = id }
+            let skin = if state.choosing { raktui.parts.tables.COLUMNS_OPEN } else { raktui.parts.tables.COLUMNS }
+            // As tall as the list it is sorted from, where that stands beside it.
+            let beside = if cards { raktui.finger(mut v, t, t.part(raktui.parts.selects.TRIGGER_MD).h, false) } else { t.part(if narrow { raktui.parts.tables.COLUMNS_OPEN } else { raktui.parts.tables.COLUMNS }).h }
+            let b = ui.Box { w: .Hug, h: .Fixed { pt: beside }, align: .Center }
+            raktui.press(mut v, t, "columns", skin, b, t.say("Columns"), if state.choosing { ui.EXPANDED } else { 0u8 }, raktui.Wear { gives: .Some(true) }, send(.Choose { on: !state.choosing })) { v, q, _ =>
+                raktui.icon(mut v, "glyph", raktui.icons.COLUMNS, t.part(raktui.parts.tables.COLUMNS_GLYPH).w, q.fg)
+                raktui.text(mut v, "words", q, t.say("Columns"))
+            }
+        }
+    }
+}
+
+/// Cards have no heads: they are sorted from a list.
+fn table_sort_list<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, send: |move TableEvent| -> Msg) {
+    let options: Vec<raktui.ListOption> = []
+    let chosen: Option<u64> = .None
+    let label = t.say("Sort by")
+    for by in table_sorts_by(columns, state) {
+        let .Some(x) = by else {
+            options.push(raktui.ListOption { label: t.say("Clear sort") })
+            continue
+        }
+        let detail = if x.down { t.say("Sort descending") } else { t.say("Sort ascending") }
+        if state.sort is .Some(now) && now.col == x.col && now.down == x.down {
+            chosen = .Some(options.len())
+            label = detail.clone()
+        }
+        options.push(raktui.ListOption { label: columns[x.col].label.clone(), detail, icon: if x.down { raktui.icons.ARROW_DOWN } else { raktui.icons.ARROW_UP } })
+    }
+    let g = v.open_col("sort", ui.Box { h: .Hug })
+    if options.len() > 0 { raktui.select(mut v, t, "by", label, options, chosen, state.sorting, raktui.SelectSpec { placeholder: t.say("Sort by") }) { move picked => send(.SortBy { picked: move picked }) } }
+    v.end(move g)
+}
+
+/// The panel that shows, hides and moves columns.
+fn table_chooser<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, anchor: ui.Id, send: |move TableEvent| -> Msg) {
+    let p = t.part(raktui.parts.tables.COLUMNS_PANEL)
+    raktui.anchored(mut v, t, "chooser", anchor, raktui.AnchorSpec { along: .End, gap: 6.0, min_w: p.w, max_w: p.w }, send(.Choose { on: false })) { v, move _room =>
+        v.describe_dialog()
+        v.describe(0u8, t.say("Display columns"))
+        raktui.box(mut v, t, "box", p, .Col, ui.Box { w: .Fixed { pt: p.w }, h: .Hug }) { v =>
+            let head = t.part(raktui.parts.tables.COLUMNS_HEAD)
+            v.col("top", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: head.margin.bottom } }) { v =>
+                raktui.box(mut v, t, "head", head, .Row, ui.Box { h: .Fixed { pt: head.h }, align: .Center, justify: .SpaceBetween }) { v =>
+                    raktui.text(mut v, "title", head, t.say("Display columns"))
+                    raktui.text(mut v, "hint", t.part(raktui.parts.tables.COLUMNS_HINT), t.say("Drag to reorder"))
+                }
+            }
+            v.col("list", ui.Box { gap: t.part(raktui.parts.tables.COLUMNS_LIST).row_gap }) { v =>
+                for col in table_columns(state, columns) { table_choice(mut v, t, columns, state, col, send) }
+            }
+        }
+    }
+}
+
+fn table_choice<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, col: u64, send: |move TableEvent| -> Msg) {
+    let c = columns[col]
+    let id = v.id_at("item", col)
+    let rest = t.part(raktui.parts.tables.COLUMNS_ITEM)
+    let p = t.part_in(raktui.parts.tables.COLUMNS_ITEM, if v.hover_within(id) { .Hover } else { .Rest })
+    v.stack_at("item", col, ui.Box { h: .Fixed { pt: rest.h } }) { v =>
+        raktui.box(mut v, t, "box", p, .Row, ui.Box { h: .Fill, align: .Center }) { v =>
+            table_choice_in(mut v, t, columns, state, col, rest.h, (t.place_of(id) ?? ui.Rect.zero()).y, send)
+        }
+    }
+    v.on_input { move _ev => .Pass }
+    raktui.tab_skip(mut v)
+}
+
+fn table_choice_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, col: u64, tall: f32, top: f32, send: |move TableEvent| -> Msg) {
+    let c = columns[col]
+    let gap = t.part(raktui.parts.tables.COLUMNS_LIST).row_gap
+    // A press alone does nothing: it is the arrows, or a drag, that move the column.
+    let grip = raktui.parts.tables.COLUMNS_GRIP
+    let dots = t.part(raktui.parts.tables.GRIP_GLYPH)
+    raktui.press(mut v, t, "grip", grip, table_square(t.part(grip)), t.say_of("Reorder {name}", [("name", "${c.label}")]), 0u8, raktui.Wear {}, send(.Choose { on: true })) { v, p, _ => handle_dots(mut v, dots.w, dots.h, p.fg) }
+    v.on_drag { ev =>
+        if !(ev.kind is .Move) { return .None }
+        let step = tall + gap
+        // Its own row moves with it, so what is asked for is how many rows the pointer is away from where it is now.
+        let now = top + tall / 2.0
+        let by = ((ev.y - now) / step).round().to_i64()
+        if by == 0 { .None } else { .Some(send(.Move { col, by })) }
+    }
+    raktui.grab(mut v, .Any)
+    v.on_key(.Up, ui.Mods {}, send(.Move { col, by: -1 }))
+    v.on_key(.Down, ui.Mods {}, send(.Move { col, by: 1 }))
+    let on = !state.is_hidden(col)
+    let held = !c.hideable || (on && !state.may_hide(columns, col))
+    table_box(mut v, t, TableTouch {}, "on", t.say_of("Show {name}", [("name", "${c.label}")]), if on { .On } else { .Off }, held, send, .Hide { col })
+    raktui.text_in(mut v, "label", t.part(raktui.parts.tables.COLUMNS_LABEL), c.label, .Fill, t.part(raktui.parts.tables.COLUMNS_LABEL).fg)
+}
+
+/// What a card is drawn from: the column that heads it, the others in order, and the room inside its edges.
+struct TableCard { first: Option<u64>, fields: Vec<u64>, room: f32, columns: u64 }
+
+fn table_card(columns: Vec<TableColumn>, state: TableState, spec: TableSpec, room: f32) -> TableCard {
+    let cols = state.shown(columns)
+    if cols.len() == 0 { return TableCard { first: .None, fields: [], room, columns: spec.card_columns } }
+    let first = if spec.card_columns > 0 && table_has(cols, spec.card_first) { spec.card_first } else { cols[0] }
+    TableCard { first: .Some(first), fields: [c for c in cols if c != first], room, columns: spec.card_columns }
+}
+
+/// The body where there is no room for columns: a card for each row, heading first, then every other column by name.
+fn table_cards<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, wide: f32,
+    mut spot: ui.Id, cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let p = t.part(raktui.parts.tables.CARD_ODD)
+    let card = table_card(columns, state, spec, wide - p.pad.left - p.pad.right)
+    let opens = table_opens(mut v, state)
+    v.col("cards", ui.Box { h: .Hug }) { v =>
+        if state.lines.len() == 0 && spec.loading { table_cards_waiting(mut v, t, card, spec) }
+        else if state.lines.len() == 0 { table_none(mut v, t, spec) }
+        for ix in 0..state.lines.len() {
+            let seam = TableSeam { above: .None, below: table_rule_of(t, state, spec, ix) }
+            match state.lines[ix] {
+                .Row { row } => table_card_row(mut v, t, columns, state, spec, card, row, ix, seam, mut spot, cell, send, own)
+                .Extra { row } => table_extra(mut v, t, row, seam, opens, own)
+                .Group { ix: at } => table_group(mut v, t, state, TableGeo { wide: 0.0, total: 0.0, along: 0.0, expand: 0.0, check: 0.0, acts: 0.0 }, at, seam, send)
+            }
+        }
+        if spec.summary.len() > 0 { table_card_total(mut v, t, columns, spec, card) }
+    }
+}
+
+fn table_card_pad(p: raktui.Part, seam: TableSeam) -> ui.Insets { ui.Insets { bottom: p.pad.bottom + seam.pad().bottom, ..p.pad } }
+
+fn table_card_row<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, card: TableCard, row: u64, ix: u64, seam: TableSeam,
+    mut spot: ui.Id, cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let skin = if state.is_picked(row) { raktui.parts.tables.CARD_PICKED } else if ix % 2 == 1 { raktui.parts.tables.CARD_EVEN } else { raktui.parts.tables.CARD_ODD }
+    let p = t.part(skin)
+    let (group, now) = table_open_row(mut v, t, "card", spec, state, row, ui.Id.none(), false, ui.Box { h: .Hug }, skin, table_row_said(t, columns, state.shown(columns), row, cell), send)
+    let box = t.part(raktui.parts.tables.CARD_CHECK)
+    let before = if spec.selectable { box.w + box.margin.right } else { 0.0 }
+    let open = t.part(raktui.parts.tables.CARD_EXPAND)
+    let after = (if spec.expandable { open.w } else { 0.0 }) + (if spec.acts { t.part(raktui.parts.tables.CARD_ACTS).w } else { 0.0 })
+    v.col("in", ui.Box { pad: table_card_pad(p, seam), gap: p.row_gap, h: .Hug }) { v =>
+        v.row("head", ui.Box { align: .Center }) { v =>
+            if spec.selectable { v.row("check", ui.Box { w: .Fixed { pt: before }, h: .Hug }) { v => table_tick(mut v, t, TableTouch {}, state, row, send) } }
+            if card.first is .Some(col) {
+                table_card_cell(mut v, t, columns, state, row, col, true, card.room - before - after, .Left, cell, send, own)
+            }
+            if spec.expandable {
+                // The button is taller than its line, and stands over the ones beside it.
+                v.row("expand", ui.Box { w: .Hug, h: .Fixed { pt: open.h + open.margin.top + open.margin.bottom }, align: .Center }) { v =>
+                    table_expand(mut v, t, TableTouch {}, raktui.parts.tables.CARD_EXPAND, state.is_open(row), row, send)
+                }
+            }
+            if spec.acts { table_card_menu(mut v, t, state, row, mut spot, send) }
+        }
+        if card.columns == 0 {
+            for i in 0..card.fields.len() {
+                let col = card.fields[i]
+                v.row_at("field", col, ui.Box { align: .Center, justify: .SpaceBetween, gap: t.part(raktui.parts.tables.CARD_FIELD).gap }) { v =>
+                    let label = table_card_label(mut v, t, columns[col].label, card.room)
+                    table_card_cell(mut v, t, columns, state, row, col, false, card.room - label - t.part(raktui.parts.tables.CARD_FIELD).gap, .Right, cell, send, own)
+                }
+            }
+        } else {
+            let w = (card.room - before - after) / card.columns.to_f32()
+            for i in 0..(card.fields.len() + card.columns - 1) / card.columns {
+                v.row_at("fields", i, ui.Box { align: .Center, pad: table_left(before) }) { v =>
+                    for j in i * card.columns..(i + 1) * card.columns {
+                        if j >= card.fields.len() { break }
+                        table_card_field(mut v, t, columns, state, row, card.fields[j], w, cell, send, own)
+                    }
+                }
+            }
+        }
+    }
+    table_seam(mut v, seam)
+    table_ring(mut v, t.part_in(skin, now))
+    v.end(move group)
+    v.on_input { move _ev => .Pass }
+    raktui.tab_skip(mut v)
+}
+
+/// A column's name in a card, no wider than its share of the line. Gives the width it takes.
+fn table_card_label<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, label: str, room: f32) -> f32 {
+    let p = t.part(raktui.parts.tables.CARD_LABEL)
+    let need = (v.measure_text(label, p.font()) * 64.0).ceil() / 64.0
+    let most = room * 0.45
+    let w = if need > most { most } else { need }
+    raktui.text_in(mut v, "label", p, label, .Fixed { pt: w }, p.fg)
+    w
+}
+
+fn table_card_field<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, row: u64, col: u64, w: f32,
+    cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let g = v.open_col_at("field", col, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: t.part(raktui.parts.tables.CARD_GROUP_CELL).row_gap })
+    raktui.text(mut v, "label", t.part(raktui.parts.tables.CARD_GROUP_LABEL), columns[col].label)
+    table_card_cell(mut v, t, columns, state, row, col, false, w, .Left, cell, send, own)
+    v.end(move g)
+}
+
+/// A cell's value in a card, `room` wide at the most: words that do not fit go on under themselves. `align` is where in its
+/// room an editable one stands.
+fn table_card_cell<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, row: u64, col: u64, head: bool, room: f32, align: TableAlign,
+    cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let c = columns[col]
+    let said = cell(row, col)
+    let p = if head { t.part(if c.mono { raktui.parts.tables.CARD_FIRST } else { raktui.parts.tables.CARD_HEAD }) }
+        else { t.part(if c.mono { raktui.parts.tables.TD_MONO_COMFORTABLE } else { raktui.parts.tables.CARD_FIELD }) }
+    // An editable value takes all the room, and what heads a card pushes the rest to the end.
+    let fill = head || c.editable
+    let g = v.open_row_at("value", col, ui.Box { w: if fill { .Fill } else { .Hug }, h: .Hug, align: .Center })
+    match said {
+        .Own { .. } => own(mut v, .Cell { row, col })
+        .Text(words) => {
+            if v.measure_text(words, p.font()) > room {
+                let q = if head { t.part(if c.mono { raktui.parts.tables.CARD_FIRST_WORDS } else { raktui.parts.tables.CARD_HEAD_WORDS }) } else { t.part(raktui.parts.tables.CARD_WORDS) }
+                v.col("words", ui.Box { w: .Fixed { pt: room }, h: .Hug }) { v => raktui.prose(mut v, "w", q, words) }
+            } else if c.editable { table_editable(mut v, t, p, TableTouch {}, columns, state, [], row, col, align, cell, send) }
+            else { raktui.text(mut v, "words", p, words) }
+        }
+        _ => {
+            let line = t.part(raktui.parts.tables.CARD_FIELD).h
+            // Its box stands on the words' line, and most make that line taller.
+            let most = match said {
+                .Badge { tone, .. } => t.part(table_badge_in(t, tone).plus(1)).h
+                .Status { .. } => t.part(raktui.parts.tables.IN_STATUS_LINE).h
+                _ => 0.0
+            }
+            v.row("line", ui.Box { w: .Hug, h: .Fixed { pt: if most > line { most } else { line } } }) { v => table_said(mut v, t, p, .Left, said, state.is_picked(row)) }
+        }
+    }
+    v.end(move g)
+}
+
+fn table_card_menu<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, row: u64, mut spot: ui.Id, send: |move TableEvent| -> Msg) {
+    v.row("acts", ui.Box { w: .Hug, h: .Hug }) { v => table_menu_button(mut v, t, TableTouch {}, state, row, mut spot, send) }
+}
+
+/// Cards of bars, a bar to a column, until the rows arrive.
+fn table_cards_waiting<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, card: TableCard, spec: TableSpec) {
+    let p = t.part(raktui.parts.tables.CARD_ODD)
+    let n: u64 = if spec.page_size > 0 && spec.page_size < 5 { spec.page_size } else { 5 }
+    for at in 0..n {
+        let seam = TableSeam { above: .None, below: if at + 1 == n { .None } else { p.ink[2] } }
+        v.stack_ix(at, ui.Box { h: .Hug }) { v =>
+            v.col("in", ui.Box { pad: table_card_pad(p, seam), gap: p.row_gap, h: .Hug }) { v =>
+                for i in 0..card.fields.len() + 1 {
+                    let shy = if i == 0 && spec.selectable { t.part(raktui.parts.tables.CARD_CHECK).margin.right } else { 0.0 }
+                    let share = 0.55 + ((at + i) % 3).to_f32() * 0.15
+                    v.row_ix(i, ui.Box { h: .Hug, pad: table_left(shy) }) { v => raktui.skeleton(mut v, t, "bone", raktui.SkeletonSpec { w: .Fixed { pt: (card.room - shy) * share }, h: 12.0 }) }
+                }
+            }
+            table_seam(mut v, seam)
+        }
+    }
+}
+
+/// The totals as a card of their own.
+fn table_card_total<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, spec: TableSpec, card: TableCard) {
+    let p = t.part(raktui.parts.tables.CARD_ODD)
+    let bg = t.part(raktui.parts.tables.TOTAL_ROW).bg
+    v.col("total", ui.Box { style: v.style(ui.Style { bg }), pad: p.pad, gap: p.row_gap, h: .Hug }) { v =>
+        // What would head it is empty, and its gap is still there.
+        v.row("head", ui.Box { h: .Hug }) { v =>
+            if card.first is .Some(col) { table_card_sum(mut v, t, spec, col) }
+        }
+        for col in card.fields {
+            v.row_at("field", col, ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+                let _ = table_card_label(mut v, t, columns[col].label, card.room)
+                table_card_sum(mut v, t, spec, col)
+            }
+        }
+    }
+}
+
+fn table_card_sum<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: TableSpec, col: u64) {
+    if col < spec.summary.len() && spec.summary[col].len() > 0 { raktui.text(mut v, "sum", t.part(raktui.parts.tables.TOTAL), spec.summary[col]) }
+}
+
+/// The body in columns: the head, the lines, what stands in for them, and the totals.
+fn table_grid<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, wide: f32,
+    mut spot: ui.Id, cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let g = table_geo(mut v, t, columns, state, spec, wide, cell)
+    let home = v.scope_id().child("grid")
+    let here = table_here(state, g)
+    g.home = home
+    g.roll = TableRoll { x: state.along, x_most: g.total - wide }
+    if state.list.len() > 0 {
+        g.roll.y = ui.engine.points(state.list[0].offset())
+        g.roll.y_most = ui.engine.points(state.list[0].rows.total() - state.list[0].view)
+    }
+    // A look at one state of the controls is not one at the table's keys.
+    if t.live.pose is .None && t.live.focus == home { g.lit = .Some(here) }
+    let head_h = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix())).h
+    let outer = v.open_stack("grid", ui.Box { h: .Hug })
+    v.on_click(send(.LetGo))
+    v.describe(0u8, table_told(t, columns, state, spec, here, cell))
+    v.col("all", ui.Box { h: .Hug }) { v =>
+        table_head(mut v, t, columns, state, spec, g, mut spot, send)
+        if state.lines.len() == 0 && spec.loading { table_waiting(mut v, t, columns, spec, g) }
+        else if state.lines.len() == 0 { table_none(mut v, t, spec) }
+        else if state.list.len() > 0 {
+            let at = state.list[0].shown()
+            v.list("rows", ui.Box { h: .Fixed { pt: spec.tall - head_h } }, at) { v => for ix in at.first..at.end { table_line(mut v, t, columns, state, spec, g, ix, mut spot, cell, send, own) } }
+        } else {
+            for ix in 0..state.lines.len() { table_line(mut v, t, columns, state, spec, g, ix, mut spot, cell, send, own) }
+        }
+        if spec.summary.len() > 0 { table_summary(mut v, t, columns, state, spec, g) }
+    }
+    if state.carry is .Some(c) {
+        let ink = t.part_in(raktui.parts.tables.HANDLE_HELD, .Hover).bg ?? t.accent()
+        table_fill(mut v, "land", table_mark_x(columns, g, c) - 1.0, 2.0, ink)
+    }
+    table_bars(mut v, t, state, g, head_h, v.hover_within(home), send)
+    v.end(move outer)
+    v.on_input { move e => table_reply(false, (if e.kind is .Key { .. } { table_key(e, columns, state, spec, g, home, cell) } else { g.roll.turned(e) }), send) }
+}
+
+/// What the table is, and what stands where the keys do.
+fn table_told(t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, here: TableAt, cell: |u64, u64| -> TableCell) -> str {
+    let name = match here.stop { .Expand => t.say("Expand row"), .Check => t.say("Select row"), .Acts => t.say("Row actions"), .Cell { col } => if col < columns.len() { columns[col].label.clone() } else { "" } }
+    match here.line {
+        .None => t.say_of("{label}, head, {name}", [("label", spec.label.clone()), ("name", name.clone())])
+        .Some(.Row { row }) => {
+            let said = if here.stop is .Cell { col } && col < columns.len() { table_words(cell(row, col)) } else { "" }
+            t.say_of("{label}, row {n} of {all}, {name} {said}", [("label", spec.label.clone()), ("n", "${(state.line_ix(.Row { row }) ?? 0) + 1}"), ("all", "${state.lines.len()}"), ("name", name.clone()), ("said", move said)])
+        }
+        .Some(.Group { ix }) => "${spec.label}, ${state.groups[ix].name}, ${state.groups[ix].count}"
+        .Some(.Extra { .. }) => spec.label.clone()
+    }
+}
+
+/// A bar over the edge of the rows, while the pointer is on the table: its track, and where the thumb is in it.
+@derive(Copy)
+struct TableTrack { id: ui.Id, wide: bool, lead: f32, start: f32, size: f32, per: f32 }
+
+fn table_track(p: raktui.Part, id: ui.Id, wide: bool, room: f32, all: f32, now: f32, both: bool) -> TableTrack {
+    let long = room - p.pad.top * 2.0 - (if both { p.w } else { 0.0 })
+    let (start, size) = raktui.scroll_thumb(long, room, all, now, TABLE_THUMB)
+    TableTrack { id, wide, lead: p.pad.top, start: p.pad.top + start, size, per: if long > size { (all - room) / (long - size) } else { 0.0 } }
+}
+
+/// The bars of a grid whose rows begin `top` down. mistri has the browser's own.
+fn table_bars<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, g: TableGeo, top: f32, near: bool, send: |move TableEvent| -> Msg) {
+    let p = t.part(raktui.parts.layout.SCROLL_BAR)
+    let (down, aside) = (state.list.len() > 0 && g.roll.y_most > 0.0, g.roll.x_most > 0.5)
+    let id = v.scope_id().child("down").child("track")
+    if down && (near || g.held == id) {
+        let view = ui.engine.points(state.list[0].view)
+        let bar = table_track(p, id, false, view, view + g.roll.y_most, g.roll.y, aside)
+        v.col("down", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: 0.0, top, bottom: 0.0 } }) { v =>
+            v.stack("track", ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: view } }) { v =>
+                v.col("in", ui.Box { pad: ui.Insets { left: p.pad.left, right: p.pad.right, top: bar.start, bottom: 0.0 } }) { v => table_thumb(mut v, t, ui.Box { h: .Fixed { pt: bar.size } }) }
+            }
+            v.decorative()
+            v.on_input { move e => table_reply(e.kind is .Move, table_dragged(e, bar, state.grip, g), send) }
+            raktui.grab(mut v, .Any)
+            raktui.tab_skip(mut v)
+        }
+    }
+    let id = v.scope_id().child("aside").child("track")
+    if aside && (near || g.held == id) {
+        let bar = table_track(p, id, true, g.wide, g.total, g.along, down)
+        v.col("aside", ui.Box { h: .Fill, justify: .End }) { v =>
+            v.stack("track", ui.Box { h: .Fixed { pt: p.w } }) { v =>
+                v.row("in", ui.Box { h: .Fill, pad: ui.Insets { left: bar.start, right: 0.0, top: p.pad.left, bottom: p.pad.right } }) { v => table_thumb(mut v, t, ui.Box { w: .Fixed { pt: bar.size }, h: .Fill }) }
+            }
+            v.decorative()
+            v.on_input { move e => table_reply(e.kind is .Move, table_dragged(e, bar, state.grip, g), send) }
+            raktui.grab(mut v, .Any)
+            raktui.tab_skip(mut v)
+        }
+    }
+}
+
+/// The shortest a thumb gets, however long the table.
+const TABLE_THUMB: f32 = 32.0
+
+fn table_thumb<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, b: ui.Box) {
+    let p = t.part(raktui.parts.layout.SCROLL_THUMB)
+    v.rect("thumb", ui.Box { style: v.style(ui.Style { bg: p.bg, radius: p.w / 2.0 }), ..b })
+}
+
+/// What the pointer does to a bar: it takes the thumb where it is pressed, or brings the thumb's middle to where it presses.
+fn table_dragged(e: ui.InputEvent, bar: TableTrack, grip: f32, g: TableGeo) -> Option<TableEvent> {
+    let at = if bar.wide { e.x } else { e.y }
+    match e.kind {
+        .Down { button, .. } if button is .Left => .Some(.Hold { id: bar.id, at: .None, grip: if at >= bar.start && at <= bar.start + bar.size { at - bar.start } else { bar.size / 2.0 }, home: g.home })
+        .Move if g.held == bar.id => {
+            let to = (at - grip - bar.lead) * bar.per
+            .Some(if bar.wide { TableEvent.Scroll { dx: table_between(to, g.roll.x_most) - g.roll.x, dy: 0.0 } } else { .Scroll { dx: 0.0, dy: table_between(to, g.roll.y_most) - g.roll.y } })
+        }
+        .Up { .. } | .Cancel => .Some(.LetGo)
+        _ => g.roll.turned(e)
+    }
+}
+
+fn table_none<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: TableSpec) {
+    let p = t.part(raktui.parts.tables.NONE)
+    v.col("none", ui.Box { pad: p.pad, h: .Hug, align: .Center }) { v => raktui.empty_state(mut v, t, "empty", raktui.EmptyStateSpec { body: .Some(raktui.parts.tables.NONE), ..spec.empty.clone() }) }
+}
+
+fn table_layer<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, name: str, spot: ui.Id, entries: Vec<raktui.MenuItem>, along: raktui.Along, keys: raktui.MenuState, send: |move TableEvent| -> Msg,
+) {
+    raktui.menu(mut v, t, "menu", spot, entries, keys, raktui.MenuSpec { name: name.clone(), along, gap: 4.0 }) { ev => send(.InMenu { ev }) }
+}
+
+/// The table. `cell` says what stands in a row's column, `send` turns what happens into the app's message, and `own` draws
+/// what is the app's: its tools, its `Own` cells, and what an open row shows. Rows are numbered as the app's data is.
+pub fn data_table<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, columns: Vec<TableColumn>, state: TableState, spec: TableSpec,
+    cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
+) {
+    let id = v.scope_id().child(key)
+    let wide = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let cards = !spec.scrolls && wide > 0.0 && wide <= TABLE_NARROW
+    let spot = ui.Id.none()
+    let chooser = ui.Id.none()
+    v.stack(key, ui.Box { h: .Hug }) { v =>
+        v.col("wrap", ui.Box { h: .Hug, gap: t.part(raktui.parts.tables.WRAP).row_gap }) { v =>
+            if spec.tools || spec.choose || (cards && (spec.selectable || table_sorts_by(columns, state).len() > 0)) { table_tools(mut v, t, columns, state, spec, wide <= TABLE_NARROW, cards, mut chooser, send, own) }
+            let p = t.part(raktui.parts.tables.SURFACE)
+            let d = raktui.open(mut v, t, "surface", p, .Col, ui.Box { h: .Hug }, raktui.Wear { clip: true })
+            let room = ui.nonneg_f32(wide - p.insets().left - p.insets().right)
+            if cards { table_cards(mut v, t, columns, state, spec, room, mut spot, cell, send, own) }
+            else { table_grid(mut v, t, columns, state, spec, room, mut spot, cell, send, own) }
+            let n = state.count()
+            if spec.selectable && n > 0 && (spec.bar == .Always || (spec.bar == .WithActions && spec.bulk.len() > 0)) { table_bulk(mut v, t, spec, n, !cards && state.list.len() > 0 && spec.summary.len() == 0, send) }
+            if spec.page_size > 0 { table_foot(mut v, t, state, spec, cards && room <= 416.0, send) }
+            raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+        }
+        // Layers stand outside the table: it cuts off what is in it.
+        match state.menu {
+            .Some(.Column { col }) => table_layer(mut v, t, t.say("Column options"), spot, menu_said(t, table_column_menu(state, columns, col)), .Start, state.keys, send)
+            .Some(.Row { .. }) => table_layer(mut v, t, t.say("Row actions"), spot, spec.menu, .End, state.keys, send)
+            .None => ()
+        }
+        if state.choosing { table_chooser(mut v, t, columns, state, chooser, send) }
+    }
+    v.describe(0u8, spec.label)
+}

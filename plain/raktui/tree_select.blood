@@ -1,0 +1,561 @@
+/// A choice from a tree: a button that says what is chosen, and under it a panel with the branches to open, a filter and,
+/// for a choice of several, a box to tick on every row. mistri's TreeSelect.
+namespace raktui
+
+/// An entry of the tree, with what is under it.
+pub struct TreeSelectNode {
+    /// What the app calls it; no two entries share one.
+    pub value: str
+    pub label: str
+    pub children: Vec<raktui.TreeSelectNode> = []
+    /// From `raktui.icons`; empty for the folder or the sheet mistri draws.
+    pub icon: str = ""
+    pub badge: str = ""
+    pub disabled: bool = false
+}
+
+/// What the app keeps of a tree box. Start with `TreeSelectState {}`.
+@derive(Eq)
+pub struct TreeSelectState {
+    /// The entry the keys are on is `lit`, counted from the top with every branch open.
+    pub list: raktui.ListState = raktui.ListState {}
+    /// The branches that stand open; none said means those at the top.
+    pub expanded: Option<Vec<str>> = .None
+    /// The keys are in use, so the entry they are on wears a ring.
+    pub keyed: bool = false
+}
+
+/// What someone did: the state to keep, and what is chosen when that changed; no entries once cleared.
+pub struct TreePick { pub state: raktui.TreeSelectState, pub value: Option<Vec<str>> = .None }
+
+/// The entry of a box that holds one, `was` when nothing changed it; empty for none.
+pub fn TreePick.one(p: TreePick, was: str) -> str {
+    match p.value { .Some(d) => if d.len() > 0 { d[0].clone() } else { "" }, .None => was.clone() }
+}
+
+/// The entries of a box that holds several, `was` when nothing changed them.
+pub fn TreePick.several(p: TreePick, was: Vec<str>) -> Vec<str> { match p.value { .Some(d) => d.clone(), .None => was.clone() } }
+
+pub struct TreeSelectSpec {
+    pub placeholder: str = "Select item…"
+    pub searchable: bool = true
+    pub search_placeholder: str = "Filter hierarchy…"
+    pub empty: str = "No matching nodes"
+    /// Says the branches an entry is in before it: `Finance / Payables`.
+    pub show_path: bool = true
+    /// A folder or a sheet before each entry that has no icon of its own.
+    pub default_icons: bool = true
+    /// Ticking a branch ticks all that is under it, and a branch is said instead of all of its entries.
+    pub cascade: bool = false
+    /// The chips shown before the rest is counted.
+    pub most_chips: u64 = 3
+    pub clearable: bool = true
+    /// `Xs` is drawn as `Sm`: mistri has three sizes of this one.
+    pub size: raktui.ControlSize = .Md
+    pub wrong: bool = false
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
+/// An entry with its place in the tree. All of them stand in one list, each branch before what is under it.
+struct TreeSpot { value: str, label: str, icon: str, badge: str, disabled: bool, up: Option<u64>, level: u64, branch: bool }
+
+fn tree_select_spots(nodes: Vec<TreeSelectNode>, up: Option<u64>, level: u64, mut out: Vec<TreeSpot>) {
+    for n in nodes {
+        let ix = out.len()
+        out.push(TreeSpot { value: n.value.clone(), label: n.label.clone(), icon: n.icon.clone(), badge: n.badge.clone(), disabled: n.disabled, up, level, branch: n.children.len() > 0 })
+        tree_select_spots(n.children, .Some(ix), level + 1, mut out)
+    }
+}
+
+@derive(Copy, Eq)
+enum TreeTick { Off, Some, On }
+
+/// The tree as it stands now: what is shown of it, and what is chosen.
+struct Tree { spots: Vec<TreeSpot>, shown: Vec<bool>, open: Vec<bool>, value: Vec<str>, state: TreeSelectState, several: bool, cascade: bool }
+
+fn Tree.of(nodes: Vec<TreeSelectNode>, value: Vec<str>, state: TreeSelectState, several: bool, cascade: bool) -> Tree {
+    let spots: Vec<TreeSpot> = []
+    tree_select_spots(nodes, .None, 1, mut spots)
+    let open: Vec<bool> = [s.branch && (match state.expanded { .Some(all) => tree_select_has(all, s.value), .None => s.up.is_none() }) for s in spots]
+    let shown: Vec<bool> = [true for _ in spots]
+    let query = match state.list.text { .Some(w) => w.trim().clone(), .None => "" }
+    if query.len() > 0 {
+        // A branch stays for what is found under it, and shows all it has when only its own name was found.
+        let own: Vec<bool> = [fuzzy_score(s.label, query) > 0.25 for s in spots]
+        let below: Vec<bool> = [false for _ in spots]
+        for i in 0..spots.len() {
+            let up = spots[i].up
+            while own[i] && up is .Some(u) {
+                below[u] = true
+                up = spots[u].up
+            }
+        }
+        for i in 0..spots.len() {
+            let whole = false
+            let up = spots[i].up
+            while up is .Some(u) {
+                if own[u] && !below[u] { whole = true }
+                up = spots[u].up
+            }
+            shown[i] = own[i] || below[i] || whole
+            if shown[i] && spots[i].branch { open[i] = true }
+        }
+    }
+    let t = Tree { spots: move spots, shown: move shown, open: move open, value: value.clone(), state: state.clone(), several, cascade }
+    for i in 0..t.spots.len() {
+        if t.spots[i].up is .Some(u) && (!t.shown[u] || !t.open[u]) { t.shown[i] = false }
+    }
+    t
+}
+
+fn tree_select_has(all: Vec<str>, one: str) -> bool {
+    for a in all { if a == one { return true } }
+    false
+}
+
+/// An entry under a disabled one is disabled with it.
+fn Tree.off(t: Tree, ix: u64) -> bool {
+    let at: Option<u64> = .Some(ix)
+    while at is .Some(i) {
+        if t.spots[i].disabled { return true }
+        at = t.spots[i].up
+    }
+    false
+}
+
+fn Tree.under(t: Tree, ix: u64, top: u64) -> bool {
+    let at = t.spots[ix].up
+    while at is .Some(i) {
+        if i == top { return true }
+        at = t.spots[i].up
+    }
+    false
+}
+
+/// Which entries at the ends of branches are ticked, those of a ticked branch with it.
+fn Tree.leaves(t: Tree) -> Vec<bool> {
+    let on: Vec<bool> = [false for _ in t.spots]
+    for i in 0..t.spots.len() {
+        if !tree_select_has(t.value, t.spots[i].value) { continue }
+        for j in i..t.spots.len() { if !t.spots[j].branch && (i == j || t.under(j, i)) { on[j] = true } }
+    }
+    on
+}
+
+fn Tree.ticks_of(t: Tree, leaves: Vec<bool>) -> Vec<TreeTick> {
+    let out: Vec<TreeTick> = []
+    for i in 0..t.spots.len() {
+        let all: u64 = 0
+        let on: u64 = 0
+        for j in i..t.spots.len() {
+            if t.spots[j].branch || !(i == j || t.under(j, i)) { continue }
+            all += 1
+            if leaves[j] { on += 1 }
+        }
+        out.push(if on == 0 { .Off } else if on == all { .On } else { .Some })
+    }
+    out
+}
+
+fn Tree.ticks(t: Tree) -> Vec<TreeTick> {
+    if t.cascade { return t.ticks_of(t.leaves()) }
+    [if tree_select_has(t.value, s.value) { TreeTick.On } else { TreeTick.Off } for s in t.spots]
+}
+
+/// What is chosen once entry `ix` is pressed.
+fn Tree.toggled(t: Tree, ix: u64) -> Vec<str> {
+    let name = t.spots[ix].value
+    if !t.several { return [name.clone()] }
+    if !t.cascade {
+        let out: Vec<str> = [w.clone() for w in t.value if w != name]
+        if out.len() == t.value.len() { out.push(name.clone()) }
+        return out
+    }
+    let leaves = t.leaves()
+    let all = true
+    let mine: Vec<u64> = [j for j in ix..t.spots.len() if !t.spots[j].branch && (j == ix || t.under(j, ix)) && !t.off(j)]
+    for j in mine { if !leaves[j] { all = false } }
+    for j in mine { leaves[j] = !all }
+    let ticks = t.ticks_of(leaves)
+    [t.spots[i].value.clone() for i in 0..t.spots.len() if ticks[i] == .On && !(t.spots[i].up is .Some(u) && ticks[u] == .On)]
+}
+
+/// The state with the keys on `lit`.
+fn Tree.lighting(t: Tree, lit: Option<u64>) -> TreePick {
+    TreePick { state: TreeSelectState { list: t.state.list.lighting(lit), keyed: true, ..t.state.clone() } }
+}
+
+fn Tree.shut(t: Tree) -> TreeSelectState { TreeSelectState { list: t.state.list.shut(), keyed: false, ..t.state.clone() } }
+
+/// Chooses `ix`; a single choice closes the panel.
+fn Tree.take(t: Tree, ix: u64, keyed: bool) -> TreePick {
+    let list = if t.several { ListState { lit: .Some(ix), follow: keyed, sought: "", ..t.state.list.clone() } } else { t.state.list.shut() }
+    TreePick { state: TreeSelectState { list, keyed: keyed && t.several, ..t.state.clone() }, value: .Some(t.toggled(ix)) }
+}
+
+fn Tree.turned(t: Tree, ix: u64, open: bool, keyed: bool) -> TreePick {
+    let name = t.spots[ix].value
+    let now: Vec<str> = [t.spots[i].value.clone() for i in 0..t.spots.len() if t.spots[i].branch && t.spots[i].value != name && t.stood(i)]
+    if open { now.push(name.clone()) }
+    TreePick { state: TreeSelectState { list: ListState { lit: .Some(ix), follow: keyed, ..t.state.list.clone() }, expanded: .Some(move now), keyed } }
+}
+
+/// Whether branch `ix` is open, a filter that opens it aside.
+fn Tree.stood(t: Tree, ix: u64) -> bool { match t.state.expanded { .Some(all) => tree_select_has(all, t.spots[ix].value), .None => t.spots[ix].up.is_none() } }
+
+/// The entries the keys can be on, from the top.
+fn Tree.order(t: Tree) -> Vec<u64> { [i for i in 0..t.spots.len() if t.shown[i] && !t.off(i)] }
+
+/// The answer to a key. In the filter the text keeps the letters and, while there are any, the keys that go through them.
+fn Tree.key(t: Tree, e: ui.InputEvent, typing: bool) -> Option<TreePick> {
+    let order = t.order()
+    if order.len() == 0 { return .None }
+    let first = order[0]
+    for ix in order { if tree_select_has(t.value, t.spots[ix].value) { first = ix; break } }
+    let on = list_find(order, t.state.list.lit)
+    let at = match on { .Some(i) => order[i], .None => first }
+    if e.kind is .Key { key, repeat: _ } && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt && !e.mods.shift {
+        let busy = typing && t.state.list.text is .Some(w) && w.len() > 0
+        match key {
+            .Down => return .Some(t.lighting(.Some(match on { .Some(i) => if i + 1 < order.len() { order[i + 1] } else { at }, .None => at })))
+            .Up => return .Some(t.lighting(.Some(match on { .Some(i) => if i > 0 { order[i - 1] } else { at }, .None => at })))
+            .Enter if on is .Some(_) => return .Some(t.take(at, true))
+            .Home if !busy => return .Some(t.lighting(.Some(order[0])))
+            .End if !busy => return .Some(t.lighting(.Some(order[order.len() - 1])))
+            .Right if !busy => {
+                if on is .None || !t.spots[at].branch { return .None }
+                if !t.open[at] { return .Some(t.turned(at, true, true)) }
+                for ix in order { if t.spots[ix].up is .Some(u) && u == at { return .Some(t.lighting(.Some(ix))) } }
+                return .None
+            }
+            .Left if !busy => {
+                if on is .None { return .None }
+                if t.spots[at].branch && t.stood(at) && t.open[at] { return .Some(t.turned(at, false, true)) }
+                return match t.spots[at].up { .Some(u) if !t.off(u) => .Some(t.lighting(.Some(u))), _ => .None }
+            }
+            _ => ()
+        }
+    }
+    if typing { return .None }
+    let text = typed_text(e)
+    if text.len() == 0 { return .None }
+    let word = t.state.list.seeking(text, e.time_ns)
+    if text == " " && word == " " { return .Some(t.take(at, true)) }
+    let pieces: Vec<ListPiece> = [ListPiece { label: s.label.clone() } for s in t.spots]
+    let next = ListState { sought: word.clone(), sought_at: e.time_ns, ..t.state.list.clone() }
+    let found = list_seek(pieces, order, match on { .Some(i) => .Some(order[i]), .None => .None }, word)
+    .Some(TreePick { state: TreeSelectState { list: if found is .Some(ix) { next.lighting(.Some(ix)) } else { move next }, keyed: true, ..t.state.clone() } })
+}
+
+/// One entry of `nodes`. `value` is its name, or empty.
+pub fn tree_select<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, nodes: Vec<raktui.TreeSelectNode>, value: str, state: raktui.TreeSelectState, spec: TreeSelectSpec,
+    send: |move raktui.TreePick| -> Msg,
+) {
+    let one: Vec<str> = if value.len() > 0 { [value.clone()] } else { [] }
+    v.scope(key, { move p => send(move p) }) { v => tree_select_box(mut v, t, label, Tree.of(nodes, one, state, false, false), spec) }
+}
+
+/// Several entries of `nodes`, each with a box to tick.
+pub fn tree_multi_select<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, nodes: Vec<raktui.TreeSelectNode>, value: Vec<str>, state: raktui.TreeSelectState, spec: TreeSelectSpec,
+    send: |move raktui.TreePick| -> Msg,
+) {
+    v.scope(key, { move p => send(move p) }) { v => tree_select_box(mut v, t, label, Tree.of(nodes, value, state, true, spec.cascade), spec) }
+}
+
+fn Tree.find(t: Tree, value: str) -> Option<u64> {
+    for i in 0..t.spots.len() { if t.spots[i].value == value { return .Some(i) } }
+    .None
+}
+
+fn Tree.path(t: Tree, ix: u64) -> str {
+    let words = t.spots[ix].label.clone()
+    let up = t.spots[ix].up
+    while up is .Some(u) {
+        words = "${t.spots[u].label} / $words"
+        up = t.spots[u].up
+    }
+    words
+}
+
+fn tree_select_box(mut v: ui.View<TreePick>, t: raktui.Theme, label: str, tree: Tree, spec: TreeSelectSpec) {
+    let n: u64 = match spec.size { .Xs | .Sm => 0, .Md => 1, .Lg => 2 }
+    let can = !spec.disabled && !spec.read_only
+    let cross = spec.clearable && can && tree.value.len() > 0
+    v.stack("box", ui.Box { w: .Fill, h: .Hug }) { v =>
+        let id = v.scope_id().child("button")
+        let open = tree.state.list.open && can
+        let skin = (if spec.disabled { raktui.parts.pickers.TREE_OFF_SM } else if spec.wrong { raktui.parts.pickers.TREE_WRONG_SM } else { raktui.parts.pickers.TREE_TRIGGER_SM }).plus(n)
+        let p = t.part_in(skin, if spec.disabled { .Rest } else { t.state(mut v, id) }).to_owned()
+        // A cross makes room for itself before the caret.
+        p.pad = t.part((if cross { raktui.parts.pickers.TREE_WRONG_SM } else { raktui.parts.pickers.TREE_TRIGGER_SM }).plus(n)).pad
+        p.h = finger(mut v, t, p.h, false)
+        let e = p.insets()
+        let caret = t.part(if spec.disabled { raktui.parts.pickers.TREE_CARET_OFF } else { raktui.parts.pickers.TREE_CARET })
+        let wide = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+        let room = wide - e.left - e.right - caret.w - p.gap
+        let chips = tree_select_chips(mut v, t, tree, spec, room)
+        // Chips that need a second line make the box higher. mistri's keeps its height, and the chips stand out of it above and below.
+        let row = t.part(raktui.parts.pickers.TREE_CHIPS)
+        let least = if chips.lines.len() == 0 { 0.0 } else { (row.h + row.gap) * chips.lines.len().to_f32() - row.gap }
+        let tall = if least + e.top + e.bottom > p.h { least + e.top + e.bottom } else { p.h }
+        let b = ui.Box { w: .Fill, h: .Fixed { pt: tall }, align: .Center }
+        let outer = v.open_stack("button", outer_box(mut v, p, b, raktui.Wear {}))
+        if spec.disabled { v.describe(ui.DISABLED, label) } else {
+            let list = tree.state.list
+            v.on_click(TreePick { state: if !can { tree.state.clone() } else if open { tree.shut() } else { TreeSelectState { list: ListState { open: true, ..list.shut() }, keyed: false, ..tree.state.clone() } } })
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, label)
+        }
+        let d = open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+        v.row("value", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: t.part(raktui.parts.pickers.TREE_VALUE).gap }) { v =>
+            let ghost = t.part(raktui.parts.pickers.TREE_GHOST)
+            let quiet = raktui.Part { size: p.size, lead: p.lead, face: p.face, track: p.track, fg: if spec.disabled { t.part(raktui.parts.pickers.TREE_GHOST_OFF).fg } else { ghost.fg }, ..ghost.to_owned() }
+            if tree.value.len() == 0 { raktui.text_in(mut v, "words", quiet, t.say(spec.placeholder), .Fill, quiet.fg) }
+            else if !tree.several {
+                let words = tree.value[0].clone()
+                if tree.find(words) is .Some(ix) {
+                    if tree.spots[ix].icon.len() > 0 {
+                        let icon = t.part(raktui.parts.pickers.TREE_VALUE_ICON)
+                        raktui.icon(mut v, "icon", tree.spots[ix].icon, icon.w, if spec.disabled { caret.fg } else { icon.fg })
+                    }
+                    words = if spec.show_path { tree.path(ix) } else { tree.spots[ix].label.clone() }
+                }
+                raktui.text_in(mut v, "words", p, words, .Fill, p.fg)
+            }
+        }
+        raktui.icon(mut v, "caret", raktui.icons.CARET_DOWN, caret.w, caret.fg)
+        raktui.close(mut v, move d, p, raktui.Wear {})
+        if chips.lines.len() > 0 { tree_select_chip_lines(mut v, t, tree, spec, chips, ui.Insets { left: e.left, top: (tall - least) / 2.0, right: 0.0, bottom: 0.0 }) }
+        if cross {
+            let shut = TreePick { state: tree.state.clone(), value: .Some([]) }
+            v.row("end", ui.Box { w: .Fill, h: .Fixed { pt: tall }, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: 30.0, bottom: 0.0 } }) { v =>
+                raktui.tap(mut v, t, "clear", t.say("Clear selection"), raktui.icons.X, .Bold, raktui.parts.pickers.TREE_CLEAR, raktui.parts.pickers.TREE_CLEAR_GLYPH, move shut)
+            }
+        }
+        if open { tree_select_panel(mut v, t, id, label, tree, spec) }
+    }
+}
+
+/// The chips of a choice of several: what each says, how wide it is, and which start a line.
+struct TreeChips { words: Vec<str>, widths: Vec<f32>, more: bool, lines: Vec<u64> }
+
+fn tree_select_chips(mut v: ui.View<TreePick>, t: raktui.Theme, tree: Tree, spec: TreeSelectSpec, room: f32) -> TreeChips {
+    let out = TreeChips { words: [], widths: [], more: false, lines: [] }
+    if !tree.several || tree.value.len() == 0 { return out }
+    let p = t.part(raktui.parts.pickers.TREE_CHIP)
+    let cross = if spec.disabled || spec.read_only { 0.0 } else { p.gap + t.part(raktui.parts.pickers.TREE_CHIP_CROSS).w }
+    for i in 0..tree.value.len() {
+        if i == spec.most_chips { break }
+        let said = match tree.find(tree.value[i]) { .Some(ix) => tree.spots[ix].label.clone(), .None => tree.value[i].clone() }
+        let w = v.measure_text(said, p.font()) + p.insets().left + p.insets().right + cross
+        out.words.push(move said)
+        out.widths.push(if w > TREE_CHIP_MOST { TREE_CHIP_MOST } else { w })
+    }
+    if tree.value.len() > spec.most_chips {
+        let more = t.part(raktui.parts.pickers.TREE_CHIP_MORE)
+        let said = t.say_of("+{n} more", [("n", "${tree.value.len() - spec.most_chips}")])
+        out.more = true
+        out.widths.push(v.measure_text(said, more.font()) + more.insets().left + more.insets().right)
+        out.words.push(move said)
+    }
+    let gap = t.part(raktui.parts.pickers.TREE_CHIPS).gap
+    let x: f32 = 0.0
+    out.lines.push(0)
+    for i in 0..out.widths.len() {
+        if x > 0.0 && room > 0.0 && x + out.widths[i] > room {
+            out.lines.push(i)
+            x = 0.0
+        }
+        x += out.widths[i] + gap
+    }
+    out
+}
+
+/// `12rem` in the stylesheet.
+const TREE_CHIP_MOST: f32 = 192.0
+
+/// The chips stand over the button, so that their crosses are not in it.
+fn tree_select_chip_lines(mut v: ui.View<TreePick>, t: raktui.Theme, tree: Tree, spec: TreeSelectSpec, chips: TreeChips, pad: ui.Insets) {
+    let row = t.part(raktui.parts.pickers.TREE_CHIPS)
+    v.col("chips", ui.Box { w: .Hug, h: .Hug, gap: row.gap, pad }) { v =>
+        for l in 0..chips.lines.len() {
+            let to = if l + 1 < chips.lines.len() { chips.lines[l + 1] } else { chips.words.len() }
+            v.row_ix(l, ui.Box { w: .Hug, h: .Fixed { pt: row.h }, gap: row.gap }) { v =>
+                for i in chips.lines[l]..to {
+                    let last = chips.more && i + 1 == chips.words.len()
+                    let p = t.part(if last { if spec.disabled { raktui.parts.pickers.TREE_CHIP_MORE_OFF } else { raktui.parts.pickers.TREE_CHIP_MORE } }
+                        else if spec.disabled { raktui.parts.pickers.TREE_CHIP_OFF } else { raktui.parts.pickers.TREE_CHIP })
+                    let slot = v.open_row_ix(i, ui.Box { w: .Fixed { pt: chips.widths[i] }, h: .Hug })
+                    raktui.box(mut v, t, "chip", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+                        raktui.text_in(mut v, "words", p, chips.words[i], .Fill, p.fg)
+                        if !last && !spec.disabled && !spec.read_only {
+                            let left: Vec<str> = [w.clone() for w in tree.value if w != tree.value[i]]
+                            raktui.tap(mut v, t, "remove", t.say_of("Remove {name}", [("name", "${chips.words[i]}")]), raktui.icons.X, .Bold, raktui.parts.pickers.TREE_CHIP_CROSS, raktui.parts.pickers.TREE_CHIP_GLYPH, TreePick { state: tree.state.clone(), value: .Some(move left) })
+                        }
+                    }
+                    v.end(move slot)
+                }
+            }
+        }
+    }
+}
+
+/// `17.5rem` in the stylesheet: the most of the tree that shows before it scrolls.
+const TREE_TALL: f32 = 280.0
+
+fn tree_select_panel(mut v: ui.View<TreePick>, t: raktui.Theme, id: ui.Id, label: str, tree: Tree, spec: TreeSelectSpec) {
+    let p = t.part(raktui.parts.pickers.TREE_PANEL)
+    let layer = raktui.open_layer(mut v, t, "tree", true)
+    raktui.dismiss(mut v, TreePick { state: tree.shut() })
+    let held = open_spot(mut v, t, id, raktui.AnchorSpec { gap: p.margin.top })
+    let wide = if held.room.anchor_w > p.w { held.room.anchor_w } else { p.w }
+    let wide = if wide > 416.0 { 416.0 } else { wide }
+    let query = match tree.state.list.text { .Some(w) => w.trim().clone(), .None => "" }
+    let search = t.part(raktui.parts.pickers.TREE_SEARCH)
+    let foot = t.part(raktui.parts.pickers.TREE_FOOT)
+    let view = t.part(raktui.parts.pickers.TREE_VIEW)
+    let row = t.part(raktui.parts.pickers.TREE_ROW)
+    let counts = tree.several && tree.value.len() > 0
+    let pieces: Vec<ListPiece> = [ListPiece { label: tree.spots[i].label.clone(), shown: tree.shown[i], can: !tree.off(i), h: row.h } for i in 0..tree.spots.len()]
+    let plan = list_plan(pieces, ListMeasure { gap: t.part(raktui.parts.pickers.TREE).row_gap, before: view.pad.top, after: view.pad.bottom })
+    let used = p.insets().top + p.insets().bottom + (if spec.searchable { search.h + p.row_gap } else { 0.0 }) + (if counts { foot.h + p.row_gap } else { 0.0 })
+    let left = ui.nonneg_f32(held.room.max_h - used)
+    let seen = if left < TREE_TALL { left } else { TREE_TALL }
+    raktui.box(mut v, t, "panel", p, .Col, ui.Box { w: .Fixed { pt: wide }, h: .Hug, gap: p.row_gap }) { v =>
+        if spec.searchable { tree_select_search(mut v, t, tree, spec) }
+        if plan.rows.len() == 0 {
+            let none = t.part(raktui.parts.pickers.TREE_NONE)
+            raktui.box(mut v, t, "none", none, .Row, ui.Box { w: .Fill, h: .Fixed { pt: none.h + view.pad.top + view.pad.bottom }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "words", none, t.say(spec.empty)) }
+        } else {
+            // One stop for the keyboard after the filter: the arrows go from entry to entry.
+            v.stack("view", ui.Box { w: .Fill, h: .Hug }) { v =>
+                v.on_click(TreePick { state: tree.state.clone() })
+                v.describe(0u8, label)
+                let rows = list_rows(mut v, "rows", plan, seen, view.pad.left, tree.state.list)
+                let ticks: Vec<TreeTick> = if tree.several { tree.ticks() } else { [] }
+                for i in 0..plan.rows.len() {
+                    let ix = plan.rows[i].ix
+                    let place = list_place(mut v, plan, i)
+                    tree_select_row(mut v, t, tree, spec, ix, query, if tree.several { ticks[ix] } else { .Off })
+                    // The pointer does not move the keys here, but its wheel scrolls.
+                    list_place_close(mut v, move place, rows, plan, i, false, tree.state.list) { move a => TreePick { state: TreeSelectState { list: a.state.clone(), ..tree.state.clone() } } }
+                }
+                list_rows_close(mut v, move rows)
+            }
+            v.on_input { move e => match tree.key(e, false) { .Some(a) => .Send(move a), .None => .Pass } }
+        }
+        if counts { tree_select_foot(mut v, t, tree, spec, foot) }
+    }
+    close_spot(mut v, move held)
+    raktui.close_layer(mut v, move layer)
+}
+
+fn tree_select_search(mut v: ui.View<TreePick>, t: raktui.Theme, tree: Tree, spec: TreeSelectSpec) {
+    let p = t.part(raktui.parts.pickers.TREE_SEARCH)
+    let words = t.part(raktui.parts.pickers.TREE_SEARCH_INPUT)
+    let text = match tree.state.list.text { .Some(w) => w.clone(), .None => "" }
+    raktui.box(mut v, t, "search", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        let glass = t.part(raktui.parts.pickers.TREE_SEARCH_ICON)
+        raktui.icon(mut v, "glass", raktui.icons.MAGNIFYING_GLASS, glass.w, glass.fg)
+        v.stack("field", ui.Box { w: .Fill, h: .Fixed { pt: words.h } }) { v =>
+            let pad = words.insets()
+            pad.top = ((words.h - words.line()) / 2.0).floor()
+            pad.bottom = pad.top
+            if text.len() == 0 {
+                field_still(mut v, "ghost", pad, raktui.Part { lead: words.lead, ..t.part(raktui.parts.pickers.TREE_SEARCH_GHOST).to_owned() }, t.say(spec.search_placeholder))
+                v.decorative()
+            }
+            raktui.typed(mut v, t.say(spec.search_placeholder), text, words, pad, false) { move text => TreePick { state: TreeSelectState { list: ListState { text: .Some(text), lit: .None, top: 0.0, ..tree.state.list.clone() }, keyed: false, ..tree.state.clone() } } }
+            v.on_input { move e => match tree.key(e, true) { .Some(a) => .Send(move a), .None => .Pass } }
+        }
+        if text.len() > 0 {
+            let clear = TreePick { state: TreeSelectState { list: ListState { text: .None, lit: .None, top: 0.0, ..tree.state.list.clone() }, ..tree.state.clone() } }
+            raktui.tap(mut v, t, "clear", t.say("Clear filter"), raktui.icons.X, .Bold, raktui.parts.pickers.TREE_SEARCH_CROSS, raktui.parts.pickers.TREE_SEARCH_CROSS_GLYPH, move clear)
+        }
+    }
+}
+
+fn tree_select_row(mut v: ui.View<TreePick>, t: raktui.Theme, tree: Tree, spec: TreeSelectSpec, ix: u64, query: str, tick: TreeTick) {
+    let s = tree.spots[ix]
+    let off = tree.off(ix)
+    let on = !tree.several && tree_select_has(tree.value, s.value)
+    let id = v.scope_id().child("row")
+    let base = t.part(raktui.parts.pickers.TREE_ROW)
+    let p = t.part_in(if off { raktui.parts.pickers.TREE_ROW_OFF } else if on { raktui.parts.pickers.TREE_ROW_ON } else { raktui.parts.pickers.TREE_ROW }, if off { .Rest } else { t.state(mut v, id) }).to_owned()
+    p.pad = base.pad
+    p.pad.left += TREE_STEP * (s.level - 1).to_f32()
+    p.ring_w = 0.0
+    if tree.state.keyed && tree.state.list.lit is .Some(l) && l == ix {
+        let ring = t.part_in(raktui.parts.pickers.TREE_ROW, .Focus)
+        p.ring = ring.ring
+        p.ring_w = ring.ring_w
+        p.ring_off = 0.0 - ring.ring_w
+    }
+    let take: Option<TreePick> = if off { .None } else { .Some(tree.take(ix, false)) }
+    list_row(mut v, t, p, base.h, s.label, on || tick == .On, move take) { v =>
+        let hinge = t.part(raktui.parts.pickers.TREE_CHEVRON)
+        if s.branch {
+            if off { v.row("hinge", ui.Box { w: .Fixed { pt: hinge.w }, h: .Fixed { pt: hinge.h }, align: .Center, justify: .Center }) { v => tree_select_hinge(mut v, t, tree_select_ink(t, off, hinge.fg), tree.open[ix]) } }
+            else {
+                let b = ui.Box { w: .Fixed { pt: hinge.w }, h: .Fixed { pt: hinge.h }, align: .Center, justify: .Center }
+                raktui.press(mut v, t, "hinge", raktui.parts.pickers.TREE_CHEVRON, b, if tree.open[ix] { t.say_of("Close {name}", [("name", "${s.label}")]) } else { t.say_of("Open {name}", [("name", "${s.label}")]) }, 0u8, raktui.Wear { skip: true }, tree.turned(ix, !tree.open[ix], false)) { v, q, _ => tree_select_hinge(mut v, t, q.fg, tree.open[ix]) }
+            }
+        } else { v.rect("hinge", ui.Box { w: .Fixed { pt: hinge.w }, h: .Fixed { pt: 0.0 } }) }
+        if tree.several {
+            let box = t.part(if tick == .On { raktui.parts.pickers.TREE_BOX_ON } else if tick == .Some { raktui.parts.pickers.TREE_BOX_SOME } else { raktui.parts.pickers.TREE_BOX }).to_owned()
+            if t.manner.check[0].len() > 0 {
+                box.fg = tree_select_ink(t, off, box.fg)
+                let _ = check_written(mut v, t, "tick", box, match tick { .On => .On, .Some => .Some, .Off => .Off })
+            } else if t.manner.forged {
+                box.bg = .Some(tree_select_ink(t, off, box.bg ?? ui.Color.clear()))
+                box_forged(mut v, t, "tick", box, box.fg, match tick { .On => .On, .Some => .Some, .Off => .Off }, false, .Rest)
+            } else {
+            box.bg = .Some(tree_select_ink(t, off, box.bg ?? ui.Color.clear()))
+            if box.ink[0] is .Some(edge) {
+                let edge: Option<ui.Color> = .Some(tree_select_ink(t, off, edge))
+                box.ink = [edge, edge, edge, edge]
+            }
+            raktui.box(mut v, t, "tick", box, .Row, ui.Box { w: .Fixed { pt: box.w }, h: .Fixed { pt: box.h }, align: .Center, justify: .Center }) { v =>
+                if tick != .Off { raktui.icon(mut v, "mark", if tick == .On { raktui.icons.CHECK } else { raktui.icons.MINUS }, t.part(raktui.parts.pickers.TREE_BOX_GLYPH).w, tree_select_ink(t, off, box.fg), .Bold) }
+            }
+            }
+        }
+        let icon = t.part(raktui.parts.pickers.TREE_ICON)
+        if s.icon.len() > 0 { raktui.icon(mut v, "icon", s.icon, icon.w, tree_select_ink(t, off, icon.fg)) }
+        else if spec.default_icons { raktui.icon(mut v, "icon", if s.branch { raktui.icons.FOLDER } else { raktui.icons.FILE_TEXT }, icon.w, tree_select_ink(t, off, icon.fg), if s.branch { .Bold } else { .Regular }) }
+        let words = raktui.Part { fg: p.fg, ..t.part(raktui.parts.pickers.TREE_LABEL).to_owned() }
+        v.row("label", ui.Box { w: .Fill, h: .Hug }) { v =>
+            let hits = if query.len() > 0 { match_hits(s.label, query) } else { [] }
+            if hits.len() > 0 { list_marked(mut v, "words", words, t.part(raktui.parts.pickers.TREE_MARK), s.label, hits) } else { raktui.text_in(mut v, "words", words, s.label, .Fill, words.fg) }
+        }
+        if s.badge.len() > 0 {
+            let badge = t.part(raktui.parts.pickers.TREE_BADGE).to_owned()
+            badge.fg = tree_select_ink(t, off, badge.fg)
+            raktui.box(mut v, t, "badge", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v => raktui.text(mut v, "words", badge, s.badge) }
+        }
+        if on {
+            let mark = t.part(raktui.parts.pickers.TREE_TICK)
+            raktui.icon(mut v, "chosen", raktui.icons.CHECK, mark.w, mark.fg, .Bold)
+        }
+    }
+}
+
+/// A disabled entry is drawn at 0.45 as a whole.
+fn tree_select_ink(t: raktui.Theme, off: bool, c: ui.Color) -> ui.Color { if off { finder_faint(t, c) } else { c } }
+
+/// How much further in each level starts, `0.9375rem` in the stylesheet.
+const TREE_STEP: f32 = 15.0
+
+fn tree_select_hinge(mut v: ui.View<TreePick>, t: raktui.Theme, ink: ui.Color, open: bool) {
+    turn_caret(mut v, "glyph", open, t.part(raktui.parts.pickers.TREE_CHEVRON_GLYPH).w, ink, .Bold)
+}
+
+fn tree_select_foot(mut v: ui.View<TreePick>, t: raktui.Theme, tree: Tree, spec: TreeSelectSpec, p: raktui.Part) {
+    raktui.box(mut v, t, "foot", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center, justify: .SpaceBetween }) { v =>
+        raktui.text(mut v, "count", p, t.count("{n} selected", "{n} selected", tree.value.len()))
+        let reset = t.part(raktui.parts.pickers.TREE_RESET)
+        raktui.press(mut v, t, "reset", raktui.parts.pickers.TREE_RESET, ui.Box { w: .Hug, h: .Fixed { pt: reset.h }, align: .Center }, t.say("Clear all"), 0u8, raktui.Wear {}, TreePick { state: tree.state.clone(), value: .Some([]) }) { v, q, _ => raktui.text(mut v, "words", q, t.say("Clear all")) }
+    }
+}

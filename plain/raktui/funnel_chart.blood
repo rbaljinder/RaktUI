@@ -1,0 +1,243 @@
+/// How many are left at each stage: cards for a page of its own, or lines for a section of one.
+namespace raktui
+
+pub struct FunnelStage {
+    pub label: str
+    pub value: f64
+    pub hint: str = ""
+    pub color: Option<ui.Color> = .None
+}
+
+pub struct FunnelSpec {
+    pub width: f32 = 0.0
+    pub format: fn(f64) -> str = raktui.chart_words()
+    /// After the share kept from the stage before.
+    pub step: str = "% step"
+    /// Drawn as if the pointer were on this one.
+    pub lit: Option<u64> = .None
+}
+
+/// A card a stage: its figure, its share of the first, and what it kept of the one before.
+pub fn funnel_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, stages: Vec<raktui.FunnelStage>, spec: raktui.FunnelSpec) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let first = if stages.len() > 0 { funnel_count(stages[0].value) } else { 0.0 }
+    let say = spec.format
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
+        v.describe(0u8, if name.len() > 0 { name } else { t.say("Conversion funnel") })
+        v.col("rows", ui.Box { gap: t.part(raktui.parts.charts.FUNNEL).row_gap }) { v =>
+            for i in 0..stages.len() {
+                let now = funnel_count(stages[i].value)
+                let before = if i > 0 { funnel_count(stages[i - 1].value) } else { now }
+                funnel_card(mut v, t, i, stages[i], w, FunnelFigures {
+                    share: if first > 0.0 { std.f64.min(100.0, now / first * 100.0) } else { 0.0 }
+                    kept: if before > 0.0 { std.f64.min(100.0, now / before * 100.0) } else { 0.0 }
+                    said: charted(t, say, if std.f64.is_finite(stages[i].value) { stages[i].value } else { 0.0 })
+                }, spec)
+            }
+        }
+    }
+}
+
+fn funnel_count(x: f64) -> f64 { if std.f64.is_finite(x) && x > 0.0 { x } else { 0.0 } }
+
+struct FunnelFigures { share: f64, kept: f64, said: str }
+
+fn funnel_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, stage: raktui.FunnelStage, w: f32, n: FunnelFigures, spec: raktui.FunnelSpec) {
+    let lit = spec.lit == .Some(i) || v.hover_within(v.scope_id().child("s$i"))
+    let p = t.part(if lit { raktui.parts.charts.STAGE_ON } else { raktui.parts.charts.STAGE })
+    let overall = t.tongue.respelt("${chart_fixed(n.share, 1)}%")
+    let kept = "${chart_fixed(n.kept, 0)}${t.say(spec.step)}"
+    let meta = t.part(raktui.parts.charts.STAGE_META)
+    let title = t.part(raktui.parts.charts.STAGE_TITLE)
+    let num = t.part(raktui.parts.charts.STAGE_NUM)
+    let label = t.part(raktui.parts.charts.STAGE_LABEL)
+    let hint = t.part(raktui.parts.charts.STAGE_HINT)
+    let stats = t.part(raktui.parts.charts.STAGE_STATS)
+    let value = t.part(raktui.parts.charts.STAGE_VALUE)
+    let all = t.part(raktui.parts.charts.STAGE_OVERALL)
+    let all_w = std.f32.max(48.0, v.measure_text(overall, all.font()))
+    let badge = t.part(raktui.parts.charts.STAGE_KEPT)
+    let left = num.w + title.gap + v.measure_text(stage.label, label.font()) + (if stage.hint.len() > 0 { title.gap + v.measure_text(stage.hint, hint.font()) } else { 0.0 })
+    let right = all_w + stats.gap + v.measure_text(n.said, value.font()) + (if i > 0 { stats.gap + badge.insets().left + badge.insets().right + v.measure_text(kept, badge.font()) } else { 0.0 })
+    // A long name takes a line of its own and sends the figures under it.
+    let split = left + right + meta.gap > w - p.insets().left - p.insets().right
+    raktui.box(mut v, t, "s$i", p, .Col, ui.Box { gap: p.row_gap }) { v =>
+        v.describe(0u8, "${i + 1}. ${stage.label}${if stage.hint.len() > 0 { ", ${stage.hint}" } else { "" }}: ${n.said}, $overall${if i > 0 { ", $kept" } else { "" }}")
+        let row = if split { v.open_col("meta", ui.Box { gap: meta.row_gap }) } else { v.open_row("meta", ui.Box { gap: meta.gap, align: .Center, justify: .SpaceBetween }) }
+        v.row("title", ui.Box { w: if split { .Fill } else { .Hug }, gap: title.gap, align: .Center }) { v =>
+            raktui.box(mut v, t, "n", num, .Row, ui.Box.fixed(num.w, num.h)) { v => v.row("m", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => raktui.text(mut v, "t", num, "${i + 1}") } }
+            raktui.text_in(mut v, "label", label, stage.label, if split && left > w { .Fill } else { .Hug }, label.fg)
+            if stage.hint.len() > 0 { raktui.text(mut v, "hint", hint, stage.hint) }
+        }
+        v.row("stats", ui.Box { w: if split { .Fill } else { .Hug }, gap: stats.gap, align: .Center, justify: .End }) { v =>
+            if i > 0 { raktui.box(mut v, t, "kept", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v => raktui.text(mut v, "t", badge, kept) } }
+            raktui.text(mut v, "value", value, n.said)
+            figure_cell(mut v, "all", all, all_w, overall, false, t.ground())
+        }
+        v.end(move row)
+        let share = if n.share > 0.0 { std.f64.max(2.0, n.share) } else { 0.0 }
+        chart_meter(mut v, t, "bar", t.part(if lit { raktui.parts.charts.STAGE_TRACK_ON } else { raktui.parts.charts.STAGE_TRACK }), t.part(raktui.parts.charts.STAGE_FILL), chart_ink(t, i, stage.color), share)
+    }
+}
+
+/// A track with `percent` of it in `ink`.
+fn chart_meter<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, track: raktui.Part, fill: raktui.Part, ink: ui.Color, percent: f64) {
+    fill_bar(mut v, t, key, track, raktui.Part { bg: .Some(ink), gradient: .None, ..fill.clone() }, percent.to_f32())
+    v.decorative()
+}
+
+// Lines
+
+pub struct FunnelStep {
+    pub title: str
+    /// `.None` while the answer is on its way: the lines hold their places.
+    pub count: Option<f64>
+    /// The step this one is a share of: the last required one before it. `.None` on the first.
+    pub basis: Option<u64> = .None
+    /// A side road: what it lost is not said.
+    pub optional: bool = false
+    /// Can be opened: those who reached it, and those it lost.
+    pub reached: bool = false
+    pub dropped: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub enum FunnelDoor { Reached(u64), Dropped(u64) }
+
+pub struct FunnelStepsSpec {
+    pub width: f32 = 0.0
+    pub format: fn(f64) -> str = raktui.plain_words()
+    /// What is counted, in the plural.
+    pub table: str = "records"
+    pub optional: str = "optional"
+}
+
+pub fn plain_words() -> fn(f64) -> str { raktui.chart_plain }
+
+/// Lines of one section: each step's name, a bar against the first, its count, its share of the step it follows, and what
+/// was lost between them. `send` says what opening a step or its lost rows sends.
+pub fn funnel_steps<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, steps: Vec<raktui.FunnelStep>, spec: raktui.FunnelStepsSpec, send: |raktui.FunnelDoor| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let n = steps.len()
+    let title = t.part(raktui.parts.charts.STEP_NAME)
+    let tag = t.part(raktui.parts.charts.STEP_TAG)
+    let value = t.part(raktui.parts.charts.STEP_VALUE)
+    let share = t.part(raktui.parts.charts.STEP_SHARE)
+    let drop = t.part(raktui.parts.charts.STEP_DROP)
+    let say = spec.format
+    let most: f64 = 0.0
+    for x in steps { most = std.f64.max(most, funnel_count(x.count ?? 0.0)) }
+    let first = if n > 0 && steps[0].count is .Some(x) { funnel_count(x) } else { most }
+    let space = v.measure_text(" ", value.font())
+    let cols = StepCols { name: 0.0, value: space, share: v.measure_text(" ", share.font()), drop: 24.0 }
+    let rows: Vec<StepRow> = []
+    for i in 0..n {
+        let x = steps[i]
+        let row = StepRow { value: "", share: "", drop: "", from: "", percent: 0.0 }
+        if x.count is .Some(c) {
+            row.value = charted(t, say, c)
+            if first > 0.0 && std.f64.is_finite(c) && c > 0.0 { row.percent = std.f64.max(2.0, std.f64.min(100.0, c / first * 100.0)) }
+            if x.basis is .Some(b) && b < n && steps[b].count is .Some(whole) {
+                if whole > 0.0 { row.share = t.say_of("{n}% of {title}", [("n", "${chart_fixed(std.f64.max(0.0, c) / whole * 100.0, 0)}"), ("title", "${steps[b].title}")]) }
+                if !x.optional && whole > c {
+                    row.drop = "−${charted(t, say, whole - c)}"
+                    row.from = t.say_of("{n} from {from} did not reach {to}", [("n", "${charted(t, say, whole - c)}"), ("from", "${steps[b].title}"), ("to", "${x.title}")])
+                }
+            }
+        }
+        cols.name = std.f32.max(cols.name, v.measure_text(x.title, title.font()) + (if x.optional { tag.margin.left + v.measure_text(t.say(spec.optional), tag.font()) } else { 0.0 }))
+        cols.value = std.f32.max(cols.value, v.measure_text(row.value, value.font()))
+        cols.share = std.f32.max(cols.share, v.measure_text(row.share, share.font()))
+        cols.drop = std.f32.max(cols.drop, v.measure_text(row.drop, drop.font()))
+        rows.push(row)
+    }
+    // Under 28rem the name goes over its bar.
+    let narrow = w <= 448.0
+    let grid = t.part(if narrow { raktui.parts.charts.STEPS_NARROW } else { raktui.parts.charts.STEPS })
+    let waiting = false
+    for x in steps { if x.count is .None { waiting = true } }
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill }, pad: ui.Insets { left: 0.0, right: 0.0, top: grid.margin.top, bottom: 0.0 } }) { v =>
+        v.describe(0u8, "${if name.len() > 0 { name } else if n > 0 { t.count("Funnel, {n} stage", "Funnel, {n} stages from {from} to {to}", n, [("from", steps[0].title.clone()), ("to", steps[n - 1].title.clone())]) } else { t.say("Funnel") }}${if waiting { t.say(", loading") } else { "" }}")
+        v.col("rows", ui.Box { gap: grid.row_gap }) { v =>
+            for i in 0..n { step_row(mut v, t, i, steps[i], rows[i], cols, grid, narrow, spec) { d => send(d) } }
+        }
+    }
+}
+
+fn step_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, x: raktui.FunnelStep, row: StepRow, cols: StepCols, grid: raktui.Part, narrow: bool, spec: raktui.FunnelStepsSpec, send: |raktui.FunnelDoor| -> Msg) {
+    let name = t.part(raktui.parts.charts.STEP_NAME)
+    let lost = t.part(raktui.parts.charts.STEP_DROP)
+    let over = if narrow && i > 0 { t.part(raktui.parts.charts.STEP_NAME_NARROW).margin.top } else { 0.0 }
+    let bar = std.f32.max(t.part(raktui.parts.charts.STEP_VALUE).h, t.part(raktui.parts.charts.STEP_TRACK).h)
+    let high = if narrow { over + name.h + bar } else { std.f32.max(lost.h, name.h) }
+    let g = v.open_row_ix(i, ui.Box { h: .Fixed { pt: high }, gap: grid.gap, align: .Center })
+    let said = "${x.title}${if x.optional { ", ${t.say(spec.optional)}" } else { "" }}${if row.value.len() > 0 { ": ${row.value}" } else { "" }}${if row.share.len() > 0 { ", ${row.share}" } else { "" }}"
+    if x.reached {
+        let b = ui.Box { h: .Fixed { pt: std.f32.max(high, 24.0) }, align: .Center }
+        raktui.press(mut v, t, "main", raktui.parts.charts.STEP_DOOR, b, t.say_of("Open {table} that reached {said}", [("table", "${spec.table}"), ("said", "${said}")]), 0u8, raktui.Wear {}, send(FunnelDoor.Reached(i))) { v, _, state =>
+            step_line(mut v, t, x, row, cols, grid.gap, over, narrow, t.part_in(raktui.parts.charts.STEP_DOOR_NAME, state).fg, spec)
+        }
+    } else {
+        v.row("main", ui.Box { h: .Fill, align: .Center }) { v =>
+            v.describe(0u8, said)
+            step_line(mut v, t, x, row, cols, grid.gap, over, narrow, name.fg, spec)
+        }
+    }
+    let b = ui.Box { w: .Fixed { pt: cols.drop }, h: .Fixed { pt: lost.h }, align: .Center, justify: .End }
+    if x.dropped && row.drop.len() > 0 {
+        raktui.press(mut v, t, "drop", raktui.parts.charts.STEP_DROP_DOOR, b, t.say_of("Open {table} dropped before {title}: {from}", [("table", "${spec.table}"), ("title", "${x.title}"), ("from", "${row.from}")]), 0u8, raktui.Wear {}, send(FunnelDoor.Dropped(i))) { v, p, _ => even_text(mut v, "t", p, lost.h, row.drop, p.fg) }
+    } else {
+        v.row("drop", b) { v =>
+            if row.drop.len() > 0 {
+                v.describe(0u8, row.from)
+                even_text(mut v, "t", lost, lost.h, row.drop, lost.fg)
+            }
+        }
+    }
+    v.end(move g)
+}
+
+@derive(Copy)
+struct StepCols { name: f32, value: f32, share: f32, drop: f32 }
+
+struct StepRow { value: str, share: str, drop: str, from: str, percent: f64 }
+
+/// One line of words in the middle of a box `h` high.
+fn even_text<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, h: f32, words: str, ink: ui.Color, w: ui.Sizing = .Hug) {
+    v.text_box(key, words, w, .Fixed { pt: h }, v.style(ui.Style { font: p.font(), color: .Some(ink) }))
+}
+
+fn step_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.FunnelStep, row: StepRow, cols: StepCols, gap: f32, over: f32, narrow: bool, ink: ui.Color, spec: raktui.FunnelStepsSpec) {
+    if narrow {
+        v.col("c", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: over, bottom: 0.0 } }) { v =>
+            step_name(mut v, t, x, .Fill, ink, spec)
+            v.row("bar", ui.Box { gap, align: .Center }) { v => step_figures(mut v, t, x, row, cols) }
+        }
+    } else {
+        v.row("c", ui.Box { gap, align: .Center }) { v =>
+            step_name(mut v, t, x, .Fixed { pt: cols.name }, ink, spec)
+            step_figures(mut v, t, x, row, cols)
+        }
+    }
+}
+
+fn step_name<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.FunnelStep, w: ui.Sizing, ink: ui.Color, spec: raktui.FunnelStepsSpec) {
+    let p = t.part(raktui.parts.charts.STEP_NAME)
+    let tag = t.part(raktui.parts.charts.STEP_TAG)
+    v.row("name", ui.Box { w, h: .Fixed { pt: p.h } }) { v =>
+        even_text(mut v, "t", p, p.h, x.title, ink)
+        if x.optional {
+            v.stack("tag", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: tag.margin.left, right: 0.0, top: ui.nonneg_f32(tag.y), bottom: 0.0 } }) { v => even_text(mut v, "t", tag, tag.h, t.say(spec.optional), tag.fg) }
+        }
+    }
+}
+
+fn step_figures<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.FunnelStep, row: StepRow, cols: StepCols) {
+    let fill = t.part(if x.optional { raktui.parts.charts.STEP_FILL_SIDE } else { raktui.parts.charts.STEP_FILL })
+    fill_bar(mut v, t, "track", t.part(raktui.parts.charts.STEP_TRACK), fill, row.percent.to_f32())
+    v.decorative()
+    let value = t.part(raktui.parts.charts.STEP_VALUE)
+    v.row("value", ui.Box { w: .Fixed { pt: cols.value }, h: .Fixed { pt: value.h }, justify: .End }) { v => even_text(mut v, "t", value, value.h, row.value, value.fg) }
+    let share = t.part(raktui.parts.charts.STEP_SHARE)
+    even_text(mut v, "share", share, share.h, row.share, share.fg, .Fixed { pt: cols.share })
+}

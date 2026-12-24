@@ -1,0 +1,491 @@
+/// A colour chosen by eye, by number or from a few set ones: mistri's ColorPicker.
+namespace raktui
+
+/// A colour as its hue (0 to 360), its saturation, brightness and opacity (0 to 1).
+@derive(Copy, Eq, Show)
+pub struct Hsva { pub h: f64 = 0.0, pub s: f64 = 0.0, pub b: f64 = 0.0, pub a: f64 = 1.0 }
+
+/// What the app keeps of the picker. Start with `ColorState {}`.
+@derive(Eq)
+pub struct ColorState {
+    /// The colour as it was last moved to: a grey has no hue of its own, and black no saturation either.
+    pub kept: Option<raktui.Hsva> = .None
+    /// The text in the box while someone types.
+    pub typed: Option<str> = .None
+    /// The swatch the arrows are on.
+    pub at: Option<u64> = .None
+}
+
+/// What someone did: the state to keep, and the colour when that changed it, `#7c3aed` or `#7c3aed80`.
+pub struct ColorPick {
+    pub state: raktui.ColorState
+    pub value: Option<str> = .None
+    /// The dropper was pressed: the app is to read a colour off the screen, if its platform can.
+    pub from_screen: bool = false
+}
+
+pub struct ColorSpec {
+    pub swatches: Vec<str> = []
+    pub alpha: bool = true
+    pub input: bool = true
+    /// The button that asks for a colour from the screen.
+    pub dropper: bool = true
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
+fn unit(x: f64) -> f64 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+fn color_byte(x: f64) -> u64 { std.f64.round(unit(x) * 255.0).to_u64() }
+
+fn color_two(n: u64) -> str {
+    let digits = "0123456789abcdef"
+    let (a, b) = (n / 16, n % 16)
+    "${digits[a..a + 1]}${digits[b..b + 1]}"
+}
+
+/// Red, green and blue of a colour without grey, `s` toward white and `b` down from it.
+fn Hsva.rgb(c: Hsva) -> [f64; 3] {
+    let h = (if c.h >= 360.0 { c.h - 360.0 } else { c.h }) / 60.0
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    let turn: [f64; 3] = [5.0, 3.0, 1.0]
+    for i in 0..3 {
+        let k = turn[i] + h
+        if k >= 6.0 { k = k - 6.0 }
+        let m = if k < 4.0 - k { k } else { 4.0 - k }
+        out[i] = c.b * (1.0 - c.s * unit(m))
+    }
+    out
+}
+
+/// As text, the opacity only when it is not whole.
+pub fn Hsva.hex(c: Hsva) -> str {
+    let q = c.rgb()
+    let a = color_byte(c.a)
+    "#${color_two(color_byte(q[0]))}${color_two(color_byte(q[1]))}${color_two(color_byte(q[2]))}${if a < 255 { color_two(a) } else { "" }}"
+}
+
+fn color_hsva(r: f64, g: f64, b: f64, a: f64) -> Hsva {
+    let most = if r > g { if r > b { r } else { b } } else if g > b { g } else { b }
+    let least = if r < g { if r < b { r } else { b } } else if g < b { g } else { b }
+    let d = most - least
+    let h = if d == 0.0 { 0.0 } else if most == r { (g - b) / d } else if most == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    Hsva { h: (if h < 0.0 { h + 6.0 } else { h }) * 60.0, s: if most == 0.0 { 0.0 } else { d / most }, b: most, a }
+}
+
+/// The colour written as `text`: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb(…)` or `hsl(…)`.
+pub fn color_read(text: str) -> Option<Hsva> {
+    let s = text.trim().lower()
+    if s.starts_with("rgb") || s.starts_with("hsl") { return color_call(s) }
+    let hex = if s.starts_with("#") { s[1..s.len()].clone() } else { s.clone() }
+    let n = hex.len()
+    if !(n == 3 || n == 4 || n == 6 || n == 8) { return .None }
+    let digits: Vec<u64> = []
+    for i in 0..n {
+        let b = hex.byte(i)
+        if b >= '0' && b <= '9' { digits.push((b - '0').to_u64()) } else if b >= 'a' && b <= 'f' { digits.push((b - 'a').to_u64() + 10) } else { return .None }
+    }
+    let q: Vec<f64> = []
+    if n < 6 { for d in digits { q.push((d * 17).to_f64() / 255.0) } }
+    else { for i in 0..n / 2 { q.push((digits[i * 2] * 16 + digits[i * 2 + 1]).to_f64() / 255.0) } }
+    .Some(color_hsva(q[0], q[1], q[2], if q.len() > 3 { q[3] } else { 1.0 }))
+}
+
+fn color_call(s: str) -> Option<Hsva> {
+    let hsl = s.starts_with("hsl")
+    let nums: Vec<f64> = []
+    let word = ""
+    let from: u64 = 0
+    while from < s.len() && s.byte(from) != '(' { from += 1 }
+    for i in from + 1..s.len() {
+        let b = s.byte(i)
+        if (b >= '0' && b <= '9') || b == '.' || b == '-' { word = "$word${s[i..i + 1]}" } else {
+            if word.len() > 0 {
+                let n = try { std.num.parse_f64(word)? } catch { std.Malformed { .. } => return .None }
+                let k = nums.len()
+                nums.push(if b == '%' || (hsl && (k == 1 || k == 2)) { n / 100.0 } else if !hsl && k < 3 { n / 255.0 } else { n })
+                word = ""
+            }
+        }
+    }
+    if nums.len() < 3 || !s.ends_with(")") { return .None }
+    let a = if nums.len() > 3 { unit(nums[3]) } else { 1.0 }
+    if !hsl { return .Some(color_hsva(unit(nums[0]), unit(nums[1]), unit(nums[2]), a)) }
+    let l = unit(nums[2])
+    let b = l + unit(nums[1]) * (if l < 0.5 { l } else { 1.0 - l })
+    let turns = std.f64.floor(nums[0] / 360.0)
+    .Some(Hsva { h: nums[0] - turns * 360.0, s: if b == 0.0 { 0.0 } else { 2.0 * (1.0 - l / b) }, b, a })
+}
+
+fn color_line(x: f64) -> f64 { if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) } }
+
+/// The colour in words, `dark blue` or `vivid red, 50% opaque`, as a screen reader says it.
+pub fn Hsva.name(c: Hsva) -> str {
+    if c.a == 0.0 { return "transparent" }
+    let q = c.rgb()
+    let (r, g, b) = (color_line(q[0]), color_line(q[1]), color_line(q[2]))
+    let l = std.f64.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+    let m = std.f64.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+    let s = std.f64.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+    let light = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s
+    let x = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s
+    let y = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s
+    let chroma = std.f64.pow(x * x + y * y, 0.5)
+    let turn = std.f64.atan2(y, x) * 57.29577951308232
+    if turn < 0.0 { turn = turn + 360.0 }
+    let faint = if c.a < 1.0 { ", ${std.f64.round(c.a * 100.0).to_u64()}% opaque" } else { "" }
+    if chroma < 0.02 && light < 0.15 { return "black$faint" }
+    if chroma < 0.02 && light > 0.97 { return "white$faint" }
+    let tone = if light < 0.45 { "dark " } else if light > 0.82 { "light " } else { "" }
+    if chroma < 0.02 { return "${tone}gray$faint" }
+    let names = ["pink", "red", "orange", "yellow", "lime", "green", "cyan", "blue", "purple", "magenta", "pink"]
+    let ends: [f64; 11] = [20.0, 45.0, 70.0, 110.0, 135.0, 170.0, 215.0, 270.0, 320.0, 350.0, 361.0]
+    let at: u64 = 0
+    while at < 10 && turn >= ends[at] { at += 1 }
+    "$tone${if chroma < 0.08 { "grayish " } else if chroma > 0.2 { "vivid " } else { "" }}${names[at]}$faint"
+}
+
+fn Hsva.ink(c: Hsva, a: f32) -> ui.Color {
+    let q = c.rgb()
+    ui.Color.srgb(color_byte(q[0]).to_u8(), color_byte(q[1]).to_u8(), color_byte(q[2]).to_u8(), a)
+}
+
+/// The colour `value` is, with the hue and saturation it was moved to where the text cannot tell them.
+fn color_now(value: str, state: ColorState) -> Hsva {
+    if state.kept is .Some(c) && c.hex() == value { return c }
+    color_read(value) ?? Hsva {}
+}
+
+fn color_moved(state: ColorState, c: Hsva) -> ColorPick { ColorPick { state: ColorState { kept: .Some(c), typed: .None, at: state.at }, value: .Some(c.hex()) } }
+
+/// Where a key takes a channel that is `now` of `most`, in whole steps.
+fn color_key(key: ui.KeyIn, far: bool, now: f64, most: f64) -> Option<f64> {
+    let by: f64 = if far { 10.0 } else { 1.0 }
+    let to = match key {
+        .Right | .Up => now + by
+        .Left | .Down => now - by
+        .PageUp => now + most / 10.0
+        .PageDown => now - most / 10.0
+        .Home => 0.0
+        .End => most
+        _ => return .None
+    }
+    let to = std.f64.round(to)
+    .Some(if to < 0.0 { 0.0 } else if to > most { most } else { to })
+}
+
+/// The same on the area: across for the saturation, up and down for the brightness.
+fn color_area_key(c: Hsva, key: ui.KeyIn, far: bool) -> Option<Hsva> {
+    let up = match key { .Up | .Down | .PageUp | .PageDown => true, _ => false }
+    match color_key(key, far, (if up { c.b } else { c.s }) * 100.0, 100.0) {
+        .Some(to) => .Some(if up { Hsva { b: to / 100.0, ..c } } else { Hsva { s: to / 100.0, ..c } })
+        .None => .None
+    }
+}
+
+/// The colours of a picker that are not its own: the squares under what is not opaque, and the ring of a handle.
+@derive(Copy)
+struct ColorGround { light: ui.Color, dark: ui.Color, line: ui.Color, ring: ui.Color, shade: ui.Color }
+
+/// A picker for `value`, `#7c3aed` or `#7c3aed80`. It is as wide as its place, up to the 296 points of mistri's.
+pub fn color_picker<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, state: raktui.ColorState, spec: ColorSpec, send: |move raktui.ColorPick| -> Msg) {
+    v.scope(key, { move p => send(move p) }) { v => color_box(mut v, t, label, value, state, spec) }
+}
+
+fn color_box(mut v: ui.View<ColorPick>, t: raktui.Theme, label: str, value: str, state: ColorState, spec: ColorSpec) {
+    let p = t.part(raktui.parts.pickers.COLOUR)
+    let area = t.part(raktui.parts.pickers.COLOUR_AREA)
+    let paper = p.bg ?? ui.Color.clear()
+    let ring = t.part(raktui.parts.pickers.COLOUR_GRIP).shadows
+    // The tables hold the ring as it looks on the panel; it is black, as far as it darkens that.
+    let shade: f64 = if ring.len() > 0 && paper.g > 0.0 { 1.0 - color_srgb(ring[0].color.g) / color_srgb(paper.g) } else { 0.34 }
+    let ground = ColorGround {
+        light: paper, dark: t.part(raktui.parts.pickers.COLOUR_DROPPER).bg ?? paper
+        line: if area.shadows.len() > 0 { area.shadows[0].color } else { paper }
+        ring: if ring.len() > 0 { ring[0].color } else { paper }, shade: ui.Color { r: 0.0, g: 0.0, b: 0.0, a: (1.0 - color_line(1.0 - unit(shade))).to_f32() }
+    }
+    let held = spec.disabled || spec.read_only
+    let c = color_now(value, state)
+    let faint = v.style(ui.Style { opacity: if spec.disabled { 0.5 } else { 1.0 } })
+    v.col("faint", ui.Box { style: faint, w: .Fill, h: .Hug, max_w: 296.0 }) { v =>
+        raktui.box(mut v, t, "box", p, .Col, ui.Box { w: .Fill, h: .Hug, gap: p.row_gap }) { v =>
+            color_area(mut v, t, area, c, state, held, ground)
+            v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: t.part(raktui.parts.pickers.COLOUR_SLIDERS).row_gap }) { v =>
+                color_slider(mut v, t, "hue", false, c, state, held, ground)
+                if spec.alpha { color_slider(mut v, t, "alpha", true, c, state, held, ground) }
+            }
+            if spec.input || spec.dropper { color_controls(mut v, t, label, value, c, state, spec, held, ground) }
+            if spec.swatches.len() > 0 { color_swatches(mut v, t, value, state, spec, held, ground) }
+        }
+    }
+}
+
+fn color_srgb(x: f32) -> f64 { ui.linear_to_srgb_u8(x).to_f64() / 255.0 }
+
+/// The toolkit mixes the two colours of a gradient in light, the browser in their numbers: so many short steps of the one
+/// are the other. They meet on whole points, so that no seam shows.
+const COLOR_STEPS: u64 = 24
+
+fn color_step(size: f32, i: u64, of: u64) -> f32 { (size * i.to_f32() / of.to_f32()).round() }
+
+fn color_area(mut v: ui.View<ColorPick>, t: raktui.Theme, p: raktui.Part, c: Hsva, state: ColorState, held: bool, ground: ColorGround) {
+    let id = v.scope_id().child("area")
+    let (w, h) = t.size_of(id) ?? (p.w, p.h)
+    v.stack("area", ui.Box { style: v.style(raktui.sides_kept(ui.Style { bg: .Some(ui.Color.clear()), radii: .Some(p.radii), clip_children: true })), w: .Fill, h: .Fixed { pt: p.h } }) { v =>
+        if held { v.describe(ui.DISABLED, t.say("Saturation and brightness")) } else {
+            v.on_click(ColorPick { state: state.clone() })
+            v.describe(0u8, t.say_of("Saturation {n}%, Brightness {m}%", [("n", "${std.f64.round(c.s * 100.0).to_u64()}"), ("m", "${std.f64.round(c.b * 100.0).to_u64()}")]))
+            v.on_drag { ev =>
+                if ev.kind is .Cancel || ev.rect.w <= 0.0 || ev.rect.h <= 0.0 { return .None }
+                let next = Hsva { s: unit(((ev.x - ev.rect.x) / ev.rect.w).to_f64()), b: unit(1.0 - ((ev.y - ev.rect.y) / ev.rect.h).to_f64()), ..c }
+                if next == c { .None } else { .Some(color_moved(state, next)) }
+            }
+            raktui.grab(mut v, .Any)
+        }
+        let pure = Hsva { h: c.h, s: 1.0, b: 1.0 }.ink(1.0)
+        let white = ui.Color.from_rgb(0xffffff, 1.0)
+        v.row("across", ui.Box { w: .Fill, h: .Fill }) { v =>
+            v.decorative()
+            for i in 0..COLOR_STEPS {
+                let g = ui.Gradient { from: ui.Color.mix_srgb(white, pure, i.to_f32() / 24.0), to: ui.Color.mix_srgb(white, pure, (i + 1).to_f32() / 24.0) }
+                v.row_ix(i, ui.Box { style: v.style(ui.Style { bg: .Some(g.from), gradient: .Some(g) }), w: .Fixed { pt: color_step(w, i + 1, COLOR_STEPS) - color_step(w, i, COLOR_STEPS) }, h: .Fill }) { _ => () }
+            }
+        }
+        v.col("down", ui.Box { w: .Fill, h: .Fill }) { v =>
+            v.decorative()
+            for i in 0..COLOR_STEPS {
+                let g = ui.Gradient { from: color_dark(i), to: color_dark(i + 1), vertical: true }
+                v.row_ix(i, ui.Box { style: v.style(ui.Style { bg: .Some(g.from), gradient: .Some(g) }), w: .Fill, h: .Fixed { pt: color_step(h, i + 1, COLOR_STEPS) - color_step(h, i, COLOR_STEPS) } }) { _ => () }
+            }
+        }
+        let grip = t.part(raktui.parts.pickers.COLOUR_THUMB)
+        color_grip(mut v, t, grip, c, c.ink(1.0), c.s.to_f32() * w - grip.w / 2.0, (1.0 - c.b).to_f32() * h - grip.h / 2.0, t.live.focus == id, ground.shade)
+    }
+    if held { return }
+    v.on_input { move e => match e.kind {
+        .Key { key, repeat: _ } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match color_area_key(c, key, e.mods.shift) { .Some(next) => .Send(color_moved(state, next)), .None => .Pass }
+        _ => .Pass
+    } }
+}
+
+/// Black over a colour, laid on in light so that its numbers fall evenly down the area.
+fn color_dark(i: u64) -> ui.Color { ui.Color { r: 0.0, g: 0.0, b: 0.0, a: (1.0 - color_line(1.0 - i.to_f64() / 24.0)).to_f32() } }
+
+/// A handle: the colour over what is `under` it, its white rim and the ring round it.
+fn color_grip(mut v: ui.View<ColorPick>, t: raktui.Theme, p: raktui.Part, c: Hsva, under: ui.Color, x: f32, y: f32, focused: bool, ring: ui.Color) {
+    let ink = ui.Color.mix_srgb(under, c.ink(1.0), c.a.to_f32())
+    let rim = ui.Color.over_srgb(ink, ui.Color.from_rgb(0xffffff, 1.0), 0.94)
+    v.stack("grip", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.decorative()
+        let shown = t.part_in(raktui.parts.pickers.COLOUR_DROPPER, .Focus)
+        if focused && shown.ring is .Some(color) { color_disc(mut v, x, y, p.w, shown.ring_off + shown.ring_w, ui.Color.clear(), shown.ring_w, color) }
+        color_disc(mut v, x, y, p.w, 1.0, ring, 0.0, ring)
+        color_disc(mut v, x, y, p.w, 0.0, rim, 0.0, rim)
+        color_disc(mut v, x, y, p.w, 0.0 - p.edge.top, ink, 0.0, ink)
+    }
+}
+
+fn color_disc(mut v: ui.View<ColorPick>, x: f32, y: f32, size: f32, out: f32, fill: ui.Color, border_w: f32, border_color: ui.Color) {
+    let at = ui.Rect.new(x - out, y - out, size + out * 2.0, size + out * 2.0)
+    let _ = v.paint_rect(ui.PaintRect { at, fill, radius: size / 2.0 + out, border_w, border_color })
+}
+
+fn color_slider(mut v: ui.View<ColorPick>, t: raktui.Theme, key: str, alpha: bool, c: Hsva, state: ColorState, held: bool, ground: ColorGround) {
+    let p = t.part(if alpha { raktui.parts.pickers.COLOUR_ALPHA } else { raktui.parts.pickers.COLOUR_SLIDER })
+    let grip = t.part(if alpha { raktui.parts.pickers.COLOUR_ALPHA_GRIP } else { raktui.parts.pickers.COLOUR_GRIP })
+    let id = v.scope_id().child(key)
+    let (w, _) = t.size_of(id) ?? (p.w, p.h)
+    let most: f64 = if alpha { 100.0 } else { 360.0 }
+    let now = if alpha { c.a * 100.0 } else { c.h }
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: p.h } }) { v =>
+        if held { v.describe(ui.DISABLED, if alpha { t.say("Alpha") } else { t.say("Hue") }) } else {
+            v.on_click(ColorPick { state: state.clone() })
+            v.describe(0u8, if alpha { t.say_of("Alpha, {n}%", [("n", "${std.f64.round(now).to_u64()}")]) } else { t.say_of("Hue, {n} degrees", [("n", "${std.f64.round(now).to_u64()}")]) })
+            v.on_drag { ev =>
+                if ev.kind is .Cancel || ev.rect.w <= 0.0 { return .None }
+                let next = color_channel(c, alpha, std.f64.round(unit(((ev.x - ev.rect.x) / ev.rect.w).to_f64()) * most))
+                if next == c { .None } else { .Some(color_moved(state, next)) }
+            }
+            raktui.grab(mut v, .Across)
+        }
+        v.stack("track", ui.Box { style: v.style(raktui.sides_kept(ui.Style { bg: .Some(ui.Color.clear()), radii: .Some(p.radii), clip_children: true })), w: .Fill, h: .Fill }) { v =>
+            v.decorative()
+            v.row("steps", ui.Box { w: .Fill, h: .Fill }) { v =>
+                for i in 0..COLOR_STEPS {
+                    let g = ui.Gradient { from: color_at(c, alpha, i, ground.light), to: color_at(c, alpha, i + 1, ground.light) }
+                    v.row_ix(i, ui.Box { style: v.style(ui.Style { bg: .Some(g.from), gradient: .Some(g) }), w: .Fixed { pt: color_step(w, i + 1, COLOR_STEPS) - color_step(w, i, COLOR_STEPS) }, h: .Fill }) { _ => () }
+                }
+            }
+            if alpha { color_checks(mut v, w, p.h, c, true, ground.dark) }
+            color_line_in(mut v, p.radii, ground.line)
+        }
+        let share = (now / most).to_f32()
+        color_grip(mut v, t, grip, c, color_at(c, alpha, (share * 24.0).to_u64(), ground.light), share * (w - grip.w), (p.h - grip.h) / 2.0, t.live.focus == id, ground.ring)
+    }
+    if held { return }
+    v.on_input { move e => match e.kind {
+        .Key { key, repeat: _ } if !e.mods.cmd && !e.mods.ctrl && !e.mods.opt => match color_key(key, e.mods.shift, now, most) { .Some(to) => .Send(color_moved(state, color_channel(c, alpha, to))), .None => .Pass }
+        _ => .Pass
+    } }
+}
+
+fn color_channel(c: Hsva, alpha: bool, to: f64) -> Hsva { if alpha { Hsva { a: to / 100.0, ..c } } else { Hsva { h: to, ..c } } }
+
+/// The colour of a track at step `i`: twelve hues with the numbers mixed between them, or `c` coming out of the paper.
+fn color_at(c: Hsva, alpha: bool, i: u64, paper: ui.Color) -> ui.Color {
+    if alpha { return ui.Color.mix_srgb(paper, c.ink(1.0), i.to_f32() / 24.0) }
+    let near = Hsva { h: (i / 2).to_f64() * 30.0, a: 1.0, ..c }.ink(1.0)
+    if i % 2 == 0 { near } else { ui.Color.mix_srgb(near, Hsva { h: (i / 2 + 1).to_f64() * 30.0, a: 1.0, ..c }.ink(1.0), 0.5) }
+}
+
+/// The dark squares of the board under a colour that is not opaque, four points wide and already under it.
+fn color_checks(mut v: ui.View<ColorPick>, w: f32, h: f32, c: Hsva, fades: bool, dark: ui.Color) {
+    let ink = c.ink(1.0)
+    v.canvas("board", ui.Size { w, h }) { q, _ =>
+        let y: f32 = 0.0
+        let row: u64 = 0
+        while y < h && row < 12 {
+            let tall = if h - y < 4.0 { h - y } else { 4.0 }
+            let x: f32 = if row % 2 == 0 { 4.0 } else { 0.0 }
+            while x < w {
+                let end = if x + 4.0 > w { w } else { x + 4.0 }
+                let share = if fades { (x + end) / 2.0 / w } else { c.a.to_f32() }
+                q.line(ui.canvas.Pt.new(x, y + tall / 2.0), ui.canvas.Pt.new(end, y + tall / 2.0), ui.canvas.StrokeStyle { width: tall, ink: ui.Color.mix_srgb(dark, ink, share), caps: 0u32 })
+                x += 8.0
+            }
+            y += 4.0
+            row += 1
+        }
+    }
+}
+
+/// The hairline just inside a sample's edge.
+fn color_line_in(mut v: ui.View<ColorPick>, radii: ui.CornerRadii, ink: ui.Color) {
+    v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.0, border: .Some(ink), radii: .Some(radii) }), w: .Fill, h: .Fill })
+}
+
+/// A sample of a colour, on the board where it is not opaque.
+fn color_sample(mut v: ui.View<ColorPick>, w: f32, h: f32, c: Hsva, radii: ui.CornerRadii, line: Option<ui.Color>, ground: ColorGround) {
+    let ink = ui.Color.mix_srgb(ground.light, c.ink(1.0), c.a.to_f32())
+    v.stack("sample", ui.Box { style: v.style(ui.Style { bg: .Some(ink), radii: .Some(radii), clip_children: true }), w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { v =>
+        v.decorative()
+        if c.a < 1.0 { color_checks(mut v, w, h, c, false, ground.dark) }
+        if line is .Some(edge) { color_line_in(mut v, radii, edge) }
+    }
+}
+
+fn color_controls(mut v: ui.View<ColorPick>, t: raktui.Theme, label: str, value: str, c: Hsva, state: ColorState, spec: ColorSpec, held: bool, ground: ColorGround) {
+    let row = t.part(raktui.parts.pickers.COLOUR_CONTROLS)
+    v.row("controls", ui.Box { w: .Fill, h: .Hug, gap: row.gap, align: .Center }) { v =>
+        let now = t.part(raktui.parts.pickers.COLOUR_NOW)
+        // The sample and the button grow with the field between them.
+        let more = if spec.input { field_more(mut v, t, t.part(raktui.parts.pickers.COLOUR_INPUT).h) } else { 0.0 }
+        v.stack("now", ui.Box { w: .Hug, h: .Hug }) { v =>
+            v.describe(0u8, t.tongue.say_color(c.name()))
+            color_sample(mut v, now.w + more, now.h + more, c, now.radii, .Some(ground.line), ground)
+        }
+        if spec.input {
+            let id = v.scope_id().child("typed")
+            let p = t.part_in(raktui.parts.pickers.COLOUR_INPUT, if held { .Rest } else { raktui.field_state(mut v, t, id, id.child("in").child("input")) })
+            let h = p.h + more
+            raktui.box(mut v, t, "typed", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: h }, pad: p.edge }) { v =>
+                let pad = p.insets()
+                let words = match state.typed { .Some(w) => w.clone(), .None => value.clone() }
+                let rise = ((h - p.edge.top * 2.0 - p.line()) / 2.0).floor()
+                let inner = ui.Insets { left: pad.left - p.edge.left, top: rise, right: pad.right - p.edge.right, bottom: rise }
+                raktui.typed(mut v, if label.len() > 0 { label } else { t.say("Color value") }, words, p, inner, held) { move text => ColorPick { state: ColorState { typed: .Some(text), ..state.clone() } } }
+                if !held { v.on_input { move e => color_typed(e, value, state) } }
+            }
+        }
+        if spec.dropper {
+            let p = t.part(raktui.parts.pickers.COLOUR_DROPPER)
+            let b = ui.Box { w: .Fixed { pt: p.w + more }, h: .Fixed { pt: p.h + more }, align: .Center, justify: .Center }
+            if held { raktui.hold(mut v, t, "dropper", raktui.parts.pickers.COLOUR_DROPPER, b, t.say("Pick color from screen"), raktui.Wear {}) { v, p => raktui.icon(mut v, "glyph", raktui.icons.EYEDROPPER, 16.0, p.fg) } }
+            else { raktui.press(mut v, t, "dropper", raktui.parts.pickers.COLOUR_DROPPER, b, t.say("Pick color from screen"), 0u8, raktui.Wear { gives: .Some(true) }, ColorPick { state: state.clone(), from_screen: true }) { v, p, _ => raktui.icon(mut v, "glyph", raktui.icons.EYEDROPPER, 16.0, p.fg) } }
+        }
+    }
+}
+
+/// Enter, or leaving the box, reads what was typed; text that is no colour goes back to the value, as Escape does.
+fn color_typed(e: ui.InputEvent, value: str, state: ColorState) -> ui.Reply<ColorPick> {
+    let .Some(text) = state.typed else { return .Pass }
+    let back = ColorPick { state: ColorState { typed: .None, ..state.clone() } }
+    match e.kind {
+        .Key { key: .Enter, repeat: _ } | .Blur => match color_read(text) {
+            .Some(c) => if c.hex() == value { .Send(move back) } else { .Send(color_moved(state, c)) }
+            .None => .Send(move back)
+        }
+        .Key { key: .Escape, repeat: _ } => .Send(move back)
+        _ => .Pass
+    }
+}
+
+/// The swatches, six across and one stop for the keyboard: the arrows go from one to the next.
+fn color_swatches(mut v: ui.View<ColorPick>, t: raktui.Theme, value: str, state: ColorState, spec: ColorSpec, held: bool, ground: ColorGround) {
+    let p = t.part(raktui.parts.pickers.COLOUR_SWATCHES)
+    let id = v.scope_id().child("swatches")
+    let (w, _) = t.size_of(id) ?? (p.w, p.h)
+    let side = (w - p.gap * 5.0) / 6.0
+    let count = spec.swatches.len()
+    let lit = match state.at { .Some(i) => if i < count { i } else { 0 }, .None => 0 }
+    let now = color_read(value)
+    for i in 0..count { if state.at is .None && now is .Some(c) && color_read(spec.swatches[i]) is .Some(d) && d.hex() == c.hex() { lit = i } }
+    let focused = t.live.focus == id
+    v.stack("swatches", ui.Box { w: .Fill, h: .Hug }) { v =>
+        if held { v.describe(ui.DISABLED, t.say("Preset colors")) } else {
+            v.on_click(ColorPick { state: state.clone() })
+            v.describe(0u8, t.say_of("Preset colors, {name}", [("name", t.tongue.say_color(color_called(spec.swatches[lit])))]))
+            v.on_input { move e => match e.kind {
+                .Key { key, repeat: _ } if !e.mods.shift && !e.mods.cmd && !e.mods.ctrl => {
+                    let to = match key {
+                        .Right | .Down => if lit + 1 < count { lit + 1 } else { lit }
+                        .Left | .Up => if lit > 0 { lit - 1 } else { 0 }
+                        .Home => 0
+                        .End => count - 1
+                        .Enter | .Space => return color_choose(spec.swatches[lit], state, lit)
+                        _ => return .Pass
+                    }
+                    .Send(ColorPick { state: ColorState { at: .Some(to), ..state.clone() } })
+                }
+                _ => .Pass
+            } }
+        }
+        raktui.box(mut v, t, "grid", p, .Col, ui.Box { w: .Fill, h: .Hug, gap: p.gap }) { v =>
+            for r in 0..(count + 5) / 6 {
+                v.row_ix(r, ui.Box { w: .Fill, h: .Hug, gap: p.gap }) { v =>
+                    for i in r * 6..(if r * 6 + 6 < count { r * 6 + 6 } else { count }) {
+                        let c = color_read(spec.swatches[i]) ?? Hsva {}
+                        let on = now is .Some(n) && n.hex() == c.hex()
+                        color_swatch(mut v, t, i, side, c, on, focused && i == lit, state, held, ground)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn color_called(value: str) -> str { match color_read(value) { .Some(c) => c.name(), .None => value.clone() } }
+
+fn color_choose(value: str, state: ColorState, at: u64) -> ui.Reply<ColorPick> {
+    match color_read(value) { .Some(c) => .Send(color_moved(ColorState { at: .Some(at), ..state.clone() }, c)), .None => .Take }
+}
+
+fn color_swatch(mut v: ui.View<ColorPick>, t: raktui.Theme, i: u64, side: f32, c: Hsva, on: bool, lit: bool, state: ColorState, held: bool, ground: ColorGround) {
+    let p = t.part(if on { raktui.parts.pickers.COLOUR_SWATCH_ON } else { raktui.parts.pickers.COLOUR_SWATCH })
+    v.stack_ix(i, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { v =>
+        let shown = t.part_in(raktui.parts.pickers.COLOUR_DROPPER, .Focus)
+        // Chosen, it has rings about it and no line of its own.
+        let look = raktui.Part { bg: .None, gradient: .None, shadows: if on { p.shadows.clone() } else { [] }, ..p.to_owned() }
+        if lit {
+            look.ring_w = shown.ring_w
+            look.ring_off = shown.ring_off
+            look.ring = shown.ring
+        }
+        raktui.box(mut v, t, "swatch", look, .Stack, ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side } }) { v => color_sample(mut v, side, side, c, p.radii, if on { .None } else { .Some(ground.line) }, ground) }
+        if !held {
+            v.stack("press", ui.Box { w: .Fill, h: .Fill }) { _ => () }
+            v.on_input { move e => match e.kind { .Down { button: .Left, clicks: _ } => .Send(color_moved(ColorState { at: .Some(i), ..state.clone() }, c)), _ => .Pass } }
+            raktui.tab_skip(mut v)
+        }
+    }
+}

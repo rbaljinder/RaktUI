@@ -61,12 +61,13 @@ for one. Then:
 | `--from counter` | a window, a button and a number; what you get without `--from` |
 | `--from list` | a list with undo, kept in a file, with tests that need no window |
 | `--from form` | a form worked by keyboard that says what is wrong with it |
+| `--from window` | a chart, a table and an answer in a window the app opens itself, on [Blood's own toolkit](docs/toolkit.md) |
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
 
 To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. There is no version of RaktUI yet, so `package.blood` names a
 commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
 at in your app then, and what is new. `raktui` and `ui` both come from here,
-because `pkg/ui` is Blood's toolkit with changes RaktUI needs, and `allow_ffi` lets them run native code, which is how the toolkit
+because `pkg/ui` is Blood's toolkit with changes RaktUI needs ([an app that has Blood's own](docs/toolkit.md) can keep it), and `allow_ffi` lets them run native code, which is how the toolkit
 opens a window.
 
 The smallest app is all of this, `examples/counter`:
@@ -122,6 +123,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |
 | `docs/languages.md` | messages in other languages, with their dates and numbers |
+| `docs/toolkit.md` | RaktUI in an app that has Blood's own toolkit, or a window loop of its own |
 | `docs/components.json` | every component as data: what it takes and tells, with types, defaults and icons, for editors, generators and coding agents |
 | `docs/porting.md` | how a component is made and measured |
 | `docs/parity.md` | every component of mistri, and what it is called here |

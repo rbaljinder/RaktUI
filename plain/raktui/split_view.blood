@@ -1,0 +1,420 @@
+/// A list beside what it lists: one that is chosen from, or any list with the record it is on.
+namespace raktui
+
+pub struct SplitItem {
+    pub title: str
+    /// In code letters, before the title.
+    pub code: str = ""
+    /// At the end of the title's line.
+    pub meta: str = ""
+    pub under: str = ""
+    pub preview: str = ""
+    pub badge: str = ""
+    pub tone: raktui.Tone = .Neutral
+    pub unread: bool = false
+    /// From `raktui.icons`; empty for none.
+    pub icon: str = ""
+}
+
+/// What the app draws.
+@derive(Copy, Eq, Show)
+pub enum SplitPiece {
+    /// The chosen item, or the record beside a list of the app's own.
+    Detail
+    /// Buttons at the end of a head.
+    Actions
+    /// The app's own list.
+    List
+}
+
+pub struct SplitViewSpec {
+    pub label: str = "Items"
+    /// Over the list, with how many items there are.
+    pub title: str = ""
+    pub actions: bool = false
+    /// A field that keeps the items whose words hold what is typed.
+    pub searchable: bool = false
+    pub ghost: str = "Filter list…"
+    pub none: str = "No items in view"
+    pub hint: str = "Select an item from the list to inspect its details."
+    /// Narrower than this it shows the list, or the item with a way back.
+    pub breaks: f32 = 680.0
+    pub back: str = "Back"
+    /// The share of the list, at the least and the most.
+    pub least: f32 = 0.22
+    pub most: f32 = 0.55
+    /// How high it is; 0 for as high as what is in it, within reason.
+    pub tall: f32 = 0.0
+}
+
+pub struct SplitState {
+    pub chosen: Option<u64> = .None
+    pub query: str = ""
+    pub panes: raktui.Panes = split_shares()
+}
+
+fn split_shares() -> raktui.Panes { raktui.Panes.new([0.35, 0.65]) }
+
+@derive(Show)
+pub enum SplitEvent {
+    /// None goes back to the list.
+    Pick { item: Option<u64> }
+    Seek { said: str }
+    Size { act: raktui.PaneAct }
+}
+
+pub fn SplitState.take(mut s: SplitState, spec: SplitViewSpec, move ev: SplitEvent) {
+    match move ev {
+        .Pick { item } => { s.chosen = item }
+        .Seek { said } => { s.query = move said }
+        .Size { act } => {
+            s.panes.take(act, spec.least)
+            if s.panes.shares[0] > spec.most { s.panes.shares = [spec.most, 1.0 - spec.most] }
+        }
+    }
+}
+
+/// The items that hold what is searched for, by their place among all.
+pub fn split_found(items: Vec<SplitItem>, query: str) -> Vec<u64> {
+    let q = query.trim().lower()
+    let out: Vec<u64> = []
+    for i in 0..items.len() {
+        let x = items[i]
+        if q.len() == 0 || x.title.lower().contains(q) || x.under.lower().contains(q) || x.preview.lower().contains(q) || x.code.lower().contains(q) { out.push(i) }
+    }
+    out
+}
+
+/// How high the frame may be: as mistri's, 24 to 36 of a page's 16 points.
+const SPLIT_LOW: f32 = 384.0
+const SPLIT_HIGH: f32 = 576.0
+
+/// Items to choose from and the one that is chosen. Arrows go through the list; on a wide one the detail follows.
+pub fn split_view<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, items: Vec<SplitItem>, state: SplitState, spec: SplitViewSpec,
+    send: |move SplitEvent| -> Msg, own: |mut ui.View<Msg>, move SplitPiece| -> (),
+) {
+    let id = v.scope_id().child(key)
+    let p = t.part(raktui.parts.boards.SPLIT)
+    let wide = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let found = split_found(items, state.query)
+    let on: Option<u64> = if state.chosen is .Some(ix) && split_has(found, ix) { .Some(ix) } else { .None }
+    let narrow = wide > 0.0 && wide < spec.breaks
+    let inside = ui.nonneg_f32(wide - p.edge.left - p.edge.right)
+    let tall = split_tall(t, id.child("frame").child("in"), narrow, spec)
+    let outer = v.open_stack(key, ui.Box { h: .Fixed { pt: tall } })
+    let d = raktui.open(mut v, t, "frame", p, .Row, ui.Box { h: .Fill }, raktui.Wear { clip: true })
+    if narrow {
+        if on is .Some(ix) { split_detail(mut v, t, items, on, spec, true, send, own) } else { split_master(mut v, t, items, found, on, state, spec, false, tall, send, own) }
+    } else {
+        let line = t.part(raktui.parts.boards.SPLIT_HANDLE).w
+        let room = ui.nonneg_f32(inside - line)
+        let one = room * state.panes.shares[0]
+        let g = v.open_col("list", ui.Box { w: if room > 0.0 { .Fixed { pt: one } } else { .Fill }, h: .Fill })
+        split_master(mut v, t, items, found, on, state, spec, true, tall, send, own)
+        v.end(move g)
+        v.spacer("seam", .Fixed { pt: line }, .Fill)
+        split_detail(mut v, t, items, on, spec, false, send, own)
+    }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+    if !narrow && inside > 0.0 { split_handle(mut v, t, p.edge.left, inside, state.panes, send) }
+    v.end(move outer)
+}
+
+fn split_has(list: Vec<u64>, x: u64) -> bool {
+    for y in list { if x == y { return true } }
+    false
+}
+
+/// As high as the taller of its sides was in the frame before.
+fn split_tall(t: raktui.Theme, inside: ui.Id, narrow: bool, spec: SplitViewSpec) -> f32 {
+    if spec.tall > 0.0 { return spec.tall }
+    let master = (if narrow { inside } else { inside.child("list") }).child("master").child("in")
+    let list = split_measured(t, master.child("head")) + split_measured(t, master.child("list").child("rows")) + t.part(raktui.parts.boards.SPLIT_LIST).insets().top * 2.0
+    let pane = inside.child("pane").child("in")
+    let detail = split_measured(t, pane.child("bar")) + split_measured(t, pane.child("body").child("words")) + t.part(raktui.parts.boards.SPLIT_BODY).insets().top * 2.0
+    let edge = t.part(raktui.parts.boards.SPLIT).edge
+    let need = (if list > detail { list } else { detail }) + edge.top + edge.bottom
+    if need < SPLIT_LOW { SPLIT_LOW } else if need > SPLIT_HIGH { SPLIT_HIGH } else { need }
+}
+
+fn split_measured(t: raktui.Theme, id: ui.Id) -> f32 { match t.size_of(id) { .Some(s) => s.1, .None => 0.0 } }
+
+fn split_master<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, items: Vec<SplitItem>, found: Vec<u64>, on: Option<u64>, state: SplitState, spec: SplitViewSpec, follows: bool, tall: f32,
+    send: |move SplitEvent| -> Msg, own: |mut ui.View<Msg>, move SplitPiece| -> (),
+) {
+    // Beside an item the list fills its side; alone it is as high as it is long.
+    let high = if follows || found.len() == 0 { ui.Box { h: .Fill } } else { ui.Box { h: .Hug, max_h: tall } }
+    raktui.box(mut v, t, "master", t.part(raktui.parts.boards.SPLIT_MASTER), .Col, high) { v =>
+        if spec.title.len() > 0 || spec.actions || spec.searchable { split_head(mut v, t, found.len(), state, spec, send, own) }
+        if found.len() == 0 {
+            let p = t.part(raktui.parts.boards.SPLIT_NONE)
+            raktui.box(mut v, t, "none", p, .Row, ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => raktui.text(mut v, "t", p, t.say(spec.none)) }
+        } else {
+            let p = t.part(raktui.parts.boards.SPLIT_LIST)
+            let g = v.open_scroll("list", ui.Box { pad: p.insets(), ..high })
+            // One of the options has the keys; the ring is on the one that is chosen, where they are heard.
+            let keyed = false
+            let sized = v.open_stack("rows", ui.Box { h: .Hug })
+            let rows = v.open_col("in", ui.Box { h: .Hug, gap: p.row_gap })
+            for i in found { if t.state(mut v, v.id_at("item", i)) == .Focus { keyed = true } }
+            for n in 0..found.len() { split_option(mut v, t, items[found[n]], found, n, on, keyed, follows, send) }
+            v.end(move rows)
+            v.end(move sized)
+            v.end(move g)
+            v.describe(0u8, t.say(spec.label))
+        }
+    }
+}
+
+fn split_head<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, count: u64, state: SplitState, spec: SplitViewSpec, send: |move SplitEvent| -> Msg, own: |mut ui.View<Msg>, move SplitPiece| -> (),
+) {
+    let p = t.part(raktui.parts.boards.SPLIT_HEAD)
+    raktui.box(mut v, t, "head", p, .Col, ui.Box { h: .Hug, gap: p.row_gap }) { v =>
+        if spec.title.len() > 0 || spec.actions {
+            v.row("line", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: t.part(raktui.parts.boards.SPLIT_TITLE_ROW).gap }) { v =>
+                let q = t.part(raktui.parts.boards.SPLIT_TITLE)
+                v.row("title", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: q.gap }) { v =>
+                    if spec.title.len() > 0 { raktui.text(mut v, "t", q, spec.title) }
+                    table_count(mut v, t, raktui.parts.boards.SPLIT_COUNT, count)
+                }
+                if spec.actions { v.row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center }) { v => own(mut v, .Actions) } }
+            }
+        }
+        if spec.searchable { split_search(mut v, t, state.query, t.say(spec.ghost), send) }
+    }
+}
+
+fn split_search<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, query: str, ghost: str, send: |move SplitEvent| -> Msg) {
+    let id = v.scope_id().child("find")
+    let p = t.part_in(raktui.parts.boards.SPLIT_SEARCH, raktui.field_state(mut v, t, id, id.child("in").child("field").child("input")))
+    let tall = p.h - p.edge.top - p.edge.bottom
+    raktui.box(mut v, t, "find", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center }) { v =>
+        let glass = t.part(raktui.parts.boards.SPLIT_GLASS)
+        v.row("glass", ui.Box { w: .Hug, h: .Hug, pad: table_left(glass.margin.left) }) { v => raktui.icon(mut v, "glyph", raktui.icons.MAGNIFYING_GLASS, glass.w, glass.fg) }
+        let words = t.part(raktui.parts.boards.SPLIT_WORDS)
+        v.stack("field", ui.Box { h: .Fixed { pt: tall } }) { v => command_field(mut v, ghost, query, ghost, words, raktui.Part { pad: words.pad, ..t.part(raktui.parts.boards.SPLIT_GHOST).to_owned() }, tall) { move x => send(.Seek { said: move x }) } }
+        if query.len() > 0 {
+            let cut = t.part(raktui.parts.boards.SPLIT_CLEAR)
+            v.row("cut", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { right: cut.margin.right, ..ui.Insets.zero() } }) { v => table_tap(mut v, t, "x", t.say("Clear search"), raktui.parts.boards.SPLIT_CLEAR, raktui.icons.X, 11.0, false, send(.Seek { said: "" })) }
+        }
+    }
+}
+
+/// The item a key of the list goes to from the chosen one.
+fn split_step(found: Vec<u64>, on: Option<u64>, key: ui.KeyIn) -> Option<u64> {
+    let at: Option<u64> = .None
+    for i in 0..found.len() { if on is .Some(x) && found[i] == x { at = .Some(i) } }
+    let last = found.len() - 1
+    match key {
+        .Down => .Some(match at { .Some(i) => found[if i < last { i + 1 } else { i }], .None => found[0] })
+        .Up => .Some(match at { .Some(i) => found[if i > 0 { i - 1 } else { 0 }], .None => found[last] })
+        .Home => .Some(found[0])
+        .End => .Some(found[last])
+        _ => .None
+    }
+}
+
+fn split_option<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, x: SplitItem, found: Vec<u64>, n: u64, on: Option<u64>, keyed: bool, follows: bool, send: |move SplitEvent| -> Msg,
+) {
+    let ix = found[n]
+    let chosen = on is .Some(o) && o == ix
+    let now = t.state(mut v, v.id_at("item", ix))
+    if keyed { now = if chosen || (on is .None && now == .Focus) { .Focus } else if now == .Focus { .Rest } else { now } }
+    let p = t.part_in(if chosen { raktui.parts.boards.SPLIT_PICKED } else { raktui.parts.boards.SPLIT_OPTION }, now)
+    let g = v.open_stack_at("item", ix, ui.Box { h: .Hug })
+    v.on_click(send(.Pick { item: .Some(ix) }))
+    v.describe(if chosen { ui.SELECTED } else { 0u8 }, if x.unread { t.say_of("Unread, {title}", [("title", "${x.title}")]) } else { x.title.clone() })
+    raktui.box(mut v, t, "box", p, .Stack, ui.Box { h: .Hug }) { v => split_card(mut v, t, x, !follows) }
+    v.end(move g)
+    v.on_input { move ev =>
+        if follows && ev.kind is .Key { key, .. } && split_step(found, on, key) is .Some(to) { .Send(send(.Pick { item: .Some(to) })) } else { .Pass }
+    }
+}
+
+/// The part as it is in a list beside an item, or in one that stands alone.
+fn split_part(t: raktui.Theme, lone: bool, id: raktui.PartId) -> raktui.Part {
+    t.part(if lone { id.plus((raktui.parts.boards.LONE_CARD.ix - raktui.parts.boards.SPLIT_CARD.ix).to_u64()) } else { id }).to_owned()
+}
+
+fn split_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: SplitItem, lone: bool) {
+    let p = split_part(t, lone, raktui.parts.boards.SPLIT_CARD)
+    v.col("card", ui.Box { h: .Hug, pad: p.insets(), gap: p.row_gap }) { v =>
+        v.row("top", ui.Box { h: .Hug, align: .Center, gap: split_part(t, lone, raktui.parts.boards.SPLIT_TOP).gap }) { v =>
+            v.row("heading", ui.Box { h: .Hug, align: .Center, gap: split_part(t, lone, raktui.parts.boards.SPLIT_HEADING).gap }) { v =>
+                if x.unread { dot(mut v, "unread", split_part(t, lone, raktui.parts.boards.SPLIT_DOT)) }
+                if x.icon.len() > 0 { split_glyph(mut v, t, x.icon, lone) }
+                if x.code.len() > 0 { raktui.text(mut v, "code", split_part(t, lone, raktui.parts.boards.SPLIT_CODE), x.code) }
+                let name = split_part(t, lone, raktui.parts.boards.SPLIT_NAME)
+                raktui.text_in(mut v, "title", name, x.title, .Fill, name.fg)
+            }
+            if x.meta.len() > 0 { raktui.text(mut v, "meta", split_part(t, lone, raktui.parts.boards.SPLIT_META), x.meta) }
+        }
+        if x.under.len() > 0 {
+            let q = split_part(t, lone, raktui.parts.boards.SPLIT_UNDER)
+            raktui.text_in(mut v, "under", q, x.under, .Fill, q.fg)
+        }
+        if x.preview.len() > 0 || x.badge.len() > 0 {
+            let q = split_part(t, lone, raktui.parts.boards.SPLIT_BOTTOM)
+            v.row("bottom", ui.Box { h: .Fixed { pt: q.margin.top + (if x.badge.len() > 0 { q.h } else { split_part(t, lone, raktui.parts.boards.SPLIT_PREVIEW).h }) }, align: .Center, gap: q.gap, justify: .SpaceBetween, pad: ui.Insets { top: q.margin.top, ..ui.Insets.zero() } }) { v =>
+                let said = split_part(t, lone, raktui.parts.boards.SPLIT_PREVIEW)
+                raktui.text_in(mut v, "preview", said, x.preview, .Fill, said.fg)
+                // It stands on the line's foot, as a word in it would.
+                if x.badge.len() > 0 { v.col("end", ui.Box { w: .Hug, h: .Fill, justify: .End }) { v => raktui.badge(mut v, t, "badge", x.badge, raktui.BadgeSpec { tone: x.tone }) } }
+            }
+        }
+    }
+}
+
+/// The icon before a title, as far down its line as a browser sets a picture in one.
+fn split_glyph<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, glyph: str, lone: bool) {
+    let line = split_part(t, lone, raktui.parts.boards.SPLIT_ICON)
+    let p = split_part(t, lone, raktui.parts.boards.SPLIT_GLYPH)
+    v.stack("icon", ui.Box { w: .Hug, h: .Fixed { pt: line.h }, pad: ui.Insets { top: ui.nonneg_f32(p.y), ..ui.Insets.zero() } }) { v => raktui.icon(mut v, "glyph", glyph, p.w, line.fg) }
+}
+
+fn split_detail<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, items: Vec<SplitItem>, on: Option<u64>, spec: SplitViewSpec, back: bool, send: |move SplitEvent| -> Msg,
+    own: |mut ui.View<Msg>, move SplitPiece| -> (),
+) {
+    raktui.box(mut v, t, "pane", t.part(raktui.parts.boards.SPLIT_PANE), .Col, ui.Box { h: .Fill }) { v =>
+        if on is .Some(ix) {
+            if back { split_back(mut v, t, items[ix].code, spec, send(.Pick { item: .None })) }
+            let g = v.open_scroll("body", ui.Box { h: .Fill, pad: t.part(raktui.parts.boards.SPLIT_BODY).insets() })
+            v.stack("words", ui.Box { h: .Hug }) { v => own(mut v, .Detail) }
+            v.end(move g)
+            v.describe(0u8, items[ix].title)
+        } else {
+            let p = t.part(raktui.parts.boards.SPLIT_HINT)
+            v.col("hint", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: p.row_gap }) { v =>
+                raktui.icon(mut v, "tray", raktui.icons.TRAY, 24.0, p.fg)
+                raktui.text(mut v, "t", p, t.say(spec.hint))
+            }
+        }
+    }
+}
+
+fn split_back<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, code: str, spec: SplitViewSpec, move msg: Msg) {
+    let p = t.part(raktui.parts.boards.SPLIT_BAR)
+    raktui.box(mut v, t, "bar", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center, justify: .SpaceBetween }) { v =>
+        let skin = raktui.parts.boards.SPLIT_BACK
+        raktui.press(mut v, t, "back", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, t.say(spec.back), 0u8, raktui.Wear {}, move msg) { v, q, _ =>
+            raktui.icon(mut v, "arrow", raktui.icons.ARROW_LEFT, t.part(raktui.parts.boards.SPLIT_BACK_GLYPH).w, q.fg, .Bold)
+            raktui.text(mut v, "t", q, t.say(spec.back))
+        }
+        if code.len() > 0 { raktui.text(mut v, "code", t.part(raktui.parts.boards.SPLIT_BAR_CODE), code) }
+    }
+}
+
+/// How far on either side of the line it can be taken hold of.
+const SPLIT_REACH: f32 = 4.0
+
+/// The line between the two, over them: dragged, or moved with the arrows.
+fn split_handle<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, from: f32, inside: f32, panes: raktui.Panes, send: |move SplitEvent| -> Msg) {
+    let skin = raktui.parts.boards.SPLIT_HANDLE
+    let line = t.part(skin).w
+    let room = inside - line
+    let at = from + room * panes.shares[0]
+    v.row("bar", ui.Box { h: .Fill, pad: ui.Insets { left: ui.nonneg_f32(at - SPLIT_REACH), top: from, bottom: from, right: 0.0 } }) { v =>
+        let id = v.scope_id().child("hit")
+        let g = v.open_stack("hit", ui.Box { w: .Fixed { pt: SPLIT_REACH * 2.0 + line }, h: .Fill })
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .None
+                .Move => .Some(send(.Size { act: raktui.PaneAct.Drag { bar: 0, by: ev.dx / room } }))
+                .End => .Some(send(.Size { act: raktui.PaneAct.Drop { kept: true } }))
+                .Cancel => .Some(send(.Size { act: raktui.PaneAct.Drop { kept: false } }))
+            }
+        }
+        raktui.grab(mut v, .Any)
+        v.describe(0u8, t.say_of("Share of the list, {n}%", [("n", "${(panes.shares[0] * 100.0).round().to_u64()}")]))
+        v.on_key(.Left, ui.Mods {}, send(.Size { act: raktui.PaneAct.Step { bar: 0, by: 0.0 - 0.05 } }))
+        v.on_key(.Right, ui.Mods {}, send(.Size { act: raktui.PaneAct.Step { bar: 0, by: 0.05 } }))
+        let p = t.part_in(skin, t.state(mut v, id))
+        v.row("line", ui.Box { h: .Fill, pad: table_left(SPLIT_REACH) }) { v => raktui.box(mut v, t, "r", p, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fill }) { _v => } }
+        v.end(move g)
+    }
+}
+
+pub struct SplitPaneSpec {
+    pub label: str = "List"
+    /// What the head of the record's pane says.
+    pub title: str = "Details"
+    /// Whether a record is open. In a narrow place it is a dialog over the list.
+    pub open: bool = false
+    pub actions: bool = false
+    /// A list no wider than a menu.
+    pub compact: bool = false
+    pub closes: bool = true
+    pub none: str = "Select a record to view its details."
+}
+
+/// This wide and narrower, the record is a dialog.
+const SPLIT_PANE_NARROW: f32 = 760.0
+const SPLIT_DIALOG_W: f32 = 736.0
+const SPLIT_DIALOG_H: f32 = 768.0
+
+/// A list of the app's own and the record it is on.
+pub fn split_pane<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: SplitPaneSpec, on_close: Msg, own: |mut ui.View<Msg>, move SplitPiece| -> ()) {
+    let id = v.scope_id().child(key)
+    let p = t.part(raktui.parts.boards.SPLIT)
+    let list = t.part(raktui.parts.boards.PANE_LIST)
+    let side = t.part(raktui.parts.boards.PANE_SIDE)
+    let wide = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let inside = ui.nonneg_f32(wide - p.edge.left - p.edge.right)
+    let narrow = wide > 0.0 && wide <= SPLIT_PANE_NARROW
+    let gap = side.x - side.margin.left - list.w
+    let half = (inside - gap) / 2.25
+    let first: f32 = if spec.compact { 352.0 } else if half > 288.0 { half } else { 288.0 }
+    let d = raktui.open(mut v, t, key, p, .Row, ui.Box { h: .Hug, min_h: SPLIT_LOW, max_h: SPLIT_HIGH }, raktui.Wear { clip: true })
+    let g = v.open_col("list", ui.Box { w: if narrow || wide <= 0.0 { .Fill } else { .Fixed { pt: first } }, h: .Hug })
+    own(mut v, .List)
+    v.end(move g)
+    v.describe(0u8, t.say(spec.label))
+    if !narrow {
+        v.col("beside", ui.Box { h: .Hug, pad: table_left(gap + side.margin.left) }) { v =>
+            raktui.box(mut v, t, "side", side, .Col, ui.Box { h: .Hug }) { v => if spec.open { split_record(mut v, t, spec, 0.0, on_close, own) } else { split_blank(mut v, t, t.say(spec.none)) } }
+        }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+    if narrow && spec.open {
+        let full = v.width() < NARROW
+        let skin = raktui.parts.overlays.MODAL
+        let high = if full { v.height() } else { ui.nonneg_f32(v.height() - MARGIN * 2.0) }
+        let m = open_modal(mut v, t, "dialog", t.say(spec.title), skin, SPLIT_DIALOG_W, full, .Scroll, .Some(on_close.clone()))
+        let pad = t.part(skin).insets()
+        v.col("record", ui.Box { h: .Hug, min_h: ui.nonneg_f32((if high < SPLIT_DIALOG_H || full { high } else { SPLIT_DIALOG_H }) - pad.top - pad.bottom) }) { v => split_record(mut v, t, spec, t.part(raktui.parts.boards.PANE_DIALOG).row_gap, on_close, own) }
+        // The record's own head has the cross.
+        close_modal(mut v, t, move m, raktui.ModalSpec { close_label: "" }, .None)
+    }
+}
+
+fn split_record<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, spec: SplitPaneSpec, gap: f32, on_close: Msg, own: |mut ui.View<Msg>, move SplitPiece| -> ()) {
+    let p = t.part(raktui.parts.boards.PANE_HEAD)
+    let d = raktui.open(mut v, t, "head", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center }, raktui.Wear {})
+    let q = t.part(raktui.parts.boards.PANE_TITLE)
+    raktui.text_in(mut v, "title", q, t.say(spec.title), .Fill, q.fg)
+    if spec.actions {
+        let g = v.open_row("actions", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: p.gap })
+        own(mut v, .Actions)
+        v.end(move g)
+    }
+    if spec.closes {
+        let skin = raktui.parts.boards.PANE_CLOSE
+        let label = t.say_of("Close {name}", [("name", t.tongue.inside(t.say(spec.title)))])
+        raktui.press(mut v, t, "close", skin, board_square(t.part(skin)), label, 0u8, raktui.Wear { gives: .Some(true) }, on_close.clone()) { v, c, _ => raktui.text(mut v, "x", c, "×") }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if gap > 0.0 { v.spacer("gap", .Fill, .Fixed { pt: gap }) }
+    v.col("body", ui.Box { h: .Hug, pad: t.part(raktui.parts.boards.PANE_BODY).insets() }) { v => own(mut v, .Detail) }
+}
+
+fn split_blank<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, words: str) {
+    let p = t.part(raktui.parts.boards.PANE_EMPTY)
+    v.col("blank", ui.Box { h: .Hug, pad: p.margin }) { v =>
+        raktui.box(mut v, t, "box", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "t", p, words) }
+    }
+}

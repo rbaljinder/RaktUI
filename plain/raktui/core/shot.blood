@@ -1,0 +1,168 @@
+/// An app drawn to a file without a window, after what someone does in it: to look at a screen, or to keep one.
+namespace raktui
+
+/// One thing done in the app before it is drawn.
+pub enum Did {
+    /// A press on what is called so: the words on a button, the label of a field or a switch. The first one whose name is that, or
+    /// the first that has it in its name. It is brought into view.
+    Press { on: str }
+    /// A press at a point.
+    Click { x: f32, y: f32 }
+    /// The pointer comes to a point and stays there. With `Down` before it and `Up` after it, a drag.
+    Move { x: f32, y: f32 }
+    Down { x: f32, y: f32 }
+    Up { x: f32, y: f32 }
+    /// The page scrolled to what is keyed so, as `Theme.show` does.
+    Show { key: str }
+    /// Typed into what has the keyboard.
+    Type { text: str }
+    Key { key: ui.KeyIn, mods: ui.Mods = ui.Mods {} }
+    /// The wheel over a point.
+    Scroll { x: f32, y: f32, by: f32 }
+    /// Time goes by.
+    Wait { ms: u64 }
+}
+
+/// A step as someone writes it after a command: `press Save`, `type Asha`, `key tab`, `click 40 60`, `down 40 60`, `move 40 90`,
+/// `up 40 90`, `scroll 40 60 200`, `show costs`, `wait 500`.
+pub fn Did.read(words: str) -> Option<Did> {
+    let parts = words.split(" ")
+    if parts.len() < 2 { return .None }
+    let what = parts[0].clone()
+    let rest = words[what.len() + 1..words.len()].clone()
+    let n = [std.num.parse_f64(w) ?? 0.0 for w in rest.split(" ")]
+    let (x, y) = (at(n, 0), at(n, 1))
+    match what {
+        "press" => .Some(.Press { on: rest })
+        "type" => .Some(.Type { text: rest })
+        "show" => .Some(.Show { key: rest })
+        "click" => .Some(.Click { x, y })
+        "move" => .Some(.Move { x, y })
+        "down" => .Some(.Down { x, y })
+        "up" => .Some(.Up { x, y })
+        "scroll" => .Some(.Scroll { x, y, by: at(n, 2) })
+        "wait" => .Some(.Wait { ms: x.to_u64() })
+        "key" => {
+            let key: ui.KeyIn = match rest {
+                "tab" => .Tab, "enter" => .Enter, "escape" => .Escape, "space" => .Space, "backspace" => .Backspace
+                "up" => .Up, "down" => .Down, "left" => .Left, "right" => .Right, "home" => .Home, "end" => .End
+                _ => return .None
+            }
+            .Some(.Key { key })
+        }
+        _ => .None
+    }
+}
+
+priv fn at(n: Vec<f64>, i: u64) -> f32 { if i < n.len() { n[i].to_f32() } else { 0.0 } }
+
+pub struct PictureSpec {
+    /// Four dots to a point, as on the screens of most laptops and phones. Otherwise one.
+    pub twice: bool = true
+    /// What moves by itself stands still, so that the same app gives the same picture every time.
+    pub still: bool = true
+}
+
+/// How a picture went.
+pub enum Pictured {
+    Drawn
+    /// The file could not be written, or this system draws nothing without a window.
+    Failed
+    /// Nothing has the name that was to be pressed, by step `step` (from 0). `there` is what can be pressed.
+    Lost { step: u64, name: str, there: Vec<str> }
+}
+
+/// What went wrong, for whoever ran the command. Nothing once it is drawn.
+pub fn Pictured.why(p: Pictured) -> Option<str> {
+    match p {
+        .Drawn => .None
+        .Failed => .Some("the picture could not be drawn or written")
+        .Lost { step, name, there } => {
+            let all = std.text.join(there, ", ")
+            .Some("step ${step + 1} presses `$name`, and nothing has that name. What can be pressed: $all")
+        }
+    }
+}
+
+/// Draws `app` in the look `t`, `width` by `height` points, to the PNG `file`, after the steps in `did`, whose points are the picture's. Everything goes the way it does
+/// in `raktui.run`: messages, looks changed by a press, the keyboard's place.
+pub fn picture<S: raktui.App<Msg>, Msg: std.Clone>(file: str, width: f32, height: f32, move t: raktui.Theme, move app: S, did: Vec<Did> = [], spec: PictureSpec = PictureSpec {}) -> Pictured needs { ui.WindowHost, std.sys.Fs } {
+    if spec.still { t.motion = .Still }
+    let o: Opened<S, Msg> = Opened.new("picture", width, height, move t, move app, .Headless { scale: if spec.twice { .Retina2x } else { .Scale1x } })
+    if !o.sh.is_open() { return .Failed }
+    defer o.sh.close()
+    let _ = o.quiet(width, height)
+    for i in 0..did.len() {
+        // Where a look is roomier, a point of the picture is less than one of the page's.
+        let z = o.density.milli().to_f32() / 1000.0
+        match did[i] {
+            .Press { on } => {
+                let .Some(id) = named(o.scene, on) else { return .Lost { step: i, name: on.clone(), there: names(o.scene) } }
+                if raktui.bring(mut o.scene, id) { let _ = o.quiet(width, height) }
+                let r = o.scene.rect_of(id) ?? ui.Rect.zero()
+                o.click(r.x + r.w / 2.0, r.y + r.h / 2.0, width, height)
+            }
+            .Click { x, y } => o.click(x / z, y / z, width, height)
+            .Show { key } => o.app.theme.show(key)
+            .Move { x, y } => o.scene.input(mut o.app, .Move { x: x / z, y: y / z })
+            .Down { x, y } => o.scene.input(mut o.app, .Down { x: x / z, y: y / z })
+            .Up { x, y } => o.scene.input(mut o.app, .Up { x: x / z, y: y / z })
+            .Type { text } => o.scene.input(mut o.app, .Commit { text: text.clone() })
+            .Key { key, mods } => o.scene.input(mut o.app, .Key { key: key.clone(), mods })
+            .Scroll { x, y, by } => o.scene.input(mut o.app, .Wheel { x: x / z, y: y / z, dy: by / z })
+            .Wait { ms } => o.scene.input(mut o.app, .Tick { now_ns: o.scene.now_ns + ms * 1_000_000 })
+        }
+        let _ = o.quiet(width, height)
+    }
+    let kind = o.quiet(width, height)
+    let _ = o.sh.present_offscreen(mut o.scene, kind, false)
+    if o.sh.screenshot(file) { .Drawn } else { .Failed }
+}
+
+/// The pointer comes, presses and lets go, and the app sees each of them.
+priv fn Opened.click<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, x: f32, y: f32, width: f32, height: f32) needs { ui.WindowHost, std.sys.Fs } {
+    o.scene.input(mut o.app, .Move { x, y })
+    let _ = o.quiet(width, height)
+    o.scene.input(mut o.app, .Down { x, y })
+    let _ = o.quiet(width, height)
+    o.scene.input(mut o.app, .Up { x, y })
+}
+
+/// What the loop does between two events, with nothing shown.
+priv fn Opened.quiet<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, width: f32, height: f32) -> ui.engine.FrameKind needs { ui.WindowHost, std.sys.Fs } {
+    o.app.theme.change() ?? ()
+    let _ = o.app.theme.speaks() ?? false
+    o.dress()
+    let z = o.density.milli().to_f32() / 1000.0
+    if o.scene.vp().w != width / z || o.scene.vp().h != height / z { o.scene.input(mut o.app, .Resize { width: width / z, height: height / z }) }
+    o.scene.prefer(.Instant)
+    let _ = o.app.theme.upload(mut o.sh)
+    let _ = o.app.theme.follow(o.scene)
+    o.scene.invalidate()
+    settle(mut o.scene, mut o.sh, mut o.app)
+}
+
+/// What the last frame has that can be pressed, by the names a screen reader says.
+fn names<Msg>(w: ui.Scene<Msg>) -> Vec<str> {
+    let out: Vec<str> = []
+    for (_, name) in pressable(w) { if name.len() > 0 && !out.contains(name) { out.push(name.clone()) } }
+    out
+}
+
+fn named<Msg>(w: ui.Scene<Msg>, name: str) -> Option<ui.Id> {
+    let all = pressable(w)
+    for (id, said) in all { if said == name { return .Some(id) } }
+    for (id, said) in all { if said.contains(name) { return .Some(id) } }
+    .None
+}
+
+priv fn pressable<Msg>(w: ui.Scene<Msg>) -> Vec<(ui.Id, str)> {
+    let out: Vec<(ui.Id, str)> = []
+    let tree = w.a11y.curr
+    for n in tree.nodes {
+        if !(raktui.can_press(n.role) || n.role is ui.engine.Role.TextField | ui.engine.Role.Switch) || n.flags & ui.DISABLED != 0u8 { continue }
+        let (from, long) = if n.label_len > 0 { (n.label_at.to_u64(), n.label_len) } else { (n.value_at.to_u64(), n.value_len) }
+        out.push((n.id, std.text.from_utf8_lossy(tree.bytes[from..from + long.to_u64()])))
+    }
+    out
+}

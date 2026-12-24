@@ -1,0 +1,135 @@
+/// A box of tags typed one after another: Enter, a comma, a pasted list or leaving the box turns words into chips.
+namespace raktui
+
+/// What the box holds. The app keeps it and gets it back whole after every edit.
+@derive(Eq, Show)
+pub struct Tokens {
+    pub tags: Vec<str> = []
+    /// Words typed and not yet a tag.
+    pub draft: str = ""
+}
+
+pub struct TokenSpec {
+    pub placeholder: str = "Add item…"
+    /// Stands in `raktui.field`.
+    pub framed: bool = false
+    pub wrong: bool = false
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
+/// Turns what is typed into tags, one for each word between commas or on its own line.
+pub fn Tokens.commit(x: Tokens) -> Tokens {
+    let tags = x.tags.clone()
+    for line in x.draft.split("\n") {
+        for word in line.split(",") { if word.trim().len() > 0 { tags.push(word.trim().clone()) } }
+    }
+    Tokens { tags, draft: "" }
+}
+
+pub fn Tokens.without(x: Tokens, at: u64) -> Tokens {
+    let tags: Vec<str> = []
+    for i in 0..x.tags.len() { if i != at { tags.push(x.tags[i].clone()) } }
+    Tokens { tags, draft: x.draft.clone() }
+}
+
+fn Tokens.typed(x: Tokens, move draft: str) -> Tokens {
+    let listed = draft.contains(",")
+    let next = Tokens { tags: x.tags.clone(), draft }
+    if listed { next.commit() } else { next }
+}
+
+/// Several short values typed into one box, each with a cross to take it out.
+pub fn token_input<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: Tokens, spec: TokenSpec, send: |move Tokens| -> Msg) {
+    let skin = if spec.disabled { raktui.parts.fields.TOKENS_OFF } else if spec.wrong { raktui.parts.fields.TOKENS_WRONG } else if spec.framed { raktui.parts.fields.FRAMED_TOKENS } else { raktui.parts.fields.TOKENS }
+    let live = !spec.disabled && !spec.read_only
+    let words = t.part(if spec.disabled { raktui.parts.fields.TOKENS_EDITOR_OFF } else { raktui.parts.fields.TOKENS_EDITOR })
+    let chip = t.part(if live { raktui.parts.fields.TOKEN } else { raktui.parts.fields.TOKEN_OFF }).to_owned()
+    if spec.read_only && !spec.disabled { chip = t.part(raktui.parts.fields.TOKEN).to_owned() }
+    let cross = t.part(raktui.parts.fields.TOKEN_X)
+    let id = v.scope_id().child(key)
+    let room = (match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }) - t.part(skin).insets().left - t.part(skin).insets().right - words.pad.left - words.pad.right
+    // Which chips stand on each line, and the room left on the last.
+    let lines: Vec<u64> = [0]
+    let x: f32 = 0.0
+    for i in 0..value.tags.len() {
+        let w = v.measure_text(value.tags[i], chip.font()) + chip.insets().left + chip.insets().right + chip.margin.right
+            + (if live { chip.gap + cross.w } else { 0.0 })
+        if x > 0.0 && room > 0.0 && x + w > room {
+            lines.push(i)
+            x = 0.0
+        }
+        x += w
+    }
+    let typed_w = if value.draft.len() == 0 { 2.0 } else { v.measure_text(value.draft, words.font()) + 4.0 }
+    if x > 0.0 && room > 0.0 && x + typed_w > room {
+        lines.push(value.tags.len())
+        x = 0.0
+    }
+    let last = lines.len() - 1
+    let lead = words.line()
+    // A line with chips on it is as tall as the reference's, or as a chip that is taller; the words go down with it.
+    let line = t.part(raktui.parts.fields.TOKENS_EDITOR).h - words.pad.top - words.pad.bottom
+    let tall = std.f32.max(line, chip.h)
+    // What a taller chip needs comes off the room over and under it first, for the box to stay as tall as the others, but 4.
+    let spare = words.pad.top - ui.nonneg_f32(4.0 - t.part(skin).pad.top)
+    let give = if value.tags.len() == 0 { 0.0 } else { std.f32.min((tall - line) / 2.0, ui.nonneg_f32(spare)) }
+    let pad = ui.Insets { top: words.pad.top - give, bottom: words.pad.bottom - give, ..words.pad }
+    // Only the last line can have no chip on it.
+    let y = tall * last.to_f32() + (if lines[last] < value.tags.len() { tall - line } else { 0.0 })
+    let p = t.part(skin).insets()
+    let own = tall * last.to_f32() + (if lines[last] < value.tags.len() { tall } else { lead }) + pad.top + pad.bottom + p.top + p.bottom
+    let more = field_more(mut v, t, own)
+    // Of the room round one line of chips a phone leaves 2 at least, for the box to be a finger high like its neighbours.
+    let over = own - finger(mut v, t, 0.0, false)
+    let off = if over > 0.0 && over < own && last == 0 { std.f32.min(over / 2.0, ui.nonneg_f32(pad.top + p.top - 2.0)) } else { 0.0 }
+    // Off the room round the words, and what that has not off the box's own.
+    let inner = std.f32.min(off, pad.top)
+    pad.top += more / 2.0 - inner
+    pad.bottom += more / 2.0 - inner
+    let p = t.part_in(skin, raktui.field_state(mut v, t, id, id.child("in").child("entry").child("input"))).to_owned()
+    p.pad.top -= off - inner
+    p.pad.bottom -= off - inner
+    let d = raktui.open(mut v, t, key, p, .Stack, ui.Box { w: .Fill, h: .Hug }, raktui.Wear {})
+    v.col("lines", ui.Box { w: .Fill, h: .Hug, pad }) { v =>
+        for n in 0..lines.len() {
+            let from = lines[n]
+            let to = if n < last { lines[n + 1] } else { value.tags.len() }
+            v.row_ix(n, ui.Box { w: .Fill, h: .Fixed { pt: if to > from { tall } else { lead } } }) { v =>
+                for i in from..to {
+                    v.col_ix(i, ui.Box { w: .Hug, h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, top: 0.0, right: chip.margin.right, bottom: 0.0 } }) { v =>
+                        raktui.box(mut v, t, "chip", chip, .Row, ui.Box { w: .Hug, h: .Fixed { pt: chip.h }, align: .Center }) { v =>
+                            raktui.text(mut v, "words", chip, value.tags[i])
+                            if live {
+                                raktui.tap(mut v, t, "remove", t.say_of("Remove {name}", [("name", "${value.tags[i]}")]), raktui.icons.X, .Bold, raktui.parts.fields.TOKEN_X, raktui.parts.fields.TOKEN_X_GLYPH, send(value.without(i)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Beside the lines and not in one, so the field keeps its name, and with it the keyboard, when the words wrap.
+    let at = ui.Insets { left: words.pad.left + x, top: pad.top + y, right: words.pad.right, bottom: 0.0 }
+    v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: at.top + lead }, pad: at }) { v =>
+        if value.tags.len() == 0 && value.draft.len() == 0 {
+            let ghost = t.part(raktui.parts.fields.TOKENS_GHOST)
+            let st = v.style(ui.Style { font: ghost.font(), color: .Some(ghost.fg) })
+            v.text_box("ghost", t.say(spec.placeholder), .Fill, .Fill, st)
+            v.decorative()
+        }
+        if spec.disabled {
+            v.describe(ui.DISABLED, label)
+        } else {
+            raktui.typed(mut v, label, value.draft, words, ui.Insets.zero(), spec.read_only) { move draft => send(value.typed(move draft)) }
+            if live && value.draft.trim().len() > 0 {
+                v.on_key(.Enter, ui.Mods {}, send(value.commit()))
+                v.on_input { move e => if e.kind is .Blur { .Send(send(value.commit())) } else { .Pass } }
+            }
+            if live && value.draft.len() == 0 && value.tags.len() > 0 {
+                v.on_key(.Backspace, ui.Mods {}, send(value.without(value.tags.len() - 1)))
+            }
+        }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}

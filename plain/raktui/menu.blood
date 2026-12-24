@@ -1,0 +1,498 @@
+/// Menus: under a button, where the page was right-clicked, along a bar, and the menus that open out of them.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum MenuKind {
+    Item
+    /// Ticked or not; picking it leaves the menu open.
+    Check
+    /// One of several, dotted when it is the chosen one.
+    Radio
+    /// A heading over the entries after it.
+    Label
+    Line
+}
+
+pub struct MenuItem {
+    pub kind: MenuKind = .Item
+    /// What picking it answers; its label where this is empty.
+    pub id: str = ""
+    pub label: str = ""
+    /// From `raktui.icons`; empty for none.
+    pub icon: str = ""
+    /// Shown beside it, written as "mod+shift+d". The app answers the keys themselves.
+    pub shortcut: str = ""
+    pub danger: bool = false
+    pub checked: bool = false
+    pub disabled: bool = false
+    /// A menu that opens beside it.
+    pub items: Vec<MenuItem> = []
+}
+
+/// No entry: a menu that is open with nothing lit.
+const MENU_UNLIT: u64 = 0xffffffff
+
+/// Which menu is open and what is lit in it. The app keeps one for each menu, or one for a whole bar, and hands it every
+/// `MenuEvent` with `take`.
+pub struct MenuState {
+    /// The lit entry of each open level; empty while the menu is closed.
+    path: Vec<u64> = []
+    /// Where a context menu was asked for.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The bar's open menu.
+    bar: u64 = 0
+    /// The word being typed at it, and how many letters have been.
+    said: str = ""
+    typed: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum MenuEvent {
+    Open
+    /// Opened from the keyboard, with its first or last entry lit.
+    OpenLit { last: bool }
+    /// Its first entry lit when it was asked for by a key.
+    OpenAt { x: f32, y: f32, lit: bool = false }
+    Close
+    /// Escape: one level up, and out of the first.
+    Back
+    Lit { level: u64, ix: u64 }
+    Leave { level: u64 }
+    Down
+    Up
+    First
+    Last
+    /// Right, into a submenu or on to the bar's next menu; Left, out again or to the one before.
+    In
+    Out
+    /// Enter.
+    Go
+    Pick { level: u64, ix: u64 }
+    /// `on` where it goes on with the word before it.
+    Letter { ch: u32, on: bool = false }
+    /// The bar's menu `ix`, its first entry lit when it was opened by a key.
+    Bar { ix: u64, lit: bool = false }
+}
+
+pub fn MenuState.open(s: MenuState) -> bool { s.path.len() > 0 }
+
+/// The place of the entry lit in the menu opened last.
+pub fn MenuState.lit(s: MenuState) -> Option<u64> {
+    let n = s.path.len()
+    if n == 0 || s.path[n - 1] == MENU_UNLIT { .None } else { .Some(s.path[n - 1]) }
+}
+
+fn MenuItem.can(e: MenuItem) -> bool { !e.disabled && e.kind != .Label && e.kind != .Line }
+
+fn MenuItem.answer(e: MenuItem) -> str { if e.id.len() > 0 { e.id.clone() } else { e.label.clone() } }
+
+/// The entry after `from` that can be picked, or before it, round the end.
+fn next_in_menu(list: Vec<MenuItem>, from: u64, back: bool) -> u64 {
+    let n = list.len()
+    if n == 0 { return MENU_UNLIT }
+    let at = if from < n { from } else if back { 0 } else { n - 1 }
+    for _ in 0..n {
+        at = if back { if at == 0 { n - 1 } else { at - 1 } } else if at + 1 == n { 0 } else { at + 1 }
+        if list[at].can() { return at }
+    }
+    MENU_UNLIT
+}
+
+/// The entries of the menu open at `level`.
+fn menu_entries_at(entries: Vec<MenuItem>, path: Vec<u64>, level: u64) -> Vec<MenuItem> {
+    let list = entries.clone()
+    for i in 0..level {
+        if i < path.len() && path[i] < list.len() {
+            let under = list[path[i]].items.clone()
+            list = move under
+        }
+    }
+    list
+}
+
+/// Answers what happened in the menu of `entries`. Gives the `id` of an entry that was picked: for a check or a radio the
+/// app changes its value, and the menu stays.
+pub fn MenuState.take(mut s: MenuState, entries: Vec<MenuItem>, ev: MenuEvent) -> Option<str> {
+    let deep = s.path.len()
+    let level = if deep > 0 { deep - 1 } else { 0 }
+    let list = menu_entries_at(entries, s.path, level)
+    let lit = if deep > 0 { s.path[level] } else { MENU_UNLIT }
+    match ev {
+        .Open | .Bar { .. } => { s.start(MENU_UNLIT) }
+        .OpenLit { last } => { s.start(next_in_menu(entries, MENU_UNLIT, last)) }
+        .OpenAt { x, y, lit: first } => {
+            s.start(if first { next_in_menu(entries, MENU_UNLIT, false) } else { MENU_UNLIT })
+            s.x = x
+            s.y = y
+        }
+        .Close => { s.path = [] }
+        .Back => { if deep > 0 { s.back_to(deep - 1) } }
+        .Lit { level: on, ix } => {
+            if on < deep {
+                let here = menu_entries_at(entries, s.path, on)
+                s.back_to(on)
+                s.path.push(ix)
+                if ix < here.len() && here[ix].can() && here[ix].items.len() > 0 { s.path.push(MENU_UNLIT) }
+            }
+        }
+        .Leave { level: on } => { if on + 1 == deep { s.path[on] = MENU_UNLIT } }
+        .Down => { if deep > 0 { s.path[level] = next_in_menu(list, lit, false) } }
+        .Up => { if deep > 0 { s.path[level] = next_in_menu(list, lit, true) } }
+        .First => { if deep > 0 { s.path[level] = next_in_menu(list, MENU_UNLIT, false) } }
+        .Last => { if deep > 0 { s.path[level] = next_in_menu(list, MENU_UNLIT, true) } }
+        .Letter { ch, on } => {
+            if deep == 0 { return .None }
+            let said = if on { s.said.clone() } else { "" }
+            said = "$said${std.text.from_scalar(ch)}"
+            let at: Option<u64> = if lit < list.len() { .Some(lit) } else { .None }
+            let found = name_sought(list.len(), at, said) { i, want => list[i].can() && list[i].label.lower().starts_with(want) }
+            // A space no entry goes on with is a press.
+            if ch == 32u32 && found is .None { return s.pick(list, level, lit) }
+            s.said = move said
+            s.typed += 1
+            if found is .Some(ix) { s.path[level] = ix }
+        }
+        .In => { if lit < list.len() && list[lit].items.len() > 0 { s.path.push(next_in_menu(list[lit].items, MENU_UNLIT, false)) } }
+        .Out => { if deep > 1 { s.back_to(deep - 1) } }
+        .Go => { return s.pick(list, level, lit) }
+        .Pick { level: on, ix } => { if on < deep { return s.pick(menu_entries_at(entries, s.path, on), on, ix) } }
+    }
+    .None
+}
+
+fn MenuState.start(mut s: MenuState, lit: u64) {
+    s.path = [lit]
+    s.typed = 0
+}
+
+fn MenuState.back_to(mut s: MenuState, levels: u64) {
+    let kept: Vec<u64> = []
+    for i in 0..levels { kept.push(s.path[i]) }
+    s.path = move kept
+}
+
+fn MenuState.pick(mut s: MenuState, list: Vec<MenuItem>, level: u64, ix: u64) -> Option<str> {
+    if ix >= list.len() || !list[ix].can() { return .None }
+    if list[ix].items.len() > 0 {
+        s.back_to(level)
+        s.path.push(ix)
+        s.path.push(next_in_menu(list[ix].items, MENU_UNLIT, false))
+        return .None
+    }
+    if list[ix].kind == .Item { s.path = [] }
+    .Some(list[ix].answer())
+}
+
+/// One menu of a bar.
+pub struct BarMenu { pub label: str, pub items: Vec<MenuItem> = [], pub disabled: bool = false }
+
+/// `MenuState.take` for a bar's state.
+pub fn MenuState.take_bar(mut s: MenuState, menus: Vec<BarMenu>, ev: MenuEvent) -> Option<str> {
+    if menus.len() == 0 { return .None }
+    if ev is .Bar { ix, lit } {
+        if ix >= menus.len() { return .None }
+        s.bar = ix
+        s.start(if lit { next_in_menu(menus[ix].items, MENU_UNLIT, false) } else { MENU_UNLIT })
+        return .None
+    }
+    let now = if s.bar < menus.len() { s.bar } else { 0 }
+    let list = menu_entries_at(menus[now].items, s.path, if s.path.len() > 0 { s.path.len() - 1 } else { 0 })
+    let lit = if s.path.len() > 0 { s.path[s.path.len() - 1] } else { MENU_UNLIT }
+    let leaf = !(lit < list.len() && list[lit].items.len() > 0)
+    let back = ev is .Out && s.path.len() == 1
+    if s.path.len() > 0 && (back || (ev is .In && leaf)) {
+        let n = menus.len()
+        for _ in 0..n {
+            now = if back { if now == 0 { n - 1 } else { now - 1 } } else if now + 1 == n { 0 } else { now + 1 }
+            if !menus[now].disabled { break }
+        }
+        s.bar = now
+        s.start(next_in_menu(menus[now].items, MENU_UNLIT, false))
+        return .None
+    }
+    s.take(menus[now].items, ev)
+}
+
+pub struct MenuSpec {
+    /// What the menu is called for assistive technology.
+    pub name: str = ""
+    pub side: raktui.Side = .Bottom
+    pub along: raktui.Along = .Start
+    pub gap: f32 = 5.0
+    /// The plainer look of `drop_menu`.
+    pub plain: bool = false
+}
+
+/// The menu of `entries` beside the control `anchor`, while `state` says it is open. The control sends `.Open`; `opens_menu`
+/// gives it the arrow keys. A press elsewhere and Escape close it, and the control has the focus again.
+pub fn menu<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Id, entries: Vec<MenuItem>, state: MenuState, spec: MenuSpec, send: |MenuEvent| -> Msg,
+) {
+    if !state.open() { return }
+    let layer = raktui.open_layer(mut v, t, key, true)
+    outside_press(mut v, send(.Close))
+    menu_keys(mut v, t, state, send)
+    menu_level(mut v, t, t.place_of(anchor) ?? ui.Rect.zero(), entries, state, 0, spec, send)
+    raktui.close_layer(mut v, move layer)
+}
+
+/// Right after a control that opens a menu: the arrows open it with an entry lit.
+pub fn opens_menu<Msg>(mut v: ui.View<Msg>, send: |MenuEvent| -> Msg) {
+    v.on_key(.Down, ui.Mods {}, send(.OpenLit { last: false }))
+    v.on_key(.Up, ui.Mods {}, send(.OpenLit { last: true }))
+}
+
+/// What a press on the control `id` sends. Enter and Space press it too, with the focus showing: they light the first entry.
+fn menu_press(t: raktui.Theme, id: ui.Id) -> MenuEvent { if t.live.focus == id { .OpenLit { last: false } } else { .Open } }
+
+fn menu_keys<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: MenuState, send: |MenuEvent| -> Msg) {
+    let none = ui.Mods {}
+    let on = state.typed > 0 && !rests(mut v, t, "word${state.typed}", WORD_MS)
+    v.key(.Escape, none, send(.Back))
+    v.key(.Tab, none, send(.Close))
+    v.key(.Down, none, send(.Down))
+    v.key(.Up, none, send(.Up))
+    v.key(.Home, none, send(.First))
+    v.key(.PageUp, none, send(.First))
+    v.key(.End, none, send(.Last))
+    v.key(.PageDown, none, send(.Last))
+    v.key(.Right, none, send(.In))
+    v.key(.Left, none, send(.Out))
+    v.key(.Enter, none, send(.Go))
+    v.key(.Space, none, send(if on { .Letter { ch: 32u32, on } } else { .Go }))
+    for ch in 97u32..123u32 { v.key(.Char { ch }, none, send(.Letter { ch, on })) }
+    for ch in 48u32..58u32 { v.key(.Char { ch }, none, send(.Letter { ch, on })) }
+}
+
+/// One open menu, then the one open out of it.
+fn menu_level<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, a: ui.Rect, list: Vec<MenuItem>, state: MenuState, level: u64, spec: MenuSpec, send: |MenuEvent| -> Msg,
+) {
+    let p = t.part(if spec.plain { raktui.parts.menus.DROP_PANEL } else { raktui.parts.menus.PANEL })
+    let least = if spec.plain { LEAST } else { p.w }
+    let anchor = if level == 0 { raktui.AnchorSpec { side: spec.side, along: spec.along, gap: spec.gap, min_w: least, max_w: MENU_WIDEST } }
+        else { raktui.AnchorSpec { side: .Right, gap: 4.0, shift: 0.0 - p.insets().top, min_w: least, max_w: MENU_WIDEST } }
+    let lit = state.path[level]
+    // What the pointer lit opens after a moment, what a key did at once.
+    let out = level + 1 < state.path.len() && lit < list.len()
+        && (rests(mut v, t, "sub$level-$lit", SUBMENU_WAIT_MS) || state.path[state.path.len() - 1] != MENU_UNLIT || level + 2 < state.path.len())
+    let beside: Option<ui.Rect> = if out { t.place_of(v.scope_id().child("level${level + 1}").child("at").child("panel")) } else { .None }
+    let ground = v.open_stack("level$level", ui.Box { w: .Fill, h: .Fill })
+    let held = raktui.open_spot_at(mut v, t, a, anchor)
+    if level == 0 && spec.name.len() > 0 { v.describe(0u8, spec.name) }
+    raktui.stands_as(mut v, .Menu)
+    let i = p.insets()
+    // A line runs from edge to edge, so the entries keep off the sides by themselves.
+    let pad = ui.Insets { left: p.edge.left, top: i.top, right: p.edge.right, bottom: i.bottom }
+    let b = ui.Box { w: .Hug, h: .Hug, min_w: least, max_w: held.room.max_w, max_h: held.room.max_h, pad }
+    let box = raktui.open(mut v, t, "box", p, .Scroll, b, raktui.Wear {})
+    let from = ui.Id.none()
+    for ix in 0..list.len() {
+        let id = menu_entry(mut v, t, list[ix], level, ix, lit == ix, state.path, beside, spec.plain, send)
+        if lit == ix { from = id }
+    }
+    raktui.close(mut v, move box, p, raktui.Wear {})
+    let quit = send(.Leave { level })
+    if level + 1 == state.path.len() && lit != MENU_UNLIT {
+        v.on_input { move e => if e.kind is .Leave { .Send(quit) } else { .Pass } }
+        raktui.tab_skip(mut v)
+    }
+    raktui.close_spot(mut v, move held)
+    v.end(move ground)
+    if out {
+        menu_level(mut v, t, t.place_of(from) ?? ui.Rect.zero(), list[lit].items, state, level + 1, spec, send)
+    }
+}
+
+/// The widest a menu gets.
+const MENU_WIDEST: f32 = 416.0
+
+fn menu_skin(e: MenuItem, lit: bool, inside: bool, plain: bool) -> raktui.PartId {
+    if plain { return if e.disabled { raktui.parts.menus.DROP_ITEM_HELD } else if lit { raktui.parts.menus.DROP_ITEM_LIT } else { raktui.parts.menus.DROP_ITEM } }
+    if e.kind == .Check { return if e.disabled { raktui.parts.menus.CHECK_HELD } else if lit { raktui.parts.menus.CHECK_LIT } else { raktui.parts.menus.CHECK } }
+    if e.kind == .Radio { return if e.disabled { raktui.parts.menus.RADIO_HELD } else if lit { raktui.parts.menus.RADIO_LIT } else { raktui.parts.menus.RADIO } }
+    if e.disabled { return raktui.parts.menus.ITEM_HELD }
+    if e.items.len() > 0 { return if inside { raktui.parts.menus.SUB_OPEN } else if lit { raktui.parts.menus.SUB_LIT } else { raktui.parts.menus.SUB } }
+    if e.danger { return if lit { raktui.parts.menus.DANGER_LIT } else { raktui.parts.menus.DANGER } }
+    if lit { raktui.parts.menus.ITEM_LIT } else { raktui.parts.menus.ITEM }
+}
+
+/// Draws one entry and gives its id, for what opens beside it. `beside` is the menu open out of another entry.
+fn menu_entry<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, e: MenuItem, level: u64, ix: u64, lit: bool, path: Vec<u64>, beside: Option<ui.Rect>, plain: bool, send: |MenuEvent| -> Msg,
+) -> ui.Id {
+    let home = t.part(if plain { raktui.parts.menus.DROP_PANEL } else { raktui.parts.menus.PANEL })
+    if e.kind == .Line {
+        let p = t.part(if plain { raktui.parts.menus.DROP_LINE } else { raktui.parts.menus.LINE })
+        let st = v.style(ui.Style { bg: .Some(p.bg ?? ui.Color.clear()) })
+        v.col("e$ix", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: p.margin.top, right: 0.0, bottom: p.margin.bottom } }) { v =>
+            v.rect("line", ui.Box { style: st, w: .Fill, h: .Fixed { pt: p.h } })
+            v.decorative()
+        }
+        return ui.Id.none()
+    }
+    let row = v.open_col("e$ix", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: home.pad.left, top: 0.0, right: home.pad.right, bottom: 0.0 } })
+    let id = v.scope_id().child("i")
+    if e.kind == .Label {
+        let p = t.part(if plain { raktui.parts.menus.DROP_LABEL } else { raktui.parts.menus.LABEL })
+        raktui.box(mut v, t, "i", p, .Row, ui.Box { w: .Fill, h: .Hug }) { v => raktui.text(mut v, "label", p, e.label) }
+        v.end(move row)
+        return id
+    }
+    // The way to a submenu may lead over other entries. One that the pointer stops on is lit all the same.
+    let to: Option<ui.Rect> = if beside is .Some(_) && !lit && v.hovered() == id && rests(mut v, t, "aside", ASIDE_MS) { .None } else { beside }
+    // The pointer went on into the menu that opened, or the arrow keys did.
+    let inside = lit && level + 1 < path.len() && path[path.len() - 1] != MENU_UNLIT
+    let p = t.part(menu_skin(e, lit, inside, plain))
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }
+    let outer = v.open_stack("i", outer_box(mut v, p, b, raktui.Wear {}))
+    if !e.disabled { v.on_click(send(.Pick { level, ix })) }
+    v.describe((if e.checked { ui.CHECKED } else { 0u8 }) | (if e.disabled { ui.DISABLED } else { 0u8 }) | (if e.items.len() > 0 && lit && level + 1 < path.len() { ui.EXPANDED } else { 0u8 }), e.label)
+    raktui.stands_as(mut v, .MenuItem)
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+    if e.kind == .Check || e.kind == .Radio { menu_mark(mut v, t, e, lit) }
+    if e.icon.len() > 0 {
+        let icon = t.part(if e.disabled { raktui.parts.menus.ICON_HELD } else if inside { raktui.parts.menus.ICON_OPEN } else if lit { raktui.parts.menus.ICON_LIT } else { raktui.parts.menus.ICON })
+        raktui.icon(mut v, "icon", e.icon, icon.w, if e.danger && !e.disabled { p.fg } else { icon.fg })
+    }
+    raktui.text_in(mut v, "label", p, e.label, .Fill, p.fg)
+    if e.items.len() > 0 {
+        let caret = t.part(if lit { raktui.parts.menus.CARET_OPEN } else { raktui.parts.menus.CARET })
+        raktui.icon(mut v, "caret", raktui.icons.CARET_RIGHT, caret.w, caret.fg)
+    } else if e.shortcut.len() > 0 {
+        let keys = t.part(if lit { raktui.parts.menus.KEYS_LIT } else { raktui.parts.menus.KEYS })
+        raktui.text_in(mut v, "keys", keys, chord_said(t, e.shortcut), .Hug, if e.disabled || e.danger { p.fg } else { keys.fg })
+        v.decorative()
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if !e.disabled && !lit {
+        let light = send(.Lit { level, ix })
+        let way = t.live.rests.clone()
+        v.on_input { move ev =>
+            if !(ev.kind is .Move) { return .Pass }
+            if to is .Some(r) && way.heading(ev.rect.x + ev.x, ev.rect.y + ev.y, r) { .Pass } else { .Send(light) }
+        }
+    }
+    if lit && level + 1 == path.len() && v.hovered() != id { v.rect(raktui.IN_SIGHT, ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } }) }
+    v.end(move row)
+    id
+}
+
+/// The tick of a check, or a radio's dot.
+fn menu_mark<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: MenuItem, lit: bool) {
+    let slot = t.part(raktui.parts.menus.MARK_SLOT)
+    let tick = t.part(if e.disabled { raktui.parts.menus.MARK_HELD } else if lit { raktui.parts.menus.MARK_LIT } else { raktui.parts.menus.MARK })
+    v.row("mark", ui.Box { w: .Fixed { pt: slot.w }, h: .Fixed { pt: slot.h }, align: .Center, justify: .Center }) { v =>
+        if e.checked && e.kind == .Check { raktui.icon(mut v, "tick", raktui.icons.CHECK, tick.w, tick.fg, .Bold) }
+        if e.checked && e.kind == .Radio {
+            let dot = t.part(raktui.parts.menus.DOT)
+            let round = v.style(ui.Style { bg: .Some(if e.disabled { tick.fg } else { dot.bg ?? tick.fg }), radius: dot.w / 2.0 })
+            v.row("middle", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => v.rect("dot", ui.Box { style: round, w: .Fixed { pt: dot.w }, h: .Fixed { pt: dot.h } }) }
+            v.decorative()
+        }
+    }
+}
+
+/// A plain button with a menu under it.
+pub fn drop_menu<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, entries: Vec<MenuItem>, state: MenuState, disabled: bool, along: raktui.Along, send: |MenuEvent| -> Msg,
+) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { v =>
+        let id = v.scope_id().child("trigger")
+        let skin = if disabled { raktui.parts.menus.DROP_HELD } else if state.open() { raktui.parts.menus.DROP_OPEN } else { raktui.parts.menus.DROP }
+        let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center }
+        if disabled {
+            raktui.hold(mut v, t, "trigger", skin, b, label, raktui.Wear {}) { v, p => raktui.text(mut v, "label", p, label) }
+        } else {
+            raktui.press(mut v, t, "trigger", skin, b, label, if state.open() { ui.EXPANDED } else { 0u8 }, raktui.Wear { gives: .Some(true) }, send(menu_press(t, id))) { v, p, _ => raktui.text(mut v, "label", p, label) }
+            opens_menu(mut v, send)
+        }
+        menu(mut v, t, "menu", id, entries, state, MenuSpec { name: label.clone(), along, gap: 4.0, plain: true }, send)
+    }
+}
+
+/// A `raktui.button` with a menu.
+pub fn dropdown_menu<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, button: raktui.ButtonSpec, entries: Vec<MenuItem>, state: MenuState, spec: MenuSpec, send: |MenuEvent| -> Msg,
+) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { v =>
+        let id = v.scope_id().child("trigger")
+        raktui.button(mut v, t, "trigger", label, raktui.ButtonSpec { open: state.open(), ..button.clone() }, send(menu_press(t, id)))
+        if !button.disabled && !button.loading { opens_menu(mut v, send) }
+        menu(mut v, t, "menu", id, entries, state, spec, send)
+    }
+}
+
+/// A menu where the box declared just before this is right-clicked, or by Shift and F10 at what has the focus in it. The two stand
+/// in a stack of their own.
+pub fn context_menu<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, entries: Vec<MenuItem>, state: MenuState, send: |MenuEvent| -> Msg) {
+    v.on_input { move e =>
+        match e.kind {
+            .Down { button: .Right, .. } => .Send(send(.OpenAt { x: e.rect.x + e.x, y: e.rect.y + e.y }))
+            _ => .Pass
+        }
+    }
+    raktui.menus(mut v)
+    if !state.open() {
+        if t.live.around.contains(v.scope_id()) && t.place_of(t.live.typing) is .Some(r) {
+            v.key(.F { n: 10u8 }, ui.Mods { shift: true }, send(.OpenAt { x: r.x, y: r.y + r.h, lit: true }))
+        }
+        return
+    }
+    let layer = raktui.open_layer(mut v, t, key, true)
+    outside_press(mut v, send(.Close))
+    menu_keys(mut v, t, state, send)
+    menu_level(mut v, t, ui.Rect.new(state.x, state.y, 0.0, 0.0), entries, state, 0, MenuSpec { name: name.clone() }, send)
+    raktui.close_layer(mut v, move layer)
+}
+
+/// A row of menus. While one is open the others open as the pointer passes over them, and by Left and Right. Its state
+/// takes events with `take_bar`.
+pub fn menubar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, menus: Vec<BarMenu>, state: MenuState, send: |MenuEvent| -> Msg) {
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { v =>
+        let bar = t.part(raktui.parts.menus.BAR)
+        let ids: Vec<ui.Id> = []
+        let d = raktui.open(mut v, t, "bar", bar, .Row, ui.Box { w: .Hug, h: .Fixed { pt: bar.h }, align: .Center }, raktui.Wear {})
+        v.describe(0u8, name)
+        for ix in 0..menus.len() {
+            let m = "m$ix"
+            ids.push(v.scope_id().child(m))
+            let open = state.open() && state.bar == ix
+            let skin = if menus[ix].disabled { raktui.parts.menus.BAR_HELD } else if open { raktui.parts.menus.BAR_OPEN } else { raktui.parts.menus.BAR_ITEM }
+            let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center }
+            if menus[ix].disabled {
+                raktui.hold(mut v, t, m, skin, b, menus[ix].label, raktui.Wear {}) { v, p => raktui.text(mut v, "label", p, menus[ix].label) }
+            } else {
+                raktui.press(mut v, t, m, skin, b, menus[ix].label, if open { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, send(.Bar { ix, lit: t.live.focus == v.scope_id().child(m) })) { v, p, _ => raktui.text(mut v, "label", p, menus[ix].label) }
+                v.on_key(.Down, ui.Mods {}, send(.Bar { ix, lit: true }))
+            }
+        }
+        raktui.close(mut v, move d, bar, raktui.Wear {})
+        if state.open() && state.bar < menus.len() { bar_layer(mut v, t, menus, ids, state, send) }
+    }
+}
+
+fn bar_layer<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, menus: Vec<BarMenu>, ids: Vec<ui.Id>, state: MenuState, send: |MenuEvent| -> Msg) {
+    let layer = raktui.open_layer(mut v, t, "menu", true)
+    outside_press(mut v, send(.Close))
+    menu_keys(mut v, t, state, send)
+    // The layer keeps the pointer from the bar under it, so the bar's items have a stand-in in the layer.
+    for ix in 0..menus.len() {
+        if menus[ix].disabled || ix == state.bar { continue }
+        let r = t.place_of(ids[ix]) ?? ui.Rect.zero()
+        let st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+        v.col("over$ix", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) { v =>
+            v.rect("zone", ui.Box { style: st, w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h } })
+            v.on_click(send(.Bar { ix }))
+            raktui.tab_skip(mut v)
+            v.decorative()
+            v.on_input { move e => if e.kind is .Move { .Send(send(.Bar { ix })) } else { .Pass } }
+        }
+    }
+    menu_level(mut v, t, t.place_of(ids[state.bar]) ?? ui.Rect.zero(), menus[state.bar].items, state, 0, MenuSpec { name: menus[state.bar].label.clone() }, send)
+    raktui.close_layer(mut v, move layer)
+}
+
+/// The library's own entries in the tongue of the app.
+fn menu_said(t: raktui.Theme, items: Vec<MenuItem>) -> Vec<MenuItem> { [MenuItem { label: t.say(x.label), ..x.clone() } for x in items] }

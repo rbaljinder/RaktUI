@@ -1,0 +1,134 @@
+/// A list of options that stands in the page.
+namespace raktui
+
+pub struct ListboxSpec {
+    pub disabled: bool = false
+    pub read_only: bool = false
+    /// Said when there is no option.
+    pub empty: str = ""
+}
+
+/// One choice from `options`. The keyboard walks the list without choosing; Enter or Space chooses.
+pub fn listbox<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, options: Vec<raktui.ListOption>, chosen: Option<u64>, state: raktui.ListState,
+    spec: ListboxSpec, send: |move raktui.Picked| -> Msg,
+) {
+    let one: Vec<u64> = match chosen { .Some(ix) if ix < options.len() => [ix], _ => [] }
+    listbox_box(mut v, t, key, label, options, one, state, spec, send)
+}
+
+/// Several choices: each press or Enter takes one in or leaves it out.
+pub fn listbox_multi<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, options: Vec<raktui.ListOption>, chosen: Vec<u64>, state: raktui.ListState,
+    spec: ListboxSpec, send: |move raktui.Picked| -> Msg,
+) {
+    listbox_box(mut v, t, key, label, options, [c for c in chosen if c < options.len()], state, spec, send)
+}
+
+/// The most a listbox is high before it scrolls, `18rem` in the stylesheet.
+const LISTBOX_TALL: f32 = 288.0
+
+fn listbox_measure(t: raktui.Theme) -> ListMeasure {
+    let line = t.part(raktui.parts.selects.LINE)
+    let p = t.part(raktui.parts.selects.LISTBOX)
+    ListMeasure {
+        gap: p.row_gap, heading: t.part(raktui.parts.selects.GROUP).h, line: line.h, above: line.margin.top, below: line.margin.bottom
+        before: p.pad.top, after: p.pad.bottom
+    }
+}
+
+/// The answer of the list to a key; `at` is the option the keyboard is on.
+fn listbox_key(pieces: Vec<ListPiece>, at: Option<u64>, s: ListState, e: ui.InputEvent) -> Option<Picked> {
+    let order = list_order(pieces)
+    if e.kind is .Key { key, repeat: _ } && !e.mods.cmd && !e.mods.ctrl && !e.mods.opt {
+        match key {
+            .Down | .Up => return .Some(just(s.lighting(list_next(order, at, key == .Up))))
+            .Home => return .Some(just(s.lighting(list_first(order))))
+            .End => return .Some(just(s.lighting(list_last(order))))
+            .PageDown | .PageUp => return .Some(just(s.lighting(list_page(order, at, key == .PageUp))))
+            .Enter => if at is .Some(ix) { return .Some(Picked { state: s.lighting(at), pick: .Option { ix } }) }
+            _ => ()
+        }
+    }
+    let text = typed_text(e)
+    if text.len() == 0 { return .None }
+    let word = s.seeking(text, e.time_ns)
+    // A space is a letter while a word that goes on with it is being typed, and otherwise a press.
+    if text == " " && (word == " " || list_seek(pieces, order, at, word) is .None) { return if at is .Some(ix) { .Some(Picked { state: ListState { sought: "", ..s.lighting(at) }, pick: .Option { ix } }) } else { .None } }
+    let next = ListState { sought: word.clone(), sought_at: e.time_ns, ..s.clone() }
+    .Some(just(if list_seek(pieces, order, at, word) is .Some(ix) { next.lighting(.Some(ix)) } else { next.clone() }))
+}
+
+/// The option at `y` from the top of the list.
+fn listbox_under(plan: ListPlan, pieces: Vec<ListPiece>, y: f32) -> Option<u64> {
+    for r in plan.rows { if r.kind == .Piece && y >= r.y && y < r.y + r.h && pieces[r.ix].can { return .Some(r.ix) } }
+    .None
+}
+
+fn listbox_box<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, options: Vec<raktui.ListOption>, chosen: Vec<u64>, state: raktui.ListState,
+    spec: ListboxSpec, send: |move raktui.Picked| -> Msg,
+) {
+    let id = v.scope_id().child(key)
+    let p = t.part(if spec.disabled { raktui.parts.selects.LISTBOX_OFF } else { raktui.parts.selects.LISTBOX })
+    if options.len() == 0 && spec.empty.len() > 0 {
+        raktui.box(mut v, t, key, p, .Col, ui.Box { w: .Fill, max_w: p.w, h: .Hug, pad: ui.Insets.zero() }) { v => finder_none(mut v, t, spec.empty, "") }
+        return
+    }
+    let pieces: Vec<ListPiece> = [ListPiece { label: o.label.clone(), group: o.group.clone(), can: !o.disabled && !spec.disabled, h: finder_row_h(t, o.detail.len() > 0) } for o in options]
+    let order = list_order(pieces)
+    let at: Option<u64> = if list_find(order, state.lit) is .Some(_) { state.lit } else if chosen.len() > 0 && list_find(order, .Some(chosen[0])) is .Some(_) { .Some(chosen[0]) } else { list_first(order) }
+    let live = !spec.disabled && order.len() > 0
+    let edges = p.edge.top + p.edge.bottom
+    let most = LISTBOX_TALL - edges
+    let plan = list_plan_in(pieces, listbox_measure(t), most)
+    let now = ListState { lit: at, ..state.clone() }
+    if t.size_of(id) is .Some(s) && s.1 > edges { now.top = list_top(plan, s.1 - edges, now) }
+    let look = if live { t.state(mut v, id) } else { raktui.State.Rest }
+    let tall = (if plan.tall < most { plan.tall } else { most }) + edges
+    let b = ui.Box { w: .Fill, max_w: p.w, h: .Fixed { pt: tall }, pad: p.edge }
+    let outer = v.open_stack(key, outer_box(mut v, p, b, raktui.Wear {}))
+    if live { v.on_click(send(just(now.clone()))) }
+    v.describe(if live { 0u8 } else { ui.DISABLED }, label)
+    let d = open_in(mut v, t, move outer, id, p, .Col, b, raktui.Wear {})
+    let rows = list_rows(mut v, "items", plan, most, p.pad.left, now)
+    let (seen, top, inset) = (rows.seen, rows.top, p.edge.top)
+    for i in 0..plan.rows.len() {
+        let r = plan.rows[i]
+        let place = list_place(mut v, plan, i)
+        match r.kind {
+            .Line => list_line(mut v, t.part(raktui.parts.selects.LINE))
+            .Heading => finder_heading(mut v, t, options[r.ix].group)
+            .Piece => {
+                let on = select_has(chosen, r.ix)
+                let skin = if options[r.ix].disabled || (spec.disabled && !on) { raktui.parts.selects.LISTBOX_ITEM_OFF } else if on { raktui.parts.selects.LISTBOX_ITEM_ON } else { raktui.parts.selects.LISTBOX_ITEM }
+                let lit = look == .Focus && at is .Some(a) && a == r.ix
+                let q = t.part_in(skin, if lit { .Focus } else { .Rest }).to_owned()
+                // Every option of a disabled list is drawn at 0.45, its ground too.
+                if spec.disabled {
+                    q.fg = t.part(raktui.parts.selects.LISTBOX_ITEM_OFF).fg
+                    if q.bg is .Some(c) { q.bg = .Some(finder_faint(t, c)) }
+                }
+                option_row(mut v, t, q, raktui.ListOption { disabled: options[r.ix].disabled || spec.disabled, ..options[r.ix].clone() }, on, "", r.h, .None)
+                v.describe((if on { ui.SELECTED } else { 0u8 }) | (if pieces[r.ix].can { 0u8 } else { ui.DISABLED }), options[r.ix].label)
+            }
+        }
+        v.end(move place)
+    }
+    list_rows_close(mut v, move rows)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if !live { return }
+    v.on_input { move e => match e.kind {
+        // Taken, a press comes back as the release that chooses, and brings the focus.
+        .Down { button, clicks: _ } if button is .Left => .Take
+        .Up { button: _ } => match listbox_under(plan, pieces, e.y - inset + top) {
+            .Some(ix) if !spec.read_only => .Send(send(Picked { state: ListState { follow: false, top, ..now.lighting(.Some(ix)) }, pick: .Option { ix } }))
+            _ => .Pass
+        }
+        .Wheel { dx: _, dy, precise: _ } if plan.tall > most => .Send(send(just(ListState { top: list_reveal(top + dy, seen, plan.tall, top + dy, 0.0), follow: false, ..now.clone() })))
+        _ => match listbox_key(pieces, at, now, e) {
+            .Some(answer) => .Send(send(if spec.read_only { just(answer.state.clone()) } else { answer }))
+            .None => .Pass
+        }
+    } }
+}

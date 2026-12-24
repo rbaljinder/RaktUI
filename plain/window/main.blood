@@ -1,0 +1,79 @@
+/// A window of an app's own, opened with Blood's `ui.app.Runner`, with RaktUI's components in it beside the app's own words.
+namespace window
+
+enum Msg {
+    Rows(raktui.TableEvent)
+    Chart(raktui.ChartEvent)
+    Answer(raktui.DrawnEvent)
+}
+
+struct Desk {
+    t: raktui.Theme
+    drives: raktui.TableState = raktui.TableState {}
+    chart: raktui.ChartState = raktui.ChartState {}
+    answer: raktui.DrawnAnswer
+    said: raktui.DrawnState = raktui.DrawnState {}
+    last: str = "nothing yet"
+}
+
+const DRIVES: [(str, str, u64); 5] = [("Town hall", "Mon 12 Jan", 48), ("Library", "Wed 14 Jan", 31), ("School gym", "Fri 16 Jan", 77), ("Fire station", "Mon 19 Jan", 22), ("Station square", "Thu 22 Jan", 64)]
+
+/// What a model might have said, as it came.
+const SAID: str = r#"{"id":"w","kind":"words","text":"**Two drives need more people**: the fire station and the library are under half full."}
+{"id":"b","kind":"buttons","items":[{"label":"Call the fire station","action":"call","look":"primary"}]}
+"#
+
+fn columns() -> Vec<raktui.TableColumn> { [raktui.TableColumn { label: "Drive", sortable: true }, raktui.TableColumn { label: "Day" }, raktui.TableColumn { label: "Donors", sortable: true }] }
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    let t = s.t
+    // Before the first of RaktUI's controls.
+    t.ready(mut v)
+    let page = v.style(ui.Style { bg: .Some(t.ground()) })
+    v.scroll("page", ui.Box { style: page, w: .Fill, h: .Fill, gap: 20.0, pad: ui.Insets.all(24.0) }) { v =>
+        // Words of the app's own, drawn with the toolkit alone.
+        v.text("own", "Pressed in the answer: ${s.last}", v.style(ui.Style { color: .Some(t.ink()) }))
+        raktui.line_chart(mut v, t, "chart", "Donors a day", ["Mon", "Tue", "Wed", "Thu", "Fri"], [raktui.ChartSeries { label: "Donors", values: raktui.chart_values([48.0, 52.0, 31.0, 60.0, 77.0]) }], s.chart, raktui.ChartSpec {}) { e => .Chart(e) }
+        raktui.data_table(mut v, t, "drives", columns(), s.drives, raktui.TableSpec {}, { row, col => .Text(match col { 0 => DRIVES[row].0.clone(), 1 => DRIVES[row].1.clone(), _ => "${DRIVES[row].2}" }) }, { move e => .Rows(move e) }) { _v, move _piece => }
+        raktui.drawn_answer(mut v, t, "answer", s.answer, s.said, raktui.DrawnSpec {}) { move e => .Answer(move e) }
+    }
+}
+
+fn on(mut s: Desk, move msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+    match move msg {
+        .Rows(e) => {
+            let _ = s.drives.take(columns(), raktui.TableSpec {}, move e)
+            s.arrange()
+        }
+        .Chart(e) => s.chart.take(e)
+        .Answer(e) => { if s.said.take(mut s.t, s.answer, move e) is .Some(press) { s.last = press.label.clone() } }
+    }
+    s.t.aim(s.drives.aimed())
+}
+
+fn Desk.arrange(mut s: Desk) {
+    s.drives.arrange(s.t, DRIVES.len(), raktui.TableSpec {}, { row, col => if col == 2 { .Number(DRIVES[row].2.to_f64()) } else { .Text(DRIVES[row].0.clone()) } }) { _ => "" }
+}
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = Desk { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, answer: raktui.DrawnAnswer.of(SAID) }
+        s.arrange()
+        let r = ui.app.Runner.open<ui.app.Main, Msg>()
+        defer r.close()
+        for f in s.t.fonts() { r.font(f.face, f.file) }
+        r.wake_now()
+        while r.next(mut s, { _s, sh => sh.window(ui.app.MAIN, "Drop Inn", 900.0, 820.0) }, { _w, s, v => draw(s, mut v) }, { s, move msg, cmds => on(mut s, move msg, mut cmds) }) {
+            // There is no window where it could not be opened.
+            let .Some(ix) = r.find_slot(ui.app.MAIN) else { return 2 }
+            let slot = r.take_slot(ix)
+            if move slot is .Some(win) {
+                // What RaktUI needs after a turn: without it a chart does not know how wide it is.
+                let wait = s.t.after(mut win.sh, mut win.session.scene)
+                r.restore_slot(ix, move win)
+                r.set_idle_wait_ms(wait)
+            }
+        }
+        0
+    }
+}

@@ -1,0 +1,183 @@
+/// A file over the whole page on a dark ground: a picture to look at closely, text with its line numbers, or a sheet of what
+/// is known of a file that cannot be shown.
+namespace raktui
+
+pub struct LightboxSpec {
+    /// Beside the picture while two are compared; the next file without one.
+    pub compare: Option<raktui.FileItem> = .None
+    /// The current picture with `LightboxState.light` on it (`PictureLight.pixels`): the toolkit draws one only as it was
+    /// given. Drawings need none.
+    pub lit: Option<raktui.Picture> = .None
+    /// Points to a unit, for a measurement in units; 0 to read it in points.
+    pub per_unit: f32 = 0.0
+    pub unit: str = "px"
+    pub download: bool = true
+    /// How wide the box is where the window has the room.
+    pub w: f32 = 864.0
+}
+
+/// The box's parts stand so far from its edges.
+const STAGE_X: f32 = 52.0
+
+/// The stage is no lower than this, and no higher than its share of the window.
+const STAGE_LEAST: f32 = 352.0
+const STAGE_SHARE: f32 = 0.68
+
+const VIEW_MOST: f32 = 704.0
+const CODE_MOST: f32 = 384.0
+const SHEET_MOST: f32 = 416.0
+
+/// A browser's own colour for a range on a dark ground.
+const LIGHTBOX_RANGE: u32 = 0x99c8ff
+
+/// Draw it only while it is open. The app hands each act to `state.take`, and answers `.Close`, `.Copy` and `.Download`.
+pub fn file_lightbox<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, files: Vec<raktui.FileItem>, state: LightboxState, spec: LightboxSpec, on: |LightboxAct| -> Msg) {
+    if files.len() == 0 { return }
+    lightbox_box(mut v, t, key, files, LightboxState { at: if state.at < files.len() { state.at } else { files.len() - 1 }, ..state }, spec, on)
+}
+
+fn lightbox_box<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, files: Vec<raktui.FileItem>, state: LightboxState, spec: LightboxSpec, on: |LightboxAct| -> Msg) {
+    let f = files[state.at]
+    let full = v.width() < NARROW
+    let skin = raktui.parts.media.BOX
+    let d = open_modal_in(mut v, t, key, f.name, skin, if full { raktui.parts.media.BOX_FULL } else { skin }, spec.w, full, true, .Col, .Some(on(LightboxAct.Close)))
+    let p = t.part(if full { raktui.parts.media.BOX_FULL } else { skin })
+    let room = v.width() - MARGIN * 2.0
+    let wide = (if full { v.width() } else if spec.w < room { spec.w } else { room }) - p.edge.left - p.edge.right
+    let many = files.len() > 1
+    let head = v.scope_id().child("head")
+    let bar = v.scope_id().child("filters")
+    lightbox_head(mut v, t, f, files.len(), state, spec, on)
+    let above = (t.size_of(head) ?? (0.0, 0.0)).1 + (if f.is_picture() && state.filters { (t.size_of(bar) ?? (0.0, 0.0)).1 } else { 0.0 })
+    if f.is_picture() && state.filters { lightbox_filters(mut v, t, state, wide, on) }
+    let inside = (t.size_of(stage_inside(v.scope_id().child("stage"))) ?? (0.0, 0.0)).1
+    let strip = t.part(raktui.parts.media.BOX_STRIP)
+    let least = strip.insets().top + strip.insets().bottom
+    let most = v.height() * STAGE_SHARE
+    let y = t.part(raktui.parts.media.BOX_STAGE).insets().top
+    let own = std.f32.max(STAGE_LEAST, std.f32.min(most, inside + y * 2.0))
+    let left = v.height() - (if full { 0.0 } else { MARGIN * 2.0 }) - p.edge.top - p.edge.bottom - above
+    let (stage_h, strip_h) = lightbox_share(left, own, if many { least + t.part(raktui.parts.media.BOX_ITEM).h } else { 0.0 }, STAGE_LEAST, if many { least } else { 0.0 })
+    lightbox_stage(mut v, t, files, state, spec, StageRoom.of(wide, stage_h, inside, y), on)
+    if many { lightbox_strip(mut v, t, files, state, StageRoom.of(wide, strip_h, 0.0, y), on) }
+    lightbox_keys(mut v, state, many, on)
+    close_modal(mut v, t, move d, ModalSpec { close_label: "" }, .None)
+}
+
+fn lightbox_keys<Msg>(mut v: ui.View<Msg>, state: LightboxState, many: bool, on: |LightboxAct| -> Msg) {
+    let bare = ui.Mods {}
+    let shift = ui.Mods { shift: true }
+    v.key(.Char { ch: '+' }, bare, on(LightboxAct.Zoom { to: state.zoom + ZOOM_STEP }))
+    v.key(.Char { ch: '+' }, shift, on(LightboxAct.Zoom { to: state.zoom + ZOOM_STEP }))
+    v.key(.Char { ch: '=' }, bare, on(LightboxAct.Zoom { to: state.zoom + ZOOM_STEP }))
+    v.key(.Char { ch: '-' }, bare, on(LightboxAct.Zoom { to: state.zoom - ZOOM_STEP }))
+    v.key(.Char { ch: '_' }, shift, on(LightboxAct.Zoom { to: state.zoom - ZOOM_STEP }))
+    v.key(.Char { ch: '0' }, bare, on(LightboxAct.Reset))
+    if state.zoom > 1.0 {
+        v.key(.Left, bare, on(LightboxAct.Pan { dx: PAN_STEP, dy: 0.0 }))
+        v.key(.Right, bare, on(LightboxAct.Pan { dx: 0.0 - PAN_STEP, dy: 0.0 }))
+        v.key(.Up, bare, on(LightboxAct.Pan { dx: 0.0, dy: PAN_STEP }))
+        v.key(.Down, bare, on(LightboxAct.Pan { dx: 0.0, dy: 0.0 - PAN_STEP }))
+    } else if many {
+        v.key(.Left, bare, on(LightboxAct.Step { back: true }))
+        v.key(.Right, bare, on(LightboxAct.Step { back: false }))
+    }
+}
+
+fn lightbox_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, f: raktui.FileItem, count: u64, state: LightboxState, spec: LightboxSpec, on: |LightboxAct| -> Msg) {
+    let p = t.part(raktui.parts.media.BOX_HEAD)
+    raktui.box(mut v, t, "head", p, .Row, ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+        v.row("info", ui.Box { h: .Hug, align: .Center, gap: t.part(raktui.parts.media.BOX_INFO).gap }) { v =>
+            let q = t.part(raktui.parts.media.BOX_KIND)
+            raktui.box(mut v, t, "kind", q, .Row, ui.Box { w: .Hug, h: .Hug }) { v => raktui.text(mut v, "code", q, f.sort().code()) }
+            v.col("titles", ui.Box { h: .Hug }) { v =>
+                let title = t.part(raktui.parts.media.BOX_TITLE)
+                raktui.text_in(mut v, "title", title, f.name, .Fill, title.fg)
+                let facts = file_facts([t.tongue.say_size(f.size_words()), f.dimensions.clone(), f.by.clone(), f.at.clone()])
+                if facts.len() > 0 { raktui.prose(mut v, "meta", t.part(raktui.parts.media.BOX_META), facts) }
+            }
+        }
+        lightbox_tools(mut v, t, f, count, state, spec, on)
+    }
+}
+
+fn lightbox_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, f: raktui.FileItem, count: u64, state: LightboxState, spec: LightboxSpec, on: |LightboxAct| -> Msg) {
+    v.row("tools", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.media.BOX_TOOLS).gap }) { v =>
+        if f.is_picture() {
+            lightbox_tool(mut v, t, "out", t.say("Zoom out"), "−", "", 0u8, on(LightboxAct.Zoom { to: state.zoom - ZOOM_STEP }))
+            lightbox_tool(mut v, t, "whole", t.say("Reset zoom"), "${(state.zoom * 100.0).round().to_u64()}%", "", 0u8, on(LightboxAct.Reset))
+            lightbox_tool(mut v, t, "in", t.say("Zoom in"), "+", "", 0u8, on(LightboxAct.Zoom { to: state.zoom + ZOOM_STEP }))
+            if spec.compare is .Some(_) || count > 1 { lightbox_tool(mut v, t, "compare", t.say("Compare"), t.say("Compare"), "", if state.compare { ui.CHECKED } else { 0u8 }, on(LightboxAct.Compare)) }
+            lightbox_tool(mut v, t, "adjust", t.say("Filters"), t.say("Filters"), "", if state.filters { ui.CHECKED } else { 0u8 }, on(LightboxAct.Filters))
+            lightbox_tool(mut v, t, "ruler", t.say("Ruler"), t.say("Ruler"), "", if state.ruler { ui.CHECKED } else { 0u8 }, on(LightboxAct.Ruler))
+        }
+        if count > 1 {
+            let q = t.part(raktui.parts.media.BOX_COUNT)
+            raktui.box(mut v, t, "count", q, .Row, ui.Box { w: .Hug, h: .Hug }) { v => raktui.text(mut v, "n", q, "${state.at + 1} / $count") }
+        }
+        if f.code.len() > 0 {
+            let said = if state.copied { t.say("Copied") } else { t.say("Copy") }
+            lightbox_tool(mut v, t, "copy", said, said, if state.copied { raktui.icons.CHECK } else { raktui.icons.COPY }, 0u8, on(LightboxAct.Copy))
+        }
+        if spec.download { lightbox_tool(mut v, t, "get", t.say("Download"), t.say("Download"), raktui.icons.DOWNLOAD_SIMPLE, 0u8, on(LightboxAct.Download)) }
+        let x = t.part(raktui.parts.media.BOX_CLOSE)
+        raktui.press(mut v, t, "close", raktui.parts.media.BOX_CLOSE, ui.Box { w: .Fixed { pt: x.w }, h: .Fixed { pt: x.h }, align: .Center, justify: .Center }, t.say("Close preview"), 0u8, raktui.Wear { gives: .Some(true) }, on(LightboxAct.Close)) { v, q, _ =>
+            raktui.icon(mut v, "x", raktui.icons.X, 15.0, q.fg, .Bold)
+        }
+    }
+}
+
+fn lightbox_tool<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, words: str, glyph: str, flags: u8, move msg: Msg) {
+    let skin = raktui.parts.media.BOX_TOOL
+    raktui.press(mut v, t, key, skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center }, name, flags, raktui.Wear { gives: .Some(true) }, move msg) { v, p, _ =>
+        if glyph == raktui.icons.COPY { raktui.icon(mut v, "glyph", glyph, 13.0, p.fg) }
+        else if glyph.len() > 0 { raktui.icon(mut v, "glyph", glyph, if glyph == raktui.icons.CHECK { 13.0 } else { 14.0 }, p.fg, .Bold) }
+        raktui.text(mut v, "t", p, words)
+    }
+}
+
+fn lightbox_filters<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: LightboxState, wide: f32, on: |LightboxAct| -> Msg) {
+    let p = t.part(raktui.parts.media.BOX_FILTERS)
+    let word = t.part(raktui.parts.media.BOX_FILTER_WORD)
+    let tool = t.part(raktui.parts.media.BOX_TOOL)
+    let range = t.part(raktui.parts.media.BOX_RANGE)
+    let around = range.w + range.margin.left + range.margin.right + t.part(raktui.parts.media.BOX_FILTER).gap
+    let sides = tool.insets().left + tool.insets().right
+    let widths: Vec<f32> = [
+        v.measure_text(t.say("Brightness"), word.font()) + around, v.measure_text(t.say("Contrast"), word.font()) + around
+        v.measure_text(t.say("Invert"), tool.font()) + sides, v.measure_text(t.say("Reset filters"), tool.font()) + sides
+    ]
+    let lines = filter_lines(widths, p.gap, wide - p.insets().left - p.insets().right)
+    raktui.box(mut v, t, "filters", p, .Col, ui.Box { h: .Hug, gap: p.row_gap }) { v =>
+        for n in 0..lines.len() {
+            let row = v.open_row_at("line", n, ui.Box { h: .Hug, align: .Center, gap: p.gap })
+            for i in lines[n]..(if n + 1 < lines.len() { lines[n + 1] } else { 4 }) {
+                lightbox_light(mut v, t, i, state.light, on)
+            }
+            v.end(move row)
+        }
+    }
+    v.describe(0u8, t.say("Image adjustments"))
+}
+
+/// The brightness, the contrast, the inversion, and all three left alone again.
+fn lightbox_light<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, ix: u64, l: raktui.PictureLight, on: |LightboxAct| -> Msg) {
+    match ix {
+        0 => lightbox_range(mut v, t, t.say("Brightness"), l.brightness) { to => on(LightboxAct.Brightness { to }) }
+        1 => lightbox_range(mut v, t, t.say("Contrast"), l.contrast) { to => on(LightboxAct.Contrast { to }) }
+        2 => lightbox_tool(mut v, t, "invert", t.say("Invert"), t.say("Invert"), "", if l.invert { ui.CHECKED } else { 0u8 }, on(LightboxAct.Invert))
+        _ => lightbox_tool(mut v, t, "plain", t.say("Reset filters"), t.say("Reset filters"), "", 0u8, on(LightboxAct.Unlit))
+    }
+}
+
+fn lightbox_range<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, name: str, value: f32, on: |f32| -> Msg) {
+    let p = t.part(raktui.parts.media.BOX_RANGE)
+    v.row(name, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.media.BOX_FILTER).gap }) { v =>
+        raktui.text(mut v, "t", t.part(raktui.parts.media.BOX_FILTER_WORD), name)
+        v.stack("range", ui.Box { w: .Fixed { pt: p.w + p.margin.left + p.margin.right }, h: .Fixed { pt: p.h }, pad: ui.Insets { left: p.margin.left, right: p.margin.right, top: 0.0, bottom: 0.0 } }) { v =>
+            let r = NativeRange { value, min: 0.5, max: 2.0, step: 0.05, page: 0.15 }
+            native_hit(mut v, name, "$value", r, p.h, false, on)
+            native_drawn(mut v, p.w, p.h, r.share(), native_inks(true, false, ui.Color.from_rgb(LIGHTBOX_RANGE, 1.0)))
+        }
+    }
+}

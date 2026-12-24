@@ -1,0 +1,455 @@
+/// Work along a line of days: a sheet of tasks beside bars that are carried and lengthened, with what each waits for.
+namespace raktui
+
+@derive(Eq)
+pub struct GanttTask {
+    pub id: str
+    pub name: str
+    pub code: str = ""
+    pub owner: str = ""
+    /// Two letters for the owner's disc; empty to take them from the name.
+    pub initials: str = ""
+    pub status: str = ""
+    pub tone: Option<raktui.Tone> = .None
+    /// Days from the start of the line.
+    pub start: f64
+    pub end: f64
+    /// How much is done, 0 to 100.
+    pub progress: f64 = 0.0
+    pub milestone: bool = false
+    /// Stands where it is: it cannot be carried.
+    pub locked: bool = false
+    /// The tasks that end before this one begins.
+    pub after: Vec<str> = []
+}
+
+/// Days nothing is moved into: every task's, or only the one named.
+pub struct GanttRegion { pub from: f64, pub to: f64, pub label: str = "", pub task: str = "" }
+
+pub struct GanttSpec {
+    pub min: f64 = 0.0
+    /// Where the line ends; 0 for a little past the last task.
+    pub max: f64 = 0.0
+    /// What a bar is carried by.
+    pub step: f64 = 1.0
+    /// How many days apart the ruler's labels are, where they fit.
+    pub every: f64 = 2.0
+    pub now: Option<f64> = .None
+    pub regions: Vec<raktui.GanttRegion> = []
+    /// The date day 0 is, `2026-11-02`: the ruler shows dates. Without one it counts days.
+    pub start_date: str = ""
+    /// The word before a day's number.
+    pub day_word: str = "Day"
+    /// A press on a task's row opens it too.
+    pub rows_open: bool = false
+}
+
+@derive(Show)
+pub enum GanttAct {
+    Nothing
+    Open { id: str }
+    /// A bar was let go somewhere else. The app may refuse by keeping it as it was.
+    Put { id: str, start: f64, end: f64 }
+}
+
+/// What someone did: the state to keep, and what it asks of the app.
+pub struct GanttPick { pub state: raktui.SpansState, pub act: raktui.GanttAct = .Nothing }
+
+const GANTT_TALLEST: f32 = 512.0
+
+/// Label one tick in how many, so that `ticks` labels of at most `chars` letters fit in `wide` points.
+pub fn label_every(ticks: u64, chars: u64, wide: f32) -> u64 {
+    let wide = if wide > 0.0 { wide } else { 320.0 }
+    let one = (if chars < 1 { 1 } else { chars }).to_f32() * 7.0 * 1.5 + 10.0
+    let fits = (wide / one).floor().to_u64()
+    let fits = if fits < 1 { 1 } else { fits }
+    let every = (ticks + fits - 1) / fits
+    if every < 1 { 1 } else { every }
+}
+
+/// A number as JavaScript writes it, to three places.
+fn gantt_number(x: f64) -> str {
+    if x == x.floor() { return "${x.to_i64()}" }
+    let s = chart_fixed(x, 3)
+    let n = s.len()
+    while n > 1 && s.byte(n - 1) == '0' { n -= 1 }
+    s[0..n].clone()
+}
+
+fn GanttSpec.tick(s: GanttSpec, t: raktui.Tongue, unit: f64) -> str {
+    if date_of(s.start_date) is .Some(n) { return view_short(t, n + unit.floor().to_i64()) }
+    if unit == unit.floor() && unit >= 0.0 { return "${t.say(s.day_word)} ${unit.to_i64() + 1}" }
+    "${if unit >= 0.0 { "+" } else { "" }}${gantt_number(span_round(unit * 10.0) / 10.0)}d"
+}
+
+/// Where the line ends: room for the last task, an even number of days and at least fourteen.
+fn GanttSpec.ends(s: GanttSpec, tasks: Vec<GanttTask>) -> f64 {
+    if s.max > s.min { return s.max }
+    let far: f64 = 14.0
+    for k in tasks { far = span_most(far, k.end) }
+    span_most(14.0, ((far + 2.0) / 2.0).ceil() * 2.0)
+}
+
+@derive(Copy)
+struct GanttPt { x: f32, y: f32 }
+
+/// The line from the end of a bar at (`x1`, `y1`) to the start of one at (`x2`, `y2`): across, down and across, or round by
+/// the edge of the row where the second starts too soon.
+fn gantt_path(x1: f32, y1: f32, x2: f32, y2: f32, wide: f32, row: f32) -> Vec<GanttPt> {
+    let stub: f32 = 10.0
+    if x2 >= x1 + stub {
+        let half = (x2 - x1) / 2.0
+        let mid = x1 + (if half > stub { half } else { stub })
+        return [GanttPt { x: x1, y: y1 }, GanttPt { x: mid, y: y1 }, GanttPt { x: mid, y: y2 }, GanttPt { x: x2, y: y2 }]
+    }
+    let mid = y1 + (if y2 >= y1 { row / 2.0 } else { 0.0 - row / 2.0 })
+    let lead = if x2 - stub > 4.0 { x2 - stub } else { 4.0 }
+    let out = if x1 + stub < wide - 4.0 { x1 + stub } else { wide - 4.0 }
+    [GanttPt { x: x1, y: y1 }, GanttPt { x: out, y: y1 }, GanttPt { x: out, y: mid }, GanttPt { x: lead, y: mid }, GanttPt { x: lead, y: y2 }, GanttPt { x: x2, y: y2 }]
+}
+
+struct Gantt { name: str, tasks: Vec<GanttTask>, spec: GanttSpec, max: f64, state: SpansState, sheet: f32, room: f32, row: f32, head: f32, narrow: bool }
+
+fn Gantt.line(g: Gantt) -> SpansSpec {
+    let walls: Vec<SpansWall> = []
+    for r in g.spec.regions {
+        let on = g.tasks.len()
+        for i in 0..g.tasks.len() { if g.tasks[i].id == r.task { on = i } }
+        walls.push(SpansWall { from: r.from, to: r.to, track: if r.task.len() == 0 { .None } else { .Some(on) } })
+    }
+    SpansSpec { min: g.spec.min, max: g.max, step: g.spec.step, stay: true, walls }
+}
+
+/// Each task's bar, a row to itself.
+fn Gantt.bars(g: Gantt, t: raktui.Theme) -> Vec<SpansSpan> {
+    let out: Vec<SpansSpan> = []
+    for i in 0..g.tasks.len() {
+        let k = g.tasks[i]
+        let one = SpansSpan { id: k.id.hash(), name: "", track: i, start: k.start, end: span_most(k.start + g.spec.step, k.end), fixed: k.locked }
+        let at = g.state.stands(one)
+        out.push(SpansSpan { name: "${k.name}: ${g.spec.tick(t.tongue, at.start)} – ${g.spec.tick(t.tongue, at.end)}", ..one })
+    }
+    out
+}
+
+fn Gantt.did(g: Gantt, move ev: SpansEvent) -> GanttPick {
+    let s = g.state.clone()
+    let act = GanttAct.Nothing
+    let did = s.take(move ev)
+    for k in g.tasks {
+        match did {
+            .Some(.Pressed { id }) if id == k.id.hash() => { act = .Open { id: k.id.clone() } }
+            .Some(.Moved { span, .. }) if span.id == k.id.hash() => { act = .Put { id: k.id.clone(), start: span.start, end: span.end } }
+            _ => ()
+        }
+    }
+    GanttPick { state: move s, act: move act }
+}
+
+/// Tasks called `name` all together along a line of days. The app keeps the state and does what `act` says.
+pub fn gantt_view<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, tasks: Vec<raktui.GanttTask>, state: raktui.SpansState, spec: GanttSpec, send: |move raktui.GanttPick| -> Msg,
+) {
+    v.scope(key, { move p => send(move p) }) { v => gantt_box(mut v, t, name, tasks, state, spec) }
+}
+
+fn gantt_box(mut v: ui.View<GanttPick>, t: raktui.Theme, name: str, tasks: Vec<GanttTask>, state: SpansState, spec: GanttSpec) {
+    let p = t.part(raktui.parts.schedule.GANTT)
+    let id = v.scope_id().child("box")
+    let wide = match t.size_of(id) { .Some(s) => s.0 - p.edge.left - p.edge.right, .None => 0.0 }
+    let share = wide * 0.42
+    let sheet: f32 = if share < 112.0 { 112.0 } else if share > 304.0 { 304.0 } else { share }
+    let regions = [GanttRegion { from: r.from, to: r.to, label: r.label.clone(), task: r.task.clone() } for r in spec.regions]
+    let g = Gantt {
+        name: name.clone(), tasks: tasks.clone(), max: spec.ends(tasks), state: state.clone(), sheet, room: ui.nonneg_f32(wide - sheet), narrow: wide <= 640.0
+        spec: GanttSpec { start_date: spec.start_date.clone(), day_word: t.say(spec.day_word), regions, ..spec }
+        row: t.part(raktui.parts.schedule.GANTT_ROW).h, head: t.part(raktui.parts.schedule.GANTT_HEAD).h
+    }
+    let tall = g.head + g.row * tasks.len().to_f32()
+    let h = tall + p.edge.top + p.edge.bottom
+    let over = h > GANTT_TALLEST
+    let d = raktui.open(mut v, t, "box", p, if over { .Scroll } else { .Col }, ui.Box { h: .Fixed { pt: if over { GANTT_TALLEST } else { h } } }, raktui.Wear { clip: true })
+    v.describe(0u8, name)
+    if wide > 0.0 {
+        v.row("halves", ui.Box { h: .Fixed { pt: tall } }) { v =>
+            gantt_sheet(mut v, t, g, tall)
+            v.col("time", ui.Box { w: .Fixed { pt: g.room }, h: .Fill }) { v =>
+                gantt_ruler(mut v, t, g)
+                gantt_stage(mut v, t, g)
+            }
+        }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+}
+
+// The sheet
+
+/// A row of the sheet, its cells drawn by `cell`: the task, and where there is room its owner and its status.
+@inline
+fn gantt_cells(mut v: ui.View<GanttPick>, g: Gantt, p: raktui.Part, cell: |mut ui.View<GanttPick>, u64| -> ()) {
+    let side: f32 = 88.0
+    let room = g.sheet - 1.0 - p.pad.left - p.pad.right
+    let first = if g.narrow { room } else { ui.nonneg_f32(room - (side + p.gap) * 2.0) }
+    let cells: u64 = if g.narrow { 1 } else { 3 }
+    for i in 0..cells {
+        v.row_ix(i, ui.Box { w: .Fixed { pt: if i == 0 { first } else { side } }, h: .Fill, align: .Center, gap: 6.0 }) { v => cell(mut v, i) }
+    }
+}
+
+fn gantt_sheet(mut v: ui.View<GanttPick>, t: raktui.Theme, g: Gantt, tall: f32) {
+    let p = t.part(raktui.parts.schedule.GANTT_SHEET)
+    raktui.box(mut v, t, "sheet", p, .Col, ui.Box.fixed(g.sheet, tall)) { v =>
+        let head = t.part(raktui.parts.schedule.GANTT_HEAD)
+        raktui.box(mut v, t, "head", head, .Row, ui.Box { h: .Fixed { pt: g.head } }) { v =>
+            gantt_cells(mut v, g, head) { v, i => raktui.text(mut v, "t", head, match i { 0 => t.say("Task"), 1 => t.say("Owner"), _ => t.say("Status") }) }
+        }
+        for i in 0..g.tasks.len() {
+            let k = g.tasks[i]
+            let skin = if i + 1 == g.tasks.len() { raktui.parts.schedule.GANTT_ROW_LAST } else { raktui.parts.schedule.GANTT_ROW }
+            let b = ui.Box { h: .Fixed { pt: g.row } }
+            if g.spec.rows_open {
+                raktui.press(mut v, t, "row$i", skin, b, k.name, 0u8, raktui.Wear {}, GanttPick { state: g.state.clone(), act: .Open { id: k.id.clone() } }) { v, p, _ => gantt_task(mut v, t, g, k, p) }
+            } else {
+                let p = t.part(skin)
+                raktui.box(mut v, t, "row$i", p, .Row, b) { v => gantt_task(mut v, t, g, k, p) }
+            }
+        }
+    }
+}
+
+fn gantt_task(mut v: ui.View<GanttPick>, t: raktui.Theme, g: Gantt, k: GanttTask, p: raktui.Part) {
+    let none = t.part(raktui.parts.schedule.GANTT_NONE)
+    gantt_cells(mut v, g, p) { v, i =>
+        if i == 0 {
+            if k.milestone { raktui.icon(mut v, "milestone", raktui.icons.DIAMOND, 12.0, t.part(raktui.parts.schedule.GANTT_MILESTONE).fg, .Bold) }
+            if k.code.len() > 0 {
+                let code = t.part(raktui.parts.schedule.GANTT_CODE)
+                raktui.text_in(mut v, "code", code, k.code, .Fixed { pt: v.measure_text(k.code, code.font()) + 0.05 }, code.fg)
+            }
+            raktui.text(mut v, "name", t.part(raktui.parts.schedule.GANTT_NAME), k.name)
+            if k.locked {
+                raktui.icon(mut v, "lock", raktui.icons.LOCK, 12.0, t.part(raktui.parts.schedule.GANTT_LOCK).fg)
+                v.describe(0u8, t.say("Locked"))
+            }
+        } else if i == 1 {
+            if k.owner.len() == 0 { raktui.text(mut v, "none", none, "—") } else {
+                let disc = t.part(raktui.parts.schedule.GANTT_AVATAR)
+                let letters = if k.initials.len() > 0 { k.initials.clone() } else { initials(k.owner) }
+                v.row("owner", ui.Box { h: .Hug, align: .Center, gap: t.part(raktui.parts.schedule.GANTT_OWNER).gap }) { v =>
+                    raktui.box(mut v, t, "disc", disc, .Row, ui.Box { w: .Fixed { pt: disc.w }, h: .Fixed { pt: disc.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "t", t.part(raktui.parts.schedule.GANTT_INITIALS), letters) }
+                    v.decorative()
+                    let q = t.part(raktui.parts.schedule.GANTT_OWNER_NAME)
+                    raktui.text_in(mut v, "name", q, k.owner, .Fill, q.fg)
+                }
+            }
+        } else if k.status.len() == 0 { raktui.text(mut v, "none", none, "—") }
+        else {
+            let n = (k.tone ?? raktui.Tone.Neutral).ix() * 2
+            status_dot_in(mut v, t, "status", k.status, raktui.parts.schedule.GANTT_STATUS_NEUTRAL.plus(n), raktui.parts.schedule.GANTT_DOT_NEUTRAL.plus(n))
+        }
+    }
+}
+
+// The line of days
+
+fn Gantt.x(g: Gantt, unit: f64) -> f32 { ((unit - g.spec.min) / span_most(g.max - g.spec.min, 0.0001) * g.room.to_f64()).to_f32() }
+
+fn gantt_ruler(mut v: ui.View<GanttPick>, t: raktui.Theme, g: Gantt) {
+    let p = t.part(raktui.parts.schedule.GANTT_RULER)
+    let q = t.part(raktui.parts.schedule.GANTT_TICK)
+    raktui.box(mut v, t, "ruler", p, .Stack, ui.Box { h: .Fixed { pt: g.head }, pad: ui.Insets.zero() }) { v =>
+        let clip = v.style(ui.Style { clip_children: true })
+        v.stack("in", ui.Box { style: clip, h: .Fixed { pt: g.head - p.edge.bottom } }) { v =>
+            v.decorative()
+            if !(g.spec.every > 0.0) { return }
+            let ticks: Vec<f64> = []
+            let chars: u64 = 1
+            let at = g.spec.min
+            while at <= g.max {
+                ticks.push(at)
+                let n: u64 = 0
+                for _ in g.spec.tick(t.tongue, at).chars() { n += 1 }
+                if n > chars { chars = n }
+                at += g.spec.every
+            }
+            let every = label_every(ticks.len(), chars, g.room)
+            let far: f32 = 300.0
+            let line = q.line()
+            let y = (g.head - p.edge.bottom - line) / 2.0
+            for i in 0..ticks.len() {
+                if i % every != 0 { continue }
+                let x = g.x(ticks[i])
+                // The labels at the ends stand inside the edge that would cut them in half.
+                let (left, align): (f32, ui.TextAlign) = if i == 0 { (x + 6.0, .Left) } else if i + 1 == ticks.len() { (x - 6.0 - far, .Right) } else { (x - far / 2.0, .Center) }
+                let _ = v.paint_text(g.spec.tick(t.tongue, ticks[i]), ui.PaintText { at: ui.Rect.new(left, y, far, line), color: q.fg, font: ui.Font.aligned(q.size, q.face, align) })
+            }
+        }
+    }
+}
+
+fn gantt_stage(mut v: ui.View<GanttPick>, t: raktui.Theme, g: Gantt) {
+    let h = g.row * g.tasks.len().to_f32()
+    let clip = v.style(ui.Style { clip_children: true })
+    let bars = raktui.spans_group(v, t.live, "stage", g.name, [i for i in 0..g.tasks.len()], g.bars(t), g.state, g.line())
+    raktui.spans(mut v, t.live, bars, ui.Box { style: clip, w: .Fixed { pt: g.room }, h: .Fixed { pt: h } }, { move ev => g.did(move ev) }) { v =>
+        gantt_ground(mut v, t, g, h)
+        v.col("rows", ui.Box {}) { v => for i in 0..g.tasks.len() { raktui.spans_track(mut v, bars, i, ui.Box { h: .Fixed { pt: g.row } }) { _ => () } } }
+        for late in [false, true] {
+            for i in 0..g.tasks.len() { if bars.stance(bars.spans[i].id).carried() == late { gantt_bar(mut v, t, g, bars, i) } }
+            if !late { gantt_links(mut v, t, g, h) }
+        }
+    }
+}
+
+/// Everything under the bars: the days' lines, the rows' rules, the regions and today.
+fn gantt_ground(mut v: ui.View<GanttPick>, t: raktui.Theme, g: Gantt, h: f32) {
+    let line = t.part(raktui.parts.schedule.GANTT_LINE)
+    let track = t.part(raktui.parts.schedule.GANTT_TRACK)
+    let closed = t.part(raktui.parts.schedule.GANTT_REGION)
+    let day = line.bg ?? ui.Color.clear()
+    let rule = track.ink[2] ?? ui.Color.clear()
+    let tint = closed.bg ?? ui.Color.clear()
+    // The region is a veil: the lines under it show, tinted as the surface is.
+    let warm = t.tone(.Warning).soft
+    // The last row has a rule too once lines are drawn between bars.
+    let linked = false
+    for k in g.tasks { if k.after.len() > 0 { linked = true } }
+    let rules = g.tasks.len() + (if linked { 1 } else { 0 })
+    v.stack("ground", ui.Box.fixed(g.room, h)) { v =>
+        v.decorative()
+        let days: Vec<f32> = []
+        if g.spec.step > 0.0 {
+            let at = g.spec.min
+            while at <= g.max {
+                days.push(view_half(g.x(at)))
+                at += g.spec.step
+            }
+        }
+        for x in days { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, h), fill: day }) }
+        for i in 1..rules { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, g.row * i.to_f32() - track.edge.bottom, g.room, track.edge.bottom), fill: rule }) }
+        for r in g.spec.regions {
+            let (a, b) = (view_half(g.x(r.from)), view_half(g.x(r.to)))
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, 0.0, b - a, h), fill: tint })
+            for x in days { if x >= a && x < b { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, 0.0, 1.0, h), fill: chart_blend(warm, 0.58, day) }) } }
+            for i in 1..rules { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, g.row * i.to_f32() - track.edge.bottom, b - a, track.edge.bottom), fill: chart_blend(warm, 0.58, rule) }) }
+            // Dashed down both sides, the left one from the foot, as Chromium cuts a thin border.
+            let ink = closed.ink[3] ?? ui.Color.clear()
+            let step = dash_step(h, 3.0, 2.0, false)
+            for i in 0..(h / step + 0.999).floor().to_u64() {
+                let from = i.to_f32() * step
+                let to = if from + 3.0 < h { from + 3.0 } else { h }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, view_half(h - to), 1.0, view_half(to) - view_half(from)), fill: ink })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(b - 1.0, view_half(from), 1.0, view_half(to) - view_half(from)), fill: ink })
+            }
+        }
+        if g.spec.now is .Some(n) && n >= g.spec.min && n <= g.max {
+            let p = t.part(raktui.parts.schedule.GANTT_NOW)
+            v.stack("now", ui.Box.fixed(g.room, h)) { v => let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(view_half(g.x(n) - 1.0), 0.0, p.w, h), fill: p.bg ?? ui.Color.clear() }) }
+        }
+        v.stack("labels", ui.Box.fixed(g.room, h)) { v =>
+            for r in g.spec.regions {
+                if r.label.len() == 0 { continue }
+                let mid = (g.x(r.from) + g.x(r.to)) / 2.0
+                let _ = v.paint_text(if closed.upper { r.label.upper() } else { r.label.clone() }, ui.PaintText { at: ui.Rect.new(mid - 200.0, closed.pad.top, 400.0, closed.line()), color: closed.fg, font: ui.Font.aligned(closed.size, closed.face, .Center) })
+            }
+        }
+    }
+}
+
+fn gantt_bar(mut v: ui.View<GanttPick>, t: raktui.Theme, g: Gantt, bars: raktui.SpansGroup, i: u64) {
+    let k = g.tasks[i]
+    let at = bars.spans[i]
+    let r = bars.range
+    let track = t.part(raktui.parts.schedule.GANTT_TRACK)
+    let left = view_half((r.share(at.start) * g.room.to_f64()).to_f32())
+    let long = span_round((at.end - at.start) / r.reach() * 10000.0) / 10000.0
+    let w = view_half((r.share(at.start) * g.room.to_f64() + long * g.room.to_f64()).to_f32()) - left
+    let linked = false
+    for one in g.tasks { if one.after.len() > 0 { linked = true } }
+    let h = g.row - (if linked || i + 1 < g.tasks.len() { track.edge.bottom } else { 0.0 })
+    v.col("row-${k.id}", ui.Box { h: .Hug, pad: ui.Insets { left, top: g.row * i.to_f32(), right: 0.0, bottom: 0.0 } }) { v =>
+        raktui.spans_part(mut v, bars, at.id, ui.Box.fixed(w, h)) { v, it =>
+            let p = t.part_in(raktui.parts.schedule.GANTT_BAR_NEUTRAL.plus((k.tone ?? raktui.Tone.Accent).ix()), t.posed(it)).to_owned()
+            if it.carried() { p.shadows = t.lift(.Pop).shadows.clone() }
+            let d = raktui.open(mut v, t, "face", p, .Stack, ui.Box { h: .Fill, pad: p.edge }, raktui.Wear { clip: true })
+            let done = span_least(100.0, span_most(0.0, k.progress))
+            if done > 0.0 {
+                let fill = v.style(ui.Style { bg: .Some(chart_blend(p.fg, 0.2, p.bg ?? t.surface())) })
+                v.rect("done", ui.Box { style: fill, w: .Fixed { pt: view_half((w - p.edge.left - p.edge.right) * (done / 100.0).to_f32()) }, h: .Fill })
+                v.decorative()
+            }
+            let q = t.part(raktui.parts.schedule.GANTT_BAR_IN)
+            v.row("in", ui.Box { h: .Fill, align: .Center, justify: .SpaceBetween, gap: q.gap, pad: q.insets() }) { v =>
+                let meta = t.part(raktui.parts.schedule.GANTT_BAR_META)
+                let said = "${gantt_number(at.end - at.start)}d"
+                let label = t.part(raktui.parts.schedule.GANTT_BAR_LABEL)
+                let full = v.measure_text(k.name, label.font()) + 0.05
+                let room = ui.nonneg_f32(w - p.edge.left - p.edge.right - q.pad.left - q.pad.right - q.gap - v.measure_text(said, meta.font()) - 0.05)
+                raktui.text_in(mut v, "name", label, if full > room && room <= 20.0 { gantt_cut(mut v, label, k.name, room) } else { k.name.clone() }, .Fixed { pt: if full < room { full } else { room } }, p.fg)
+                raktui.text_in(mut v, "days", meta, said, .Fixed { pt: v.measure_text(said, meta.font()) + 0.05 }, p.fg)
+            }
+            raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+        }
+    }
+}
+
+/// As much of a name as fits in `room` with an ellipsis after it. The toolkit cuts by itself, but only over 20 points.
+fn gantt_cut<Msg>(mut v: ui.View<Msg>, p: raktui.Part, name: str, room: f32) -> str {
+    let out = ""
+    for c in name.chars() {
+        let more = out.clone()
+        more.push_char(c)
+        if out.len() > 0 && v.measure_text("$more…", p.font()) > room { break }
+        out = more
+    }
+    "$out…"
+}
+
+/// The lines from each task to those that wait for it, over the bars.
+fn gantt_links(mut v: ui.View<GanttPick>, t: raktui.Theme, g: Gantt, h: f32) {
+    let surface = t.part(raktui.parts.schedule.GANTT).bg ?? t.surface()
+    let ink = t.ink_muted()
+    // The arrow is drawn at 0.85 in a line that is as a whole at 0.72.
+    let line = chart_veil(ink, 0.72, surface)
+    let tip = chart_veil(ink, 0.612, surface)
+    let at: Vec<Vec<GanttPt>> = []
+    for i in 0..g.tasks.len() {
+        for from in g.tasks[i].after {
+            for j in 0..g.tasks.len() {
+                if g.tasks[j].id != from || i == j { continue }
+                let end = span_most(g.tasks[j].start + g.spec.step, g.tasks[j].end)
+                at.push(gantt_path(gantt_in(g.x(end), g.room), (j.to_f32() + 0.5) * g.row, gantt_in(g.x(g.tasks[i].start), g.room), (i.to_f32() + 0.5) * g.row, g.room, g.row))
+            }
+        }
+    }
+    if at.len() == 0 { return }
+    let k: f32 = 0.75
+    let st = ui.canvas.StrokeStyle { width: k * 2.0, ink: line }
+    for part in 0..(at.len() + 31) / 32 {
+        v.stack_ix(part, ui.Box.fixed(g.room, h)) { v =>
+            v.canvas_static("links", ui.Size { w: g.room, h }) { c =>
+                for n in part * 32..(if at.len() < part * 32 + 32 { at.len() } else { part * 32 + 32 }) {
+                    let p = at[n]
+                    // Corners belong to the runs across, so that no two pieces lie over each other.
+                    for i in 1..p.len() {
+                        let (a, b) = (p[i - 1], p[i])
+                        if i % 2 == 1 {
+                            let on: f32 = if b.x >= a.x { k } else { 0.0 - k }
+                            c.line(ui.canvas.Pt.new(a.x - (if i == 1 { 0.0 } else { on }), a.y), ui.canvas.Pt.new(b.x + (if i + 1 == p.len() { 0.0 } else { on }), b.y), st)
+                        } else {
+                            let on: f32 = if b.y >= a.y { k } else { 0.0 - k }
+                            if (b.y - a.y).abs() > k * 2.0 { c.line(ui.canvas.Pt.new(a.x, a.y + on), ui.canvas.Pt.new(b.x, b.y - on), st) }
+                        }
+                    }
+                    let e = p[p.len() - 1]
+                    for side in [-1.0f32, 1.0f32] {
+                        c.tri_solid(ui.canvas.Pt.new(e.x - 8.25, e.y + 3.75 * side), ui.canvas.Pt.new(e.x - 1.65, e.y + k * side), ui.canvas.Pt.new(e.x - 8.25, e.y + k * side), tip, 0u32)
+                    }
+                }
+            }
+            v.decorative()
+        }
+    }
+}
+
+fn gantt_in(x: f32, room: f32) -> f32 { if x < 0.0 { 0.0 } else if x > room { room } else { x } }

@@ -1,0 +1,145 @@
+/// A button that stays down until it is pressed again, alone or joined in a row.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum ToggleVariant { Plain, Outline, Ghost }
+
+fn ToggleVariant.ix(x: ToggleVariant) -> u64 { match x { .Plain => 0, .Outline => 1, .Ghost => 2 } }
+
+pub struct ToggleSpec {
+    pub variant: ToggleVariant = .Plain
+    pub size: raktui.ControlSize = .Md
+    pub leading: str = ""
+    pub trailing: str = ""
+    pub disabled: bool = false
+}
+
+/// How many parts each size of the toggles with words has, and then each size of the rest.
+const TOGGLE_FACES: u64 = 6
+const TOGGLE_REST: u64 = 4
+
+/// A button that is down while `on`. A press sends `msg`.
+pub fn toggle<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, on: bool, spec: ToggleSpec, move msg: Msg) {
+    toggle_face(mut v, t, key, label, label, "", on, spec, move msg)
+}
+
+/// A toggle that is only an icon. `label` is its name for assistive technology.
+pub fn icon_toggle<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, glyph: str, on: bool, spec: ToggleSpec, move msg: Msg) {
+    toggle_face(mut v, t, key, label, "", glyph, on, spec, move msg)
+}
+
+/// How a toggle of `spec` that is down, or up, is drawn and sized. `only` is one that is only an icon.
+struct ToggleLook { skin: raktui.PartId, shape: raktui.Part, small: f32, large: f32 }
+
+fn toggle_look(t: raktui.Theme, spec: ToggleSpec, only: bool, on: bool) -> ToggleLook {
+    let down: u64 = if on { 1 } else { 0 }
+    let face = raktui.parts.choices.TOGGLE_XS_DEFAULT_OFF.plus(spec.size.ix() * TOGGLE_FACES + spec.variant.ix() * 2 + down)
+    let more = raktui.parts.choices.TOGGLE_XS_SQUARE_OFF.plus(spec.size.ix() * TOGGLE_REST)
+    ToggleLook {
+        skin: if spec.disabled { raktui.parts.choices.TOGGLE_HELD_DEFAULT_OFF.plus(spec.variant.ix() * 2 + down) } else if only && spec.variant == .Plain { more.plus(down) } else { face }
+        shape: t.part(if only { more } else { face }).to_owned()
+        small: t.part(more.plus(3)).w
+        large: t.part(more.plus(2)).w
+    }
+}
+
+fn toggle_face<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, words: str, glyph: str, on: bool, spec: ToggleSpec, move msg: Msg) {
+    let only = glyph.len() > 0
+    let look = toggle_look(t, spec, only, on)
+    let b = ui.Box {
+        w: if only { .Fixed { pt: look.shape.w } } else { .Hug }
+        h: .Fixed { pt: look.shape.h }
+        align: .Center
+        justify: .Center
+        pad: if only { ui.Insets.zero() } else { look.shape.insets() }
+    }
+    let wear = raktui.Wear { radii: .Some(look.shape.radii), gives: .Some(true) }
+    if spec.disabled {
+        let _ = move msg
+        raktui.hold(mut v, t, key, look.skin, b, name, wear) { v, p => toggle_words(mut v, p, words, glyph, spec, look) }
+    } else {
+        raktui.press(mut v, t, key, look.skin, b, name, if on { ui.CHECKED } else { 0u8 }, wear, move msg) { v, p, _ => toggle_words(mut v, p, words, glyph, spec, look) }
+    }
+}
+
+fn toggle_words<Msg>(mut v: ui.View<Msg>, p: raktui.Part, words: str, glyph: str, spec: ToggleSpec, look: ToggleLook) {
+    if spec.leading.len() > 0 { raktui.icon(mut v, "lead", spec.leading, look.small, p.fg) }
+    if glyph.len() > 0 { raktui.icon(mut v, "glyph", glyph, look.large, p.fg) }
+    if words.len() > 0 { raktui.text(mut v, "label", p, words) }
+    if spec.trailing.len() > 0 { raktui.icon(mut v, "trail", spec.trailing, look.small, p.fg) }
+}
+
+pub struct ToggleItem {
+    pub label: str
+    pub icon: str = ""
+    /// Only the icon is drawn, and the label is its name.
+    pub icon_only: bool = false
+    pub disabled: bool = false
+}
+
+pub struct ToggleGroupSpec {
+    pub size: raktui.ControlSize = .Md
+    pub disabled: bool = false
+}
+
+/// Toggles joined into one row, each on its own terms: `on` says which are down, and pressing the `i`th sends
+/// `toggle(i)`. The app decides whether one lets another up.
+pub fn toggle_group<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, items: Vec<ToggleItem>, on: |u64| -> bool, spec: ToggleGroupSpec, toggle: |u64| -> Msg) {
+    let n = items.len()
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { v =>
+        v.describe(0u8, name)
+        let ids = v.scope_id().child("items")
+        // Neighbours share the border between them. The boxes lie under the words, so that one that is down, or has the
+        // focus, can lie over both its neighbours.
+        for over in 0..2 {
+            let x: f32 = 0.0
+            for i in 0..n {
+                let id = ids.index(i).child("toggle")
+                let .Some((w, _)) = t.size_of(id) else { break }
+                let it = items[i]
+                let held = spec.disabled || it.disabled
+                let state = if held { raktui.State.Rest } else { t.state(mut v, id) }
+                if (on(i) || state == .Focus) == (over == 1) { group_face(mut v, t, over * n + i, x, w, i, n, it, on(i), spec, state) }
+                x += w
+            }
+        }
+        v.row("items", ui.Box { w: .Hug }) { v =>
+            for i in 0..n { v.row_ix(i, ui.Box { w: .Hug }) { v => group_item(mut v, t, items[i], on(i), spec, i + 1 < n, toggle(i)) } }
+        }
+    }
+}
+
+fn item_spec(it: ToggleItem, spec: ToggleGroupSpec) -> ToggleSpec {
+    ToggleSpec { size: spec.size, leading: if it.icon_only { "" } else { it.icon.clone() }, disabled: spec.disabled || it.disabled }
+}
+
+/// The box of the `i`th of `n`, `x` along the row. All but the last reach one border further than their place.
+fn group_face<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: u64, x: f32, w: f32, i: u64, n: u64, it: ToggleItem, on: bool, spec: ToggleGroupSpec, state: raktui.State) {
+    let look = toggle_look(t, item_spec(it, spec), it.icon_only, on)
+    let p = t.part_in(look.skin, state).to_owned()
+    if n > 1 { p.radii = t.part(if i == 0 { raktui.parts.choices.MARK_FIRST } else if i + 1 == n { raktui.parts.choices.MARK_LAST } else { raktui.parts.choices.MARK_MID }).radii }
+    let wide = if i + 1 < n { w + look.shape.edge.right } else { w }
+    v.row_ix(key, ui.Box { w: .Hug, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+        v.decorative()
+        raktui.box(mut v, t, "face", p, .Row, ui.Box.fixed(wide, look.shape.h)) { _v => }
+    }
+}
+
+fn group_item<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, it: ToggleItem, on: bool, spec: ToggleGroupSpec, joined: bool, move msg: Msg) {
+    let one = item_spec(it, spec)
+    let look = toggle_look(t, one, it.icon_only, on)
+    let shared = if joined { look.shape.edge.right } else { 0.0 }
+    let pad = if it.icon_only { ui.Insets.zero() } else { look.shape.insets() }
+    if !it.icon_only { pad.right -= shared }
+    let b = ui.Box {
+        w: if it.icon_only { .Fixed { pt: look.shape.w - shared } } else { .Hug }
+        h: .Fixed { pt: look.shape.h }
+        gap: look.shape.gap
+        align: .Center
+        justify: .Center
+        pad
+    }
+    choice_hit(mut v, t, "toggle", .Row, b, it.label, if on { ui.CHECKED } else { 0u8 }, one.disabled, move msg, { _v => }) { v, state =>
+        toggle_words(mut v, t.part_in(look.skin, state), if it.icon_only { "" } else { it.label }, if it.icon_only { it.icon } else { "" }, one, look)
+    }
+}

@@ -1,0 +1,421 @@
+/// Draws an answer made of parts, each with the component there is for it, in whatever look the app wears.
+namespace raktui
+
+pub struct DrawnSpec {
+    /// What it is called for assistive technology.
+    pub name: str = "Answer"
+    /// More is on its way.
+    pub live: bool = false
+    /// What it asked for has been sent: its controls refuse, and what was filled in stays to be read.
+    pub held: bool = false
+    /// The day it is, `2026-05-14`, for the calendars.
+    pub today: str = ""
+    /// Said under what is needed and was left empty.
+    pub needed: str = "This is needed."
+    /// Said in place of a part that cannot be drawn, and at the foot for lines that were no part at all.
+    pub unread: str = "A part of this answer could not be drawn."
+    /// Each block the answer made has a quiet button to keep it: see `DrawnPress.keeps`.
+    pub keeps: bool = false
+    /// The blocks that are kept already, as the app got them.
+    pub kept: Vec<str> = []
+    /// How a day is written in its field.
+    pub order: raktui.DateOrder = .DayFirst
+    /// What it stands on, when that is not the page.
+    pub base: Option<ui.Color> = .None
+}
+
+/// The answer, one part under another. The parts it holds speak `DrawnEvent`, for `DrawnState.take`.
+pub fn drawn_answer<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, a: DrawnAnswer, state: DrawnState, spec: DrawnSpec, send: |move DrawnEvent| -> Msg) {
+    v.scope(key, { move ev => send(move ev) }) { v =>
+        drawn_all(mut v, t, a, state, spec) { v, _ => drawn_quiet(mut v, t, "unread", spec.unread) }
+    }
+}
+
+/// `drawn_answer`, where some of the parts are the app's own: `own` draws those, with the library's components, so that they wear
+/// the app's look as the rest does.
+pub fn drawn_answer_with<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, a: DrawnAnswer, state: DrawnState, spec: DrawnSpec, send: |move DrawnEvent| -> Msg, own: |mut ui.View<DrawnEvent>, DrawnSpot| -> ()) {
+    v.scope(key, { move ev => send(move ev) }) { v => drawn_all(mut v, t, a, state, spec, own) }
+}
+
+/// A part of the app's own as its drawing function gets it: what it says, and where it stands.
+pub struct DrawnSpot {
+    /// The name of its kind, for an app with several.
+    pub kind: str
+    pub id: str
+    pub thing: DrawnThing
+    /// What someone filled in, or else its `value`.
+    pub filled: str
+    /// Its controls refuse: more of the answer is on its way, or what it asked for is settled.
+    pub held: bool
+    /// Inside a card already.
+    pub nested: bool
+    /// Beside others: it may be as high as the highest of them.
+    pub tall: bool
+    /// What it stands on.
+    pub base: ui.Color
+    part: u64
+}
+
+/// The message of a button in it. The app gets a `DrawnPress` with the action, what the part says and all that is filled in.
+pub fn DrawnSpot.does(x: DrawnSpot, action: str, label: str) -> DrawnEvent { DrawnEvent { part: x.part, act: .Do { action: action.clone(), label: label.clone() } } }
+
+/// The message of a control in it: `said` is what it is filled in with now.
+pub fn DrawnSpot.fills(x: DrawnSpot, said: str) -> DrawnEvent { DrawnEvent { part: x.part, act: .Said(said.clone()) } }
+
+/// What the parts around one say of the place it is in.
+@derive(Copy)
+struct DrawnPlace { boxed: bool = false, tall: bool = false, base: ui.Color, deep: u64 = 0 }
+
+fn drawn_all(mut v: ui.View<DrawnEvent>, t: raktui.Theme, a: DrawnAnswer, s: DrawnState, spec: DrawnSpec, own: |mut ui.View<DrawnEvent>, DrawnSpot| -> ()) {
+    if a.wrong.len() > 0 {
+        raktui.callout(mut v, t, "wrong", raktui.CalloutSpec { tone: .Critical, title: "This answer cannot be drawn", said: a.wrong.clone() }, .None)
+        return
+    }
+    v.col("parts", ui.Box { h: .Hug, gap: t.gap(.Lg) }) { v =>
+        v.describe(0u8, spec.name)
+        for i in drawn_seen(a, a.top, spec) { drawn_part_at(mut v, t, a, s, spec, i, DrawnPlace { base: spec.base ?? t.ground() }, own) }
+        if a.lost > 0 && !spec.live { drawn_quiet(mut v, t, "lost", spec.unread) }
+        if spec.keeps && !spec.live { drawn_keeps(mut v, t, a, spec) }
+        if spec.live { raktui.waiting(mut v, t, "more", .Lines, if a.is_empty() { 3 } else { 1 }, "More is on its way") }
+    }
+}
+
+fn drawn_keeps(mut v: ui.View<DrawnEvent>, t: raktui.Theme, a: DrawnAnswer, spec: DrawnSpec) {
+    for i in a.made() {
+        let b = a.blocks[i]
+        let text = a.block(b.name) ?? ""
+        let done = false
+        for k in spec.kept { if k.starts_with(text) { done = true } }
+        v.row("keep-${b.name}", ui.Box { h: .Hug, gap: t.gap(.Sm), align: .Center }) { v =>
+            if done { raktui.words(mut v, t, "kept", "Kept.", raktui.WordsSpec { size: .Sm, ink: .Muted, weight: .Semibold }) }
+            else { answer_act(mut v, t, "keep", raktui.icons.PUSH_PIN, false, "Keep this block", "Keep the block ${b.title()}", DrawnEvent { part: 0, act: .Keep(i) }) }
+            v.stack("what", ui.Box { w: .Fill, h: .Hug }) { v => raktui.words(mut v, t, "said", "${b.title()}. ${b.said}", raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap }) }
+        }
+    }
+}
+
+/// Once what it asked for is settled there is nothing left to press.
+fn drawn_seen(a: DrawnAnswer, of: Vec<u64>, spec: DrawnSpec) -> Vec<u64> { [i for i in of if !spec.held || a.parts[i].kind != .Buttons] }
+
+/// A quiet line in place of what cannot be shown, such as a part about something the app does not know.
+pub fn drawn_quiet<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, said: str) {
+    v.row(key, ui.Box { h: .Hug, gap: t.gap(.Xs), align: .Center }) { v =>
+        raktui.icon(mut v, "mark", raktui.icons.INFO, 14.0, t.ink_subtle())
+        v.decorative()
+        raktui.words(mut v, t, "said", said, raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap })
+    }
+}
+
+/// A part keeps its place in the tree by its id, so that others coming before it take neither the keyboard nor its state from it.
+fn drawn_part_at(mut v: ui.View<DrawnEvent>, t: raktui.Theme, a: DrawnAnswer, s: DrawnState, spec: DrawnSpec, i: u64, at: DrawnPlace, own: |mut ui.View<DrawnEvent>, DrawnSpot| -> ()) {
+    let p = a.parts[i]
+    v.stack("p-${p.id}", ui.Box { h: if at.tall { .Fill } else { .Hug } }) { v =>
+        if p.lacks.len() > 0 {
+            drawn_quiet(mut v, t, "unread", spec.unread)
+            return
+        }
+        match p.kind {
+            .Words => raktui.marked_words(mut v, t, "text", p.thing.say("text"))
+            .Heading => drawn_heading(mut v, t, p)
+            .Stats => drawn_stats(mut v, t, p, i)
+            .Bars | .Lines | .Donut | .Gauge => drawn_figure_box(mut v, t, p, at) { v, base => drawn_chart(mut v, t, p, s, i, base) }
+            .Table => drawn_titled(mut v, t, p) { v => drawn_table(mut v, t, p, s, i) }
+            .List => drawn_titled(mut v, t, p) { v => drawn_list_of(mut v, t, p) }
+            .Facts => drawn_titled(mut v, t, p) { v => drawn_facts(mut v, t, p, i) }
+            .Callout => raktui.callout(mut v, t, "c", raktui.CalloutSpec { tone: p.thing.tone() ?? .Info, title: p.thing.say("title"), said: p.thing.say("text") }, .None)
+            .Progress => drawn_progress(mut v, t, p)
+            .Timeline => drawn_figure_box(mut v, t, p, at) { v, _ => raktui.timeline(mut v, t, "line", drawn_name(p), [raktui.Moment { title: x.say("title"), when: x.say("when"), said: x.say("text"), tone: x.tone() ?? .Neutral } for x in p.thing.things("items")]) }
+            .Card => raktui.card(mut v, t, "c", drawn_card(p, at)) { v =>
+                v.col("in", ui.Box { h: .Hug, gap: t.gap(.Md) }) { v =>
+                    for k in drawn_seen(a, a.kids[i], spec) { drawn_part_at(mut v, t, a, s, spec, k, DrawnPlace { boxed: true, base: drawn_base(t, p, at), deep: at.deep + 1 }, own) }
+                }
+            }
+            .Made => v.col("in", ui.Box { h: if at.tall { .Fill } else { .Hug }, gap: t.gap(.Md) }) { v =>
+                // One part alone stands as it would without the block round it.
+                let kids = drawn_seen(a, a.kids[i], spec)
+                for k in kids { drawn_part_at(mut v, t, a, s, spec, k, DrawnPlace { deep: at.deep + 1, tall: at.tall && kids.len() == 1, ..at }, own) }
+            }
+            .Columns => drawn_columns(mut v, t, a, s, spec, i, at, own)
+            .Tabs => drawn_tabs(mut v, t, a, s, spec, i, at, own)
+            .Own => own(mut v, DrawnSpot { kind: p.own.clone(), id: p.id.clone(), thing: p.thing.clone(), filled: s.text(p), held: spec.held || spec.live, nested: at.boxed, tall: at.tall, base: at.base, part: i })
+            _ => drawn_asks(mut v, t, p, s, spec, i)
+        }
+    }
+}
+
+fn drawn_card(p: DrawnPart, at: DrawnPlace) -> raktui.CardSpec { raktui.CardSpec { title: p.thing.say("title"), said: p.thing.say("text"), nested: at.boxed, tall: at.tall } }
+
+fn drawn_base(t: raktui.Theme, p: DrawnPart, at: DrawnPlace) -> ui.Color { if at.boxed { at.base } else { t.part(drawn_card(p, at).skin()).bg ?? at.base } }
+
+/// A chart stands in a card of its own, or bare under its title inside another.
+@inline
+fn drawn_figure_box(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, at: DrawnPlace, body: |mut ui.View<DrawnEvent>, ui.Color| -> ()) {
+    let base = drawn_base(t, p, at)
+    let d = drawn_card(p, at)
+    if p.kind == .Gauge { d.said = "" }
+    raktui.card(mut v, t, "c", d) { v => body(mut v, base) }
+}
+
+/// What has a frame of its own only gets its title over it.
+@inline
+fn drawn_titled(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, body: |mut ui.View<DrawnEvent>| -> ()) {
+    let title = p.thing.say("title")
+    let text = p.thing.say("text")
+    v.col("t", ui.Box { h: .Hug, gap: t.gap(.Sm) }) { v =>
+        if title.len() + text.len() > 0 {
+            v.col("head", ui.Box { h: .Hug, gap: t.gap(.Tight) }) { v =>
+                if title.len() > 0 { raktui.heading(mut v, t, "title", .Sm, title) }
+                if text.len() > 0 { raktui.words(mut v, t, "text", text, raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap }) }
+            }
+        }
+        body(mut v)
+    }
+}
+
+fn drawn_heading(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart) {
+    v.col("h", ui.Box { h: .Hug, gap: t.gap(.Tight) }) { v =>
+        raktui.heading(mut v, t, "title", .Md, p.thing.say("text"))
+        if p.thing.say("note").len() > 0 { raktui.words(mut v, t, "note", p.thing.say("note"), raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap }) }
+    }
+}
+
+fn drawn_stats(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, i: u64) {
+    let all: Vec<raktui.Kpi> = []
+    for x in p.thing.things("items") {
+        // A tone with no change to colour colours the note, as that change.
+        let change = x.say("change")
+        let note = x.say("note")
+        let toned = x.tone() is .Some(_) && change.len() == 0
+        all.push(raktui.Kpi { label: x.say("label"), value: x.said_in(t), spec: raktui.StatSpec { delta: if toned { note.clone() } else { move change }, tone: x.tone(), hint: if toned { "" } else { note.clone() } } })
+    }
+    let most = if all.len() > 4 { 3 } else { all.len() }
+    raktui.kpi_strip(mut v, t, "k", most, all) { _ => DrawnEvent { part: i, act: .Tab(0) } }
+}
+
+fn drawn_series(p: DrawnPart) -> Vec<raktui.ChartSeries> {
+    let sets = p.thing.things("series")
+    let own = p.thing.many("times")
+    let timed = p.kind == .Lines && p.thing.timed()
+    let title = p.thing.say("title")
+    let out: Vec<raktui.ChartSeries> = if sets.len() > 0 { [raktui.ChartSeries { label: x.say("label"), values: x.figures("values") } for x in sets] } else { [raktui.ChartSeries { label: if title.len() > 0 { move title } else { "Amount" }, values: p.thing.figures("values"), tones: p.thing.tones() }] }
+    if !timed { return out }
+    for k in 0..out.len() {
+        let times = if k < sets.len() { sets[k].many("times") } else { [] }
+        if times.len() == 0 { times = own.clone() }
+        // A value whose time cannot be read has no place.
+        for i in 0..std.num.min(times.len(), out[k].values.len()) { if raktui.time_of(times[i]) is .None { out[k].values[i] = .None } }
+        out[k].times = raktui.times_of(times)
+    }
+    out
+}
+
+/// All the times it says, by whose clock its chart is ruled.
+fn drawn_times(p: DrawnPart) -> Vec<str> {
+    let out = p.thing.many("times")
+    for x in p.thing.things("series") { for at in x.many("times") { out.push(at.clone()) } }
+    out
+}
+
+/// What a chart says to someone who cannot see it.
+fn drawn_name(p: DrawnPart) -> str {
+    let title = p.thing.say("title")
+    if title.len() > 0 { title } else { "Chart" }
+}
+
+/// How many decimals an answer asks for.
+pub fn drawn_places(x: Option<f64>) -> Option<u64> { match x { .Some(n) => if n >= 0.0 && n <= 6.0 { .Some(std.f64.floor(n).to_u64()) } else { .None }, .None => .None } }
+
+fn drawn_chart_spec(t: raktui.Theme, p: DrawnPart, base: ui.Color) -> raktui.ChartSpec {
+    let labels = p.thing.many("labels")
+    let across = p.thing.on("across")
+    let lines: Vec<raktui.ChartReference> = match p.thing.figure("target") { .Some(x) => [raktui.ChartReference { value: x, label: p.thing.say("target_label") }], .None => [] }
+    let marks = [raktui.ChartMoment { at: x.say("at"), label: x.say("label"), tone: x.tone() ?? .Neutral } for x in p.thing.things("marks")]
+    let timed = p.kind == .Lines && p.thing.timed()
+    lines = if timed { raktui.time_moments(t, marks, lines) } else { raktui.chart_moments(t, labels, marks, lines) }
+    // Bars that run across need a row each, whatever the height of the others.
+    let rows = labels.len().to_f32()
+    raktui.ChartSpec { height: if across { 48.0 + 34.0 * (if rows > 24.0 { 24.0 } else { rows }) } else { 220.0 }, across, stacked: p.thing.on("stacked"), legend: p.thing.things("series").len() > 1, references: move lines, unit: p.thing.say("unit"), decimals: drawn_places(p.thing.figure("decimals")), from_zero: !p.thing.off("from_zero"), zone: if timed { raktui.zone_of(drawn_times(p)) } else { raktui.ChartZone {} }, base: .Some(base) }
+}
+
+fn drawn_chart(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, s: DrawnState, i: u64, base: ui.Color) {
+    let name = drawn_name(p)
+    let now = s.chart(p)
+    let labels = p.thing.many("labels")
+    match p.kind {
+        .Bars => if p.thing.on("stacked") { raktui.stacked_bar_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+            else { raktui.bar_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+        .Lines => if p.thing.on("filled") { raktui.area_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+            else { raktui.line_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+        .Donut => {
+            let slices = [raktui.Slice { label: x.say("label"), value: x.figure("value") ?? 0.0, tone: x.tone() } for x in p.thing.things("items")]
+            raktui.donut_chart(mut v, t, "chart", name, slices, now.hover, raktui.DonutSpec { label: p.thing.say("label"), base: .Some(base) }) { ev => DrawnEvent { part: i, act: .Chart(ev) } }
+        }
+        _ => v.row("mid", ui.Box { h: .Hug, justify: .Center }) { v =>
+            let spec = raktui.GaugeSpec { min: p.thing.figure("min") ?? 0.0, max: p.thing.figure("max") ?? 100.0, half: true, sublabel: p.thing.say("text"), tone: .Some(p.thing.tone() ?? .Accent), base: .Some(base) }
+            raktui.radial_gauge(mut v, t, "chart", p.thing.figure("value") ?? 0.0, spec)
+        }
+    }
+}
+
+/// How many rows a table shows before it is turned like pages.
+const DRAWN_PAGE: u64 = 10
+
+fn drawn_table_columns(p: DrawnPart) -> Vec<raktui.TableColumn> {
+    let rows = p.thing.rows()
+    let out: Vec<raktui.TableColumn> = []
+    let names = p.thing.many("columns")
+    for c in 0..std.num.min(names.len(), DRAWN_COLUMNS) {
+        // Figures stand at the right, where all there is in a column is figures.
+        let some = false
+        let figures = true
+        for r in rows { if c < r.len() && r[c].said.len() > 0 { if r[c].figure is .Some(_) { some = true } else { figures = false } } }
+        out.push(raktui.TableColumn { label: names[c].clone(), sortable: rows.len() > 1, align: if some && figures { .Right } else { .Left } })
+    }
+    out
+}
+
+fn drawn_table_spec(p: DrawnPart, rows: u64) -> raktui.TableSpec {
+    let title = p.thing.say("title")
+    raktui.TableSpec {
+        label: if title.len() > 0 { move title } else { "Table" }, density: .Compact, page_size: if rows > DRAWN_PAGE + 2 { DRAWN_PAGE } else { 0 }, tall: 0.0, bar: .Never
+        empty: raktui.EmptyStateSpec { title: "Nothing to show", said: "", icon: raktui.icons.TABLE }
+    }
+}
+
+fn drawn_table(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, s: DrawnState, i: u64) {
+    let rows = p.thing.rows()
+    raktui.data_table(mut v, t, "table", drawn_table_columns(p), s.table(t, p), drawn_table_spec(p, rows.len()), { row, col => drawn_cell_at(rows, row, col) }, { move ev => DrawnEvent { part: i, act: .Table(move ev) } }) { _, move _ => }
+}
+
+fn drawn_cell_at(rows: Vec<Vec<DrawnCell>>, row: u64, col: u64) -> raktui.TableCell {
+    if row >= rows.len() || col >= rows[row].len() { return .Text("") }
+    let c = rows[row][col]
+    match c.tone { .Some(tone) => .Badge { said: c.said.clone(), tone }, .None => .Text(c.said.clone()) }
+}
+
+fn drawn_list_of(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart) {
+    let all = p.thing.things("items")
+    let toned = false
+    for x in all { if x.tone() is .Some(_) { toned = true } }
+    let spec = raktui.ItemsSpec { lead: if toned { .Dot } else { .None } }
+    raktui.item_list(mut v, t, "list", spec) { v =>
+        for n in 0..all.len() {
+            let x = all[n]
+            raktui.item_row(mut v, t, spec.at(n, all.len()), raktui.Item { title: x.say("title"), note: x.say("note"), meta: x.say("meta"), tone: x.tone() ?? .Neutral }) { _ => () }
+        }
+    }
+}
+
+fn drawn_facts(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, i: u64) {
+    raktui.measured(mut v, t, "room") { v, w =>
+        let all = [raktui.Fact { label: x.say("label"), value: x.say("value"), tone: x.tone() } for x in p.thing.things("items")]
+        raktui.facts(mut v, t, "facts", all, raktui.FactsSpec { columns: if w < 380.0 || all.len() == 1 { 1 } else { 2 }, grid: true }) { _, _ => DrawnEvent { part: i, act: .Tab(0) } }
+    }
+}
+
+fn drawn_progress(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart) {
+    let value = p.thing.figure("value") ?? 0.0
+    let max = p.thing.figure("max") ?? 100.0
+    let note = p.thing.say("note")
+    let spec = raktui.MeterSpec { max, tone: p.thing.tone() ?? .Accent, label: p.thing.say("label"), shown: "" }
+    spec.shown = if note.len() > 0 { move note } else { raktui.meter_words(t, value, p.thing.figure("max")) }
+    raktui.meter(mut v, t, "meter", value, spec)
+}
+
+fn drawn_least(a: DrawnAnswer, i: u64) -> f32 {
+    match a.parts[i].kind {
+        .Bars | .Lines | .Donut | .Gauge | .Table | .Timeline => 280.0
+        .Made => {
+            let most: f32 = 200.0
+            for k in a.kids[i] { if drawn_least(a, k) > most { most = drawn_least(a, k) } }
+            most
+        }
+        _ => if a.parts[i].kind.asks() { 200.0 } else { 224.0 }
+    }
+}
+
+fn drawn_columns(mut v: ui.View<DrawnEvent>, t: raktui.Theme, a: DrawnAnswer, s: DrawnState, spec: DrawnSpec, i: u64, at: DrawnPlace, own: |mut ui.View<DrawnEvent>, DrawnSpot| -> ()) {
+    let kids = drawn_seen(a, a.kids[i], spec)
+    // What only asks for a few words needs less room than a card, and that less than a chart.
+    let least: f32 = 200.0
+    for k in kids {
+        let need = drawn_least(a, k)
+        if need > least { least = need }
+    }
+    raktui.grid(mut v, t, "grid", raktui.GridSpec { least, gap: .Md }, kids.len()) { v, n => drawn_part_at(mut v, t, a, s, spec, kids[n], DrawnPlace { deep: at.deep + 1, tall: true, ..at }, own) }
+}
+
+fn drawn_tabs(mut v: ui.View<DrawnEvent>, t: raktui.Theme, a: DrawnAnswer, s: DrawnState, spec: DrawnSpec, i: u64, at: DrawnPlace, own: |mut ui.View<DrawnEvent>, DrawnSpot| -> ()) {
+    let p = a.parts[i]
+    let kids = a.kids[i]
+    let labels = p.thing.many("labels")
+    let n = if kids.len() > labels.len() { kids.len() } else { labels.len() }
+    let items = [raktui.Tab { label: if k < labels.len() && labels[k].len() > 0 { labels[k].clone() } else { "${k + 1}" }, disabled: k >= kids.len() } for k in 0..std.num.min(n, DRAWN_SETS)]
+    let on = s.tab(p, std.num.min(kids.len(), DRAWN_SETS))
+    raktui.tabs(mut v, t, "tabs", "Parts of the answer", items, .Some(on), raktui.TabsSpec {}, { to => DrawnEvent { part: i, act: .Tab(to) } }) { v =>
+        if on < kids.len() { drawn_part_at(mut v, t, a, s, spec, kids[on], DrawnPlace { deep: at.deep + 1, tall: false, ..at }, own) }
+    }
+}
+
+// What asks for something
+
+fn drawn_asks(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, s: DrawnState, spec: DrawnSpec, i: u64) {
+    let label = p.thing.say("label")
+    let problem = s.problem(p.id, spec.needed)
+    let bad = problem.len() > 0
+    let need = p.thing.on("required")
+    let frame = raktui.FieldFrame { label: label.clone(), hint: p.thing.say("hint"), problem: problem.clone(), required: need, reserve: false }
+    let around = raktui.ChoiceFrame { hint: if p.thing.say("hint").len() > 0 { p.thing.say("hint") } else { p.thing.say("text") }, problem: move problem, required: need, reserve: false }
+    match p.kind {
+        .Field => raktui.field(mut v, t, "field", frame) { v =>
+            let keys: raktui.Keys = match p.thing.say("as") { "number" => .Number, "email" => .Email, "phone" => .Phone, _ => .Text }
+            raktui.input(mut v, t, "input", label, s.text(p), raktui.InputSpec { placeholder: p.thing.say("placeholder"), suffix: p.thing.say("unit"), framed: true, wrong: bad, disabled: spec.held, keys }) { move said => DrawnEvent { part: i, act: .Said(move said) } }
+        }
+        .Area => raktui.text_area(mut v, t, "area", frame, s.draft(p), raktui.TextAreaSpec { placeholder: p.thing.say("placeholder"), disabled: spec.held }) { move draft => DrawnEvent { part: i, act: .Long(move draft) } }
+        .Choice => {
+            let options = [raktui.Choice { label: x.say("label"), hint: x.say("note") } for x in p.thing.things("options")]
+            let on = s.chosen(p)
+            let g = raktui.ChoiceGroupSpec { label: move label, frame: move around, disabled: spec.held, horizontal: drawn_short(p) }
+            if p.thing.on("many") { raktui.checkbox_group(mut v, t, "set", options, { n => on.contains(n) }, g) { n => DrawnEvent { part: i, act: .Pick(n) } } }
+            else { raktui.radio_group(mut v, t, "set", options, on.get_cloned(0), g) { n => DrawnEvent { part: i, act: .Pick(n) } } }
+        }
+        .Select => raktui.field(mut v, t, "field", frame) { v =>
+            let options = [raktui.ListOption { label: x.say("label"), detail: x.say("note") } for x in p.thing.things("options")]
+            let hint = p.thing.say("placeholder")
+            let own = raktui.SelectSpec { placeholder: if hint.len() > 0 { move hint } else { "—" }, framed: true, wrong: bad, disabled: spec.held }
+            raktui.select(mut v, t, "select", label, options, s.chosen(p).get_cloned(0), s.list(p), own) { move picked => DrawnEvent { part: i, act: .List(move picked) } }
+        }
+        .Check => raktui.check_field(mut v, t, "check", label, if s.on(p) { .On } else { .Off }, raktui.CheckboxSpec { frame: move around, disabled: spec.held }, DrawnEvent { part: i, act: .Turn })
+        .Switch => raktui.switch_row(mut v, t, "switch", label, s.on(p), raktui.SwitchSpec { description: p.thing.say("text"), disabled: spec.held }, DrawnEvent { part: i, act: .Turn })
+        .Slider => {
+            let min = p.thing.figure("min") ?? 0.0
+            let max = p.thing.figure("max") ?? 100.0
+            let step = p.thing.figure("step") ?? 1.0
+            raktui.slider(mut v, t, "slider", label, s.amount(p), raktui.SliderSpec { span: raktui.Span { min, max, step: if step > 0.0 && step <= max - min { step } else { (max - min) / 100.0 } }, frame: move around, disabled: spec.held, low: true }) { to => DrawnEvent { part: i, act: .Amount(to) } }
+        }
+        .Date => raktui.field(mut v, t, "field", frame) { v =>
+            let (value, now) = s.day(p)
+            raktui.date_picker(mut v, t, "day", label, value, spec.today, now, raktui.DatePickerSpec { min: p.thing.say("min"), max: p.thing.say("max"), order: spec.order, framed: true, wrong: bad, disabled: spec.held, clearable: !need, monday_first: spec.order != .MonthFirst }) { move pick => DrawnEvent { part: i, act: .Day(move pick) } }
+        }
+        _ => drawn_buttons(mut v, t, p, spec, i)
+    }
+}
+
+/// Few options of a word or two stand beside each other.
+fn drawn_short(p: DrawnPart) -> bool {
+    let all: u64 = 0
+    for x in p.thing.things("options") {
+        if x.say("note").len() > 0 { return false }
+        all += x.say("label").len() + 4
+    }
+    all < 36
+}
+
+fn drawn_buttons(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, spec: DrawnSpec, i: u64) {
+    let all = p.thing.things("items")
+    if all.len() > 6 { all.truncate(6) }
+    raktui.flow(mut v, t, "row", raktui.FlowSpec { gap: .Sm }, all.len()) { v, n =>
+        let look: raktui.ButtonVariant = match all[n].say("look") { "primary" => .Primary, "quiet" => .Ghost, "danger" => .Danger, _ => .Secondary }
+        raktui.button(mut v, t, "b", all[n].say("label"), raktui.ButtonSpec { variant: look, disabled: spec.held || spec.live }, DrawnEvent { part: i, act: .Press(n) })
+    }
+}

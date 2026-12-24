@@ -1,0 +1,371 @@
+/// A chart over real time: every reading stands where its time is, however evenly they come, and the axis is ruled at round times.
+namespace raktui
+
+/// How far a chart's clock is ahead of UTC, in minutes. Where that changes, as with summer time, `changes` has from which time on, in
+/// milliseconds, it is how much; what comes before the first of them has its difference too.
+///
+///     raktui.ChartZone { ahead: 330 }          // India
+///
+/// For a zone by name, load it with Blood's `time` package and ask it for `offset_at` where your readings begin, end and change.
+pub struct ChartZone { pub ahead: i64 = 0, pub changes: Vec<(i64, i64)> = [] }
+
+fn ChartZone.at(z: ChartZone, ms: i64) -> i64 {
+    let out = if z.changes.len() > 0 { z.changes[0].1 } else { z.ahead }
+    for c in z.changes { if c.0 <= ms { out = c.1 } }
+    out
+}
+
+/// The time the clock on the wall shows, as if it were UTC.
+fn ChartZone.local(z: ChartZone, ms: i64) -> i64 { ms + z.at(ms) * 60000 }
+
+/// When the clock on the wall shows `local`. A time the clocks leave out is the one as far after the change.
+fn ChartZone.when(z: ChartZone, local: i64) -> i64 {
+    let ms = local - z.at(local) * 60000
+    local - z.at(ms) * 60000
+}
+
+const DAY: i64 = 86400000
+
+/// A time as `2026-03-02T09:30:00Z` or `2026-03-02 09:30+01:00`, in milliseconds since 1970, and the minutes its clock is ahead of UTC, 0
+/// where it does not say. A day alone is its midnight.
+pub fn time_of(iso: str) -> Option<(i64, i64)> {
+    let s = iso.trim()
+    if s.len() < 10 { return .None }
+    let .Some(day) = date_of(s[0..10]) else { return .None }
+    if s.len() == 10 { return .Some((day * DAY, 0)) }
+    if s.len() < 16 || (s.byte(10) != 'T' && s.byte(10) != 't' && s.byte(10) != ' ') { return .None }
+    let (Option.Some(hour), Option.Some(minute)) = (two_of(s, 11, 24), two_of(s, 14, 59)) else { return .None }
+    if s.byte(13) != ':' { return .None }
+    let at: u64 = 16
+    let ms = (hour * 60 + minute) * 60000
+    if at < s.len() && s.byte(at) == ':' {
+        let .Some(second) = two_of(s, at + 1, 60) else { return .None }
+        ms += second * 1000
+        at += 3
+        if at < s.len() && (s.byte(at) == '.' || s.byte(at) == ',') {
+            at += 1
+            let part: i64 = 100
+            while at < s.len() && s.byte(at) >= '0' && s.byte(at) <= '9' {
+                ms += (s.byte(at) - '0').to_i64() * part
+                part = part / 10
+                at += 1
+            }
+        }
+    }
+    let rest = s[at..s.len()]
+    if rest.len() == 0 || rest == "Z" || rest == "z" { return .Some((day * DAY + ms, 0)) }
+    if rest.len() < 3 || (rest.byte(0) != '+' && rest.byte(0) != '-') { return .None }
+    let .Some(h) = two_of(rest, 1, 18) else { return .None }
+    let m: Option<i64> = if rest.len() == 3 { Option.Some(0i64) } else if rest.len() == 6 && rest.byte(3) == ':' { two_of(rest, 4, 59) } else if rest.len() == 5 { two_of(rest, 3, 59) } else { .None }
+    let .Some(m) = m else { return .None }
+    let ahead = (h * 60 + m) * (if rest.byte(0) == '-' { -1 } else { 1 })
+    .Some((day * DAY + ms - ahead * 60000, ahead))
+}
+
+/// The two digits at `at`, up to `most`.
+fn two_of(s: str, at: u64, most: i64) -> Option<i64> {
+    if at + 2 > s.len() || !chart_digit(s.byte(at)) || !chart_digit(s.byte(at + 1)) { return .None }
+    let n = (s.byte(at) - '0').to_i64() * 10 + (s.byte(at + 1) - '0').to_i64()
+    if n <= most { .Some(n) } else { .None }
+}
+
+/// The times `all` say, for `ChartSeries.times`. One that is no time comes to stand where the one before it does.
+pub fn times_of(all: Vec<str>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for one in all { out.push(match time_of(one) { .Some(at) => at.0, .None => if out.len() > 0 { out[out.len() - 1] } else { 0 } }) }
+    out
+}
+
+/// The clock times were written by, summer time and all, for `ChartSpec.zone`. Between two times whose clocks differ, the change is taken to
+/// be at the last full hour, as it is nearly everywhere.
+pub fn zone_of(all: Vec<str>) -> ChartZone {
+    let told: Vec<(i64, i64)> = []
+    for one in all { if time_of(one) is .Some(at) { told.push(at) } }
+    told.sort_by { a, b => a.0.cmp(b.0) }
+    let out: Vec<(i64, i64)> = []
+    let last: i64 = 0
+    for at in told {
+        let hour = date_div(at.0, 3600000) * 3600000
+        if out.len() == 0 { out.push(at) } else if out[out.len() - 1].1 != at.1 { out.push((if hour > last { hour } else { at.0 }, at.1)) }
+        last = at.0
+    }
+    ChartZone { ahead: if out.len() > 0 { out[0].1 } else { 0 }, changes: if out.len() > 1 { out } else { [] } }
+}
+
+/// Every time there is a reading at, in order and each once: what `.Pick` and `.Range` count in a chart over time. `ChartEvent.times` says which.
+pub fn chart_times(series: Vec<ChartSeries>) -> Vec<i64> {
+    let all: Vec<i64> = []
+    for s in series { for i in 0..std.num.min(s.times.len(), s.values.len()) { all.push(s.times[i]) } }
+    all.sort()
+    let out: Vec<i64> = []
+    for x in all { if out.len() == 0 || out[out.len() - 1] != x { out.push(x) } }
+    out
+}
+
+/// The times a range was drawn between in a chart of `series`, or the one that was pressed, twice.
+pub fn ChartEvent.times(e: ChartEvent, series: Vec<ChartSeries>) -> Option<(i64, i64)> {
+    let (from, to): (u64, u64) = match e { .Range { from, to } => (from, to), .Pick(i) => (i, i), _ => return .None }
+    let all = chart_times(series)
+    if from < all.len() && to < all.len() { .Some((all[from], all[to])) } else { .None }
+}
+
+/// A time as a chart says it: "Mar 2, 09:34".
+pub fn time_words(t: raktui.Theme, ms: i64, zone: ChartZone = ChartZone {}) -> str { time_said(t, ms, zone, time_fine([ms], zone)) }
+
+/// What happened, each `at` a time as `raktui.time_of` reads it, for the `references` of a chart over time.
+pub fn time_moments(t: raktui.Theme, all: Vec<ChartMoment>, beside: Vec<ChartReference> = []) -> Vec<ChartReference> {
+    let out = beside.clone()
+    for m in all { if time_of(m.at) is .Some(at) { out.push(ChartReference { value: at.0.to_f64(), label: m.label.clone(), upright: true, color: .Some(t.tone(m.tone).solid) }) } }
+    out
+}
+
+/// What a series has at one of the chart's times.
+@derive(Copy, Eq)
+enum TimeRead { Read, Skipped, Fresh }
+
+/// Series with times of their own as the plot wants them: one label and one value for each time any of them has.
+struct TimeRun { times: Vec<i64>, series: Vec<ChartSeries>, references: Vec<ChartReference> }
+
+/// More readings than this are not told one by one to someone who cannot see them.
+const TIME_TOLD: u64 = 60
+
+fn over_time(series: Vec<ChartSeries>) -> bool {
+    for s in series { if s.times.len() > 0 { return true } }
+    false
+}
+
+fn time_run(series: Vec<ChartSeries>, spec: ChartSpec, stacked: bool) -> TimeRun {
+    let times = chart_times(series)
+    let out: Vec<ChartSeries> = []
+    for s in series {
+        let n = std.num.min(s.times.len(), s.values.len())
+        let order: Vec<u64> = [i for i in 0..n]
+        order.sort_by { a, b => s.times[a].cmp(s.times[b]) }
+        let far = time_far([s.times[i] for i in order], spec.apart)
+        let none: Option<f64> = .None
+        let one = ChartSeries { label: s.label.clone(), values: [none for _ in times], color: s.color, right: s.right, line: s.line, reads: [TimeRead.Skipped for _ in times] }
+        if s.exact.len() > 0 { one.exact = ["" for _ in times] }
+        let to: u64 = 0
+        let last: Option<i64> = .None
+        for i in order {
+            while times[to] < s.times[i] { to += 1 }
+            one.values[to] = s.values[i]
+            one.reads[to] = if last is .Some(x) && s.times[i] - x > far { TimeRead.Fresh } else { TimeRead.Read }
+            if i < s.exact.len() { one.exact[to] = s.exact[i].clone() }
+            last = .Some(s.times[i])
+        }
+        // What stands on it has to know how high it is between its readings.
+        if stacked { one.between(times) }
+        out.push(move one)
+    }
+    // An upright line stands at a time here, and the plot counts places.
+    let references: Vec<ChartReference> = []
+    for r in spec.references {
+        if !r.upright { references.push(r.clone()); continue }
+        if times.len() == 0 || r.value < times[0].to_f64() || r.value > times[times.len() - 1].to_f64() { continue }
+        let i: u64 = 0
+        while i + 1 < times.len() && times[i + 1].to_f64() <= r.value { i += 1 }
+        let part = if i + 1 < times.len() { (r.value - times[i].to_f64()) / (times[i + 1] - times[i]).to_f64() } else { 0.0 }
+        references.push(ChartReference { value: i.to_f64() + part, label: r.label.clone(), upright: true, color: r.color, solid: r.solid })
+    }
+    TimeRun { times, series: out, references }
+}
+
+/// How far apart two readings are when something is missing between them. Readings that come evenly say it themselves: more than two and
+/// a half times as far as most. Where they come as they will, none is missed.
+fn time_far(times: Vec<i64>, apart: i64) -> i64 {
+    let never: i64 = 9007199254740991
+    if apart > 0 { return apart }
+    if times.len() < 4 { return never }
+    let steps: Vec<i64> = [times[i + 1] - times[i] for i in 0..times.len() - 1]
+    steps.sort()
+    let mid = steps[steps.len() / 2]
+    let even: u64 = 0
+    for x in steps { if x * 2 >= mid && x * 2 <= mid * 3 { even += 1 } }
+    if mid > 0 && even * 4 >= steps.len() * 3 { mid * 5 / 2 } else { never }
+}
+
+/// Fills the times it has no reading at with what is halfway there, where nothing is missing between the two it has.
+fn ChartSeries.between(mut s: ChartSeries, times: Vec<i64>) {
+    let last: Option<u64> = .None
+    for i in 0..times.len() {
+        if s.reads[i] == .Skipped { continue }
+        if last is .Some(a) && s.reads[i] == .Read && s.at(a) is .Some(from) && s.at(i) is .Some(to) {
+            for k in a + 1..i { s.values[k] = .Some(from + (to - from) * (times[k] - times[a]).to_f64() / (times[i] - times[a]).to_f64()) }
+        }
+        last = .Some(i)
+    }
+}
+
+fn ChartSeries.skips(s: ChartSeries, i: u64) -> bool { i < s.reads.len() && s.reads[i] == .Skipped }
+
+fn ChartSeries.fresh(s: ChartSeries, i: u64) -> bool { i < s.reads.len() && s.reads[i] == .Fresh }
+
+/// Where the times stand along `wide` from `left`.
+fn time_places(times: Vec<i64>, left: f64, wide: f64) -> Vec<f64> {
+    if times.len() == 0 { return [] }
+    let first = times[0]
+    let span = (times[times.len() - 1] - first).to_f64()
+    [if span > 0.0 { left + (x - first).to_f64() / span * wide } else { left + wide / 2.0 } for x in times]
+}
+
+/// The place nearest to `x`, one of those that are `on`.
+fn nearest_place(x: f64, places: Vec<f64>, on: Vec<bool>) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..places.len() {
+        if !on[i] { continue }
+        let closer = match best { .Some(b) => (places[i] - x).abs() < (places[b] - x).abs(), .None => true }
+        if closer { best = .Some(i) }
+    }
+    best
+}
+
+/// Which times a series that is shown has something at.
+fn times_on(run: TimeRun, state: ChartState) -> Vec<bool> {
+    let out: Vec<bool> = [false for _ in run.times]
+    for k in 0..run.series.len() { if state.shows(k) { for i in 0..out.len() { if !run.series[k].skips(i) { out[i] = true } } } }
+    out
+}
+
+/// `i`, or the next time beyond it from `was` that is on.
+fn time_on(i: u64, was: Option<u64>, on: Vec<bool>) -> Option<u64> {
+    if i < on.len() && on[i] { return .Some(i) }
+    let back = was is .Some(w) && i < w
+    let at = i
+    while at < on.len() {
+        if on[at] { return .Some(at) }
+        if back && at == 0 { break }
+        at = if back { at - 1 } else { at + 1 }
+    }
+    was
+}
+
+// Round times
+
+/// The steps an axis of time takes: milliseconds, or months where `months` is over nought.
+@derive(Copy)
+struct TimeStep { ms: i64, months: i64 }
+
+const TIME_STEPS: [i64; 21] = [
+    1000, 2000, 5000, 10000, 15000, 30000, 60000, 120000, 300000, 600000, 900000, 1800000, 3600000, 7200000, 10800000, 21600000, 43200000, 86400000, 172800000, 604800000, 1209600000,
+]
+const MONTH_STEPS: [i64; 9] = [1, 2, 3, 6, 12, 24, 60, 120, 600]
+
+/// Something named on the axis, where it stands and whether a day begins there.
+struct TimeMark { x: f64, words: str, at: AxisAnchor }
+
+/// The round times there is room for between `lo` and `hi`, evenly apart. The day is named where it begins, a time of day elsewhere.
+fn time_marks(t: raktui.Theme, times: Vec<i64>, zone: ChartZone, left: f64, wide: f64, lo: f64, hi: f64) -> Vec<TimeMark> {
+    if times.len() == 0 { return [] }
+    let (first, last) = (times[0], times[times.len() - 1])
+    if first == last { return [TimeMark { x: left + wide / 2.0, words: time_said(t, first, zone, time_fine(times, zone)), at: .Middle }] }
+    for i in 0..TIME_STEPS.len() + MONTH_STEPS.len() {
+        let step = if i < TIME_STEPS.len() { TimeStep { ms: TIME_STEPS[i], months: 0 } } else { TimeStep { ms: MONTH_STEPS[i - TIME_STEPS.len()] * 30 * DAY, months: MONTH_STEPS[i - TIME_STEPS.len()] } }
+        // No name is narrower than two letters and the space beside it.
+        if (last - first).to_f64() / step.ms.to_f64() * 24.0 > wide { continue }
+        let out: Vec<TimeMark> = []
+        let clear = true
+        let end = lo - 10.0
+        for at in round_times(first, last, step, zone) {
+            let x = left + (at - first).to_f64() / (last - first).to_f64() * wide
+            let place = axis_place([time_named(t, zone.local(at), step), ""], 0, x, lo, hi)
+            if out.len() > 0 && place.left - end < 12.0 { clear = false; break }
+            end = place.right
+            out.push(TimeMark { x, words: time_named(t, zone.local(at), step), at: place.mark.anchor })
+        }
+        if clear && out.len() > 1 { return out }
+        // The steps are too long to come twice: the ends say how far it goes.
+        if clear { break }
+    }
+    let fine = time_fine(times, zone)
+    let ends = [time_said(t, first, zone, fine), time_said(t, last, zone, fine)]
+    let all: Vec<TimeMark> = [TimeMark { x: left, words: ends[0].clone(), at: .Start }, TimeMark { x: left + wide, words: ends[1].clone(), at: .End }]
+    if (chart_len(ends[0]) + chart_len(ends[1])).to_f64() * AXIS_CHAR + 12.0 > wide { all.truncate(1) }
+    all
+}
+
+/// The times a clock on the wall shows a round time at, from `first` to `last`.
+fn round_times(first: i64, last: i64, step: TimeStep, zone: ChartZone) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let from = zone.local(first)
+    if step.months > 0 {
+        let month = date_month(date_div(from, DAY))
+        month = date_div(month, step.months) * step.months
+        while out.len() < 200 {
+            let at = zone.when(month_start(month) * DAY)
+            if at > last { break }
+            if at >= first { out.push(at) }
+            month += step.months
+        }
+        return out
+    }
+    // Weeks begin on a Monday, which 5 January 1970 was.
+    let base = if step.ms >= 7 * DAY { 4 * DAY } else { 0 }
+    let local = date_div(from - base, step.ms) * step.ms + base
+    while out.len() < 200 {
+        let at = zone.when(local)
+        if at > last { break }
+        if at >= first && (out.len() == 0 || at > out[out.len() - 1]) { out.push(at) }
+        local += step.ms
+    }
+    out
+}
+
+/// What a round time is called, `local` being what the clock shows.
+fn time_named(t: raktui.Theme, local: i64, step: TimeStep) -> str {
+    let day = date_div(local, DAY)
+    let (y, m, d) = date_parts(day)
+    if step.months > 0 { return if m == 1 { "$y" } else { t.tongue.month_short(m.to_u64()) } }
+    let of_day = local - day * DAY
+    if of_day == 0 { t.tongue.day_words("{month} {day}", "", t.tongue.month_short(m.to_u64()), d, y) } else { time_clock(t, of_day, step.ms < 60000) }
+}
+
+fn time_clock(t: raktui.Theme, of_day: i64, seconds: bool) -> str {
+    if seconds { t.tongue.clock_to(of_day / 1000) } else { t.tongue.clock(of_day / 60000) }
+}
+
+/// How finely the readings' times have to be said: 0 days, 1 minutes, 2 seconds; with the year from 4 on.
+fn time_fine(times: Vec<i64>, zone: ChartZone) -> u64 {
+    let out: u64 = 0
+    for x in times {
+        let of_day = zone.local(x) - date_div(zone.local(x), DAY) * DAY
+        if of_day % 60000 != 0 { out = 2; break }
+        if of_day != 0 { out = 1 }
+    }
+    if times.len() > 0 && times[times.len() - 1] - times[0] > 330 * DAY { out + 4 } else { out }
+}
+
+/// A reading's time in full: "Mar 2, 09:34".
+fn time_said(t: raktui.Theme, ms: i64, zone: ChartZone, fine: u64) -> str {
+    let local = zone.local(ms)
+    let day = date_div(local, DAY)
+    let (y, m, d) = date_parts(day)
+    let date = t.tongue.day_words(if fine >= 4 { "{month} {day}, {year}" } else { "{month} {day}" }, "", t.tongue.month_short(m.to_u64()), d, y)
+    if fine % 4 == 0 { date } else { "$date, ${time_clock(t, local - day * DAY, fine % 4 == 2)}" }
+}
+
+/// What a chart over time says to someone who cannot see it: each reading, or where there are many each series' ends, lowest and highest.
+fn time_told_at(t: raktui.Theme, run: TimeRun, s: ChartSeries, i: u64, spec: ChartSpec, fine: u64) -> str { "${time_said(t, run.times[i], spec.zone, fine)}: ${spec.say(t, s, i)}" }
+
+fn time_told(t: raktui.Theme, name: str, run: TimeRun, state: ChartState, spec: ChartSpec) -> str {
+    let fine = time_fine(run.times, spec.zone)
+    let out = name.clone()
+    for k in 0..run.series.len() {
+        if !state.shows(k) { continue }
+        let s = run.series[k]
+        let first: Option<u64> = .None
+        let (last, low, high): (u64, u64, u64) = (0, 0, 0)
+        for i in 0..run.times.len() {
+            let .Some(x) = s.at(i) else { continue }
+            if first is .None { first = .Some(i); low = i; high = i }
+            last = i
+            if x < (s.at(low) ?? x) { low = i }
+            if x > (s.at(high) ?? x) { high = i }
+        }
+        out = if out.len() > 0 { "$out. ${s.label}" } else { s.label.clone() }
+        let .Some(first) = first else { out = "$out: ${t.say(spec.missing)}"; continue }
+        let one = [time_told_at(t, run, s, i, spec, fine) for i in [first, last, low, high]]
+        out = "$out. ${one[0]}. ${one[1]}. ${t.say_of("Lowest, {what}", [("what", one[2].clone())])}. ${t.say_of("Highest, {what}", [("what", one[3].clone())])}"
+    }
+    out
+}

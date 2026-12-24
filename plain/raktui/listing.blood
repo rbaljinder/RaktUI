@@ -1,0 +1,381 @@
+/// What selects, comboboxes, autocompletes and pickers of records share: options, the open list's state, the keys that
+/// walk it, and the list itself under its control.
+///
+/// The app keeps a `ListState` beside the choice, and gets both back in one `Picked` after every key, press and letter.
+/// The focus stays in the control, as mistri's does, so the list is a layer that leaves the page its keyboard.
+namespace raktui
+
+pub struct ListOption {
+    pub label: str = ""
+    /// A second, softer text: beside the label in a select, under it in the others.
+    pub detail: str = ""
+    /// From `raktui.icons`; empty for none.
+    pub icon: str = ""
+    pub badge: str = ""
+    pub tone: raktui.Tone = .Neutral
+    pub swatches: Vec<ui.Color> = []
+    /// Options of one group stand together under its name.
+    pub group: str = ""
+    /// Words a search finds it by, besides its label.
+    pub keywords: Vec<str> = []
+    pub disabled: bool = false
+}
+
+/// Options that are their labels.
+pub fn options_of(labels: Vec<str>) -> Vec<ListOption> { [ListOption { label: l.clone() } for l in labels] }
+
+/// A list as it is open now. Start with `ListState {}`.
+@derive(Eq)
+pub struct ListState {
+    pub open: bool = false
+    /// The option the arrow keys or the pointer are on. A row that makes a new option comes after the last one, and so do
+    /// the actions of a select.
+    pub lit: Option<u64> = .None
+    /// How far the list is scrolled, and whether it scrolls on to show the lit option.
+    pub top: f32 = 0.0
+    pub follow: bool = true
+    /// What is being typed. None while the box says what is chosen.
+    pub text: Option<str> = .None
+    /// The letters typed at a list without a box, and when the last one was.
+    pub sought: str = ""
+    pub sought_at: u64 = 0
+    /// The app's own number for a list among many, which comes back with every answer: `send` can keep nothing of a loop's.
+    pub nth: u64 = 0
+}
+
+/// What an answer does to the choice.
+@derive(Show)
+pub enum Pick {
+    /// The state alone changed.
+    Nothing
+    /// Chosen; in a list of several, chosen or let go.
+    Option { ix: u64 }
+    /// Nothing is chosen any more.
+    Clear
+    /// Makes an option of what was typed.
+    Create { text: str }
+    /// What an autocomplete's box says now.
+    Say { text: str }
+    /// One of a select's actions.
+    Action { ix: u64 }
+}
+
+pub struct Picked { pub state: ListState, pub pick: Pick }
+
+/// The choice after `p`.
+pub fn Pick.one(p: Pick, was: Option<u64>) -> Option<u64> {
+    match p { .Option { ix } => .Some(ix), .Clear => .None, _ => was }
+}
+
+/// The choices after `p`, in the order they were made.
+pub fn Pick.several(p: Pick, was: Vec<u64>) -> Vec<u64> {
+    match p {
+        .Option { ix } => {
+            let out: Vec<u64> = [w for w in was if w != ix]
+            if out.len() == was.len() { out.push(ix) }
+            out
+        }
+        .Clear => []
+        _ => was.clone()
+    }
+}
+
+fn ListState.shut(s: ListState) -> ListState { ListState { open: false, lit: .None, top: 0.0, follow: true, text: .None, sought: "", ..s.clone() } }
+
+fn ListState.lighting(s: ListState, lit: Option<u64>) -> ListState { ListState { open: true, lit, follow: true, ..s.clone() } }
+
+fn just(move state: ListState) -> Picked { Picked { state: move state, pick: .Nothing } }
+
+@derive(Copy, Eq)
+enum PieceKind { Option, Action, Create }
+
+/// What the shared code needs of an option.
+struct ListPiece { label: str, group: str = "", kind: PieceKind = .Option, shown: bool = true, can: bool = true, h: f32 = 0.0 }
+
+@derive(Copy, Eq)
+enum RowKind { Heading, Line, Piece }
+
+/// One line of a laid out list. `ix` is the option it draws, or the first option of the group it heads.
+@derive(Copy)
+struct ListRow { kind: RowKind, ix: u64, y: f32, h: f32 }
+
+struct ListPlan { rows: Vec<ListRow>, tall: f32 }
+
+/// Heights of what is not an option, the space between two neighbours, and the list's own padding above and below, which
+/// scrolls with it.
+@derive(Copy)
+struct ListMeasure { gap: f32 = 0.0, heading: f32 = 0.0, line: f32 = 0.0, above: f32 = 0.0, below: f32 = 0.0, before: f32 = 0.0, after: f32 = 0.0 }
+
+fn ListPlan.put(mut p: ListPlan, kind: RowKind, ix: u64, before: f32, h: f32, after: f32) {
+    p.rows.push(ListRow { kind, ix, y: p.tall + before, h })
+    p.tall += before + h + after
+}
+
+/// Lays the pieces out in their groups, one after the other. A group keeps its name and its line when a search hides all
+/// that is in it, as mistri's does.
+fn list_plan(pieces: Vec<ListPiece>, m: ListMeasure) -> ListPlan {
+    let p = ListPlan { rows: [], tall: m.before }
+    let done: Vec<str> = []
+    let acting = false
+    for i in 0..pieces.len() {
+        if pieces[i].kind != .Option {
+            if pieces[i].kind == .Action && !acting {
+                acting = true
+                if p.rows.len() > 0 { p.put(.Line, i, m.gap + m.above, m.line, m.below) }
+            }
+            if pieces[i].shown { p.put(.Piece, i, if p.rows.len() > 0 { m.gap } else { 0.0 }, pieces[i].h, 0.0) }
+            continue
+        }
+        let group = pieces[i].group
+        let known = false
+        for d in done { if d == group { known = true } }
+        if known { continue }
+        let gap = if p.rows.len() > 0 { m.gap } else { 0.0 }
+        if done.len() > 0 { p.put(.Line, i, gap + m.above, m.line, m.below) }
+        done.push(group.clone())
+        let named = group.len() > 0
+        if named { p.put(.Heading, i, if p.rows.len() > 0 { m.gap } else { 0.0 }, m.heading, 0.0) }
+        for j in i..pieces.len() {
+            if pieces[j].kind == .Option && pieces[j].group == group && pieces[j].shown {
+                p.put(.Piece, j, if named || p.rows.len() == 0 { 0.0 } else { m.gap }, pieces[j].h, 0.0)
+            }
+        }
+    }
+    p.tall += m.after
+    p
+}
+
+/// The plan as it fits `room`: the lines between groups give way first, as a flex item with no content does.
+fn list_plan_in(pieces: Vec<ListPiece>, m: ListMeasure, room: f32) -> ListPlan {
+    let p = list_plan(pieces, m)
+    let lines: f32 = 0.0
+    for r in p.rows { if r.kind == .Line { lines += 1.0 } }
+    if lines == 0.0 || m.line == 0.0 || p.tall <= room { return p }
+    let less = (p.tall - room) / lines
+    list_plan(pieces, ListMeasure { line: if less > m.line { 0.0 } else { m.line - less }, ..m })
+}
+
+/// The options that can be chosen now, in the order they stand.
+fn list_order(pieces: Vec<ListPiece>) -> Vec<u64> {
+    let p = list_plan(pieces, ListMeasure {})
+    [r.ix for r in p.rows if r.kind == .Piece && pieces[r.ix].can]
+}
+
+fn list_find(order: Vec<u64>, ix: Option<u64>) -> Option<u64> {
+    let .Some(want) = ix else { return .None }
+    for i in 0..order.len() { if order[i] == want { return .Some(i) } }
+    .None
+}
+
+fn list_first(order: Vec<u64>) -> Option<u64> { if order.len() > 0 { .Some(order[0]) } else { .None } }
+
+fn list_last(order: Vec<u64>) -> Option<u64> { if order.len() > 0 { .Some(order[order.len() - 1]) } else { .None } }
+
+/// The next option down or up, round the ends.
+fn list_next(order: Vec<u64>, from: Option<u64>, back: bool) -> Option<u64> {
+    if order.len() == 0 { return .None }
+    let .Some(at) = list_find(order, from) else { return if back { list_last(order) } else { list_first(order) } }
+    let to = if back { if at == 0 { order.len() - 1 } else { at - 1 } } else if at + 1 == order.len() { 0 } else { at + 1 }
+    .Some(order[to])
+}
+
+/// Ten options down or up, not round the ends.
+fn list_page(order: Vec<u64>, from: Option<u64>, back: bool) -> Option<u64> {
+    if order.len() == 0 { return .None }
+    let .Some(at) = list_find(order, from) else { return if back { list_last(order) } else { list_first(order) } }
+    let to = if back { if at < 10 { 0 } else { at - 10 } } else if at + 10 >= order.len() { order.len() - 1 } else { at + 10 }
+    .Some(order[to])
+}
+
+/// The option whose label starts with what was typed. The same letter again goes to the next one that has it.
+fn list_seek(pieces: Vec<ListPiece>, order: Vec<u64>, from: Option<u64>, sought: str) -> Option<u64> {
+    if order.len() == 0 || sought.len() == 0 { return .None }
+    let i = name_sought(order.len(), list_find(order, from), sought) { i, want => pieces[order[i]].label.lower().starts_with(want) }?
+    .Some(order[i])
+}
+
+/// How long a pause ends a word typed at a list.
+const SEEK_NS: u64 = 500000000u64
+
+/// The letters typed so far, with `text` after them.
+fn ListState.seeking(s: ListState, text: str, now: u64) -> str {
+    Seek { said: s.sought.clone(), at: s.sought_at }.with(text, now)
+}
+
+/// The letters a key or the window's text event brings; empty for any other.
+fn typed_text(e: ui.InputEvent) -> str {
+    if e.mods.cmd || e.mods.ctrl { return "" }
+    match e.kind {
+        .Text { text } => text.clone()
+        .Key { key, repeat: _ } => match key {
+            .Char { ch } => std.text.from_scalar(ch)
+            .Space => " "
+            _ => ""
+        }
+        _ => ""
+    }
+}
+
+/// The offset that shows the row at `y`, moving `top` as little as it can.
+fn list_reveal(top: f32, seen: f32, tall: f32, y: f32, h: f32) -> f32 {
+    let at = if y < top { y } else if y + h > top + seen { y + h - seen } else { top }
+    let most = ui.nonneg_f32(tall - seen)
+    if at > most { most } else if at < 0.0 { 0.0 } else { at }
+}
+
+/// `geometry`'s sizes under `look`'s colours, borders and shadows: a state measured in one size, worn by another.
+fn dressed_as(geometry: raktui.Part, look: raktui.Part) -> raktui.Part {
+    raktui.Part {
+        w: geometry.w, h: geometry.h, x: geometry.x, y: geometry.y, pad: geometry.pad, edge: geometry.edge, radii: geometry.radii
+        gap: geometry.gap, row_gap: geometry.row_gap, margin: geometry.margin
+        face: geometry.face, size: geometry.size, lead: geometry.lead, track: geometry.track
+        ..look.clone()
+    }
+}
+
+/// An open list's layer; close it with `list_layer_close`.
+struct ListLayer { layer: raktui.Layer, held: Held, room: raktui.Room }
+
+/// Opens the list's layer beside the control `anchor`, over the page but not in the way of its keyboard. A press anywhere
+/// but on the list and the control `hole` closes the list. What comes next stands in the panel's place.
+fn list_layer<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Id, hole: ui.Id, spec: raktui.AnchorSpec, state: ListState, send: |move Picked| -> Msg,
+) -> ListLayer { list_layer_at(mut v, t, key, t.place_of(anchor) ?? ui.Rect.zero(), hole, spec, state, send) }
+
+/// The same beside a place in the window.
+fn list_layer_at<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Rect, hole: ui.Id, spec: raktui.AnchorSpec, state: ListState, send: |move Picked| -> Msg,
+) -> ListLayer {
+    let r = t.place_of(hole) ?? ui.Rect.zero()
+    let layer = raktui.open_layer(mut v, t, key, false)
+    v.key(.Escape, ui.Mods {}, send(just(state.shut())))
+    list_guard(mut v, "above", 0.0, 0.0, .Fill, .Fixed { pt: ui.nonneg_f32(r.y) }, send(just(state.shut())))
+    list_guard(mut v, "below", 0.0, ui.nonneg_f32(r.y + r.h), .Fill, .Fill, send(just(state.shut())))
+    list_guard(mut v, "before", 0.0, ui.nonneg_f32(r.y), .Fixed { pt: ui.nonneg_f32(r.x) }, .Fixed { pt: r.h }, send(just(state.shut())))
+    list_guard(mut v, "after", ui.nonneg_f32(r.x + r.w), ui.nonneg_f32(r.y), .Fill, .Fixed { pt: r.h }, send(just(state.shut())))
+    let held = raktui.open_spot_at(mut v, t, anchor, raktui.AnchorSpec { passive: true, ..spec })
+    let room = held.room
+    ListLayer { layer: move layer, held: move held, room }
+}
+
+fn list_layer_close<Msg>(mut v: ui.View<Msg>, move l: ListLayer) {
+    let ListLayer { layer, held, room: _ } = move l
+    raktui.close_spot(mut v, move held)
+    raktui.close_layer(mut v, move layer)
+}
+
+fn list_guard<Msg>(mut v: ui.View<Msg>, key: str, x: f32, y: f32, w: ui.Sizing, h: ui.Sizing, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    if x == 0.0 && y == 0.0 {
+        v.rect(key, ui.Box { style: st, w, h })
+        v.on_click(move msg)
+        raktui.tab_skip(mut v)
+        v.decorative()
+        return
+    }
+    v.stack(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: x, top: y, right: 0.0, bottom: 0.0 } }) { v =>
+        v.rect("outside", ui.Box { style: st, w, h })
+        v.on_click(move msg)
+        raktui.tab_skip(mut v)
+        v.decorative()
+    }
+}
+
+/// An open window on a list's rows; close it with `list_rows_close`.
+struct ListRows { window: ui.Group, slide: ui.Group, rows: ui.Group, seen: f32, top: f32, slides: bool }
+
+/// Opens a window at most `seen` high on the rows of `plan`, as far down as the state says, with `side` beside them. Each row goes between `list_place` and
+/// `list_place_close`.
+fn list_rows<Msg>(mut v: ui.View<Msg>, key: str, plan: ListPlan, seen: f32, side: f32, state: ListState) -> ListRows {
+    let top = list_top(plan, seen, state)
+    let slides = plan.tall > seen + 0.01
+    let st = v.style(ui.Style { clip_children: slides })
+    let window = v.open_stack(key, ui.Box { style: st, w: .Fill, h: .Fixed { pt: if slides { seen } else { plan.tall } } })
+    // A child higher than a box that ends its column runs over the box's start: that is how far it is scrolled.
+    let slide = v.open_col("slide", ui.Box { w: .Fill, h: .Fixed { pt: plan.tall - top }, justify: .End })
+    let rows = v.open_col("rows", ui.Box { w: .Fill, h: .Fixed { pt: plan.tall }, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 0.0 } })
+    ListRows { window: move window, slide: move slide, rows: move rows, seen, top, slides }
+}
+
+fn list_rows_close<Msg>(mut v: ui.View<Msg>, move g: ListRows) {
+    let ListRows { window, slide, rows, seen: _, top: _, slides: _ } = move g
+    v.end(move rows)
+    v.end(move slide)
+    v.end(move window)
+}
+
+/// The place of row `i`: its child fills it.
+fn list_place<Msg>(mut v: ui.View<Msg>, plan: ListPlan, i: u64) -> ui.Group {
+    let r = plan.rows[i]
+    let y = if i == 0 { 0.0 } else { plan.rows[i - 1].y + plan.rows[i - 1].h }
+    v.open_col_ix(i, ui.Box { w: .Fill, h: .Fixed { pt: r.y + r.h - y }, pad: ui.Insets { left: 0.0, top: r.y - y, right: 0.0, bottom: 0.0 } })
+}
+
+/// Closes the place of row `i`. The pointer lights what can be chosen, and its wheel scrolls.
+fn list_place_close<Msg>(
+    mut v: ui.View<Msg>, move place: ui.Group, g: ListRows, plan: ListPlan, i: u64, can: bool, state: ListState, send: |move Picked| -> Msg,
+) {
+    v.end(move place)
+    let r = plan.rows[i]
+    let lights = r.kind == .Piece && can && !(state.lit is .Some(l) && l == r.ix)
+    let (seen, top, slides, tall) = (g.seen, g.top, g.slides, plan.tall)
+    v.on_input { move e => match e.kind {
+        .Move if lights => .Send(send(just(ListState { lit: .Some(r.ix), top, follow: false, ..state.clone() })))
+        .Wheel { dx: _, dy, precise: _ } if slides => .Send(send(just(ListState { top: list_reveal(top + dy, seen, tall, top + dy, 0.0), follow: false, ..state.clone() })))
+        _ => .Pass
+    } }
+    raktui.tab_skip(mut v)
+}
+
+fn list_top(plan: ListPlan, seen: f32, state: ListState) -> f32 {
+    if state.follow && state.lit is .Some(ix) {
+        for r in plan.rows { if r.kind == .Piece && r.ix == ix { return list_reveal(state.top, seen, plan.tall, r.y, r.h) } }
+    }
+    list_reveal(state.top, seen, plan.tall, state.top, 0.0)
+}
+
+/// The inside of the panel in the layer keyed `key` of this scope.
+fn list_window<Msg>(v: ui.View<Msg>, key: str) -> ui.Id {
+    v.scope_id().child(key).child("across").child("down").child("window").child("at").child("panel").child("box").child("in")
+}
+
+/// The state with the list scrolled as far as it was drawn, so that the next key moves it from there.
+fn list_settled(t: raktui.Theme, window: ui.Id, plan: ListPlan, state: ListState, lit: Option<u64>) -> ListState {
+    let now = ListState { lit, ..state.clone() }
+    if t.size_of(window) is .Some(s) && s.1 > 0.0 && state.open { now.top = list_top(plan, s.1, now) }
+    now
+}
+
+/// One line of words with what a search found in them marked.
+fn list_marked<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, mark: raktui.Part, words: str, hits: Vec<Hit>) {
+    if hits.len() == 0 {
+        raktui.text(mut v, key, p, words)
+        return
+    }
+    let lit = raktui.Part { fg: mark.fg, face: mark.face, ..p.clone() }
+    // Words in Latin letters keep their order on a page read from the right.
+    let sides = if words_against(v, words) { raktui.upright(mut v) } else { ui.StyleId.none() }
+    v.row(key, ui.Box { style: sides, w: .Hug, h: .Fixed { pt: p.line() } }) { v =>
+        let at: u64 = 0
+        for i in 0..hits.len() {
+            if hits[i].start > at { raktui.text(mut v, "p$i", p, words[at..hits[i].start]) }
+            v.stack_ix(i, ui.Box { w: .Hug, h: .Fill }) { v =>
+                v.col("ground", ui.Box { w: .Fill, h: .Fill, justify: .Center }) { v =>
+                    v.rect("mark", ui.Box { style: v.style(mark.style(mark.radii)), w: .Fill, h: .Fixed { pt: mark.h } })
+                    v.decorative()
+                }
+                v.row("in", ui.Box { w: .Hug, h: .Fill, pad: ui.Insets { left: mark.pad.left, top: 0.0, right: mark.pad.right, bottom: 0.0 } }) { v =>
+                    raktui.text(mut v, "words", lit, words[hits[i].start..hits[i].end])
+                }
+            }
+            at = hits[i].end
+        }
+        if at < words.len() { raktui.text(mut v, "rest", p, words[at..words.len()]) }
+    }
+}
+
+/// Where `query` stands in `text`, case ignored.
+fn list_contains(text: str, query: str) -> bool {
+    let q = query.trim().lower()
+    q.len() == 0 || text.lower().contains(q)
+}

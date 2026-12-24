@@ -1,0 +1,271 @@
+/// Names and values in rows, as an environment or a set of headers is written: secrets as dots until they are shown, names that
+/// stand twice marked, and a pasted block of `NAME=value` lines turned into rows. mistri's KeyValueEditor.
+namespace raktui
+
+pub struct PairsSpec {
+    pub rules: PairRules = PairRules {}
+    pub read_only: bool = false
+    pub disabled: bool = false
+    /// Marked as wrong; unset, it is while its frame has a problem.
+    pub wrong: Option<bool> = .None
+    /// What there is to say instead of `empty_words`. The state is always the compact one.
+    pub empty: Option<raktui.EmptyStateSpec> = .None
+    pub empty_words: str = "No entries configured. Add a row or paste KEY=VALUE lines."
+    pub key_head: str = "Key"
+    pub value_head: str = "Value"
+    pub key_ghost: str = "KEY_NAME"
+    pub value_ghost: str = "Value"
+    /// "" for "3 entries · 1 secret".
+    pub count: str = ""
+    pub add_label: str = "Add row"
+    /// The line beside the button: words, a piece of code, and words again.
+    pub tip: str = "Tip: Paste multiline"
+    pub tip_code: str = "KEY=VALUE"
+    pub tip_rest: str = "blocks into any key field"
+    /// On a name that stands in more than one row.
+    pub twice: str = "DUPE"
+    pub show_label: str = "Reveal secret value"
+    pub hide_label: str = "Hide secret value"
+    pub mark_label: str = "Mark value as secret"
+    pub unmark_label: str = "Unmark as secret"
+}
+
+/// The tracks mistri gives the names and the values, and the icons' size.
+const PAIR_KEY: LineTrack = LineTrack { least: 136.0, share: 1.0 }
+const PAIR_VALUE: LineTrack = LineTrack { least: 160.0, share: 1.45 }
+const PAIR_ICON: f32 = 14.0
+
+/// What a secret without a value shows.
+const PAIR_HIDDEN: str = "••••••••••••"
+
+/// The parts of a disabled editor are the plain ones' in the same order.
+fn PairsSpec.id(s: PairsSpec, id: raktui.PartId) -> raktui.PartId {
+    if s.disabled { id.plus((raktui.parts.editors.PAIRS_OFF_HEAD.ix - raktui.parts.editors.PAIRS_HEAD.ix).to_u64()) } else { id }
+}
+
+fn PairsSpec.part(s: PairsSpec, t: raktui.Theme, id: raktui.PartId) -> view raktui.Part { t.part(s.id(id)) }
+
+/// The `nth` of the words typed in a row: a name, a value, and the placeholders of both.
+fn PairsSpec.words(s: PairsSpec, t: raktui.Theme, framed: bool, nth: u64) -> view raktui.Part {
+    let ways = (raktui.parts.editors.PAIRS_READ_KEY_TEXT.ix - raktui.parts.editors.PAIRS_KEY_TEXT.ix).to_u64()
+    t.part((if framed { raktui.parts.editors.PAIRS_FRAMED_KEY_TEXT } else { raktui.parts.editors.PAIRS_KEY_TEXT }).plus(nth + (if s.disabled { ways * 2 } else if s.read_only { ways } else { 0 })))
+}
+
+/// Draws the pairs in `frame`, or bare when the frame says nothing.
+pub fn key_value_editor<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, frame: raktui.FieldFrame, items: Vec<PairItem>, state: PairsState, spec: PairsSpec, send: |move PairEvent| -> Msg,
+) {
+    let framed = editor_framed(frame)
+    let around: Option<raktui.Framed> = if framed { .Some(raktui.field_open(mut v, t, key, editor_frame(frame))) } else { .None }
+    let outer: Option<ui.Group> = if framed { .None } else { .Some(v.open_col(key, ui.Box { w: .Fill, h: .Hug })) }
+    let wrong = spec.wrong ?? (frame.problem.len() > 0)
+    let p = t.part(if spec.disabled { if wrong { raktui.parts.editors.PAIRS_OFF_WRONG } else { raktui.parts.editors.PAIRS_OFF } }
+        else if wrong { raktui.parts.editors.PAIRS_WRONG } else { raktui.parts.editors.PAIRS })
+    let wide = match t.size_of(v.scope_id().child("editor")) { .Some(s) => s.0, .None => v.width() }
+    let room = ui.nonneg_f32(wide - p.edge.left - p.edge.right)
+    let locked = spec.read_only || spec.disabled
+    let d = raktui.open(mut v, t, "editor", p, .Col, ui.Box { w: .Fill, h: .Hug, pad: p.edge }, raktui.Wear { clip: true })
+    pairs_head(mut v, t, items, spec, room)
+    if items.len() == 0 { pairs_none(mut v, t, spec, locked, send) }
+    let twice = pairs_twice(items)
+    for i in 0..items.len() {
+        let g = v.open_col_at("pair", i, ui.Box { w: .Fill, h: .Hug })
+        pair_row(mut v, t, items[i], i, i + 1 == items.len(), twice[i], framed, state.shows(items[i].id), spec, room, send)
+        v.end(move g)
+    }
+    if !locked { pairs_foot(mut v, t, spec, room, send(.Add)) }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+    if move around is .Some(f) { raktui.field_close(mut v, t, move f, editor_frame(frame)) }
+    if move outer is .Some(o) { v.end(move o) }
+}
+
+/// The widths of a name, of its value, and of what is after them, which takes `rest`. Where the least of them does not fit
+/// the two fields give way, so that the buttons after them can be reached.
+fn pair_widths(p: raktui.Part, room: f32, rest: f32) -> Vec<f32> {
+    let inside = ui.nonneg_f32(room - p.pad.left - p.pad.right)
+    let w = line_tracks([PAIR_KEY, PAIR_VALUE, LineTrack { least: rest }], inside, p.gap)
+    let least = PAIR_KEY.least + PAIR_VALUE.least
+    if !pair_tight(p, room, rest) { return w }
+    let left = ui.nonneg_f32(inside - rest - p.gap * 2.0)
+    w[0] = left * PAIR_KEY.least / least
+    w[1] = left - w[0]
+    w
+}
+
+fn pair_tight(p: raktui.Part, room: f32, rest: f32) -> bool {
+    PAIR_KEY.least + PAIR_VALUE.least + rest + p.gap * 2.0 > room - p.pad.left - p.pad.right + 0.25
+}
+
+/// How wide the buttons after a pair are.
+fn pair_buttons(t: raktui.Theme, spec: PairsSpec) -> f32 {
+    let button = t.part(raktui.parts.editors.PAIRS_REMOVE).w
+    if spec.read_only || spec.disabled { 0.0 } else if spec.rules.secrets { button * 2.0 + t.part(raktui.parts.editors.PAIRS_ACTIONS).gap } else { button }
+}
+
+fn pairs_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, items: Vec<PairItem>, spec: PairsSpec, room: f32) {
+    let p = spec.part(t, raktui.parts.editors.PAIRS_HEAD)
+    let q = spec.part(t, raktui.parts.editors.PAIRS_HEADING)
+    let c = spec.part(t, raktui.parts.editors.PAIRS_COUNT)
+    let count = if spec.count.len() > 0 && items.len() > 0 { spec.count.clone() } else { pairs_count(t.tongue, items) }
+    // The rows have their own tracks, whose last is as wide as their buttons and not as these words.
+    let said = if count.len() > 0 { v.measure_text(count, c.font()) } else { 0.0 }
+    // Where they do not fit they stay away, and the headings stand over their fields.
+    let tight = pair_tight(p, room, said)
+    let w = pair_widths(p, room, if tight { pair_buttons(t, spec) } else { said })
+    raktui.box(mut v, t, "head", p, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center }) { v =>
+        raktui.text_in(mut v, "key", q, t.say(spec.key_head), .Fixed { pt: w[0] }, q.fg)
+        raktui.text_in(mut v, "value", q, t.say(spec.value_head), .Fixed { pt: w[1] }, q.fg)
+        if count.len() > 0 && !tight { raktui.text(mut v, "count", c, count) }
+    }
+}
+
+/// The empty editor can have the keyboard, for a block to be pasted into it.
+fn pairs_none<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PairsSpec, locked: bool, send: |move PairEvent| -> Msg) {
+    let skin = spec.id(raktui.parts.editors.PAIRS_EMPTY)
+    let p = t.part_in(skin, if locked { .Rest } else { t.state(mut v, v.scope_id().child("none")) })
+    raktui.box(mut v, t, "none", p, .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+        if spec.empty is .Some(e) { raktui.empty_state(mut v, t, "state", raktui.EmptyStateSpec { compact: true, ..e.clone() }) } else { raktui.prose(mut v, "words", p, t.say(spec.empty_words)) }
+    }
+    v.describe(if locked { ui.DISABLED } else { 0u8 }, t.say(spec.empty_words))
+    if locked { return }
+    v.on_input { move e =>
+        if raktui.pasted(e.kind) is .Some(text) && spec.rules.blocks && pairs_block(text, spec.rules).len() > 0 { return .Send(send(.Paste { row: .None, said: text.clone() })) }
+        match e.kind {
+            .Down { .. } => .Take
+            _ => .Pass
+        }
+    }
+}
+
+fn pair_row<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, item: PairItem, row: u64, last: bool, twice: bool, framed: bool, shown: bool, spec: PairsSpec, room: f32,
+    send: |move PairEvent| -> Msg,
+) {
+    let p = spec.part(t, raktui.parts.editors.PAIRS_ROW).to_owned()
+    if last { p.edge.bottom = 0.0 }
+    let locked = spec.read_only || spec.disabled
+    let actions = t.part(raktui.parts.editors.PAIRS_ACTIONS)
+    let name = if item.key.len() > 0 { item.key.clone() } else { "row ${row + 1}" }
+    let w = pair_widths(p, room, pair_buttons(t, spec))
+    raktui.box(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: p.insets() }) { v =>
+        let skin = spec.id(if twice { raktui.parts.editors.PAIRS_KEY_TWICE } else { raktui.parts.editors.PAIRS_KEY })
+        let more = field_more(mut v, t, t.part(skin).h)
+        let said = raktui.Entry { placeholder: spec.key_ghost.clone(), disabled: spec.disabled, read_only: spec.read_only, tall: pair_inside(t, skin), more }
+        raktui.field_box(mut v, t, "key", skin, "entry", .Row, ui.Box { w: .Fixed { pt: w[0] }, h: .Fixed { pt: t.part(skin).h + more }, align: .Center }, raktui.Wear {}) { v, _ =>
+            raktui.entry(mut v, t, "entry", t.say_of("Key {n}", [("n", "${row + 1}")]), item.key, spec.words(t, framed, 0), spec.words(t, framed, 2), said) { move now => send(pair_typed(row, item.key, move now, spec.rules)) }
+            if twice {
+                let q = spec.part(t, raktui.parts.editors.PAIRS_TWICE)
+                raktui.box(mut v, t, "twice", q, .Row, ui.Box { w: .Hug, h: .Hug }) { v => raktui.text(mut v, "words", q, t.say(spec.twice)) }
+            }
+        }
+        pair_value(mut v, t, item, row, name, framed, shown, spec, w[1], send)
+        if !locked {
+            v.row("actions", ui.Box { w: .Hug, h: .Hug, gap: actions.gap, align: .Center }) { v =>
+                if spec.rules.secrets {
+                    let on = item.secret
+                    let skin = if on { raktui.parts.editors.PAIRS_SECRET } else { raktui.parts.editors.PAIRS_BUTTON }
+                    let glyph = if on { raktui.icons.LOCK } else { raktui.icons.LOCK_SIMPLE_OPEN }
+                    pair_button(mut v, t, "secret", if on { t.say(spec.unmark_label) } else { t.say(spec.mark_label) }, glyph, if on { .Bold } else { .Regular }, skin, if on { ui.SELECTED } else { 0u8 }, send(.Secret { row }))
+                }
+                pair_button(mut v, t, "remove", t.say_of("Delete {name}", [("name", "${name}")]), raktui.icons.TRASH, .Regular, raktui.parts.editors.PAIRS_REMOVE, 0u8, send(.Remove { row }))
+            }
+        }
+    }
+}
+
+/// The height inside a cell's borders.
+fn pair_inside(t: raktui.Theme, skin: raktui.PartId) -> f32 {
+    let p = t.part(skin)
+    p.h - p.edge.top - p.edge.bottom
+}
+
+/// What a change of a name is: typed, or a block that was pasted into it.
+fn pair_typed(row: u64, was: str, move now: str, rules: PairRules) -> PairEvent {
+    if rules.blocks && pairs_pasted(was, now) is .Some(block) && pairs_block(block, rules).len() > 0 { return .Paste { row: .Some(row), said: block } }
+    .Key { row, said: move now }
+}
+
+fn pair_value<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, item: PairItem, row: u64, name: str, framed: bool, shown: bool, spec: PairsSpec, w: f32, send: |move PairEvent| -> Msg,
+) {
+    let skin = spec.id(raktui.parts.editors.PAIRS_VALUE)
+    let id = v.scope_id().child("value")
+    let inner = id.child("in")
+    let eye = item.secret && spec.rules.secrets
+    // The box is ringed for the eye in it as for its text.
+    let now = if t.live.pose is .None && eye && t.live.focus == inner.child("eye") { raktui.State.Focus } else { raktui.field_state(mut v, t, id, inner.child("entry").child("input")) }
+    let p = t.part_in(skin, if spec.disabled { .Rest } else { now })
+    let masked = item.secret && !shown
+    let more = field_more(mut v, t, p.h)
+    let said = raktui.Entry {
+        placeholder: if item.secret { PAIR_HIDDEN } else { t.say(spec.value_ghost) }
+        disabled: spec.disabled
+        read_only: spec.read_only
+        tall: pair_inside(t, skin)
+        more
+        caret: if masked { .Some(dots_caret) } else { .None }
+    }
+    raktui.box(mut v, t, "value", p, .Row, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.h + more }, align: .Center }) { v =>
+        let words = if masked { raktui.dots(item.value) } else { item.value.clone() }
+        raktui.entry_at(mut v, t, "entry", t.say_of("Value for {name}", [("name", "${name}")]), words, spec.words(t, framed, 1), spec.words(t, framed, 3), said) { move now, at =>
+            send(.Value { row, said: if masked { raktui.undot(item.value, now, at) } else { move now } })
+        }
+        if eye {
+            let label = if shown { t.say(spec.hide_label) } else { t.say(spec.show_label) }
+            let glyph = if shown { raktui.icons.EYE_SLASH } else { raktui.icons.EYE }
+            if spec.disabled {
+                let q = raktui.parts.editors.PAIRS_OFF_BUTTON
+                raktui.hold(mut v, t, "eye", q, pair_square(t, q), label, raktui.Wear {}) { v, p => raktui.icon(mut v, "glyph", glyph, PAIR_ICON, p.fg) }
+            } else { pair_button(mut v, t, "eye", label, glyph, .Regular, raktui.parts.editors.PAIRS_BUTTON, 0u8, send(.Show { row })) }
+        }
+    }
+}
+
+fn pair_square(t: raktui.Theme, skin: raktui.PartId) -> ui.Box {
+    let p = t.part(skin)
+    ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }
+}
+
+fn pair_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, glyph: str, weight: raktui.IconWeight, skin: raktui.PartId, flags: u8, move msg: Msg) {
+    raktui.press(mut v, t, key, skin, pair_square(t, skin), label, flags, raktui.Wear { gives: .Some(true) }, move msg) { v, p, _ => raktui.icon(mut v, "glyph", glyph, PAIR_ICON, p.fg, weight) }
+}
+
+/// The button that adds a row, and what pasting does. Without room for both beside each other the words go under it.
+fn pairs_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PairsSpec, room: f32, move add: Msg) {
+    let p = t.part(raktui.parts.editors.PAIRS_FOOT)
+    let start = match t.size_of(v.scope_id().child("foot").child("in").child("start")) { .Some(s) => s.0, .None => 0.0 }
+    let tip = pairs_tip_wide(mut v, t, spec)
+    let under = start + p.gap + tip > room - p.pad.left - p.pad.right
+    let b = ui.Box { w: .Fill, h: .Hug, gap: if under { p.row_gap } else { p.gap }, align: if under { .Start } else { .Center }, justify: if under { .Start } else { .SpaceBetween } }
+    raktui.box(mut v, t, "foot", p, if under { .Col } else { .Row }, b) { v =>
+        v.stack("start", ui.Box { w: .Hug, h: .Hug }) { v =>
+            raktui.button(mut v, t, "add", t.say(spec.add_label), raktui.ButtonSpec { size: .Sm, leading: raktui.icons.PLUS, icon_weight: .Bold }, move add)
+        }
+        if spec.rules.blocks && spec.tip.len() > 0 { pairs_tip(mut v, t, spec) }
+    }
+}
+
+/// How wide the words about pasting are when nothing squeezes them.
+fn pairs_tip_wide<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PairsSpec) -> f32 {
+    if !spec.rules.blocks || spec.tip.len() == 0 { return 0.0 }
+    let p = t.part(raktui.parts.editors.PAIRS_TIP)
+    let code = t.part(raktui.parts.editors.PAIRS_TIP_CODE)
+    let space = v.measure_text(" ", p.font())
+    let wide = v.measure_text(t.say(spec.tip), p.font())
+    if spec.tip_code.len() > 0 { wide += space + v.measure_text(spec.tip_code, code.font()) + code.insets().left + code.insets().right }
+    if spec.tip_rest.len() > 0 { wide += space + v.measure_text(t.say(spec.tip_rest), p.font()) }
+    wide
+}
+
+fn pairs_tip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PairsSpec) {
+    let p = t.part(raktui.parts.editors.PAIRS_TIP)
+    let code = t.part(raktui.parts.editors.PAIRS_TIP_CODE)
+    let space = v.measure_text(" ", p.font())
+    v.row("tip", ui.Box { w: .Hug, h: .Fixed { pt: p.line() }, gap: space, align: .Center }) { v =>
+        raktui.text(mut v, "words", p, t.say(spec.tip))
+        if spec.tip_code.len() > 0 {
+            raktui.box(mut v, t, "code", code, .Row, ui.Box { w: .Hug, h: .Fixed { pt: code.h }, align: .Center }) { v => raktui.text(mut v, "words", code, spec.tip_code) }
+        }
+        if spec.tip_rest.len() > 0 { raktui.text(mut v, "rest", p, t.say(spec.tip_rest)) }
+    }
+}

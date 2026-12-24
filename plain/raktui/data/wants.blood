@@ -1,0 +1,136 @@
+/// What an app asks of the world outside its window: a value of its own type for each thing it wants done, which its `work`
+/// answers. `on` names them here and stays free of the network and the disk.
+namespace raktui
+
+/// One want, on its way.
+struct Wanted<W> {
+    no: u64
+    key: str
+    want: W
+    /// Changes something: made in its turn, never dropped, never made twice.
+    write: bool
+    /// How long it waits to see whether a newer one takes its place, and when that is over.
+    after: u64 = 0
+    due: Option<u64> = .None
+    /// The app does not care for the answer any more.
+    unheard: bool = false
+}
+
+/// What an app wants and has not been given yet. `raktui.live.run` keeps it, and a test may.
+pub struct Wants<W> {
+    waiting: Vec<Wanted<W>> = []
+    going: Vec<Wanted<W>> = []
+    /// Under way with nobody left to hear the answer.
+    stopped: Vec<u64> = []
+    next: u64 = 1
+}
+
+/// A want to work on, and the number its answer goes by.
+pub struct Started<W> { pub no: u64, pub want: W }
+
+/// Asks for something to be looked up. The newest read under `key` is the only one that is answered: one asked before it is
+/// stopped, or its answer dropped. `after` holds it back that long, so that typing asks once and not a letter at a time.
+pub fn Wants.read<W: std.Clone>(mut ws: Wants<W>, key: str, move want: W, after: std.time.Duration = std.time.nanos(0)) {
+    ws.forget(key)
+    ws.push(key.clone(), move want, false, if after.ns > 0 { after.ns.to_u64() } else { 0 })
+}
+
+/// Asks for something to be changed. Writes under one key are made one after another, in the order they were asked for, and
+/// each is answered; those under different keys may be made at once.
+pub fn Wants.write<W: std.Clone>(mut ws: Wants<W>, key: str, move want: W) { ws.push(key.clone(), move want, true, 0) }
+
+/// Gives up the read under `key`: its answer will not come.
+pub fn Wants.forget<W: std.Clone>(mut ws: Wants<W>, key: str) {
+    ws.waiting.retain { w => w.write || w.key != key }
+    for w in ws.going { if !w.write && w.key == key { ws.stopped.push(w.no) } }
+    ws.going.retain { w => w.write || w.key != key }
+}
+
+/// Gives up every answer, for an app that turns to another account or another source: reads are stopped, and what was to be
+/// written still is, without a word of it.
+pub fn Wants.forget_all<W: std.Clone>(mut ws: Wants<W>) {
+    let _ = ws.close()
+    for w in mut ws.waiting { w.unheard = true }
+    for w in mut ws.going { w.unheard = true }
+}
+
+fn Wants.push<W>(mut ws: Wants<W>, move key: str, move want: W, write: bool, after: u64) {
+    ws.waiting.push(Wanted { no: ws.next, key: move key, want: move want, write, after })
+    ws.next += 1
+}
+
+/// The next want to begin at `now_ns`, if there is one.
+pub fn Wants.start<W: std.Clone>(mut ws: Wants<W>, now_ns: u64) -> Option<Started<W>> {
+    for i in 0..ws.waiting.len() {
+        if ws.waiting[i].due is .None { ws.waiting[i].due = .Some(now_ns + ws.waiting[i].after) }
+        let ready = if ws.waiting[i].write { !ws.held(i) } else { (ws.waiting[i].due ?? now_ns) <= now_ns }
+        if !ready { continue }
+        let w = ws.waiting.remove(i) catch { std.NotFound { .. } => return .None }
+        let begun = Started { no: w.no, want: w.want.clone() }
+        ws.going.push(move w)
+        return .Some(move begun)
+    }
+    .None
+}
+
+/// When the next want that is held back begins, if nothing newer comes; for a loop that sleeps until there is something to do.
+pub fn Wants.next_due<W>(ws: Wants<W>) -> Option<u64> {
+    let out: Option<u64> = .None
+    for w in ws.waiting { if !w.write && w.due is .Some(due) { out = .Some(std.num.min(out ?? due, due)) } }
+    out
+}
+
+/// Whether an earlier write under the same key is not finished.
+fn Wants.held<W>(ws: Wants<W>, i: u64) -> bool {
+    for w in ws.going { if w.write && w.key == ws.waiting[i].key { return true } }
+    for j in 0..i { if ws.waiting[j].write && ws.waiting[j].key == ws.waiting[i].key { return true } }
+    false
+}
+
+/// Takes note that `no` is answered, and returns what was wanted. None when the answer comes too late and is to be dropped. A
+/// read that was under way while something was written is made again: nobody can say which of the two came first.
+pub fn Wants.answer<W: std.Clone>(mut ws: Wants<W>, no: u64) -> Option<W> {
+    let at = ws.going.len()
+    for i in 0..ws.going.len() { if ws.going[i].no == no { at = i } }
+    let done = ws.going.remove(at) catch { std.NotFound { .. } => return .None }
+    if done.unheard { return .None }
+    if done.write {
+        for w in ws.going {
+            if w.write { continue }
+            ws.stopped.push(w.no)
+            ws.waiting.push(Wanted { no: ws.next, key: w.key.clone(), want: w.want.clone(), write: false })
+            ws.next += 1
+        }
+        ws.going.retain { w => w.write }
+    }
+    .Some(move done.want)
+}
+
+/// The work nobody waits for any more; asked once.
+pub fn Wants.take_stopped<W>(mut ws: Wants<W>) -> Vec<u64> { std.mem.take(mut ws.stopped) }
+
+/// Gives up every read. True while a write is left to finish.
+pub fn Wants.close<W: std.Clone>(mut ws: Wants<W>) -> bool {
+    ws.waiting.retain { w => w.write }
+    for w in ws.going { if !w.write { ws.stopped.push(w.no) } }
+    ws.going.retain { w => w.write }
+    ws.waiting.len() + ws.going.len() > 0
+}
+
+/// An app that keeps its records elsewhere. `on` says in `wants` what it needs. What comes of it, `Got`, is a type of the app's
+/// own and not a message, because in a browser it comes from another thread and has to be written down on the way, which
+/// what a press sends need not be; `came` makes it one.
+pub trait LiveApp<Msg, Want, Got> {
+    fn draw(s: Self, t: raktui.Theme, mut v: ui.View<Msg>)
+    fn on(mut s: Self, mut t: raktui.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>, mut wants: Wants<Want>) from {}
+    /// The message that brings the app what became of `want`, or why nothing did.
+    fn came(want: Want, got: Result<Got, str>) -> Msg
+}
+
+/// Such an app and what it still waits for, together one app the window loop can run.
+pub struct Asking<S, Want, Got> { pub app: S, pub wants: Wants<Want> = Wants {} }
+
+impl<S: LiveApp<Msg, Want, Got>, Msg, Want, Got> raktui.App<Msg> for Asking<S, Want, Got> {
+    fn draw(s: Asking<S, Want, Got>, t: raktui.Theme, mut v: ui.View<Msg>) { LiveApp.draw(s.app, t, mut v) }
+    fn on(mut s: Asking<S, Want, Got>, mut t: raktui.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>) { LiveApp.on(mut s.app, mut t, msg, mut cmds, mut s.wants) }
+}

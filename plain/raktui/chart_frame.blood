@@ -1,0 +1,669 @@
+/// What the charts share: their figures, what a reader is doing with them, the legend over a plot and the readout on it.
+namespace raktui
+
+/// One set of a chart's figures, and how it is drawn.
+pub struct ChartSeries {
+    pub label: str
+    /// One for each of the chart's labels; `.None` where there is no reading, which is not nought.
+    pub values: Vec<Option<f64>>
+    /// Its own colour; unset, the look's next.
+    pub color: Option<ui.Color> = .None
+    /// Measured on a second axis at the right, where the chart has one.
+    pub right: bool = false
+    /// Drawn as a line in a chart that has bars too.
+    pub line: bool = false
+    /// Digits a number cannot hold, by label: said in place of the value where not empty.
+    pub exact: Vec<str> = []
+    /// Bars that stand out in a tone, by label. Where some do, the others of the series are quiet.
+    pub tones: Vec<Option<raktui.Tone>> = []
+    /// When each value was read, in milliseconds since 1970, for `line_chart` and `area_chart`: the chart then stands over real time and its
+    /// `labels` are empty. Each series may have times of its own.
+    pub times: Vec<i64> = []
+    /// Of a series put on the chart's times: what it has at each of them.
+    reads: Vec<TimeRead> = []
+}
+
+/// Series figures with a reading for every label.
+pub fn chart_values(all: [f64]) -> Vec<Option<f64>> {
+    let out: Vec<Option<f64>> = []
+    for i in 0..all.len() { out.push(.Some(all[i])) }
+    out
+}
+
+fn ChartSeries.at(s: ChartSeries, i: u64) -> Option<f64> {
+    if i >= s.values.len() { return .None }
+    match s.values[i] { .Some(x) => if std.f64.is_finite(x) { .Some(x) } else { .None }, .None => .None }
+}
+
+/// A target or a threshold drawn across a plot, or a moment that stands upright in it.
+pub struct ChartReference {
+    pub value: f64
+    pub label: str = ""
+    /// Stands at the label numbered `value`, or between two of them: 1.5 is halfway from the second to the third. In bars that run across
+    /// it lies there. `raktui.chart_moments` finds the numbers. In a chart over time `value` is the time in milliseconds.
+    pub upright: bool = false
+    pub color: Option<ui.Color> = .None
+    pub solid: bool = false
+}
+
+/// Something that happened at one of a chart's labels: "Version 41" at "09:45".
+pub struct ChartMoment {
+    pub at: str
+    pub label: str
+    pub tone: raktui.Tone = .Neutral
+}
+
+/// The lines for what happened, to be a chart's `references`, after those in `beside`. One whose label the chart does not have is left out.
+pub fn chart_moments(t: raktui.Theme, labels: Vec<str>, all: Vec<ChartMoment>, beside: Vec<ChartReference> = []) -> Vec<ChartReference> {
+    let out = beside.clone()
+    for m in all { for i in 0..labels.len() { if labels[i] == m.at { out.push(ChartReference { value: i.to_f64(), label: m.label.clone(), upright: true, color: .Some(t.tone(m.tone).solid) }); break } } }
+    out
+}
+
+/// What someone is doing with a chart. The app keeps one for each chart, and hands it each event with `take`.
+@derive(Copy, Eq)
+pub struct ChartState {
+    /// The point, bar or slice being read.
+    pub hover: Option<u64> = .None
+    /// The series put away with the legend, a bit for each.
+    pub hidden: u64 = 0
+    /// The points a range is being drawn between.
+    pub brush: Option<(u64, u64)> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChartEvent {
+    Hover(Option<u64>)
+    /// The legend was pressed: the series put away from now on.
+    Hidden(u64)
+    Brush { from: u64, to: u64 }
+    /// A range was drawn, over more than one point.
+    Range { from: u64, to: u64 }
+    /// A point was pressed.
+    Pick(u64)
+}
+
+pub fn ChartState.take(mut s: ChartState, e: ChartEvent) {
+    match e {
+        .Hover(i) => {
+            s.hover = i
+            if i is .None { s.brush = .None }
+        }
+        .Hidden(to) => { s.hidden = to }
+        .Brush { from, to } => {
+            s.brush = .Some((from, to))
+            s.hover = .Some(to)
+        }
+        .Range { .. } => { s.brush = .None }
+        .Pick(_) => { s.brush = .None }
+    }
+}
+
+fn ChartState.shows(s: ChartState, i: u64) -> bool { i >= 64 || (s.hidden >> i) & 1 == 0 }
+
+/// The series put away once `i` is pressed. The last one shown stays.
+fn ChartState.toggled(s: ChartState, i: u64, n: u64) -> u64 {
+    let bit = 1u64 << i
+    if s.hidden & bit != 0 { return s.hidden ^ bit }
+    let away: u64 = 0
+    for k in 0..n { if !s.shows(k) { away += 1 } }
+    if away + 1 < n { s.hidden | bit } else { s.hidden }
+}
+
+
+/// The colour of series `i`: its own, or one of the look's six in turn.
+fn chart_ink(t: raktui.Theme, i: u64, own: Option<ui.Color>) -> ui.Color { own ?? t.series(i % 6) }
+
+/// The ink of one bar.
+fn bar_ink(t: raktui.Theme, k: u64, s: ChartSeries, i: u64) -> ui.Color {
+    if s.tones.len() == 0 { return chart_ink(t, k, s.color) }
+    chart_tone(t, if i < s.tones.len() { s.tones[i] ?? .Neutral } else { .Neutral })
+}
+
+/// The edge of what is drawn in `ink`, and what a thin line of it is drawn in: itself, or in a look that rims its charts
+/// so much deeper, or on a dark ground so much lighter, that it stands out from `base`.
+fn rim_of(t: raktui.Theme, ink: ui.Color, base: ui.Color) -> ui.Color {
+    if !t.manner.rimmed { return ink }
+    let (out, pale) = (ink, base.r * 0.2126 + base.g * 0.7152 + base.b * 0.0722 > 0.18)
+    for i in 1..19 {
+        if raktui.contrast(out, base) >= 3.0 { return out }
+        let k = 1.0 - i.to_f32() / 20.0
+        out = if pale { ui.Color { r: ink.r * k, g: ink.g * k, b: ink.b * k, a: ink.a } } else { chart_blend(t.ink(), 1.0 - k, ink) }
+    }
+    out
+}
+
+/// How wide such an edge is.
+const RIM: f32 = 1.5
+
+/// A tone as a chart draws it.
+fn chart_tone(t: raktui.Theme, tone: raktui.Tone) -> ui.Color {
+    match tone {
+        .Neutral => chart_blend(t.ink(), 0.78, t.surface())
+        .Accent => t.series(0)
+        _ => t.tone(tone).solid
+    }
+}
+
+/// The room a chart was given: asked for, as wide as it was in the last layout, or mistri's first guess.
+fn chart_width(t: raktui.Theme, id: ui.Id, asked: f32) -> f32 {
+    if asked > 0.0 { return asked }
+    match t.size_of(id) { .Some(s) => if s.0 >= 1.0 { std.f32.round(s.0) } else { 560.0 }, .None => 560.0 }
+}
+
+fn chart_rule(t: raktui.Theme, base: ui.Color) -> ui.Color { chart_blend(t.line(), 0.72, base) }
+
+/// Its colour, on the page or on `own` ground.
+fn grid_ink(t: raktui.Theme, own: Option<ui.Color>) -> ui.Color {
+    match own { .Some(base) => chart_rule(t, base), .None => t.part(raktui.parts.charts.RULE).ink[0] ?? t.line() }
+}
+
+/// A level's rule across the plot, in the look's own weight and dashes; `zero` for the one things stand on.
+fn grid_line(t: raktui.Theme, a: ChartPt, b: ChartPt, zero: bool, own: Option<ui.Color>) -> ChartMark {
+    let p = t.part(if zero { raktui.parts.charts.RULE_ZERO } else { raktui.parts.charts.RULE })
+    ChartMark.Line { a, b, width: p.edge.top, ink: grid_ink(t, own), dash: p.gap, gap: p.row_gap, round: false }
+}
+
+// The legend
+
+/// A name and a colour for each series; pressing one puts it away or brings it back.
+fn chart_legend<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, width: f32, names: Vec<str>, inks: Vec<ui.Color>, state: ChartState, send: |ChartEvent| -> Msg) {
+    let row = t.part(raktui.parts.charts.LEGEND)
+    let item = t.part(raktui.parts.charts.LEGEND_ITEM)
+    let swatch = t.part(raktui.parts.charts.SWATCH)
+    let ends = item.insets()
+    let n = names.len()
+    v.col("legend", ui.Box { gap: row.row_gap }) { v =>
+        v.describe(0u8, t.say("Chart series"))
+        let i: u64 = 0
+        while i < n {
+            let to = i
+            let used: f32 = 0.0
+            while to < n {
+                let w = ends.left + ends.right + swatch.w + item.gap + v.measure_text(names[to], item.font())
+                if to > i && used + row.gap + w > width { break }
+                used += w + (if to > i { row.gap } else { 0.0 })
+                to += 1
+            }
+            let line = v.open_row_ix(i, ui.Box { gap: row.gap, align: .Center })
+            for k in i..to { legend_item(mut v, t, k, names[k], inks[k], swatch, state, n, send) }
+            v.end(move line)
+            i = to
+        }
+    }
+}
+
+fn legend_item<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, k: u64, name: str, ink: ui.Color, swatch: raktui.Part, state: ChartState, n: u64, send: |ChartEvent| -> Msg) {
+    let shown = state.shows(k)
+    let skin = if shown { raktui.parts.charts.LEGEND_ITEM } else { raktui.parts.charts.LEGEND_MUTED }
+    let p = t.part(skin)
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: p.h }, align: .Center }
+    raktui.press(mut v, t, "s$k", skin, b, name, ui.SELECTABLE | (if shown { ui.SELECTED } else { 0u8 }), raktui.Wear {}, send(ChartEvent.Hidden(state.toggled(k, n)))) { v, p, _ =>
+        chart_swatch(mut v, "dot", swatch, if shown { ink } else { chart_blend(ink, 0.45, t.ground()) })
+        raktui.marked(mut v, t, "t", p, name)
+    }
+}
+
+fn chart_swatch<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, ink: ui.Color) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: .Some(ink), radii: .Some(p.radii) }), w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } })
+    v.decorative()
+}
+
+// The readout
+
+/// A line of a readout: its colour where it has one, its name and its figure.
+struct TipLine { ink: Option<ui.Color>, name: str, figure: str }
+
+/// Where a readout stands: its left edge, its middle or its right edge at `x`.
+@derive(Copy)
+struct TipAt { x: f32, y: f32, by: WordsAt = .Start }
+
+/// The box a chart says a point in, over what is drawn and taking no room of its own: `width` wide, or for 0 as wide as its
+/// words and no narrower than the look's least.
+fn chart_tip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: TipAt, width: f32, title: str, lines: Vec<TipLine>, total: Option<(str, str)>, close: bool) {
+    let x = v.spring("tip-x", ui.nonneg_f32(at.x), raktui.EASE_HOVER)
+    let y = v.spring("tip-y", ui.nonneg_f32(at.y), raktui.EASE_HOVER)
+    let pad = ui.Insets { left: if at.by == .Start { x } else { 0.0 }, top: y, right: 0.0, bottom: 0.0 }
+    let w: ui.Sizing = match at.by { .Start => .Hug, .Middle => .Fixed { pt: x * 2.0 }, .End => .Fixed { pt: x } }
+    let over = v.style(ui.Style { overlay: true, blocks_input: false, ..raktui.arriving(raktui.EASE_HOVER, 0.0, 0.0) })
+    let g = v.open_row("tip", ui.Box { style: over, w, h: .Hug, pad, justify: match at.by { .Start => .Start, .Middle => .Center, .End => .End } })
+    v.decorative()
+    let p = t.part(raktui.parts.charts.TIP)
+    raktui.box(mut v, t, "box", p, .Col, ui.Box { w: if width > 0.0 { .Fixed { pt: width } } else { .Hug }, h: .Hug, min_w: if width > 0.0 { 0.0 } else { 152.0 } }) { v =>
+        let head = t.part(raktui.parts.charts.TIP_TITLE)
+        raktui.box(mut v, t, "title", head, .Row, ui.Box { h: .Fixed { pt: head.h } }) { v => raktui.text(mut v, "t", head, title) }
+        v.spacer("under", .Fill, .Fixed { pt: head.margin.bottom })
+        let rows = t.part(raktui.parts.charts.TIP_ROWS)
+        v.col("rows", ui.Box { gap: if close { 0.0 } else { rows.row_gap } }) { v =>
+            for i in 0..lines.len() { tip_line(mut v, t, i, lines[i], close) }
+            if total is .Some(sum) {
+                let p = t.part(raktui.parts.charts.TIP_TOTAL)
+                v.col("sum", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: p.margin.top, bottom: 0.0 } }) { v =>
+                    raktui.box(mut v, t, "total", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center, justify: .SpaceBetween }) { v =>
+                        raktui.text(mut v, "k", t.part(raktui.parts.charts.TIP_TOTAL_KEY), sum.0)
+                        raktui.text(mut v, "v", t.part(raktui.parts.charts.TIP_TOTAL_VAL), sum.1)
+                    }
+                }
+            }
+        }
+    }
+    v.end(move g)
+}
+
+fn tip_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, line: TipLine, plain: bool) {
+    let row = t.part(raktui.parts.charts.TIP_ROW)
+    v.row_ix(i, ui.Box { h: .Fixed { pt: row.h }, align: .Center, justify: .SpaceBetween, gap: row.gap }) { v =>
+        let name = t.part(if plain { raktui.parts.charts.TIP_AXIS } else { raktui.parts.charts.TIP_KEY })
+        v.row("k", ui.Box { w: .Hug, gap: t.part(raktui.parts.charts.TIP_KEY).gap, align: .Center }) { v =>
+            if line.ink is .Some(ink) { chart_swatch(mut v, "dot", t.part(raktui.parts.charts.SWATCH), ink) }
+            raktui.text(mut v, "t", name, line.name)
+        }
+        raktui.text(mut v, "v", t.part(if plain { raktui.parts.charts.TIP_FIGURE } else { raktui.parts.charts.TIP_VAL }), line.figure)
+    }
+}
+
+/// Where a readout `span` wide stands beside `x`: after it, or before it past the middle, and never out of the plot.
+fn tip_left(x: f64, width: f64, span: f64) -> f64 {
+    let at = if x > width / 2.0 { x - span - 12.0 } else { x + 12.0 }
+    let most = width - span
+    let held = if at > most { most } else { at }
+    if held > 0.0 { held } else { 0.0 }
+}
+
+/// The readout of label `i` in a chart of series.
+fn series_tip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, width: f32, x: f64, i: u64, title: str, series: Vec<ChartSeries>, state: ChartState, spec: view ChartSpec, sum: bool) {
+    let lines: Vec<TipLine> = []
+    let whole = true
+    let all: f64 = 0.0
+    for k in 0..series.len() {
+        if !state.shows(k) || series[k].skips(i) { continue }
+        lines.push(TipLine { ink: .Some(bar_ink(t, k, series[k], i)), name: series[k].label.clone(), figure: spec.say(t, series[k], i) })
+        match series[k].at(i) { .Some(x) => { all += x }, .None => { whole = false } }
+        if i < series[k].exact.len() && series[k].exact[i].len() > 0 { whole = false }
+    }
+    let total: Option<(str, str)> = if sum && whole && lines.len() > 1 && all.abs() <= 9007199254740991.0 { .Some((spec.total.clone(), spec.left_say(t, all))) } else { .None }
+    let span = if width < 216.0 { width } else { 216.0 }
+    chart_tip(mut v, t, TipAt { x: tip_left(x, width.to_f64(), span.to_f64()).to_f32(), y: CHART_TOP.to_f32() + 4.0 }, span, title, lines, total, false)
+}
+
+// The plot
+
+/// How a chart of series on two axes is drawn, whichever marks it uses.
+pub struct ChartSpec {
+    pub height: f32 = 240.0
+    /// Unset, as wide as its place.
+    pub width: f32 = 0.0
+    pub grid: bool = true
+    pub legend: bool = true
+    /// How a value is said on the axis, in the readout and to assistive technology.
+    pub format: fn(f64) -> str = raktui.chart_words()
+    /// What the values are of, in place of `format`: `ms`, `bytes`, `%`, `€` or any word, said as `raktui.in_unit` does.
+    pub unit: str = ""
+    /// How many decimals a value always has; unset, no more than say it.
+    pub decimals: Option<u64> = .None
+    /// Unset, an axis of lines alone begins near the lowest value, and its foot is broken to show it. Bars and areas always begin
+    /// at zero: their length is what is read.
+    pub from_zero: bool = true
+    pub format_right: fn(f64) -> str = raktui.chart_words()
+    /// After the right axis's values: `ms`, or `%`.
+    pub right_unit: str = ""
+    pub references: Vec<ChartReference> = []
+    pub missing: str = "No data"
+    pub total: str = "Total"
+    /// Lines follow a curve that never says a value the points did not reach.
+    pub smooth: bool = true
+    pub dots: bool = false
+    /// Areas or bars stand on one another.
+    pub stacked: bool = false
+    /// Bars run across, a row a label.
+    pub across: bool = false
+    /// Drawing over the plot picks a range.
+    pub range: bool = false
+    /// Where a line has nothing to go through, for a value that is missing or readings too far `apart`, it is dashed instead of left out.
+    pub bridged: bool = false
+    /// Over time: the clock its times are said by.
+    pub zone: ChartZone = ChartZone {}
+    /// Over time: from how many milliseconds between two readings something is missing there. Unset, readings that come evenly say it.
+    pub apart: i64 = 0
+    /// What the chart stands on, when that is not the page.
+    pub base: Option<ui.Color> = .None
+}
+
+/// The way a chart says a figure unless it is told another.
+pub fn chart_words() -> fn(f64) -> str { raktui.chart_number }
+
+const CHART_TOP: f64 = 14.0
+const CHART_FOOT: f64 = 28.0
+
+fn ChartSpec.left_say(s: ChartSpec, t: raktui.Theme, x: f64) -> str {
+    if s.unit.len() > 0 || s.decimals is .Some(_) { return in_unit(t, x, s.unit, s.decimals) }
+    let f = s.format
+    // Close to one another, the values need more places than a chart's figure has.
+    if !s.from_zero && f(x) == chart_number(x) { return in_unit(t, x, "") }
+    charted(t, f, x)
+}
+
+/// The axis over figures from `low` to `high`. Time is ruled at whole minutes and hours once there is enough of it.
+fn ChartSpec.scale(s: ChartSpec, low: f64, high: f64, zero: bool) -> NiceScale {
+    let (from, to) = if zero || s.from_zero { (if low < 0.0 { low } else { 0.0 }, if high > 0.0 { high } else { 0.0 }) } else { (low, high) }
+    let sizes = sizes_of(s.unit)
+    if sizes.len() == 4 {
+        let one = sizes[size_named(sizes, s.unit)].of
+        if (to - from) * one >= 120000.0 {
+            let steps: Vec<f64> = [x * 1000.0 / one for x in DURATION_STEPS]
+            return nice_scale(from, to, 4, steps)
+        }
+    }
+    nice_scale(from, to, 4, [])
+}
+
+/// What the levels of the left axis say: all in one size, and with as many places as tell them apart.
+fn ChartSpec.levels_said(s: ChartSpec, t: raktui.Theme, of: NiceScale) -> Vec<str> {
+    if s.unit.len() > 0 || s.decimals is .Some(_) {
+        let sizes = sizes_of(s.unit)
+        let most = if of.max.abs() > of.min.abs() { of.max.abs() } else { of.min.abs() }
+        let size = if sizes.len() > 0 { size_fitting(sizes, s.unit, most) } else { 0 }
+        let step = if sizes.len() > 0 { of.step * (sizes[size_named(sizes, s.unit)].of / sizes[size].of) } else { of.step }
+        let places = step_places(step)
+        return [measured_in(t, x, s.unit, .None, sizes, size, .Some(places)) for x in of.levels]
+    }
+    let f = s.format
+    let out: Vec<str> = [charted(t, f, x) for x in of.levels]
+    for i in 1..out.len() {
+        if out[i] != out[i - 1] { continue }
+        for x in of.levels { if f(x) != chart_number(x) { return out } }
+        let places = step_places(of.step)
+        return [measured_in(t, x, "", .None, [], 0, .Some(places)) for x in of.levels]
+    }
+    out
+}
+
+fn ChartSpec.right_say(s: ChartSpec, t: raktui.Theme, x: f64) -> str {
+    let f = s.format_right
+    let n = charted(t, f, x)
+    if s.right_unit.len() == 0 { n } else if s.right_unit == "%" { "$n%" } else { "$n ${s.right_unit}" }
+}
+
+fn ChartSpec.say(s: ChartSpec, t: raktui.Theme, one: ChartSeries, i: u64) -> str {
+    if i < one.exact.len() && one.exact[i].len() > 0 { return group_digits(one.exact[i]) }
+    match one.at(i) { .None => s.missing.clone(), .Some(x) => if one.right { s.right_say(t, x) } else { s.left_say(t, x) } }
+}
+
+/// The box marks are drawn in and the scale up its side.
+struct ChartPlot { w: f64, h: f64, left: f64, wide: f64, tall: f64, y: NiceScale, right: Option<NiceScale> }
+
+fn ChartPlot.foot(p: ChartPlot) -> f64 { CHART_TOP + p.tall }
+
+fn ChartPlot.at(p: ChartPlot, v: f64) -> f64 { p.foot() - p.y.share(v) * p.tall }
+
+fn ChartPlot.at_right(p: ChartPlot, v: f64) -> f64 { match p.right { .Some(s) => p.foot() - s.share(v) * p.tall, .None => p.at(v) } }
+
+fn room_left(all: f64, less: f64) -> f64 { if all - less > 40.0 { all - less } else { 40.0 } }
+
+/// How tall a plot is in a drawing `h` high. On a grid of characters its levels are whole rows of dots apart, four to a character.
+fn plot_tall(t: raktui.Theme, h: f64, y: NiceScale) -> f64 {
+    let all = room_left(h, CHART_TOP + CHART_FOOT)
+    let dot = t.manner.cell_h.to_f64() / 4.0
+    if dot <= 0.0 || y.levels.len() < 2 { return all }
+    let steps = (y.levels.len() - 1).to_f64() * dot
+    std.f64.max(std.f64.floor(all / steps), 1.0) * steps
+}
+
+/// The lowest and highest reading of the series that `take`, nought included.
+/// `zero`: from zero, or to it, whatever they reach.
+fn series_extent(series: Vec<ChartSeries>, take: Vec<u64>, zero: bool = true) -> (f64, f64) {
+    let lo: f64 = if zero { 0.0 } else { std.f64.INFINITY }
+    let hi: f64 = if zero { 0.0 } else { -std.f64.INFINITY }
+    for k in take {
+        for i in 0..series[k].values.len() {
+            if series[k].at(i) is .Some(x) {
+                if x < lo { lo = x }
+                if x > hi { hi = x }
+            }
+        }
+    }
+    if lo > hi { (0.0, 0.0) } else { (lo, hi) }
+}
+
+/// The range stacks cover: the tallest over the zero line and the deepest under it.
+fn stack_extent(series: Vec<ChartSeries>, take: Vec<u64>, n: u64) -> (f64, f64) {
+    let lo: f64 = 0.0
+    let hi: f64 = 0.0
+    for i in 0..n {
+        let up: f64 = 0.0
+        let down: f64 = 0.0
+        for k in take { if series[k].at(i) is .Some(x) { if x >= 0.0 { up += x } else { down += x } } }
+        if up > hi { hi = up }
+        if down < lo { lo = down }
+    }
+    (lo, hi)
+}
+
+fn with_references(at: (f64, f64), lines: Vec<ChartReference>) -> (f64, f64) {
+    let lo = at.0
+    let hi = at.1
+    for r in lines {
+        if r.upright || !std.f64.is_finite(r.value) { continue }
+        if r.value < lo { lo = r.value }
+        if r.value > hi { hi = r.value }
+    }
+    (lo, hi)
+}
+
+fn axis_words(mut out: Vec<ChartMark>, t: raktui.Theme, move said: str, x: f64, y: f64, at: WordsAt, plate: Option<ui.Color> = .None) {
+    out.push(ChartMark.Words { said: move said, x, y, at, ink: t.part(raktui.parts.charts.AXIS).fg, skin: raktui.parts.charts.AXIS, plate })
+}
+
+/// The lines across the plot at each level, then their values at its sides.
+fn value_axis(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, words: Vec<str>, right: Vec<str>, spec: ChartSpec, solid_zero: bool, left: bool) {
+    if spec.grid {
+        for x in p.y.levels {
+            let y = p.at(x)
+            out.push(grid_line(t, ChartPt { x: p.left, y }, ChartPt { x: p.left + p.wide, y }, solid_zero && x.abs() < 1.0e-9, spec.base))
+        }
+    }
+    if left { for i in 0..words.len() { axis_words(mut out, t, words[i].clone(), p.left - 8.0, p.at(p.y.levels[i]) + 3.5, .End) } }
+    if p.right is .Some(s) { for i in 0..right.len() { axis_words(mut out, t, right[i].clone(), p.left + p.wide + 8.0, p.at_right(s.levels[i]) + 3.5, .Start) } }
+}
+
+/// The foot of an axis that does not begin at zero: a break at its start.
+fn foot_broken(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, ground: ui.Color) {
+    if p.y.min <= 0.0 && p.y.max >= 0.0 { return }
+    let y = p.foot()
+    let x = p.left
+    out.push(chart_line(ChartPt { x, y }, ChartPt { x: x + 16.0, y }, 4.0, ground))
+    let turns: [(f64, f64); 5] = [(0.0, 0.0), (4.0, -5.0), (8.0, 5.0), (12.0, -5.0), (16.0, 0.0)]
+    for i in 0..4 { out.push(chart_line(ChartPt { x: x + turns[i].0, y: y + turns[i].1 }, ChartPt { x: x + turns[i + 1].0, y: y + turns[i + 1].1 }, 1.25, t.line_strong())) }
+}
+
+/// How far along the labels a moment stands, given where each of them does; nothing where the chart ends before it.
+fn moment_at(r: ChartReference, along: Vec<f64>) -> Option<f64> {
+    if !r.upright || !(r.value >= 0.0) || r.value > along.len().to_f64() - 1.0 { return .None }
+    let i = std.f64.floor(r.value).to_u64()
+    let part = r.value - i.to_f64()
+    .Some(if part > 0.0 { along[i] + (along[i + 1] - along[i]) * part } else { along[i] })
+}
+
+/// The rules of the moments, under what the chart draws. `across`: the labels run down.
+fn moment_rules(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, all: Vec<ChartReference>, along: Vec<f64>, across: bool) {
+    for r in all {
+        let .Some(at) = moment_at(r, along) else { continue }
+        if across { reference_rule(mut out, t, r, ChartPt { x: p.left, y: at }, ChartPt { x: p.left + p.wide, y: at }) }
+        else { reference_rule(mut out, t, r, ChartPt { x: at, y: CHART_TOP }, ChartPt { x: at, y: p.foot() }) }
+    }
+}
+
+/// The most rows of moments' names there are at the top of a plot.
+const MOMENT_ROWS: u64 = 4
+const MOMENT_ROW: f64 = 14.0
+
+/// What the moments are, over all else. Each at the top of its rule and right of it: left of it, or a row further down, where another
+/// one's words are or the drawing in `under` runs through. Where nothing is free it stands on a plate.
+fn moment_words(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, all: Vec<ChartReference>, along: Vec<f64>, across: bool, under: Vec<ChartMark>, ground: ui.Color) {
+    let taken: Vec<(f64, f64, f64)> = []
+    let ways: Vec<f64> = []
+    for r in all { if moment_at(r, along) is .Some(at) { ways.push(at) } }
+    for r in all {
+        let .Some(at) = moment_at(r, along) else { continue }
+        if r.label.len() == 0 { continue }
+        // Letters that are all as wide are wider than most.
+        let letter = std.f64.max(AXIS_CHAR, t.manner.cell_w.to_f64())
+        let said = chart_cut(r.label, std.f64.max(4.0, std.f64.floor((p.wide - 12.0) / letter)).to_u64())
+        let w = chart_len(said).to_f64() * letter
+        // The first place that nothing else has, and the first that at least no other moment's name has.
+        let free: Option<(f64, f64)> = .None
+        let next: Option<(f64, f64)> = .None
+        for row in 0..MOMENT_ROWS {
+            for side in 0..2 {
+                if free is .Some(_) { continue }
+                let (x, y) = if across { (if side == 0 { p.left + p.wide - 4.0 - w } else { p.left + 4.0 }, if row % 2 == 0 { at - 4.0 } else { at + 12.0 }) }
+                    else { (if side == 0 { at + 4.0 } else { at - 4.0 - w }, CHART_TOP + 10.0 + row.to_f64() * MOMENT_ROW) }
+                if x < p.left || x + w > p.left + p.wide || y - 10.0 < 0.0 || y + 3.0 > p.foot() { continue }
+                let crossed = false
+                for o in taken { if o.0 < x + w + 6.0 && o.1 > x - 6.0 && (o.2 - y).abs() < 12.0 { crossed = true } }
+                if crossed { continue }
+                if next is .None { next = .Some((x, y)) }
+                // Another's rule would run through the words.
+                for o in ways { if o != at && (if across { o > y - 11.0 && o < y + 4.0 } else { o > x - 3.0 && o < x + w + 3.0 }) { crossed = true } }
+                if !crossed && !bar_under(under, x, x + w, y) && !stroke_under(under, x, x + w, y) { free = .Some((x, y)) }
+            }
+        }
+        let last = if across { (p.left + 4.0, at - 4.0) } else { (std.f64.max(p.left, std.f64.min(at + 4.0, p.left + p.wide - w)), CHART_TOP + 10.0) }
+        let (x, y) = free ?? (next ?? last)
+        taken.push((x, x + w, y))
+        // The width is a guess, so words that end at a rule are set from there.
+        let ends = if across { x > p.left + 4.0 } else { x < at }
+        axis_words(mut out, t, move said, if ends { x + w } else { x }, y, if ends { .End } else { .Start }, if free is .None { .Some(ground) } else { .None })
+    }
+}
+
+fn reference_rule(mut out: Vec<ChartMark>, t: raktui.Theme, r: ChartReference, a: ChartPt, b: ChartPt) {
+    let dash: f32 = if r.solid { 0.0 } else { 4.0 }
+    out.push(ChartMark.Line { a, b, width: 1.25, ink: r.color ?? t.tone(.Warning).solid, dash, gap: if r.solid { 0.0 } else { 3.0 }, round: false })
+}
+
+/// What a line stands for, at its end. Over bars, on `ground`, it is drawn after them: where a bar is in its way it goes to the
+/// line's start, and onto a plate where that is taken as well.
+fn reference_words(mut out: Vec<ChartMark>, t: raktui.Theme, r: ChartReference, a: ChartPt, b: ChartPt, ground: Option<ui.Color>) {
+    if r.label.len() == 0 { return }
+    if a.x == b.x { return axis_words(mut out, t, r.label.clone(), a.x + 4.0, a.y + 10.0, .Start, ground) }
+    let w = chart_len(r.label).to_f64() * AXIS_CHAR
+    let y = a.y - 4.0
+    let blocked = ground is .Some(_) && bar_under(out, b.x - 4.0 - w, b.x - 4.0, y)
+    if blocked && !bar_under(out, a.x + 4.0, a.x + 4.0 + w, y) { return axis_words(mut out, t, r.label.clone(), a.x + 4.0, y, .Start) }
+    axis_words(mut out, t, r.label.clone(), b.x - 4.0, y, .End, if blocked { ground } else { .None })
+}
+
+/// Whether a bar stands where words from `x0` to `x1` would, their baseline at `y`.
+fn bar_under(marks: Vec<ChartMark>, x0: f64, x1: f64, y: f64) -> bool {
+    for m in marks {
+        let (left, right, top, foot) = match m {
+            .Block { at, .. } => (at.x.to_f64(), (at.x + at.w).to_f64(), at.y.to_f64(), (at.y + at.h).to_f64())
+            .Dotted { at, .. } => (at.x.to_f64(), (at.x + at.w).to_f64(), at.y.to_f64(), (at.y + at.h).to_f64())
+            .Fire { top, foot, .. } => (top[0].x, top[top.len() - 1].x, top[0].y, foot[0].y)
+            _ => continue
+        }
+        if left < x1 && right > x0 && top < y + 3.0 && foot > y - 10.0 { return true }
+    }
+    false
+}
+
+/// What is told to assistive technology in place of the drawing: its name, then a line a label.
+/// `from`: where the axis begins, when that is not zero.
+fn chart_said(t: raktui.Theme, name: str, labels: Vec<str>, series: Vec<ChartSeries>, state: ChartState, spec: ChartSpec, from: str = "") -> str {
+    let out = if name.len() > 0 { name.clone() } else { "" }
+    if name.len() == 0 { for k in 0..series.len() { out = "$out${if k > 0 { ", " } else { "" }}${series[k].label}" } }
+    if from.len() > 0 { out = "$out. ${t.say_of("The axis starts at {value}", [("value", from.clone())])}" }
+    for i in 0..labels.len() {
+        out = "$out. ${labels[i]}"
+        for r in spec.references { if r.upright && r.label.len() > 0 && r.value == i.to_f64() { out = "$out, ${r.label}" } }
+        out.push(": ")
+        let first = true
+        for k in 0..series.len() {
+            if !state.shows(k) || series[k].skips(i) { continue }
+            out = "$out${if first { "" } else { ", " }}${series[k].label} ${spec.say(t, series[k], i)}"
+            first = false
+        }
+        for r in spec.references { if r.upright && r.label.len() > 0 && r.value > i.to_f64() && r.value < i.to_f64() + 1.0 { out = "$out. ${r.label}" } }
+    }
+    out
+}
+
+/// What the keyboard and the pointer do on a plot, once the box is closed. `at` finds the label under a place, or `.None`
+/// where there is none to read.
+@inline
+fn plot_input<Msg>(mut v: ui.View<Msg>, n: u64, state: ChartState, range: bool, at: |f64, f64| -> Option<u64>, send: |ChartEvent| -> Msg) {
+    v.on_input { move e =>
+        let hit = at(e.x.to_f64(), e.y.to_f64())
+        match plot_event(e.kind, hit, n, state, range) { .Some(what) => ui.Reply.Send(send(what)), .None => ui.Reply.Pass }
+    }
+    raktui.grab(mut v, .Across)
+}
+
+fn plot_event(kind: ui.InputKind, hit: Option<u64>, n: u64, state: ChartState, range: bool) -> Option<ChartEvent> {
+    if n == 0 { return .None }
+    match kind {
+        .Move => {
+            let .Some(i) = hit else { return .None }
+            if state.brush is .Some(b) { return if b.1 == i { .None } else { .Some(ChartEvent.Brush { from: b.0, to: i }) } }
+            if state.hover == .Some(i) { .None } else { .Some(ChartEvent.Hover(.Some(i))) }
+        }
+        .Down { .. } => {
+            let .Some(i) = hit else { return .None }
+            .Some(if range { ChartEvent.Brush { from: i, to: i } } else { ChartEvent.Hover(.Some(i)) })
+        }
+        .Up { .. } => {
+            let .Some(i) = hit else { return .None }
+            if state.brush is .Some(b) && b.0 != i { return .Some(if b.0 < i { ChartEvent.Range { from: b.0, to: i } } else { ChartEvent.Range { from: i, to: b.0 } }) }
+            .Some(ChartEvent.Pick(i))
+        }
+        .Leave | .Blur | .Cancel => if state.hover is .None && state.brush is .None { .None } else { .Some(ChartEvent.Hover(.None)) }
+        .Focus => if state.hover is .None { .Some(ChartEvent.Hover(.Some(0))) } else { .None }
+        .Key { key, .. } => {
+            if key == .Escape { return if state.hover is .Some(_) { .Some(ChartEvent.Hover(.None)) } else { .None } }
+            match chart_step(key, state.hover, n) { .Some(i) => .Some(ChartEvent.Hover(.Some(i))), .None => .None }
+        }
+        _ => .None
+    }
+}
+
+/// `plot_input` for marks with space between them: off them all, nothing is read.
+@inline
+fn marks_input<Msg>(mut v: ui.View<Msg>, n: u64, hover: Option<u64>, at: |f64, f64| -> Option<u64>, send: |ChartEvent| -> Msg) {
+    v.on_input { move e =>
+        let hit = at(e.x.to_f64(), e.y.to_f64())
+        let off = hit is .None && hover is .Some(_) && e.kind is .Move
+        let what: Option<ChartEvent> = if off { .Some(ChartEvent.Hover(.None)) } else { plot_event(e.kind, hit, n, ChartState { hover }, false) }
+        match what { .Some(x) => ui.Reply.Send(send(x)), .None => ui.Reply.Pass }
+    }
+    raktui.grab(mut v, .Across)
+}
+
+/// `ink`, faded where something else is being read.
+fn chart_dim(ink: ui.Color, dim: bool, share: f32, base: ui.Color) -> ui.Color { if dim { chart_blend(ink, share, base) } else { ink } }
+
+/// `x` percent as a chart says it: whole, or one decimal under one.
+fn share_words(x: f64) -> str { "${chart_fixed(x, if x > 0.0 && x < 1.0 { 1 } else { 0 })}%" }
+
+fn widest<Msg>(mut v: ui.View<Msg>, p: raktui.Part, all: Vec<str>) -> f32 {
+    let most: f32 = 0.0
+    for s in all {
+        let w = v.measure_text(s, p.font())
+        if w > most { most = w }
+    }
+    most
+}
+
+/// The keyboard's ring round a plot.
+fn plot_ring<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, id: ui.Id, w: f32, h: f32) {
+    if t.state(mut v, id) != .Focus { return }
+    let p = t.part_in(raktui.parts.charts.PLOT, .Focus)
+    let .Some(ink) = p.ring else { return }
+    let out = p.ring_off + p.ring_w
+    let g = v.open_stack("ring", ui.Box.fixed(w, h))
+    let _ = v.paint_rect(ui.PaintRect {
+        at: ui.Rect.new(0.0 - out, 0.0 - out, w + out * 2.0, h + out * 2.0), fill: ui.Color.clear()
+        radius: if p.radii.tl > 0.0 { p.radii.tl + out } else { 0.0 }, border_w: p.ring_w, border_color: ink
+    })
+    v.end(move g)
+}

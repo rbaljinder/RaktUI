@@ -1,0 +1,162 @@
+/// A list and what is picked from it beside it: an inbox, settings by section. The list is one stop of the Tab key. Where both
+/// are in view, going through the list picks as it goes, Enter goes into the pane and Escape comes back; where only one is, a
+/// press or Enter goes into the pane, and Escape or a button that sends `PickEvent.Back` comes back and unpicks.
+namespace raktui
+
+/// What the app keeps besides what is picked.
+pub struct PickState {
+    /// The member the keys are on; the picked one while it is none.
+    pub at: Option<u64> = .None
+    pub over: Option<u64> = .None
+    /// Where the last event takes the keyboard: give it to `live.aim` after `take`.
+    pub goal: ui.Id = ui.Id.none()
+    seek: Seek = Seek {}
+}
+
+@derive(Copy)
+pub struct PickSpec {
+    /// Both the list and the pane are in view.
+    pub follow: bool = true
+    /// The box `pick_pane` draws.
+    pub pane: ui.Id = ui.Id.none()
+}
+
+pub enum PickEvent {
+    /// The keys go to a member, picking it where `picks`.
+    At { id: u64, picks: bool, said: str = "", time: u64 = 0 }
+    Over { id: Option<u64> }
+    /// Picked, with the keyboard going to `goal`, if anywhere.
+    Press { id: u64, goal: ui.Id }
+    /// Back to the list from the pane.
+    Back { goal: ui.Id }
+}
+
+@derive(Eq)
+pub enum PickChange {
+    Picked { id: u64 }
+    /// Back in the list: nothing is picked any more where only one of the two is in view.
+    Left
+}
+
+/// Follows an event and says what it asks of the app, which does it, does something else or leaves it.
+pub fn PickState.take(mut s: PickState, move ev: PickEvent) -> Option<PickChange> {
+    s.goal = ui.Id.none()
+    match move ev {
+        .At { id, picks, said, time } => {
+            s.at = .Some(id)
+            s.seek = Seek { said: move said, at: time }
+            if picks { .Some(.Picked { id }) } else { .None }
+        }
+        .Over { id } => {
+            s.over = id
+            .None
+        }
+        .Press { id, goal } => {
+            s.at = .Some(id)
+            s.goal = goal
+            .Some(.Picked { id })
+        }
+        .Back { goal } => {
+            s.goal = goal
+            .Some(.Left)
+        }
+    }
+}
+
+pub struct PickGroup {
+    key: str
+    root: ui.Id
+    name: str
+    members: Vec<Member>
+    picked: Option<u64>
+    state: PickState
+    spec: PickSpec
+    pub order: Vec<u64>
+    ix: u64
+    at: Option<u64>
+}
+
+/// The list `key` of this scope. Draw it with `pick`.
+pub fn pick_group<Msg>(v: ui.View<Msg>, live: raktui.Live, key: str, name: str, members: Vec<Member>, picked: Option<u64>, state: PickState, spec: PickSpec) -> PickGroup {
+    let root = v.scope_id().child(key)
+    let ix = member_at(members, if state.at is .Some(_) { state.at } else { picked })
+    let at = member_lit(members, ix, live.focus == root)
+    PickGroup { key: key.clone(), root, name: name.clone(), members: members.clone(), picked, state: state.clone(), spec, order: [m.id for m in members], ix, at }
+}
+
+pub fn PickGroup.stance(g: PickGroup, id: u64) -> Stance { standing(id, g.at, g.state.over).with(PICKED, g.picked == .Some(id)).with(SHUT, member_off(g.members, id)) }
+
+fn PickGroup.said(g: PickGroup, live: raktui.Live) -> str {
+    let on = g.ix < g.members.len() && g.picked == .Some(g.members[g.ix].id)
+    group_said(live, if on { "{name}: {member}, {n} of {all}, picked" } else { NTH }, g.name, g.members, g.ix)
+}
+
+/// The list's box. `body` draws each member in a `pick_item`.
+@inline
+pub fn pick<Msg>(mut v: ui.View<Msg>, live: raktui.Live, g: PickGroup, b: ui.Box, send: |move PickEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = group_open(mut v, g.key, b, g.said(live), 0u8)
+    body(mut v)
+    pick_close(mut v, move box, live, g) { move ev => send(move ev) }
+}
+
+fn pick_close<Msg>(mut v: ui.View<Msg>, move box: Heard, live: raktui.Live, g: PickGroup, send: |move PickEvent| -> Msg) {
+    group_close(mut v, move box, send(if g.members.len() > 0 { PickEvent.Press { id: g.members[g.ix].id, goal: g.spec.pane } } else { PickEvent.Over { id: .None } }))
+    v.on_input { move e => answered(pick_heard(e, live, g), send) }
+}
+
+/// Draws a member of the list.
+@inline
+pub fn pick_item<Msg>(mut v: ui.View<Msg>, g: PickGroup, id: u64, b: ui.Box, body: |mut ui.View<Msg>, Stance| -> ()) {
+    let it = g.stance(id)
+    let part = part_open(mut v, part_id(g.root, "item", id), b, member_name(g.members, id), it.flags())
+    body(mut v, it)
+    v.end(move part)
+}
+
+/// What is picked, in full. Escape in it goes back to `list`, the box `pick` drew, unless something in it takes the key.
+@inline
+pub fn pick_pane<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, name: str, list: ui.Id, send: |move PickEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = v.open_stack(key, b)
+    v.describe(0u8, name)
+    body(mut v)
+    pick_pane_close(mut v, move box, list) { move ev => send(move ev) }
+}
+
+fn pick_pane_close<Msg>(mut v: ui.View<Msg>, move box: ui.Group, list: ui.Id, send: |move PickEvent| -> Msg) {
+    v.key(.Escape, ui.Mods {}, send(.Back { goal: list }))
+    v.end(move box)
+    // The keyboard has to have somewhere to land in a pane that holds no control.
+    v.on_input { move e => if e.kind is .Key { key, .. } && key is .Escape { .Send(send(.Back { goal: list })) } else { .Pass } }
+}
+
+fn pick_heard(e: ui.InputEvent, live: raktui.Live, g: PickGroup) -> ui.Reply<PickEvent> {
+    let members = g.members
+    let over = g.state.over
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    match e.kind {
+        .Down { button, clicks: _ } if button is .Left => .Take
+        .Up { .. } => {
+            let .Some(id) = part_under(live, g.root, "item", g.order, x, y) else { return .Pass }
+            if member_off(members, id) { .Pass } else { .Send(.Press { id, goal: if g.spec.follow { ui.Id.none() } else { g.spec.pane } }) }
+        }
+        .Move => {
+            let now = part_under(live, g.root, "item", g.order, x, y)
+            if now == over { .Pass } else { .Send(.Over { id: now }) }
+        }
+        .Leave => if over is .Some(_) { .Send(.Over { id: .None }) } else { .Pass }
+        .Key { key, repeat } => {
+            if members.len() == 0 || !bare(e.mods) { return .Pass }
+            if key is .Enter || (key is .Space && !spaces(e, members, g.ix, g.state.seek)) { return if repeat || members[g.ix].disabled { .Take } else { .Send(.Press { id: members[g.ix].id, goal: g.spec.pane }) } }
+            pick_walked(e, g)
+        }
+        .Text { .. } => pick_walked(e, g)
+        _ => .Pass
+    }
+}
+
+fn pick_walked(e: ui.InputEvent, g: PickGroup) -> ui.Reply<PickEvent> {
+    answered(walked(e, g.members, g.ix, .Down, 1, g.state.seek)) { move w =>
+        let m = g.members[w.to]
+        PickEvent.At { id: m.id, picks: g.spec.follow && !m.disabled && g.picked != .Some(m.id), said: w.said.clone(), time: w.time }
+    }
+}

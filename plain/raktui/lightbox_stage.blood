@@ -1,0 +1,269 @@
+/// What stands in the middle of a lightbox, and the row of files under it.
+namespace raktui
+
+@derive(Copy)
+struct StageRoom {
+    w: f32, h: f32
+    /// How high what stands on it is.
+    inside: f32
+    /// How wide it may be.
+    view: f32
+    /// The room above and below it.
+    y: f32
+}
+
+fn StageRoom.of(w: f32, h: f32, inside: f32, y: f32) -> StageRoom {
+    let view = w - STAGE_X * 2.0
+    StageRoom { w, h, inside, view: if view > VIEW_MOST { VIEW_MOST } else { view }, y }
+}
+
+/// What is too high for the stage is centred on it all the same: its head is cut off and only its foot can be reached.
+fn StageRoom.all(r: StageRoom) -> f32 {
+    let room = r.h - r.y * 2.0
+    if r.inside > room { r.y * 2.0 + (room + r.inside) / 2.0 } else { r.h }
+}
+
+/// Where `lightbox_stage` keeps what stands on it, below the box called `stage`.
+fn stage_inside(stage: ui.Id) -> ui.Id { stage.child("over").child("up").child("all").child("mid").child("inside") }
+
+fn lightbox_stage<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, state: LightboxState, spec: LightboxSpec, r: StageRoom, on: |LightboxAct| -> Msg) {
+    v.stack("stage", ui.Box { style: v.style(ui.Style { bg: t.part(raktui.parts.media.BOX_STAGE).bg }), w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h } }) { v =>
+        let s = scroll_plain(mut v, "over", t.say("Preview"), state.stage, r.w, r.h, r.w, r.all())
+        stage_content(mut v, t, files, state, spec, r, on)
+        scroll_shut(mut v, t, move s) { act => on(LightboxAct.Stage { act }) }
+    }
+}
+
+fn stage_content<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, state: LightboxState, spec: LightboxSpec, r: StageRoom, on: |LightboxAct| -> Msg) {
+    let over = r.all() > r.h
+    let pad = ui.Insets { left: 0.0, right: 0.0, top: if over { 0.0 } else { r.y }, bottom: r.y }
+    v.col("mid", ui.Box { h: .Fixed { pt: r.all() }, align: .Center, justify: if over { .End } else { .Center }, pad }) { v =>
+        v.stack("inside", ui.Box { w: .Fixed { pt: r.view }, h: .Hug }) { v =>
+            if files[state.at].is_picture() { stage_pictures(mut v, t, files, state, spec, r.view, on) }
+            else if files[state.at].code.len() > 0 { stage_code(mut v, t, files[state.at], state, r.view, on) }
+            else { stage_sheet(mut v, t, files[state.at], r.view) }
+        }
+    }
+    if files.len() > 1 {
+        stage_step(mut v, t, "back", t.say("Previous file"), raktui.icons.CARET_LEFT, true, r, on(LightboxAct.Step { back: true }))
+        stage_step(mut v, t, "next", t.say("Next file"), raktui.icons.CARET_RIGHT, false, r, on(LightboxAct.Step { back: false }))
+    }
+}
+
+fn stage_step<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, glyph: str, back: bool, r: StageRoom, move msg: Msg) {
+    let skin = if back { raktui.parts.media.BOX_PREV } else { raktui.parts.media.BOX_NEXT }
+    let rest = t.part(skin)
+    let pad = ui.Insets { left: if back { 12.0 } else { r.w - 12.0 - rest.w }, top: (r.h - rest.h) / 2.0, right: 0.0, bottom: 0.0 }
+    v.col(key, ui.Box { w: .Hug, h: .Hug, pad }) { v =>
+        let state = t.state(mut v, v.scope_id().child("step"))
+        // Its place is worked out here, so that the pointer finds it where it is drawn.
+        let p = t.part_in(skin, state).to_owned()
+        p.shift_y = 0.0
+        let hit = v.open_stack("step", ui.Box.fixed(rest.w, rest.h))
+        v.on_click(move msg)
+        v.describe(0u8, name)
+        raktui.box(mut v, t, "face", p, .Row, ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets.zero() }) { v => raktui.icon(mut v, "glyph", glyph, 18.0, p.fg, .Bold) }
+        v.end(move hit)
+    }
+}
+
+fn stage_pictures<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, state: LightboxState, spec: LightboxSpec, w: f32, on: |LightboxAct| -> Msg) {
+    let f = files[state.at]
+    let art = art_at(f.art, state.at)
+    let picture = if !state.light.plain() && spec.lit is .Some(_) { spec.lit } else { f.picture }
+    let gap = t.part(raktui.parts.media.BOX_GRID).gap
+    if !state.compare || (spec.compare is .None && files.len() < 2) {
+        stage_figure(mut v, t, "one", f.name, f.caption, picture, art, state, spec, w, true, on)
+        return
+    }
+    let half = (w - gap) / 2.0
+    v.row("two", ui.Box { h: .Hug, gap }) { v =>
+        stage_figure(mut v, t, "one", f.name, f.caption, picture, art, state, spec, half, true, on)
+        match spec.compare {
+            .Some(o) => stage_figure(mut v, t, "other", o.name, o.name, o.picture, if o.art > 0 { o.art } else { art }, state, spec, half, false, on)
+            .None => {
+                let o = files[(state.at + 1) % files.len()]
+                stage_figure(mut v, t, "other", o.name, o.name, o.picture, if o.art > 0 { o.art } else { art }, state, spec, half, false, on)
+            }
+        }
+    }
+}
+
+/// The picture in its frame. Only the first of two is `held`: it takes the pointer and is measured.
+fn stage_figure<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, caption: str, picture: Option<raktui.Picture>, art: u64, state: LightboxState, spec: LightboxSpec, w: f32, held: bool, on: |LightboxAct| -> Msg) {
+    let p = t.part(raktui.parts.media.BOX_CANVAS)
+    let h = w * 2.0 / 3.0
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Center, gap: t.part(raktui.parts.media.BOX_FIGURE).row_gap }) { v =>
+        v.stack("canvas", ui.Box.fixed(w, h)) { v =>
+            v.describe(0u8, if caption.len() > 0 { caption } else { name })
+            let d = raktui.open(mut v, t, "frame", p, .Stack, ui.Box { h: .Fixed { pt: h } }, raktui.Wear { clip: true })
+            stage_picture(mut v, t, picture, art, state, w - p.edge.left - p.edge.right)
+            if held && state.ruler { stage_rule(mut v, t, state, w - p.edge.left - p.edge.right, h - p.edge.top - p.edge.bottom) }
+            raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+        }
+        if held { stage_moves(mut v, state, on) }
+        if held && state.measure is .Some(m) { raktui.text(mut v, "far", t.part(raktui.parts.media.BOX_READOUT), m.words(spec.per_unit, spec.unit)) }
+        if caption.len() > 0 { stage_centred(mut v, "caption", t.part(raktui.parts.media.BOX_CAPTION), caption, w) }
+    }
+}
+
+/// The wheel and a drag, on the frame just closed; with the ruler a press marks a point instead.
+fn stage_moves<Msg>(mut v: ui.View<Msg>, state: LightboxState, on: |LightboxAct| -> Msg) {
+    if state.zoom > 1.0 && !state.ruler {
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start | .Move => .Some(on(LightboxAct.Drag { dx: ev.dx, dy: ev.dy }))
+                .End => .Some(on(LightboxAct.Drop { kept: true }))
+                .Cancel => .Some(on(LightboxAct.Drop { kept: false }))
+            }
+        }
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dx: _, dy, precise: _ } => .Send(on(LightboxAct.ZoomAt { to: state.zoom + (if dy < 0.0 { ZOOM_STEP } else { 0.0 - ZOOM_STEP }), x: ev.x - ev.rect.w / 2.0, y: ev.y - ev.rect.h / 2.0 }))
+            .Down { button, clicks: _ } => if state.ruler && button == .Left { .Send(on(LightboxAct.Mark { x: ev.x, y: ev.y })) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    raktui.tab_skip(mut v)
+    raktui.grab(mut v, .Any)
+}
+
+/// The picture as wide as its frame and as high as that makes it, then nearer and to the side about its own middle.
+fn stage_picture<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, picture: Option<raktui.Picture>, art: u64, state: LightboxState, w: f32) {
+    let own = match picture { .Some(p) => w * p.h / p.w, .None => w * 2.0 / 3.0 }
+    let z = state.zoom
+    let x = w / 2.0 + state.x - w * z / 2.0
+    let y = own / 2.0 + state.y - own * z / 2.0
+    if picture is .Some(p) {
+        // The far edges of the picture, which boxes end at: one that starts before the frame hangs back from them.
+        let right = x + w * z
+        let foot = y + own * z
+        if right <= 0.0 || foot <= 0.0 { return }
+        v.row("across", ui.Box { w: .Fixed { pt: right }, h: .Fixed { pt: foot }, justify: .End, align: .End }) { v => v.image("img", ui.Size { w: w * z, h: own * z }, p.id) }
+        return
+    }
+    let place = ArtPlace { x: x.to_f64(), y: y.to_f64(), k: (w * z / 480.0).to_f64() }
+    paint_chart(mut v, t, "art", w, own, art_marks(t, art, place, state.light))
+}
+
+fn stage_rule<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: LightboxState, w: f32, h: f32) {
+    let ink = t.part(raktui.parts.media.BOX_RULE_DOT).bg ?? t.accent()
+    let marks: Vec<ChartMark> = []
+    if state.anchor is .Some(a) { marks.push(chart_disc(a.0.to_f64(), a.1.to_f64(), 4.0, ink)) }
+    if state.measure is .Some(m) {
+        let a = ChartPt { x: m.x1.to_f64(), y: m.y1.to_f64() }
+        let b = ChartPt { x: m.x2.to_f64(), y: m.y2.to_f64() }
+        marks.push(chart_line(a, b, 2.0, ink))
+        marks.push(chart_disc(a.x, a.y, 3.5, ink))
+        marks.push(chart_disc(b.x, b.y, 3.5, ink))
+    }
+    if marks.len() > 0 { paint_chart(mut v, t, "rule", w, h, marks) }
+}
+
+fn stage_code<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, f: raktui.FileItem, state: LightboxState, w: f32, on: |LightboxAct| -> Msg) {
+    let p = t.part(raktui.parts.media.BOX_CODE)
+    let pre = t.part(raktui.parts.media.BOX_PRE)
+    let line = t.part(raktui.parts.media.BOX_LINE)
+    let text = t.part(raktui.parts.media.BOX_LINE_TEXT)
+    let number = t.part(raktui.parts.media.BOX_LINE_NO)
+    let rows = f.code.split("\n")
+    let across: f32 = 0.0
+    for one in rows { across = std.f32.max(across, v.measure_text(one, text.font())) }
+    let iw = w - p.edge.left - p.edge.right
+    let all_w = std.f32.max(iw, across + number.w + line.pad.left + line.pad.right)
+    let all_h = line.line() * rows.len().to_f32() + pre.pad.top + pre.pad.bottom
+    let ih = std.f32.min(CODE_MOST - p.edge.top - p.edge.bottom, all_h)
+    let d = raktui.open(mut v, t, "code", p, .Stack, ui.Box { h: .Fixed { pt: ih + p.edge.top + p.edge.bottom } }, raktui.Wear { clip: true })
+    let s = scroll_plain(mut v, "over", f.name, state.code, iw, ih, all_w, all_h)
+    stage_lines(mut v, t, f.code)
+    scroll_shut(mut v, t, move s) { act => on(LightboxAct.Code { act }) }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+}
+
+fn stage_lines<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, code: str) {
+    let rows = code.split("\n")
+    let line = t.part(raktui.parts.media.BOX_LINE)
+    let text = t.part(raktui.parts.media.BOX_LINE_TEXT)
+    let number = t.part(raktui.parts.media.BOX_LINE_NO)
+    v.col("lines", ui.Box { h: .Hug, pad: t.part(raktui.parts.media.BOX_PRE).pad }) { v =>
+        for i in 0..rows.len() {
+            v.row_ix(i, ui.Box { h: .Fixed { pt: line.line() }, pad: ui.Insets { top: 0.0, bottom: 0.0, ..line.pad } }) { v =>
+                v.row("n", ui.Box { w: .Fixed { pt: number.w }, h: .Hug, justify: .End, pad: number.pad }) { v => raktui.text(mut v, "t", number, "${i + 1}") }
+                raktui.text(mut v, "t", text, rows[i])
+            }
+        }
+    }
+}
+
+/// Text in the middle of its lines. The toolkit centres one line and not those it breaks itself, so each is its own.
+fn stage_centred<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, words: str, w: f32) {
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Hug }) { v => raktui.clamped(mut v, "t", p, words, w, 1000) }
+}
+
+/// What is known of a file that is neither a picture nor text.
+fn stage_sheet<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, f: raktui.FileItem, w: f32) {
+    let p = t.part(raktui.parts.media.BOX_SHEET)
+    let kind = f.sort()
+    let room = w - p.insets().left - p.insets().right
+    let most = if room > SHEET_MOST { SHEET_MOST } else { room }
+    raktui.box(mut v, t, "sheet", p, .Col, ui.Box { h: .Hug, align: .Center }) { v =>
+        let q = t.part(raktui.parts.media.BOX_DOC)
+        raktui.box(mut v, t, "kind", q, .Row, ui.Box { w: .Hug, h: .Hug, align: .Center }) { v =>
+            raktui.icon(mut v, "glyph", kind.glyph(), 15.0, q.fg, .Bold)
+            raktui.text(mut v, "code", t.part(raktui.parts.media.BOX_DOC_CODE), kind.code())
+        }
+        stage_centred(mut v, "name", t.part(raktui.parts.media.BOX_DOC_NAME), f.name, room)
+        stage_centred(mut v, "words", t.part(raktui.parts.media.BOX_DOC_WORDS), if f.caption.len() > 0 { f.caption } else { t.say("Document metadata verified. Download to open in your native desktop viewer.") }, most)
+        let g = t.part(raktui.parts.media.BOX_FACTS)
+        let facts: Vec<(str, str)> = [(t.say("MIME Type"), if f.mime.len() > 0 { f.mime.clone() } else { "application/${kind.type_name()}" })]
+        if f.size_words().len() > 0 { facts.push((t.say("File size"), t.tongue.say_size(f.size_words()))) }
+        if f.by.len() > 0 { facts.push((t.say("Uploaded by"), f.by.clone())) }
+        if f.checksum.len() > 0 { facts.push(("SHA-256", f.checksum.clone())) }
+        v.col("facts", ui.Box { w: .Fixed { pt: most }, h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, bottom: 0.0, top: g.margin.top } }) { v =>
+            raktui.box(mut v, t, "grid", g, .Col, ui.Box { h: .Hug, gap: g.row_gap }) { v =>
+                for r in 0..(facts.len() + 1) / 2 {
+                    let row = v.open_row_at("line", r, ui.Box { h: .Hug, gap: g.gap })
+                    for i in r * 2..r * 2 + 2 { if i < facts.len() { stage_fact(mut v, t, i, facts[i].0, facts[i].1, (most - g.gap) / 2.0) } }
+                    v.end(move row)
+                }
+            }
+        }
+    }
+}
+
+fn stage_fact<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, ix: u64, name: str, said: str, w: f32) {
+    let p = t.part(if name == "SHA-256" { raktui.parts.media.BOX_FACT_MONO } else { raktui.parts.media.BOX_FACT_VALUE })
+    v.col_ix(ix, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: p.margin.top }) { v =>
+        raktui.prose(mut v, "name", t.part(raktui.parts.media.BOX_FACT), name)
+        raktui.prose(mut v, "said", p, said)
+    }
+}
+
+fn lightbox_strip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, state: LightboxState, r: StageRoom, on: |LightboxAct| -> Msg) {
+    let p = t.part(raktui.parts.media.BOX_STRIP)
+    let rest = t.part(raktui.parts.media.BOX_ITEM)
+    let tag = t.part(raktui.parts.media.BOX_TAG)
+    let all = p.insets().left + p.insets().right + p.gap * (files.len() - 1).to_f32()
+    for f in files { all += rest.insets().left + rest.insets().right + rest.gap + v.measure_text(f.sort().code(), tag.font()) + v.measure_text(f.name, rest.font()) }
+    let iw = r.w - p.edge.left - p.edge.right
+    let ih = r.h - p.edge.top - p.edge.bottom
+    raktui.box(mut v, t, "strip", p, .Stack, ui.Box { h: .Fixed { pt: r.h }, pad: p.edge }) { v =>
+        let s = scroll_plain(mut v, "over", t.say("Files in collection"), state.strip, iw, ih, if all > iw { all } else { iw }, ih)
+        strip_items(mut v, t, files, state, r, on)
+        scroll_shut(mut v, t, move s) { act => on(LightboxAct.Strip { act }) }
+    }
+}
+
+fn strip_items<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, state: LightboxState, r: StageRoom, on: |LightboxAct| -> Msg) {
+    let p = t.part(raktui.parts.media.BOX_STRIP)
+    v.row("items", ui.Box { h: .Fixed { pt: r.h - p.edge.top - p.edge.bottom }, align: .Center, gap: p.gap, pad: ui.Insets { top: 0.0, bottom: 0.0, ..p.pad } }) { v =>
+        for i in 0..files.len() {
+            let skin = if i == state.at { raktui.parts.media.BOX_ITEM_ON } else { raktui.parts.media.BOX_ITEM }
+            raktui.press(mut v, t, "file-$i", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, files[i].name, ui.SELECTABLE | (if i == state.at { ui.SELECTED } else { 0u8 }), raktui.Wear {}, on(LightboxAct.Show { ix: i })) { v, q, _ =>
+                raktui.text(mut v, "kind", t.part(if i == state.at { raktui.parts.media.BOX_TAG_ON } else { raktui.parts.media.BOX_TAG }), files[i].sort().code())
+                raktui.text(mut v, "name", q, files[i].name)
+            }
+        }
+    }
+}

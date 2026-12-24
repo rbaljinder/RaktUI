@@ -1,0 +1,479 @@
+/// What a chart is drawn with: marks in the order they are painted, put on the screen in as few layers as keep it.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+enum WordsAt { Start, Middle, End }
+
+@derive(Copy)
+struct ChartPt { x: f64, y: f64 }
+
+fn ChartPt.on(p: ChartPt) -> ui.canvas.Pt { ui.canvas.Pt.new(p.x.to_f32(), p.y.to_f32()) }
+
+enum ChartMark {
+    /// A box, its corners round by `radius`. It is put on whole pixels.
+    Block { at: ui.Rect, ink: ui.Color, radius: f32 }
+    /// Words whose baseline is at `y`, in part `skin`'s face, on a small plate where they stand over other marks.
+    Words { said: str, x: f64, y: f64, at: WordsAt, ink: ui.Color, skin: raktui.PartId, plate: Option<ui.Color> }
+    /// A line, dashed where `dash` is over nought: `dash` drawn, `gap` not.
+    Line { a: ChartPt, b: ChartPt, width: f32, ink: ui.Color, dash: f32, gap: f32, round: bool }
+    Curve { a: ChartPt, c: ChartPt, d: ChartPt, b: ChartPt, width: f32, ink: ui.Color }
+    Arc { o: ChartPt, r: f32, from: f32, to: f32, width: f32, ink: ui.Color, round: bool }
+    Tri { a: ChartPt, b: ChartPt, c: ChartPt, ink: ui.Color }
+    /// The run between two edges, in `ink` as strong as `veil` says at each height.
+    Area { top: Vec<ChartPt>, foot: Vec<ChartPt>, veil: Veil }
+    /// A bar in rows of dots from the zero line on, a line at its far end.
+    Dotted { at: ui.Rect, ink: ui.Color, tip: BarTip }
+    /// The same on fire, or a bar with the corners of `top` and `foot`. `line` marks its height, over which it reaches where there is `loft`.
+    Fire { top: Vec<ChartPt>, foot: Vec<ChartPt>, ink: ui.Color, base: ui.Color, line: bool, loft: bool }
+    /// An arc on fire, its value at `to`.
+    Ring { o: ChartPt, r: f32, from: f32, to: f32, width: f32, ink: ui.Color, base: ui.Color }
+}
+
+fn chart_line(a: ChartPt, b: ChartPt, width: f32, ink: ui.Color) -> ChartMark { ChartMark.Line { a, b, width, ink, dash: 0.0, gap: 0.0, round: false } }
+
+fn chart_disc(x: f64, y: f64, r: f64, ink: ui.Color) -> ChartMark {
+    // A round cap on next to no line.
+    ChartMark.Line { a: ChartPt { x: x - 0.005, y }, b: ChartPt { x: x + 0.005, y }, width: (r * 2.0).to_f32(), ink, dash: 0.0, gap: 0.0, round: true }
+}
+
+/// A dot of `fill` with a line of `edge` round it, `width` wide and half of it inside.
+fn chart_dot(mut out: Vec<ChartMark>, x: f64, y: f64, r: f64, fill: ui.Color, edge: ui.Color, width: f64) {
+    out.push(chart_disc(x, y, r + width / 2.0, edge))
+    out.push(chart_disc(x, y, r - width / 2.0, fill))
+}
+
+// Colour
+
+fn srgb_of(x: f32) -> f32 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 } }
+
+fn linear_of(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+
+/// `ink` at strength `a` as a browser lays it over `base`. The toolkit blends in linear light, a browser in sRGB: this is the
+/// colour that comes out the same over `base` itself, and close to it over what little else is there.
+fn chart_veil(ink: ui.Color, a: f32, base: ui.Color) -> ui.Color {
+    if a <= 0.0 { return ui.Color.clear() }
+    if a >= 1.0 { return ink }
+    let seen = chart_blend(ink, a, base)
+    let k = 1.0 - (1.0 - a) * (veil_slope(seen.r, base.r) + veil_slope(seen.g, base.g) + veil_slope(seen.b, base.b)) / 3.0
+    // Strong enough that no part of the colour has to be less than none or more than all to come out right.
+    let k = std.f32.max(k, std.f32.max(veil_least(seen.r, base.r), std.f32.max(veil_least(seen.g, base.g), veil_least(seen.b, base.b))))
+    let k = std.f32.clamp(k, 0.002, 1.0)
+    ui.Color { r: (seen.r - base.r * (1.0 - k)) / k, g: (seen.g - base.g * (1.0 - k)) / k, b: (seen.b - base.b * (1.0 - k)) / k, a: k }
+}
+
+/// The least strength that takes `from` to `to`.
+fn veil_least(to: f32, from: f32) -> f32 {
+    if to < from { 1.0 - to / from } else if to > from { (to - from) / (1.0 - from) } else { 0.0 }
+}
+
+/// How much faster linear light rises at `to` than at `from`.
+fn veil_slope(to: f32, from: f32) -> f32 {
+    std.f32.pow((srgb_of(to) + 0.055) / 1.055, 1.4) / std.f32.pow((srgb_of(from) + 0.055) / 1.055, 1.4)
+}
+
+/// What `ink` at strength `a` over `base` comes to, opaque.
+fn chart_blend(ink: ui.Color, a: f32, base: ui.Color) -> ui.Color {
+    ui.Color {
+        r: linear_of(srgb_of(base.r) * (1.0 - a) + srgb_of(ink.r) * a)
+        g: linear_of(srgb_of(base.g) * (1.0 - a) + srgb_of(ink.g) * a)
+        b: linear_of(srgb_of(base.b) * (1.0 - a) + srgb_of(ink.b) * a)
+        a: 1.0
+    }
+}
+
+fn oklab_of(c: ui.Color) -> (f32, f32, f32) {
+    let l = std.f32.pow(0.41222147 * c.r + 0.53633254 * c.g + 0.05144599 * c.b, 1.0 / 3.0)
+    let m = std.f32.pow(0.2119035 * c.r + 0.6806995 * c.g + 0.10739696 * c.b, 1.0 / 3.0)
+    let s = std.f32.pow(0.08830246 * c.r + 0.28171884 * c.g + 0.6299787 * c.b, 1.0 / 3.0)
+    (0.21045426 * l + 0.7936178 * m - 0.004072047 * s, 1.9779985 * l - 2.4285922 * m + 0.4505937 * s, 0.025904037 * l + 0.78277177 * m - 0.80867577 * s)
+}
+
+/// `a` with share `t` of `b` in it, mixed as CSS's `oklab` does.
+fn oklab_mix(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    let x = oklab_of(a)
+    let y = oklab_of(b)
+    let p = x.0 + (y.0 - x.0) * t
+    let q = x.1 + (y.1 - x.1) * t
+    let r = x.2 + (y.2 - x.2) * t
+    let l = p + 0.39633778 * q + 0.21580376 * r
+    let m = p - 0.105561346 * q - 0.06385417 * r
+    let s = p - 0.08948418 * q - 1.2914855 * r
+    let l = l * l * l
+    let m = m * m * m
+    let s = s * s * s
+    ui.Color {
+        r: ui.clamp01(4.0767417 * l - 3.3077116 * m + 0.23096994 * s)
+        g: ui.clamp01(-1.268438 * l + 2.6097574 * m - 0.3413194 * s)
+        b: ui.clamp01(-0.0041960863 * l - 0.7034186 * m + 1.7076147 * s)
+        a: 1.0
+    }
+}
+
+/// A fill that fades from strength `a0` at height `y0` to `a1` at `y1`, over `base`.
+@derive(Copy)
+struct Veil { ink: ui.Color, base: ui.Color, a0: f32, a1: f32, y0: f64, y1: f64 }
+
+fn Veil.strength(f: Veil, y: f64) -> f32 {
+    let t = if f.y1 > f.y0 { ui.clamp01(((y - f.y0) / (f.y1 - f.y0)).to_f32()) } else { 0.0 }
+    f.a0 + (f.a1 - f.a0) * t
+}
+
+fn Veil.at(f: Veil, y: f64) -> ui.Color { chart_veil(f.ink, f.strength(y), f.base) }
+
+// Lines through points
+
+/// The points of a curve through `pts`, close enough together to stand for it.
+fn curve_points(pts: Vec<ChartPt>, smooth: bool) -> Vec<ChartPt> {
+    let n = pts.len()
+    if !smooth || n < 3 { return [p for p in pts] }
+    let m = monotone([(p.x, p.y) for p in pts])
+    let out: Vec<ChartPt> = [pts[0]]
+    for i in 0..n - 1 {
+        let a = pts[i]
+        let b = pts[i + 1]
+        let third = (b.x - a.x) / 3.0
+        let parts = std.f64.clamp(std.f64.ceil((b.x - a.x) / 9.0), 4.0, 24.0).to_u64()
+        for k in 1..parts + 1 {
+            let u = k.to_f64() / parts.to_f64()
+            let w = 1.0 - u
+            // The handles stand a third along, so the curve runs evenly in x.
+            let y = w * w * w * a.y + 3.0 * w * w * u * (a.y + m[i] * third) + 3.0 * w * u * u * (b.y - m[i + 1] * third) + u * u * u * b.y
+            out.push(ChartPt { x: a.x + (b.x - a.x) * u, y })
+        }
+    }
+    out
+}
+
+/// The stroke through `pts`.
+fn stroke_through(mut out: Vec<ChartMark>, pts: Vec<ChartPt>, smooth: bool, width: f32, ink: ui.Color) {
+    let n = pts.len()
+    if n < 2 { return }
+    if !smooth || n < 3 {
+        for i in 0..n - 1 { out.push(ChartMark.Line { a: pts[i], b: pts[i + 1], width, ink, dash: 0.0, gap: 0.0, round: true }) }
+        return
+    }
+    let m = monotone([(p.x, p.y) for p in pts])
+    for i in 0..n - 1 {
+        let a = pts[i]
+        let b = pts[i + 1]
+        let third = (b.x - a.x) / 3.0
+        out.push(ChartMark.Curve { a, c: ChartPt { x: a.x + third, y: a.y + m[i] * third }, d: ChartPt { x: b.x - third, y: b.y - m[i + 1] * third }, b, width, ink })
+    }
+}
+
+// Painting
+
+/// How a mark is painted: 0 boxes, 1 words, 2 triangles, 3 lines, 4 an area, 5 a fire.
+fn ChartMark.kind(m: ChartMark) -> u64 { match m { .Block { .. } => 0, .Words { .. } => 1, .Tri { .. } => 2, .Area { .. } => 4, .Fire { .. } | .Ring { .. } => 5, _ => 3 } }
+
+/// How many strokes a mark may take of a canvas's 256.
+fn ChartMark.cost(m: ChartMark) -> u64 { match m { .Curve { .. } => 16, _ => 1 } }
+
+/// Draws the marks on a box of `w` by `h`, each over those before it.
+fn paint_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, w: f32, h: f32, marks: Vec<ChartMark>) {
+    v.stack(key, ui.Box.fixed(w, h)) { v =>
+        v.decorative()
+        if t.manner.plot == "braille" { return plot_in_dots(mut v, t, w, h, marks) }
+        let n = marks.len()
+        let burns = false
+        for m in marks { if m.kind() == 5 { burns = true } }
+        let tick = if burns { flicker(mut v, t) } else { 0.0 }
+        let i: u64 = 0
+        while i < n {
+            let kind = marks[i].kind()
+            let to = i + 1
+            if kind == 4 {
+                paint_area(mut v, i, w, h, marks[i])
+            } else if kind == 5 {
+                v.stack_ix(i, ui.Box.fixed(w, h)) { v => paint_fire(mut v, t, marks[i], tick) }
+            } else if kind < 2 {
+                while to < n && (marks[to].kind() == kind || (kind == 0 && marks[to].kind() == 1)) { to += 1 }
+                // Boxes are painted before words, whatever order they were given in.
+                let e = i + 1
+                while e < to && marks[e].kind() >= marks[e - 1].kind() { e += 1 }
+                to = e
+                let g = v.open_stack_ix(i, ui.Box.fixed(w, h))
+                for k in i..to { paint_flat(mut v, t, marks[k]) }
+                v.end(move g)
+            } else {
+                let cost = marks[i].cost()
+                let most: u64 = if kind == 2 { 128 } else { 256 }
+                while to < n && marks[to].kind() == kind && cost + marks[to].cost() <= most {
+                    cost += marks[to].cost()
+                    to += 1
+                }
+                v.stack_ix(i, ui.Box.fixed(w, h)) { v =>
+                    v.canvas_static("c", ui.Size { w, h }) { c => for k in i..to { paint_stroke(mut c, marks[k]) } }
+                }
+            }
+            i = to
+        }
+    }
+}
+
+/// The marks as a terminal plots them: lines, curves and areas in the dots of braille characters, on one field for the whole
+/// drawing, so that they meet. Boxes, words and straight rules stay as they are.
+fn plot_in_dots<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, marks: Vec<ChartMark>) {
+    let step = t.manner.cell_w / 2.0
+    for i in 0..marks.len() {
+        v.stack_ix(i, ui.Box.fixed(w, h)) { v =>
+            let ink = match marks[i] {
+                .Block { .. } => return paint_flat(mut v, t, marks[i])
+                .Words { .. } => return paint_flat(mut v, t, marks[i])
+                .Line { a, b, width, round, ink, .. } => {
+                    // A point is a square of its own size.
+                    if round && (a.x - b.x).abs() < 0.02 && a.y == b.y {
+                        let side = (width * 0.8).round()
+                        return paint_flat(mut v, t, ChartMark.Block { at: ui.Rect.new(a.x.to_f32() - side / 2.0, a.y.to_f32() - side / 2.0, side, side), ink, radius: 0.0 })
+                    }
+                    if !round && width <= 1.5 && (a.x == b.x || a.y == b.y) {
+                        v.canvas_static("c", ui.Size { w, h }) { c => paint_stroke(mut c, marks[i]) }
+                        return
+                    }
+                    ink
+                }
+                .Curve { ink, .. } => ink
+                .Arc { ink, .. } => ink
+                .Tri { ink, .. } => ink
+                .Area { veil, .. } => veil.ink
+                .Dotted { at, ink, tip } => return bar_in_dots(mut v, w, h, at, ink, tip, step)
+                .Fire { ink, .. } => ink
+                .Ring { ink, .. } => ink
+            }
+            let on = Dots { w: (w / step).ceil().to_u64(), h: (h / step).ceil().to_u64(), on: [] }
+            on.on = [false for _k in 0..on.w * on.h]
+            marks[i].on_dots(mut on, step)
+            // A dashed line has every other two of its dots.
+            if marks[i] is .Line { a, b, dash, .. } && dash > 0.0 {
+                let along = (a.x - b.x).abs() >= (a.y - b.y).abs()
+                for k in 0..on.on.len() { if (if along { k % on.w } else { k / on.w }) % 4 > 1 { on.on[k] = false } }
+            }
+            let area = marks[i].kind() == 4
+            let shown = if area { ui.Color { a: ink.a * 0.55, ..ink } } else { ink }
+            v.canvas_static("c", ui.Size { w, h }) { c => for r in on.runs() { dot_run(mut c, r, step, shown) } }
+        }
+    }
+}
+
+/// Dots in a row as one dashed line.
+fn dot_run(mut c: ui.canvas.Ctx, r: DotRun, step: f32, ink: ui.Color) {
+    let dot = step * 0.6
+    let (x, y) = ((r.x.to_f32() + 0.5) * step, (r.y.to_f32() + 0.5) * step)
+    let apart = r.apart.to_f32() * step
+    let long = apart * r.n.to_f32()
+    let (a, b) = if r.down { (ui.canvas.Pt.new(x, y - dot / 2.0), ui.canvas.Pt.new(x, y - dot / 2.0 + long)) } else { (ui.canvas.Pt.new(x - dot / 2.0, y), ui.canvas.Pt.new(x - dot / 2.0 + long, y)) }
+    c.line(a, b, ui.canvas.StrokeStyle { width: dot, ink, caps: ui.CAP_DASH, dash_period: apart, dash_duty: dot / apart })
+}
+
+/// Rows of square dots about `step` apart, as many as go into the bar, and where its value is a line two points wide.
+fn bar_in_dots<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, at: ui.Rect, ink: ui.Color, tip: BarTip, step: f32) {
+    let along = tip == .Left || tip == .Right || tip == .Lying
+    let (long, thick) = if along { (at.w, at.h) } else { (at.h, at.w) }
+    let lanes = std.f32.max((thick / step).round(), 1.0)
+    let apart = thick / lanes
+    let dot = step * 0.6
+    let line: f32 = if tip == .Upright || tip == .Lying { 0.0 } else { 2.0 }
+    // The dots lie along the shorter way in one dashed line, so that a tall bar costs no more than its rows.
+    let rows = ((long - line + step - dot) / step).floor().to_u64()
+    v.canvas_static("c", ui.Size { w, h }) { c =>
+        for r in 0..rows {
+            let off = r.to_f32() * step + dot / 2.0
+            let side = (apart - dot) / 2.0
+            let (a, b) = match tip {
+                .Right | .Lying => (ui.canvas.Pt.new(at.x + off, at.y + side), ui.canvas.Pt.new(at.x + off, at.y + at.h))
+                .Left => (ui.canvas.Pt.new(at.x + at.w - off, at.y + side), ui.canvas.Pt.new(at.x + at.w - off, at.y + at.h))
+                .Bottom => (ui.canvas.Pt.new(at.x + side, at.y + off), ui.canvas.Pt.new(at.x + at.w, at.y + off))
+                _ => (ui.canvas.Pt.new(at.x + side, at.y + at.h - off), ui.canvas.Pt.new(at.x + at.w, at.y + at.h - off))
+            }
+            c.line(a, b, ui.canvas.StrokeStyle { width: dot, ink, caps: ui.CAP_DASH, dash_period: apart, dash_duty: dot / apart })
+        }
+    }
+    let end = match tip {
+        .Upright | .Lying => return
+        .Top => ui.Rect.new(at.x, at.y, at.w, line)
+        .Bottom => ui.Rect.new(at.x, at.y + at.h - line, at.w, line)
+        .Left => ui.Rect.new(at.x, at.y, line, at.h)
+        .Right => ui.Rect.new(at.x + at.w - line, at.y, line, at.h)
+    }
+    let _ = v.paint_rect(ui.PaintRect { at: end, fill: ink })
+}
+
+/// Sets the dots a mark goes over, `step` points from one to the next.
+fn ChartMark.on_dots(m: ChartMark, mut on: Dots, step: f32) {
+    let way: Vec<(f32, f32)> = []
+    let half: f32 = 0.0
+    match m {
+        .Line { a, b, width, .. } => {
+            half = width / 2.0
+            let n = (((b.x - a.x).abs() + (b.y - a.y).abs()).to_f32() / step * 2.0).ceil().to_u64() + 1
+            for i in 0..n + 1 {
+                let u = i.to_f64() / n.to_f64()
+                way.push(((a.x + (b.x - a.x) * u).to_f32(), (a.y + (b.y - a.y) * u).to_f32()))
+            }
+        }
+        .Curve { a, c, d, b, width, .. } => {
+            half = width / 2.0
+            let n = (((b.x - a.x).abs() + (b.y - a.y).abs()).to_f32() / step * 3.0).ceil().to_u64() + 1
+            for i in 0..n + 1 {
+                let u = i.to_f64() / n.to_f64()
+                let o = 1.0 - u
+                let (p, q, r, s) = (o * o * o, 3.0 * o * o * u, 3.0 * o * u * u, u * u * u)
+                way.push(((a.x * p + c.x * q + d.x * r + b.x * s).to_f32(), (a.y * p + c.y * q + d.y * r + b.y * s).to_f32()))
+            }
+        }
+        .Arc { o, r, from, to, width, .. } => {
+            half = width / 2.0
+            let n = ((to - from).abs() * (r + half) / step * 2.0).ceil().to_u64() + 1
+            for i in 0..n + 1 {
+                let u = from + (to - from) * i.to_f32() / n.to_f32()
+                way.push((o.x.to_f32() + r * u.cos(), o.y.to_f32() + r * u.sin()))
+            }
+        }
+        // An area is a thin scatter: every second dot of every second row, between its two edges.
+        .Area { top, foot, .. } => {
+            let last = top.len()
+            for x in 0..on.w {
+                let at = (x.to_f64() + 0.5) * step.to_f64()
+                let k: u64 = 1
+                while k < last && top[k].x < at { k += 1 }
+                if k >= last || top[0].x > at { continue }
+                let wide = top[k].x - top[k - 1].x
+                let u = if wide > 0.0 { (at - top[k - 1].x) / wide } else { 0.0 }
+                let a = top[k - 1].y + (top[k].y - top[k - 1].y) * u
+                let b = foot[k - 1].y + (foot[k].y - foot[k - 1].y) * u
+                for y in 0..on.h {
+                    let down = (y.to_f64() + 0.5) * step.to_f64()
+                    if down > std.f64.min(a, b) + step.to_f64() && down < std.f64.max(a, b) && (x + y) % 2 == 0 && y % 2 == 0 { on.set(x.to_i64(), y.to_i64()) }
+                }
+            }
+            return
+        }
+        .Tri { a, b, c, .. } => for p in [a, b, c] { way.push((p.x.to_f32(), p.y.to_f32())) }
+        _ => ()
+    }
+    let reach = ((half - step * 0.5) / step).ceil().to_i64()
+    for p in way {
+        let x = (p.0 / step).floor().to_i64()
+        let y = (p.1 / step).floor().to_i64()
+        if reach < 1 { on.set(x, y); continue }
+        for j in -reach..reach + 1 { for i in -reach..reach + 1 {
+            let dx = ((x + i).to_f32() + 0.5) * step - p.0
+            let dy = ((y + j).to_f32() + 0.5) * step - p.1
+            if dx * dx + dy * dy <= half * half { on.set(x + i, y + j) }
+        } }
+    }
+}
+
+fn paint_flat<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, m: ChartMark) {
+    match m {
+        .Block { at, ink, radius } => { let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius: if t.manner.bar_round > 0.0 { radius } else { 0.0 } }) }
+        .Words { said, x, y, at, ink, skin, plate } => {
+            let p = t.part(skin)
+            let room: f32 = 600.0
+            let left = x.to_f32() - (match at { .Start => 0.0, .Middle => room / 2.0, .End => room })
+            if plate is .Some(ground) {
+                let w = v.measure_text(said, p.font()) + 8.0
+                let from = x.to_f32() - (match at { .Start => 4.0, .Middle => w / 2.0, .End => w - 4.0 })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(from, y.to_f32() - p.pad.top, w, p.h), fill: ground, radius: 3.0 })
+            }
+            let align: ui.TextAlign = match at { .Start => .Left, .Middle => .Center, .End => .Right }
+            let _ = v.paint_text(said, ui.PaintText { at: ui.Rect.new(left, y.to_f32() - p.pad.top, room, p.h), color: ink, font: ui.Font.aligned(p.size, p.face, align) })
+        }
+        _ => ()
+    }
+}
+
+fn paint_stroke(mut c: ui.canvas.Ctx, m: ChartMark) {
+    match m {
+        .Line { a, b, width, ink, dash, gap, round } => {
+            let caps = (if round { ui.CAP_ROUND } else { 0u32 }) | (if dash > 0.0 { ui.CAP_DASH } else { 0u32 })
+            c.line(a.on(), b.on(), ui.canvas.StrokeStyle { width, ink, caps, dash_period: dash + gap, dash_duty: if dash > 0.0 { dash / (dash + gap) } else { 0.0 } })
+        }
+        .Curve { a, c: p, d: q, b, width, ink } => c.cubic_bezier(a.on(), p.on(), q.on(), b.on(), ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND })
+        .Arc { o, r, from, to, width, ink, round } => c.arc(o.on(), r, from, to, ui.canvas.StrokeStyle { width, ink, caps: if round { ui.CAP_ROUND } else { 0u32 } })
+        .Tri { a, b, c: d, ink } => c.tri_solid(a.on(), b.on(), d.on(), ink, 0u32)
+        _ => ()
+    }
+}
+
+/// A fire in columns of pixels as wide as the look has them, or as go evenly into a bar.
+fn paint_fire<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, m: ChartMark, tick: f32) {
+    if m is .Ring { o, r, from, to, width, ink, base } { return burn_ring(mut v, BurningRing { x: o.x.to_f32(), y: o.y.to_f32(), r, from, to, width }, t.manner.fire * 0.875, ink, base, tick) }
+    let .Fire { top, foot, ink, base, line, loft } = m else { return }
+    let inks = flames(ink, base)
+    let last = top.len() - 1
+    let (x, y, w, h) = (top[0].x.to_f32(), top[0].y.to_f32(), (top[last].x - top[0].x).to_f32(), (foot[0].y - top[0].y).to_f32())
+    if line { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink.with_alpha(0.07) }) }
+    let mesh: Vec<ui.engine.TriInst> = []
+    let full = false
+    if fire_of(t) is .Some(most) {
+        // The last ones of a window may be one step coarser by themselves, before all of them are.
+        for px in [most, most * 1.6] {
+            mesh = burn(burning_shape(top, foot, px), inks, tick, if loft { (44.0 / px).round() } else { 0.0 })
+            full = !room_for(v, mesh.len() + 2, 1.0)
+            if !full { break }
+            mesh.clear()
+        }
+    }
+    if mesh.len() == 0 {
+        // Too many burn at once: all of them are plain.
+        if line { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink }) }
+        else {
+            let f = burning_shape(top, foot, 12.0)
+            for i in 0..f.top.len() { texel(mut mesh, ui.Rect.new(f.x + i.to_f32() * f.step, f.top[i], f.step, f.foot[i] - f.top[i]), ink.with_alpha(0.25)) }
+        }
+    }
+    if line { texel(mut mesh, ui.Rect.new(x, y - 1.0, w, 2.0), mark_of(ink, base)) }
+    v.tris(mesh[..])
+    if full { tip_mark(mut v, "crowded", CROWDED) }
+}
+
+/// The columns of pixels under a mark's upper edge, as wide as go into it.
+fn burning_shape(top: Vec<ChartPt>, foot: Vec<ChartPt>, px: f32) -> Burning {
+    let last = top.len() - 1
+    let (x0, x1) = (top[0].x, top[last].x)
+    let n = std.f64.max(1.0, std.f64.round((x1 - x0) / px.to_f64())).to_u64()
+    let step = std.f64.max(0.01, (x1 - x0) / n.to_f64())
+    let f = Burning { x: x0.to_f32(), step: step.to_f32(), top: [], foot: [] }
+    let k: u64 = 1
+    for i in 0..n {
+        let x = x0 + (i.to_f64() + 0.5) * step
+        while k < last && top[k].x < x { k += 1 }
+        let wide = top[k].x - top[k - 1].x
+        let u = if wide > 0.0 { (x - top[k - 1].x) / wide } else { 0.0 }
+        f.top.push((top[k - 1].y + (top[k].y - top[k - 1].y) * u).to_f32())
+        f.foot.push((foot[k - 1].y + (foot[k].y - foot[k - 1].y) * u).to_f32())
+    }
+    f
+}
+
+/// An area as a mesh: its colour changes evenly from corner to corner, so each slice is cut into three to follow the fade.
+fn paint_area<Msg>(mut v: ui.View<Msg>, ix: u64, w: f32, h: f32, m: ChartMark) {
+    let .Area { top, foot, veil } = m else { return }
+    let mesh: Vec<ui.engine.TriInst> = []
+    let steps: u64 = 3
+    for i in 1..top.len() {
+        for k in 0..steps {
+            let u0 = k.to_f64() / steps.to_f64()
+            let u1 = (k + 1).to_f64() / steps.to_f64()
+            let a = area_corner(top[i - 1], foot[i - 1], u0)
+            let b = area_corner(top[i], foot[i], u0)
+            let c = area_corner(top[i], foot[i], u1)
+            let d = area_corner(top[i - 1], foot[i - 1], u1)
+            mesh.push(area_tri(a, b, c, veil))
+            mesh.push(area_tri(a, c, d, veil))
+        }
+    }
+    let g = v.open_stack_ix(ix, ui.Box.fixed(w, h))
+    v.tris(mesh[..])
+    v.end(move g)
+}
+
+fn area_corner(a: ChartPt, b: ChartPt, u: f64) -> ChartPt { ChartPt { x: a.x, y: a.y + (b.y - a.y) * u } }
+
+fn area_tri(a: ChartPt, b: ChartPt, c: ChartPt, f: Veil) -> ui.engine.TriInst {
+    let p = a.on()
+    let q = b.on()
+    let r = c.on()
+    ui.engine.tri_inst(p.x, p.y, q.x, q.y, r.x, r.y, f.at(a.y), f.at(b.y), f.at(c.y), 1.0, ui.engine.NO_CLIP, 0u32)
+}

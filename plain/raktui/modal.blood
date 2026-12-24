@@ -1,0 +1,283 @@
+/// Dialogs over the page: the plain modal, the one in sections, the short question before a delete, and the alert.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum ModalSize { Regular, Sm, Md, Lg, Xl, Full }
+
+pub struct ModalSpec {
+    pub size: ModalSize = .Regular
+    /// Names the cross in the corner; empty draws none.
+    pub close_label: str = "Close"
+    /// Busy: the cross, the scrim and Escape close nothing.
+    pub held: bool = false
+    /// A window too narrow for a dialog gives it all its space.
+    pub fills_narrow: bool = true
+    /// Width instead of the size's own; 0 for that.
+    pub w: f32 = 0.0
+}
+
+/// Windows narrower than this are phones to mistri.
+const NARROW: f32 = 640.0
+
+/// The space a dialog leaves to each edge of the window.
+const MARGIN: f32 = 16.0
+
+fn ModalSize.skin(s: ModalSize) -> raktui.PartId {
+    match s {
+        .Regular => raktui.parts.overlays.MODAL
+        .Sm => raktui.parts.overlays.MODAL_SM
+        .Md => raktui.parts.overlays.MODAL_MD
+        .Lg => raktui.parts.overlays.MODAL_LG
+        .Xl => raktui.parts.overlays.MODAL_XL
+        .Full => raktui.parts.overlays.MODAL_FULL
+    }
+}
+
+/// The strength at which black laid over `ground` in linear light comes out as a browser's black of strength `a` does. One
+/// strength cannot be right for every colour: on a dark ground it is right for a middle one, so that the ground and the light
+/// words on it are both within five shades of 255.
+fn veil(a: f32, ground: ui.Color) -> f32 {
+    let seen = std.f32.max(encoded(ground.g), 0.5)
+    1.0 - linear(seen * (1.0 - a)) / linear(seen)
+}
+
+fn encoded(x: f32) -> f32 { if x <= 0.0031308 { x * 12.92 } else { 1.055 * std.f32.pow(x, 1.0 / 2.4) - 0.055 } }
+
+fn linear(x: f32) -> f32 { if x <= 0.04045 { x / 12.92 } else { std.f32.pow((x + 0.055) / 1.055, 2.4) } }
+
+/// Darkens the page. Right after `open_layer`, before what stands on it.
+pub fn scrim<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) {
+    let p = t.part(raktui.parts.overlays.SCRIM)
+    if p.shadows.len() == 0 { return }
+    let dye = p.shadows[0].color
+    let st = v.style(ui.Style { bg: .Some(dye.with_alpha(veil(dye.a, t.part(raktui.parts.tokens.GROUND).bg ?? ui.Color.from_rgb(0xffffff, 1.0)))), ..raktui.arriving(raktui.EASE_POPOVER, 0.0, 0.0) })
+    v.rect("scrim", ui.Box { style: st, w: .Fill, h: .Fill })
+    v.decorative()
+}
+
+/// An open dialog; close it with `close_modal`.
+pub struct Dialog { layer: raktui.Layer, mid: ui.Group, frame: ui.Group, box: raktui.Drawn, full: bool, skin: raktui.PartId, clip: bool, head: Option<(raktui.PartId, str)> }
+
+/// Whether a dialog of this skin says its title in the line of its frame, however large it is: then nothing inside does.
+fn modal_titled(t: raktui.Theme, skin: raktui.PartId) -> bool { raktui.titled(t, t.part(skin)) && raktui.titled(t, t.part(raktui.parts.overlays.MODAL_FULL)) }
+
+/// Puts `title` into the top line of the frame, in part `id`, where the look has titles there.
+fn Dialog.headed(mut d: Dialog, t: raktui.Theme, skin: raktui.PartId, id: raktui.PartId, title: str) { if modal_titled(t, skin) { d.head = .Some((id, title.clone())) } }
+
+/// The layer, the scrim and the box of a dialog `w` wide, its content in `flow`. What is declared until `close_modal` is
+/// in the box. `on_close`, if given, is sent by Escape and by a press on the scrim.
+pub fn open_modal<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, skin: raktui.PartId, w: f32, full: bool, flow: raktui.Flow, on_close: Option<Msg>,
+) -> Dialog {
+    open_modal_in(mut v, t, key, name, skin, if full { raktui.parts.overlays.MODAL_FULL } else { skin }, w, full, false, flow, on_close)
+}
+
+/// The same in a box that wears `worn`, for a dialog that is not the plain one when it fills the window. `clip` cuts what
+/// is in it at its border.
+fn open_modal_in<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, skin: raktui.PartId, worn: raktui.PartId, w: f32, full: bool, clip: bool, flow: raktui.Flow, on_close: Option<Msg>,
+) -> Dialog {
+    let layer = raktui.open_layer(mut v, t, key, true)
+    let win = ui.Size { w: v.width(), h: v.height() }
+    scrim(mut v, t)
+    if on_close is .Some(msg) { raktui.dismiss(mut v, msg) }
+    let mid = v.open_col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center })
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, ..raktui.arriving(raktui.EASE_POPOVER, 0.0, 6.0) })
+    let room = ui.nonneg_f32(win.w - MARGIN * 2.0)
+    let width = if full { win.w } else if w < room { w } else { room }
+    let most = if full { win.h } else { ui.nonneg_f32(win.h - MARGIN * 2.0) }
+    let h: ui.Sizing = if full { .Fixed { pt: win.h } } else { .Hug }
+    let frame = v.open_stack("frame", ui.Box { style: st, w: .Fixed { pt: width }, h, max_h: most })
+    v.describe_dialog()
+    v.describe(0u8, name)
+    let space = less(banded(t, t.part(skin), skin == raktui.parts.overlays.CONFIRM || skin != raktui.parts.overlays.DIALOG && skin != raktui.parts.overlays.ALERT && name.len() > 0), t.part(skin).edge)
+    let e = t.part(worn).edge
+    let pad = ui.Insets { left: space.left + e.left, top: space.top + e.top, right: space.right + e.right, bottom: space.bottom + e.bottom }
+    let box = raktui.open(mut v, t, "box", t.part(worn), flow, ui.Box { w: .Fill, h, max_h: most, pad }, raktui.Wear { clip })
+    Dialog { layer: move layer, mid: move mid, frame: move frame, box: move box, full, skin: worn, clip, head: .None }
+}
+
+/// Ends what `open_modal` began, with its button to close it.
+pub fn close_modal<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move d: Dialog, spec: ModalSpec, move on_close: Option<Msg>) {
+    let Dialog { layer, mid, frame, box, full, skin, clip, head } = move d
+    if head is .Some(x) { raktui.close_titled(mut v, t, move box, t.part(skin), t.part(x.0), x.1, raktui.Wear { clip }) }
+    else { raktui.close(mut v, move box, t.part(skin), raktui.Wear { clip }) }
+    if move on_close is .Some(msg) && spec.close_label.len() > 0 { modal_cross(mut v, t, spec, full, move msg) }
+    v.end(move frame)
+    v.end(move mid)
+    raktui.close_layer(mut v, move layer)
+}
+
+fn modal_cross<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ModalSpec, full: bool, move msg: Msg) {
+    let rest = t.part(raktui.parts.overlays.CROSS)
+    let home = t.part(raktui.parts.overlays.MODAL)
+    // The specimen's corner counts its dialog's border, which a full one has not.
+    let less = if full { home.edge.top } else { 0.0 }
+    let pad = ui.Insets { left: 0.0, top: rest.y - less, right: home.w - rest.x - rest.w - less, bottom: 0.0 }
+    let b = ui.Box { w: .Fixed { pt: rest.w }, h: .Fixed { pt: rest.h }, align: .Center, justify: .Center }
+    v.row("corner", ui.Box { w: .Fill, h: .Hug, justify: .End, pad }) { v =>
+        if spec.held {
+            let _ = move msg
+            raktui.hold(mut v, t, "close", raktui.parts.overlays.CROSS_HELD, b, t.say(spec.close_label), raktui.Wear {}) { v, p => raktui.text(mut v, "x", p, "×") }
+        } else {
+            raktui.press(mut v, t, "close", raktui.parts.overlays.CROSS, b, t.say(spec.close_label), 0u8, raktui.Wear { gives: .Some(true) }, move msg) { v, p, _ =>
+                raktui.text(mut v, "x", p, "×")
+            }
+        }
+    }
+}
+
+/// A dialog called `name`, its content in a column that scrolls when the window is too low for it. Draw it only while it
+/// is open; `on_close` comes from the cross, the scrim and Escape.
+@inline
+pub fn modal<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, spec: ModalSpec, on_close: Msg, body: |mut ui.View<Msg>| -> (),
+) {
+    let full = spec.size == .Full || (spec.fills_narrow && v.width() < NARROW)
+    let skin = spec.size.skin()
+    let w = if spec.w > 0.0 { spec.w } else { t.part(skin).w }
+    let d = open_modal(mut v, t, key, name, skin, w, full, .Scroll, if spec.held { .None } else { .Some(on_close.clone()) })
+    d.headed(t, raktui.parts.overlays.MODAL, raktui.parts.overlays.MODAL_TITLE, name)
+    body(mut v)
+    close_modal(mut v, t, move d, spec, .Some(on_close.clone()))
+}
+
+/// Text in a column with the part's own margins around it.
+pub fn block<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, id: raktui.PartId, words: str) {
+    let p = t.part(id)
+    let pad = ui.Insets { left: p.margin.left + p.pad.left, top: p.margin.top + p.pad.top, right: p.margin.right + p.pad.right, bottom: p.margin.bottom + p.pad.bottom }
+    v.col(key, ui.Box { w: .Fill, h: .Hug, pad }) { v => raktui.prose(mut v, "text", p, words) }
+}
+
+/// A dialog's heading and the paragraphs under it.
+pub fn modal_title<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, words: str) { modal_heading(mut v, t, raktui.parts.overlays.MODAL_TITLE, words) }
+
+/// A paragraph in a dialog.
+pub fn modal_text<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, words: str) { block(mut v, t, key, raktui.parts.overlays.MODAL_TEXT, words) }
+
+fn modal_heading<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, id: raktui.PartId, words: str) {
+    // Said in the frame's top line already.
+    if if id == raktui.parts.overlays.POPOVER_TITLE { raktui.titled(t, t.part(raktui.parts.overlays.POPOVER)) } else { modal_titled(t, if id == raktui.parts.overlays.CONFIRM_TITLE { raktui.parts.overlays.CONFIRM } else { raktui.parts.overlays.MODAL }) } { return }
+    let p = t.part(id)
+    if t.manner.band > 0.0 && id != raktui.parts.overlays.POPOVER_TITLE {
+        let head = t.part(raktui.parts.overlays.DIALOG_HEAD)
+        let foot = t.manner.band + p.margin.bottom
+        let (wide, high) = t.size_of(v.scope_id().child("title")) ?? (0.0, 0.0)
+        v.stack("title", ui.Box { pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: foot } }) { v =>
+            title_band(mut v, t, t.part(raktui.parts.overlays.MODAL), head, (wide, high - foot))
+            raktui.text_in(mut v, "text", p, words, .Hug, head.fg)
+        }
+        return
+    }
+    let pad = ui.Insets { left: 0.0, top: p.margin.top, right: p.pad.right, bottom: p.margin.bottom }
+    v.col("title", ui.Box { w: .Fill, h: .Hug, pad }) { v => raktui.text(mut v, "text", p, words) }
+}
+
+/// The row of buttons that ends a dialog, over its hairline.
+@inline
+pub fn modal_actions<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, body: |mut ui.View<Msg>| -> ()) { ending(mut v, t, raktui.parts.overlays.MODAL_ACTIONS) { v => body(mut v) } }
+
+@inline
+fn ending<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, id: raktui.PartId, body: |mut ui.View<Msg>| -> ()) {
+    let p = t.part(id)
+    let around = v.open_col("actions", ui.Box { w: .Fill, h: .Hug, pad: p.margin })
+    raktui.box(mut v, t, "row", p, .Row, ui.Box { w: .Fill, h: .Hug, justify: .End }) { v => body(mut v) }
+    v.end(move around)
+}
+
+/// A dialog in three sections: a head with a title and a line under it, a body that scrolls between them, and a foot of
+/// buttons. An empty `note` leaves its line out.
+@inline
+pub fn dialog<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, title: str, note: str, spec: ModalSpec, on_close: Msg,
+    body: |mut ui.View<Msg>| -> (), foot: |mut ui.View<Msg>| -> (),
+) {
+    let full = spec.size == .Full || (spec.fills_narrow && v.width() < NARROW)
+    let skin = raktui.parts.overlays.DIALOG
+    let w = if spec.w > 0.0 { spec.w } else if spec.size == .Md || spec.size == .Regular { t.part(skin).w } else { t.part(spec.size.skin()).w }
+    let d = open_modal(mut v, t, key, title, skin, w, full, .Col, if spec.held { .None } else { .Some(on_close.clone()) })
+    d.headed(t, skin, raktui.parts.overlays.DIALOG_TITLE, title)
+    let rest = dialog_head(mut v, t, title, note, full)
+    raktui.box(mut v, t, "body", t.part(raktui.parts.overlays.DIALOG_BODY), .Scroll, ui.Box { w: .Fill, h: if full { .Fill } else { .Hug }, max_h: rest }) { v => body(mut v) }
+    raktui.foot(mut v, t, t.part(raktui.parts.overlays.DIALOG_FOOT), t.part(d.skin), .End) { v => foot(mut v) }
+    close_modal(mut v, t, move d, spec, .Some(on_close.clone()))
+}
+
+/// The head of a sectioned dialog; says how tall its body may be.
+fn dialog_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, title: str, note: str, full: bool) -> f32 {
+    let head = v.scope_id().child("head")
+    let foot = v.scope_id().child("foot")
+    raktui.box(mut v, t, "head", t.part(raktui.parts.overlays.DIALOG_HEAD), .Col, ui.Box { w: .Fill, h: .Hug, gap: t.part(raktui.parts.overlays.DIALOG_COPY).row_gap }) { v =>
+        if !modal_titled(t, raktui.parts.overlays.DIALOG) { raktui.text(mut v, "title", t.part(raktui.parts.overlays.DIALOG_TITLE), title) }
+        if note.len() > 0 { raktui.prose(mut v, "note", t.part(raktui.parts.overlays.DIALOG_NOTE), note) }
+    }
+    let above = (t.size_of(head) ?? (0.0, 0.0)).1
+    let below = (t.size_of(foot) ?? (0.0, 0.0)).1
+    let edge = t.part(raktui.parts.overlays.DIALOG).edge.top
+    let most = if full { v.height() } else { v.height() - MARGIN * 2.0 - edge * 2.0 }
+    ui.nonneg_f32(most - above - below)
+}
+
+/// The words of a question asked before something is done.
+pub struct ConfirmSpec {
+    pub ok: str = "Delete"
+    pub cancel: str = "Cancel"
+    /// Whether it takes something away for good.
+    pub danger: bool = true
+    pub busy: bool = false
+}
+
+/// The short question before a delete. Escape and the scrim cancel.
+pub fn confirm<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, title: str, words: str, spec: ConfirmSpec, on_cancel: Msg, on_ok: Msg) {
+    let full = v.width() < NARROW
+    let p = t.part(raktui.parts.overlays.CONFIRM)
+    let d = open_modal(mut v, t, key, title, raktui.parts.overlays.CONFIRM, p.w, full, .Scroll, if spec.busy { .None } else { .Some(on_cancel.clone()) })
+    d.headed(t, raktui.parts.overlays.CONFIRM, raktui.parts.overlays.CONFIRM_TITLE, title)
+    modal_heading(mut v, t, raktui.parts.overlays.CONFIRM_TITLE, title)
+    if words.len() > 0 { block(mut v, t, "words", raktui.parts.overlays.CONFIRM_TEXT, words) }
+    ending(mut v, t, raktui.parts.overlays.CONFIRM_ACTIONS) { v =>
+        raktui.button(mut v, t, "cancel", t.say(spec.cancel), raktui.ButtonSpec { disabled: spec.busy }, on_cancel.clone())
+        raktui.button(mut v, t, "ok", t.say(spec.ok), raktui.ButtonSpec { variant: if spec.danger { .Danger } else { .Primary }, loading: spec.busy }, on_ok.clone())
+    }
+    close_modal(mut v, t, move d, ModalSpec { close_label: "" }, .None)
+}
+
+/// What an alert is about: its icon and the weight of its answer.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum AlertTone { Plain, Warning, Danger }
+
+pub struct AlertSpec {
+    pub tone: AlertTone = .Plain
+    pub ok: str = "Continue"
+    pub cancel: str = "Cancel"
+}
+
+/// A question that has to be answered: a press on the scrim does nothing, Escape cancels.
+pub fn alert_dialog<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, title: str, note: str, spec: AlertSpec, on_cancel: Msg, on_ok: Msg) {
+    let skin = raktui.parts.overlays.ALERT
+    let d = open_modal(mut v, t, key, title, skin, t.part(skin).w, false, .Col, .None)
+    d.headed(t, skin, raktui.parts.overlays.ALERT_TITLE, title)
+    v.key(.Escape, ui.Mods {}, on_cancel.clone())
+    raktui.box(mut v, t, "main", t.part(raktui.parts.overlays.ALERT_MAIN), .Row, ui.Box { w: .Fill, h: .Hug }) { v =>
+        let ring = t.part(if spec.tone == .Danger { raktui.parts.overlays.ALERT_ICON_DANGER } else { raktui.parts.overlays.ALERT_ICON_WARNING })
+        if spec.tone != .Plain {
+            raktui.box(mut v, t, "sign", ring, .Row, ui.Box { w: .Fixed { pt: ring.w }, h: .Fixed { pt: ring.h }, align: .Center, justify: .Center }) { v =>
+                raktui.icon(mut v, "glyph", raktui.icons.WARNING, t.part(raktui.parts.overlays.ALERT_GLYPH).w, ring.fg)
+            }
+        }
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, min_h: if spec.tone != .Plain { ring.h } else { 0.0 }, justify: .Center, gap: t.part(raktui.parts.overlays.ALERT_COPY).row_gap }) { v =>
+            if !modal_titled(t, skin) { raktui.prose(mut v, "title", t.part(raktui.parts.overlays.ALERT_TITLE), title) }
+            if note.len() > 0 { raktui.prose(mut v, "note", t.part(raktui.parts.overlays.ALERT_NOTE), note) }
+        }
+    }
+    raktui.foot(mut v, t, t.part(raktui.parts.overlays.ALERT_FOOT), t.part(d.skin), .End) { v =>
+        answer(mut v, t, "cancel", t.say(spec.cancel), raktui.parts.overlays.ALERT_STAY, on_cancel.clone())
+        answer(mut v, t, "ok", t.say(spec.ok), if spec.tone == .Danger { raktui.parts.overlays.ALERT_DANGER } else { raktui.parts.overlays.ALERT_GO }, on_ok.clone())
+    }
+    close_modal(mut v, t, move d, ModalSpec { close_label: "" }, .None)
+}
+
+fn answer<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, skin: raktui.PartId, move msg: Msg) {
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center }
+    raktui.press(mut v, t, key, skin, b, label, 0u8, raktui.Wear { gives: .Some(true) }, move msg) { v, p, _ => raktui.text(mut v, "label", p, label) }
+}

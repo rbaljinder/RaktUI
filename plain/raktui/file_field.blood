@@ -1,0 +1,236 @@
+/// Choosing files: a form's one-line picker, and the area to drop them on. Both take files dropped on them, and an app that hands what
+/// they send to `FileRules.take` has the system's dialog opened as well.
+namespace raktui
+
+pub struct FileFieldSpec {
+    pub multiple: bool = false
+    pub disabled: bool = false
+    /// Words for the button and for an empty choice; "" for mistri's own.
+    pub choose: str = ""
+    pub none: str = ""
+}
+
+/// A framed file picker. `names` are the files chosen.
+pub fn file_field<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, frame: raktui.FieldFrame, names: Vec<str>, spec: FileFieldSpec, send: |move FileEdit| -> Msg) {
+    let choose = if spec.choose.len() > 0 { spec.choose.clone() } else if spec.multiple { t.say("Choose files") } else { t.say("Choose file") }
+    let said = ""
+    for i in 0..names.len() {
+        if i > 0 { said.push(", ") }
+        said.push(names[i])
+    }
+    let some = said.len() > 0
+    let shown = if some { said } else if spec.none.len() > 0 { spec.none.clone() } else { t.say("No file chosen") }
+    let words = t.part(if some { raktui.parts.fields.FILE_NAME } else if spec.disabled { raktui.parts.fields.FILE_NONE_OFF } else { raktui.parts.fields.FILE_NONE })
+    let more = field_more(mut v, t, t.part(raktui.parts.fields.FILE).h)
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: t.part(raktui.parts.fields.FILE).h + more }, align: .Center }
+    let name = "${frame.label}: $choose"
+    let g = raktui.field_open(mut v, t, key, frame)
+    if spec.disabled {
+        raktui.hold(mut v, t, "file", raktui.parts.fields.FILE_OFF, b, name, raktui.Wear {}) { v, _ =>
+            file_words(mut v, t, t.part(raktui.parts.fields.FILE_BUTTON_OFF), choose, words, shown, more, raktui.Wear {})
+        }
+    } else {
+        let id = v.scope_id().child("takes")
+        let held = t.live.held == id
+        let takes = v.open_stack("takes", ui.Box { w: .Fill, h: .Hug })
+        raktui.press(mut v, t, "file", raktui.parts.fields.FILE, b, name, 0u8, raktui.Wear {}, send(.Browse(id))) { v, _, state =>
+            // The box is the control and shows where the keyboard is; the button in it only answers the pointer, and files held over it.
+            let on = if held { raktui.State.Hover } else if state == .Focus && t.live.pose is .None { raktui.State.Rest } else { state }
+            let button = raktui.parts.fields.FILE_BUTTON
+            let wear = raktui.Wear {}.giving(mut v, t, "choose", t.give_of(button), t.size_of(v.scope_id().child("choose")), state == .Press)
+            file_words(mut v, t, t.part_in(button, on), if held { t.say("Drop here") } else { choose }, words, shown, more, wear)
+        }
+        v.end(move takes)
+        raktui.takes_files(mut v) { move files => send(.Add(move files)) }
+    }
+    raktui.field_close(mut v, t, move g, frame)
+}
+
+fn file_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, face: raktui.Part, choose: str, words: raktui.Part, shown: str, more: f32, wear: raktui.Wear) {
+    let d = raktui.open(mut v, t, "choose", face, .Row, ui.Box { w: .Hug, h: .Fixed { pt: t.part(raktui.parts.fields.FILE_BUTTON).h + more }, align: .Center, justify: .Center }, wear)
+    raktui.text(mut v, "words", face, choose)
+    raktui.close(mut v, move d, face, wear)
+    raktui.text_in(mut v, "names", words, shown, .Fill, words.fg)
+}
+
+/// A file as the list under a dropzone shows it.
+@derive(Show)
+pub struct FileRow {
+    pub name: str
+    pub bytes: u64
+    /// Where it can be read from, with `std.sys.Fs`: its path, or in a browser one of the page's own. "" for one that is not here.
+    pub at: str = ""
+}
+
+/// Has the box just closed take the files dropped on it or chosen for it. `t.live.held` is its id while some are held over it. Tab
+/// passes it by: something in it has to be there for the keyboard.
+pub fn takes_files<Msg>(mut v: ui.View<Msg>, send: |move Vec<FileRow>| -> Msg) {
+    v.on_input { move e =>
+        let files = raktui.dropped(e.kind)
+        if files.len() > 0 { ui.Reply.Send(send(raktui.file_rows(files))) } else { ui.Reply.Pass }
+    }
+    raktui.files_here(mut v)
+    // Tab stops at the control in it.
+    raktui.tab_skip(mut v)
+}
+
+/// "18 kB": thousands, one decimal under ten.
+pub fn file_size(bytes: u64) -> str {
+    let units = ["kB", "MB", "GB", "TB"]
+    if bytes == 1 { return "1 byte" }
+    if bytes < 1000 { return "$bytes bytes" }
+    let n = bytes.to_f64()
+    let unit: u64 = 0
+    n = n / 1000.0
+    while (n + 0.5).floor() >= 1000.0 && unit + 1 < units.len() {
+        n = n / 1000.0
+        unit += 1
+    }
+    let tenths = if n < 10.0 { (n * 10.0 + 0.5).floor().to_u64() } else { (n + 0.5).floor().to_u64() * 10 }
+    if tenths % 10 == 0 { "${tenths / 10} ${units[unit]}" } else { "${tenths / 10}.${tenths % 10} ${units[unit]}" }
+}
+
+@derive(Show)
+pub enum FileEdit {
+    /// Open the file dialog, for the box with this id.
+    Browse(ui.Id)
+    /// These were dropped on it, or chosen.
+    Add(Vec<FileRow>)
+    /// Take away the file at this place in the list.
+    Remove(u64)
+}
+
+pub struct DropSpec {
+    pub title: str = "Drop files here, or click to browse"
+    pub button: str = "Choose file"
+    /// The sentence under the title. "" for what the limits below say, or mistri's own.
+    pub hint: str = ""
+    /// Formats shown as pills, in place of the sentence: ".csv".
+    pub badges: Vec<str> = []
+    pub accept: str = ""
+    /// Bytes; 0 for no limit.
+    pub max_size: u64 = 0
+    pub max_files: u64 = 0
+    /// One file already named inside the area.
+    pub file_name: str = ""
+    /// A short row in place of the tall area.
+    pub compact: bool = false
+    pub wrong: bool = false
+    pub disabled: bool = false
+    /// Drawn as while files are held over it, for a picture of it.
+    pub over: bool = false
+}
+
+/// What the area says it takes, as a rule for `FileRules.take`.
+pub fn DropSpec.rules(s: DropSpec) -> raktui.FileRules { raktui.FileRules { accept: s.accept.clone(), max_size: s.max_size, max_files: s.max_files } }
+
+fn DropSpec.said(s: DropSpec, t: raktui.Theme) -> str {
+    if s.hint.len() > 0 || s.badges.len() > 0 { return s.hint.clone() }
+    let out = s.accept.clone()
+    if s.max_size > 0 { out = "$out${if out.len() > 0 { " • " } else { "" }}${t.say_of("up to {size}", [("size", t.tongue.say_size(raktui.file_size(s.max_size)))])}" }
+    if s.max_files > 0 { out = "$out${if out.len() > 0 { " • " } else { "" }}${t.say_of("max {n} files", [("n", "${s.max_files}")])}" }
+    if out.len() > 0 { out } else { t.say("Supports drag & drop or clipboard paste") }
+}
+
+/// The area to drop files on, and the files already there under it.
+pub fn file_dropzone<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, files: Vec<FileRow>, spec: DropSpec, send: |move FileEdit| -> Msg) {
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: t.part(raktui.parts.fields.DROP_STACK).row_gap }) { v =>
+        let skin = if spec.disabled { raktui.parts.fields.DROP_OFF } else if spec.wrong { raktui.parts.fields.DROP_WRONG } else { raktui.parts.fields.DROP }
+        let id = v.scope_id().child("zone")
+        let state = if spec.disabled { raktui.State.Rest } else { t.state(mut v, id) }
+        let p = t.part_in(if (spec.over || t.live.held == id) && !spec.disabled { raktui.parts.fields.DROP_OVER } else { skin }, state).to_owned()
+        if spec.compact {
+            let small = t.part(raktui.parts.fields.DROP_SMALL)
+            p.pad = small.pad
+            p.gap = small.gap
+        }
+        let b = ui.Box { w: .Fill, h: .Hug, align: .Center, gap: p.gap }
+        let wear = raktui.Wear {}
+        let outer = v.open_stack("zone", outer_box(mut v, p, b, wear))
+        if !spec.disabled { v.on_click(send(.Browse(id))) }
+        v.describe(if spec.disabled { ui.DISABLED } else { 0u8 }, label)
+        // The button in it is the stop for Tab.
+        raktui.tab_skip(mut v)
+        let d = open_in(mut v, t, move outer, id, p, if spec.compact { .Row } else { .Col }, b, wear)
+        let icon = t.part(if spec.disabled { raktui.parts.fields.DROP_ICON_OFF } else { raktui.parts.fields.DROP_ICON })
+        raktui.box(mut v, t, "icon", icon, .Row, ui.Box { w: .Fixed { pt: icon.w }, h: .Fixed { pt: icon.h }, align: .Center, justify: .Center }) { v =>
+            raktui.icon(mut v, "glyph", raktui.icons.UPLOAD_SIMPLE, t.part(if spec.compact { raktui.parts.fields.DROP_SMALL_GLYPH } else { raktui.parts.fields.DROP_GLYPH }).w, icon.fg)
+        }
+        let copy = t.part(raktui.parts.fields.DROP_COPY)
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: copy.row_gap, align: if spec.compact { .Start } else { .Center } }) { v =>
+            let title = t.part(if spec.disabled { raktui.parts.fields.DROP_TITLE_OFF } else { raktui.parts.fields.DROP_TITLE }).to_owned()
+            title.center = !spec.compact
+            raktui.prose(mut v, "title", title, t.say(spec.title))
+            if spec.badges.len() > 0 {
+                let row = t.part(raktui.parts.fields.DROP_BADGES)
+                let badge = t.part(raktui.parts.fields.DROP_BADGE)
+                v.row("badges", ui.Box { w: .Hug, h: .Hug, gap: row.gap }) { v =>
+                    for i in 0..spec.badges.len() {
+                        v.stack_ix(i, ui.Box { w: .Hug, h: .Hug }) { v =>
+                            raktui.box(mut v, t, "badge", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v => raktui.text(mut v, "words", badge, spec.badges[i]) }
+                        }
+                    }
+                }
+            }
+            let said = spec.said(t)
+            if said.len() > 0 {
+                let hint = t.part(if spec.disabled { raktui.parts.fields.DROP_HINT_OFF } else { raktui.parts.fields.DROP_HINT }).to_owned()
+                hint.center = !spec.compact
+                raktui.prose(mut v, "hint", hint, said)
+            }
+            if spec.file_name.len() > 0 {
+                let name = t.part(raktui.parts.fields.DROP_NAME)
+                raktui.box(mut v, t, "name", name, .Row, ui.Box { w: .Hug, h: .Fixed { pt: name.h }, align: .Center }) { v =>
+                    raktui.icon(mut v, "glyph", raktui.icons.FILE_TEXT, t.part(raktui.parts.fields.DROP_NAME_GLYPH).w, name.fg)
+                    raktui.text(mut v, "words", t.part(raktui.parts.fields.DROP_NAME_WORDS), spec.file_name)
+                }
+            }
+        }
+        let face = t.part(raktui.parts.fields.DROP_BUTTON)
+        let button = ui.Box { w: .Hug, h: .Fixed { pt: face.h }, align: .Center, justify: .Center }
+        v.col("room", ui.Box { w: .Hug, h: .Hug, pad: if spec.compact { ui.Insets.zero() } else { face.margin } }) { v =>
+            if spec.disabled {
+                raktui.hold(mut v, t, "browse", raktui.parts.fields.DROP_BUTTON_OFF, button, "$label: ${t.say(spec.button)}", wear) { v, q => raktui.text(mut v, "words", q, t.say(spec.button)) }
+            } else {
+                raktui.press(mut v, t, "browse", raktui.parts.fields.DROP_BUTTON, button, "$label: ${t.say(spec.button)}", 0u8, raktui.Wear { gives: .Some(true), ..wear }, send(.Browse(id))) { v, q, _ => raktui.text(mut v, "words", q, t.say(spec.button)) }
+            }
+        }
+        raktui.close(mut v, move d, p, wear)
+        if !spec.disabled { takes_files(mut v) { move files => send(.Add(move files)) } }
+        if files.len() > 0 { file_list(mut v, t, files, spec.disabled, send) }
+    }
+}
+
+fn file_list<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<FileRow>, disabled: bool, send: |move FileEdit| -> Msg) {
+    let list = t.part(raktui.parts.fields.FILES)
+    let d = raktui.open(mut v, t, "files", list, .Col, ui.Box { w: .Fill, h: .Hug }, raktui.Wear {})
+    for i in 0..files.len() {
+        let g = v.open_stack_ix(i, ui.Box { w: .Fill, h: .Hug })
+        file_row(mut v, t, files[i], disabled, send(.Remove(i)))
+        v.end(move g)
+    }
+    raktui.close(mut v, move d, list, raktui.Wear {})
+}
+
+fn file_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, file: FileRow, disabled: bool, move remove: Msg) {
+    let row = t.part(raktui.parts.fields.FILES_ROW).to_owned()
+    let before = ui.Insets { left: row.gap, top: 0.0, right: 0.0, bottom: 0.0 }
+    row.gap = 0.0
+    let icon = t.part(raktui.parts.fields.FILES_ICON)
+    let d = raktui.open(mut v, t, "row", row, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center }, raktui.Wear {})
+    raktui.box(mut v, t, "icon", icon, .Row, ui.Box { w: .Fixed { pt: icon.h }, h: .Fixed { pt: icon.h }, align: .Center, justify: .Center }) { v =>
+        raktui.icon(mut v, "glyph", raktui.icons.FILE_TEXT, t.part(raktui.parts.fields.FILES_GLYPH).w, icon.fg)
+    }
+    v.col("words", ui.Box { w: .Fill, h: .Hug, pad: before }) { v =>
+        raktui.text(mut v, "name", t.part(raktui.parts.fields.FILES_NAME), file.name)
+        raktui.text(mut v, "size", t.part(raktui.parts.fields.FILES_SIZE), t.tongue.say_size(raktui.file_size(file.bytes)))
+    }
+    if disabled {
+        let _ = move remove
+    } else {
+        let room = v.open_col("room", ui.Box { w: .Hug, h: .Hug, pad: before })
+        raktui.tap(mut v, t, "remove", t.say_of("Remove {name}", [("name", "${file.name}")]), raktui.icons.X, .Bold, raktui.parts.fields.FILES_X, raktui.parts.fields.FILES_X_GLYPH, move remove)
+        v.end(move room)
+    }
+    raktui.close(mut v, move d, row, raktui.Wear {})
+}
