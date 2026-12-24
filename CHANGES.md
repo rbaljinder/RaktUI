@@ -4,7 +4,28 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `f0239c13`
+## Next, after `1b5610bd`
+
+**Write instead**
+
+- A `match` that names every `raktui.LightboxAct` needs `.Compared { .. }` as well: hand it to `LightboxState.take` like the others.
+
+**New**
+
+- `raktui.picture_compare` shows two pictures of the same thing, before and after: one over the other with a line to drag, side by side, or
+  one of them faint but for what changed. The app keeps a `CompareState` and hands it each `CompareAct`. Pictures of two sizes start at the
+  same corner, and what only one of them has is hatched.
+- `raktui.changed_places(old, new)` finds the places where two pictures differ, from their pixels.
+- The lightbox compares in the same three ways: `LightboxState.way`, `LightboxSpec.changed`, and `LightboxAct.Compared`, which
+  `LightboxState.take` takes like the others. While the line stands between two pictures, Left and Right move it and the two buttons go
+  through the files.
+
+**Looks different**
+
+- A picture in a lightbox is no higher than there is room for: in a low window its head was cut off. Compare, Filters and Ruler show that they
+  are on.
+
+## `1b5610bd`, 24 December 2026, after `f0239c13`
 
 **New**
 

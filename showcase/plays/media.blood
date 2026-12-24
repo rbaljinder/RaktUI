@@ -8,6 +8,11 @@ pub struct State {
     box: raktui.LightboxState = raktui.LightboxState {}
     open: bool = false
     crop: raktui.CropState = whole()
+    compare: raktui.CompareState = raktui.CompareState {}
+    /// Where the two drawings of the hall differ.
+    changed: Vec<ui.Rect> = []
+    /// What the story's own control said last.
+    way: u64 = 0
 }
 
 @derive(Show)
@@ -17,6 +22,7 @@ pub enum Msg {
     Box(raktui.LightboxAct)
     Copied
     Crop(raktui.CropAct)
+    Compare(raktui.CompareAct)
     Open { ix: u64 }
 }
 
@@ -24,7 +30,7 @@ fn whole() -> raktui.CropState { CROP.first() }
 
 const CROP: raktui.CropSpec = raktui.CropSpec { picture: ui.Size { w: 1200.0, h: 800.0 } }
 
-pub fn stories() -> Vec<bloodpanel.Story> { [gallery_story(), mosaic_story(), files_story(), lightbox_story(), cropper_story()] }
+pub fn stories() -> Vec<bloodpanel.Story> { [gallery_story(), mosaic_story(), files_story(), lightbox_story(), compare_story(), cropper_story()] }
 
 fn files() -> Vec<raktui.FileItem> {
     [
@@ -52,15 +58,28 @@ fn photos(n: u64) -> Vec<raktui.MosaicPhoto> {
     all
 }
 
-pub fn open(mut s: State, _t: raktui.Theme, now: bloodpanel.Values, anew: bool) {
+pub fn open(mut s: State, _t: raktui.Theme, now: bloodpanel.Values, first: bool) {
+    let anew = first
+    if now.story == "media/compare" && (anew || s.way != now.at("way")) {
+        s.way = now.at("way")
+        s.compare.way = match s.way { 1 => .Beside, 2 => .Difference, _ => .Slide }
+    }
+    if now.story == "media/lightbox" && s.way != now.at("compare") { anew = true }
     if !anew { return }
-    s = State { files: files() }
+    s = State { files: files(), way: if now.story == "media/lightbox" { now.at("compare") } else { s.way }, compare: s.compare }
     s.open = now.story == "media/lightbox"
+    if s.open { s.box = raktui.LightboxState { compare: now.at("compare") > 0, way: match now.at("compare") { 2 => .Slide, 3 => .Difference, _ => .Beside } } }
+    if s.open || now.story == "media/compare" { s.changed = showcase.hall.changed() }
 }
 
-fn looked(s: State, now: bloodpanel.Values) -> Vec<raktui.FileItem> {
+fn looked(s: State, t: raktui.Theme, now: bloodpanel.Values) -> Vec<raktui.FileItem> {
     match now.story {
         "media/gallery" => raktui.gallery_files(shots(), s.category)
+        "media/lightbox" => {
+            let all: Vec<raktui.FileItem> = [raktui.FileItem { name: "hall-now.png", size: "184320", by: "Owen Pritchard", at: "6 May 2031", dimensions: "1080 x 720", caption: "The hall as it is", art: 4, picture: t.picture(showcase.hall.NAMES[0]) }]
+            for f in s.files { all.push(f.clone()) }
+            all
+        }
         "media/mosaic" => [raktui.FileItem { name: p.title.clone(), art: p.art, caption: p.caption.clone(), kind: .Some(.Png) } for p in photos(4)]
         _ => s.files.clone()
     }
@@ -70,7 +89,7 @@ fn crop_of(now: bloodpanel.Values) -> raktui.CropSpec {
     raktui.CropSpec { aspect: match now.at("shape") { 1 => 1.0, 2 => 16.0 / 9.0, _ => 0.0 }, circle: now.on("circle"), pan: now.on("pan"), controls: now.on("controls"), disabled: now.on("disabled"), height: 320.0, ..CROP }
 }
 
-pub fn on(mut s: State, mut _t: raktui.Theme, mut now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+pub fn on(mut s: State, mut t: raktui.Theme, mut now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     match msg {
         .Gallery(act) => match act {
             .Category { name } => { s.category = name.clone() }
@@ -87,10 +106,11 @@ pub fn on(mut s: State, mut _t: raktui.Theme, mut now: bloodpanel.Values, msg: M
                 s.open = false
                 return
             }
-            s.box.take(act, looked(s, now).len())
+            s.box.take(act, looked(s, t, now).len())
             if act is .Copy { cmds.after(std.time.millis(1500), .Copied) }
         }
         .Copied => { s.box.copied = false }
+        .Compare(act) => s.compare.take(act)
         .Crop(act) => { let _ = s.crop.take(crop_of(now), act) }
         .Open { ix } => s.look(ix)
     }
@@ -112,14 +132,20 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
             raktui.attachment_list(mut v, t, "papers", s.files, raktui.AttachmentSpec { title: now.text("title"), grid: s.grid, toggle: now.on("toggle"), empty: now.text("empty") }) { act => .Files(act) }
         }
         "media/lightbox" => showcase.centre(mut v) { v =>
-            showcase.note(mut v, t, "Five files, of which one is open.")
+            showcase.note(mut v, t, "Six files, of which one is open.")
             raktui.button(mut v, t, "open", "Open them", raktui.ButtonSpec {}, .Open { ix: 0 })
+        }
+        "media/compare" => showcase.middle(mut v, 860.0) { v =>
+            let before = raktui.Compared { picture: t.picture(showcase.hall.NAMES[0]), art: 4, label: now.text("before") }
+            let after = raktui.Compared { picture: t.picture(showcase.hall.NAMES[if now.on("garden") { 2 } else { 1 }]), art: 4, label: now.text("after") }
+            let spec = raktui.CompareSpec { changed: if now.on("changed") { .Some(s.changed.clone()) } else { .None }, bar: now.on("bar"), most: now.number("most").to_f32() }
+            raktui.picture_compare(mut v, t, "hall", "The town hall, now and next", before, after, s.compare, spec) { act => .Compare(act) }
         }
         _ => showcase.middle(mut v, 560.0) { v =>
             raktui.image_cropper(mut v, t, "crop", s.crop, crop_of(now), { v, w, h => raktui.artwork(mut v, t, "picture", "What is in a gift", 1, w, h) }) { act => .Crop(act) }
         }
     }
-    if s.open { raktui.file_lightbox(mut v, t, "box", looked(s, now), s.box, raktui.LightboxSpec { download: now.story != "media/lightbox" || now.on("download"), compare: if now.story == "media/lightbox" && now.on("compare") { .Some(files()[2].clone()) } else { .None } }) { act => .Box(act) } }
+    if s.open { raktui.file_lightbox(mut v, t, "box", looked(s, t, now), s.box, raktui.LightboxSpec { download: now.story != "media/lightbox" || now.on("download"), compare: if now.story == "media/lightbox" && s.box.at == 0 { .Some(raktui.FileItem { name: "hall-next.png", art: 4, picture: t.picture(showcase.hall.NAMES[1]) }) } else { .None }, changed: if now.story == "media/lightbox" && s.box.at == 0 { .Some(s.changed.clone()) } else { .None } }) { act => .Box(act) } }
 }
 
 fn gallery_story() -> bloodpanel.Story {
@@ -174,14 +200,39 @@ fn lightbox_story() -> bloodpanel.Story {
         about: "A file as large as there is room for: to zoom, turn up the light, measure and compare."
         fills: true
         h: 760.0
-        controls: [bloodpanel.toggle("download", true), bloodpanel.toggle("compare", false)]
+        controls: [bloodpanel.toggle("download", true), bloodpanel.choice("compare", ["Off", "Side by side", "Slide", "Difference"], 0)]
         source: """
-            if s.open { raktui.file_lightbox(mut v, t, "box", s.files, s.box, raktui.LightboxSpec { download: {download} }) { act => .Box(act) } }
+            if s.open { raktui.file_lightbox(mut v, t, "box", s.files, s.box, raktui.LightboxSpec { download: {download}, compare: s.next, changed: s.changed }) { act => .Box(act) } }
 
             // In `on`:
             if act is .Close { s.open = false } else { s.box.take(act, s.files.len()) }
             """
-        notes: "Left and Right go through the files, plus and minus make the picture larger and smaller, 0 brings it back and Escape closes it."
+        notes: "Left and Right go through the files, plus and minus make the picture larger and smaller, 0 brings it back and Escape closes it. Compare puts another picture beside it, over it with a line to drag, or marks what changed."
+    }
+}
+
+fn compare_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "media/compare"
+        title: "Picture compare"
+        about: "Two pictures of the same thing, before and after: one over the other, side by side, or only what changed."
+        w: 860.0
+        h: 760.0
+        controls: [
+            bloodpanel.choice("way", ["Slide", "Side by side", "Difference"], 0), bloodpanel.text("before", ""), bloodpanel.text("after", ""), bloodpanel.toggle("changed", true), bloodpanel.toggle("garden", false), bloodpanel.toggle("bar", true), bloodpanel.number("most", 0.0, 0.0, 600.0, 40.0)
+        ]
+        source: """
+            let before = raktui.Compared { picture: t.picture("before"), label: "{before}" }
+            let after = raktui.Compared { picture: t.picture("after"), label: "{after}" }
+            raktui.picture_compare(mut v, t, "hall", "The town hall, now and next", before, after, s.compare, raktui.CompareSpec { changed: s.changed, bar: {bar}, most: {most} }) { act => .Compare(act) }
+
+            // In `on`:
+            s.compare.take(act)
+
+            // Once, where the pixels are at hand:
+            s.changed = .Some(raktui.changed_places(old, new))
+            """
+        notes: "Drag the line, or move it with Left and Right, with Shift further, and with Home and End to either side. Plus and minus go nearer, 0 goes back, and the wheel does with Ctrl or Command. What only one of the two has is hatched: turn on `garden` for a higher second picture."
     }
 }
 

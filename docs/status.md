@@ -234,7 +234,7 @@ and as far as the door of the real one, not with an account yet: how well a mode
 - `MultiSelect` ticks every option, and leaves its optional mark empty.
 - `EntityPicker` shows its "nothing found" line under full lists.
 - The colour picker's sliders have no width. The names of unavailable days are not read by the SDK.
-- The lightbox's tools, pill and strip are white on white in light mode.
+- The lightbox's tools, pill and strip are white on white in light mode, and in a low window the head of a picture is cut off.
 - A picture's header is crushed at 448 wide. The Gallery look cuts words short in cards and board jobs.
 
 - `wrapLines={false}` of the code editor does nothing; names are the only thing it colours. A fault in JSON without a place marks the
