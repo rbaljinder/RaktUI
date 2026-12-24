@@ -4,20 +4,36 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `4219aa91`
+## Next, after `64a34a93`
+
+**New**
+
+- An app prints: `t.print(raktui.Pages { … })` and the new `App.page`, which draws one page. In a browser and from a window, with the look's own fonts,
+  or as a PDF. `examples/deck` is slides on a stage that print. The same bullet list in `docs/state.md`.
+
+**Looks different**
+
+- The page behind a dialog, a drawer or the command palette is out of focus, on Linux and in a browser. Not in Ichor, where all is sharp, and in a browser
+  not for someone whose system asks for less transparency.
+
+## `64a34a93`, 24 December 2026, after `e5b3ce55`
+
+**New**
+
+- Bloodpanel's own window speaks the language its stories are in: a library gives it the words with `Library.say`, asked for each of `bloodpanel.SAID`
+  and for the names of sections, axes and options. One that says nothing about it stays in English.
+- What is on show can be kept as an SVG file, with real words in it: `t.save_svg(key, name)` for a chart or anything else with a key, `raktui.svg` for the
+  text of one, `raktui.picture` with a file ending in `.svg`, and `showcase --shot chart.svg --story charts/area`. *Files, and the clipboard* in
+  `docs/state.md`. The icons in it need the new `assets/icons` in your app's `assets`.
+- `bloodpanel.run_drawing` is `bloodpanel.run` for a library that can write a story as an SVG.
+
+## `e5b3ce55`, 24 December 2026, after `4219aa91`
 
 **New**
 
 - Words that are only read can be taken with the pointer and copied, in a window and on a page: *Files, and the clipboard* in `docs/state.md`.
   An app does nothing for it. Not yet in the stories of Bloodpanel, nor with fingers beyond a double tap. `Theme.hear` and `Theme.finish` are
   for a window loop of your own.
-- Bloodpanel's own window speaks the language its stories are in: a library gives it the words with `Library.say`, asked for each of `bloodpanel.SAID`
-  and for the names of sections, axes and options. One that says nothing about it stays in English.
-
-- What is on show can be kept as an SVG file, with real words in it: `t.save_svg(key, name)` for a chart or anything else with a key, `raktui.svg` for the
-  text of one, `raktui.picture` with a file ending in `.svg`, and `showcase --shot chart.svg --story charts/area`. *Files, and the clipboard* in
-  `docs/state.md`. The icons in it need the new `assets/icons` in your app's `assets`.
-- `bloodpanel.run_drawing` is `bloodpanel.run` for a library that can write a story as an SVG.
 
 **In the toolkit**
 

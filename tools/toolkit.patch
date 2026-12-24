@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,101 @@
+@@ -0,0 +1,103 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -95,6 +95,8 @@
 +
 +- **A mark on a text lies under its letters** (`View.paint_rect` on a `Kind.Text`). It was drawn over them, which dulls what is marked. On a box
 +  it lies over the box's own ground, as before.
++- **Linux draws a frosted backdrop** (`Style.frost`), which only macOS did: the page under an overlay out of focus as `backdrop-filter: blur(4px)`
++  has it, blurred at half the size and only in a frame that asks for it. A box inside an overlay may ask too, not the overlay alone.
 +- **A window on macOS keeps its title bar.** The page ran under a hidden one, so that the window's buttons lay over it and there
 +  was no bar to move the window by or to double-click. One with a unified toolbar is as it was.
 +- **What an app says of the screen reaches all it draws** (`View.dot`): how large a dot is, so that a sign made of squares can have
@@ -1686,6 +1688,70 @@
      let t = smoothstep(0.35, 0.65, ink_srgb);
      return mix(txb_srgb_cov(a, ink_lin, ink_srgb, 0.94), txb_srgb_cov(a, ink_lin, ink_srgb, 0.06), t);
  }
+@@ -816,3 +820,63 @@
+     }
+     return in.color * clip_cov;
+ }
++
++// A frosted backdrop, as CSS's `backdrop-filter: blur(4px)`: the page out of focus under an overlay quad. The page is drawn beside the
++// window first; blur_x_fs and blur_y_fs blur it at half the size, in the colours as they are written, which is how a browser does it.
++@vertex
++fn whole_vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
++    return vec4<f32>(select(-1.0, 3.0, vid == 1u), select(-1.0, 3.0, vid == 2u), 0.0, 1.0);
++}
++@fragment
++fn page_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
++    return textureLoad(image_tex, vec2<i32>(at.xy), 0);
++}
++fn as_written(c: vec3<f32>) -> vec3<f32> {
++    return select(1.055 * pow(max(c, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
++}
++fn frost_tap(at: vec2<f32>, light: bool) -> vec3<f32> {
++    let c = textureSampleLevel(image_tex, image_samp, at, 0.0).rgb;
++    return select(c, as_written(c), light);
++}
++fn frost_blur(at: vec2<f32>, along: vec2<f32>, light: bool) -> vec4<f32> {
++    let spread = min(2.0 * max(u.scale, 0.25), 16.0);
++    var sum = frost_tap(at, light);
++    var all = 1.0;
++    for (var i = 1.0; i <= ceil(spread * 3.0); i += 1.0) {
++        let w = exp(-i * i / (2.0 * spread * spread));
++        sum += w * (frost_tap(at + along * i, light) + frost_tap(at - along * i, light));
++        all += 2.0 * w;
++    }
++    return vec4<f32>(sum / all, 1.0);
++}
++@fragment
++fn blur_x_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<f32>(textureDimensions(image_tex));
++    return frost_blur(at.xy * 2.0 / size, vec2<f32>(2.0 / size.x, 0.0), true);
++}
++@fragment
++fn blur_y_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
++    let size = vec2<f32>(textureDimensions(image_tex));
++    return frost_blur(at.xy / size, vec2<f32>(0.0, 1.0 / size.y), false);
++}
++// The blur inside the quad's shape, at the opacity in `border.w`.
++@fragment
++fn frost_fs(in: QuadVOut) -> @location(0) vec4<f32> {
++    let q = quads[in.iid];
++    let aa = 0.5 / max(u.scale, 1.0);
++    var cov = f16x4(q.border).w;
++    if ((q.flags & 32u) != 0u) {
++        let cslot = q.flags >> 16u;
++        if (cslot >= arrayLength(&clips)) { discard; }
++        cov *= clip_coverage(clips[cslot], in.pt, aa);
++    } else if (clipped(q.clip, in.pt)) {
++        discard;
++    }
++    let half_sz = q.rect.zw * 0.5;
++    let p = in.pt - (q.rect.xy + half_sz);
++    cov *= clamp(0.5 - sdf_rrect(p, half_sz, quad_corner_radius(p, f16x4(q.radii)), (q.flags & 1u) != 0u) / (2.0 * aa), 0.0, 1.0);
++    if (cov <= 0.0005) { discard; }
++    let c = textureSampleLevel(image_tex, image_samp, in.pt / max(u.viewport_pt, vec2<f32>(1.0)), 0.0).rgb;
++    let lit = vec4<f32>(select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045)), 1.0);
++    return vec4<f32>(ign_dither_srgb(in.pos.xy, lit) * cov, cov);
++}
 --- a/pkg/ui/linux/shell_linux.c
 +++ b/pkg/ui/linux/shell_linux.c
 @@ -529,6 +529,8 @@
@@ -2401,7 +2467,219 @@
  #define MAX_GLYPHS      32768u
  #define MAX_CLIPS       16384u
  _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
-@@ -1553,18 +1553,19 @@
+@@ -91,6 +91,10 @@
+     WGPUSampler         nearest;
+     WGPUSampler         linear;
+     WGPUBindGroup       frame_bg;
++    // Frosted backdrops (QUAD_FROST): the page beside the window, and its blur at half the size, across and then down.
++    WGPURenderPipeline  page_pso, blur_pso[2], frost_pso;
++    Image               under[3];
++    uint32_t            under_w, under_h;
+     Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
+     // Headless: the offscreen target every frame draws into and save_png reads.
+     WGPUTexture         target_tex;
+@@ -230,9 +234,9 @@
+     map_wait_release(w);
+ }
+ 
+-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
++static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend, WGPUTextureFormat into) {
+     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
+-    target.format = g->view_fmt;
++    target.format = into;
+     target.blend = &blend;
+     target.writeMask = WGPUColorWriteMask_All;
+     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
+@@ -253,12 +257,16 @@
+ }
+ 
+ // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
+-static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
++static WGPURenderPipeline make_pso_into(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat into) {
+     WGPUBlendState blend = {
+         .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+     };
+-    return make_pso_with_blend(g, pl, vs, fs, blend);
++    return make_pso_with_blend(g, pl, vs, fs, blend, into);
++}
++
++static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
++    return make_pso_into(g, pl, vs, fs, g->view_fmt);
+ }
+ 
+ static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
+@@ -390,7 +398,7 @@
+         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
+     };
+     g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
+-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
++    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend, g->view_fmt);
+     g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
+     g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
+     g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
+@@ -586,6 +594,21 @@
+     return id && id <= MAX_IMAGES ? id - 1 : UINT32_MAX;
+ }
+ 
++// Puts `tex` in `im` with what a shader reads it through.
++static bool wrap_image(UiGpu *g, Image *im, WGPUTexture tex) {
++    im->tex = tex;
++    im->view = tex ? wgpuTextureCreateView(tex, NULL) : NULL;
++    WGPUBindGroupEntry be[2];
++    memset(be, 0, sizeof(be));
++    be[0].binding = 0; be[0].textureView = im->view;
++    be[1].binding = 1; be[1].sampler = g->linear;
++    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
++    bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
++    im->group = im->view ? wgpuDeviceCreateBindGroup(g->device, &bgd) : NULL;
++    if (!im->group) drop_image(im);
++    return im->group != NULL;
++}
++
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
+     if (!g || !g->device || !rgba || w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM) return 0;
+     if ((uint64_t)w * (uint64_t)h * 4u > len) return 0;
+@@ -614,15 +637,7 @@
+     lay.rowsPerImage = h;
+     WGPUExtent3D ext = { w, h, 1 };
+     wgpuQueueWriteTexture(g->queue, &dst, rgba, (size_t)w * h * 4u, &lay, &ext);
+-    im.view = wgpuTextureCreateView(im.tex, NULL);
+-    WGPUBindGroupEntry be[2];
+-    memset(be, 0, sizeof(be));
+-    be[0].binding = 0; be[0].textureView = im.view;
+-    be[1].binding = 1; be[1].sampler = g->linear;
+-    WGPUBindGroupDescriptor bgd = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+-    bgd.layout = g->image_bgl; bgd.entryCount = 2; bgd.entries = be;
+-    im.group = im.view ? wgpuDeviceCreateBindGroup(g->device, &bgd) : NULL;
+-    if (!im.group) { drop_image(&im); return 0; }
++    if (!wrap_image(g, &im, im.tex)) return 0;
+     drop_image(&g->images[slot]);
+     g->images[slot] = im;
+     return image ? image : slot + 1;
+@@ -800,6 +815,56 @@
+     }
+ }
+ 
++// The overlay quads that want what is under them blurred.
++#define QUAD_FROST 16u
++
++static WGPURenderPassEncoder begin_pass(WGPUCommandEncoder enc, WGPUTextureView into, WGPUColor clear, UiGpu *g) {
++    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++    ca.view = into;
++    ca.loadOp = WGPULoadOp_Clear;
++    ca.storeOp = WGPUStoreOp_Store;
++    ca.clearValue = clear;
++    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    rpd.colorAttachmentCount = 1;
++    rpd.colorAttachments = &ca;
++    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
++    if (rp) wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
++    return rp;
++}
++
++static void end_pass(WGPURenderPassEncoder rp) {
++    wgpuRenderPassEncoderEnd(rp);
++    wgpuRenderPassEncoderRelease(rp);
++}
++
++static void draw_whole(WGPURenderPassEncoder rp, WGPURenderPipeline pso, WGPUBindGroup from) {
++    wgpuRenderPassEncoderSetPipeline(rp, pso);
++    wgpuRenderPassEncoderSetBindGroup(rp, 1, from, 0, NULL);
++    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++}
++
++// The page and blur textures at this frame's size, and their pipelines: made at the first frosted quad, most windows have none.
++static bool ensure_frost(UiGpu *g) {
++    if (!g->frost_pso) {
++        g->page_pso = make_pso(g, g->image_pl, "whole_vs", "page_fs");
++        g->blur_pso[0] = make_pso_into(g, g->image_pl, "whole_vs", "blur_x_fs", WGPUTextureFormat_RGBA8Unorm);
++        g->blur_pso[1] = make_pso_into(g, g->image_pl, "whole_vs", "blur_y_fs", WGPUTextureFormat_RGBA8Unorm);
++        g->frost_pso = make_pso(g, g->image_pl, "quad_vs", "frost_fs");
++    }
++    if (!g->page_pso || !g->blur_pso[0] || !g->blur_pso[1] || !g->frost_pso) return false;
++    if (g->under[2].group && g->under_w == g->px_w && g->under_h == g->px_h) return true;
++    for (uint32_t i = 0; i < 3u; i++) {
++        drop_image(&g->under[i]);
++        WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
++        td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
++        td.size = (WGPUExtent3D){ i ? (g->px_w + 1u) / 2u : g->px_w, i ? (g->px_h + 1u) / 2u : g->px_h, 1 };
++        td.format = i ? WGPUTextureFormat_RGBA8Unorm : g->view_fmt;
++        if (!wrap_image(g, &g->under[i], wgpuDeviceCreateTexture(g->device, &td))) return false;
++    }
++    g->under_w = g->px_w; g->under_h = g->px_h;
++    return true;
++}
++
+ // The view this frame draws into: the offscreen target, or the swapchain's next texture. Retries
+ // once after reconfiguring when the swapchain reports Outdated or Lost.
+ static WGPUTextureView acquire(UiGpu *g, WGPUTexture *frame_tex) {
+@@ -1015,30 +1080,42 @@
+     g->prev_clip_count = cn;
+ 
+     // The opaque backing the Mac window keeps behind its content (sRGB 22, 22, 24).
+-    WGPURenderPassColorAttachment ca = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+-    ca.view = view;
+-    ca.loadOp = WGPULoadOp_Clear;
+-    ca.storeOp = WGPUStoreOp_Store;
+-    ca.clearValue = g->post_next ? (WGPUColor){0} : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
+-    WGPURenderPassDescriptor rpd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+-    rpd.colorAttachmentCount = 1;
+-    rpd.colorAttachments = &ca;
+-    WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rpd);
++    WGPUColor clear = g->post_next ? (WGPUColor){0} : (WGPUColor){ srgb_to_lin(22), srgb_to_lin(22), srgb_to_lin(24), 1.0 };
++    bool frost = false;
++    for (uint32_t i = base_q; i < base_q + ov_q; i++) if (g->quads[i].flags & QUAD_FROST) { frost = ensure_frost(g); break; }
++    WGPURenderPassEncoder rp = begin_pass(enc, frost ? g->under[0].view : view, clear, g);
+     if (!rp) {
+         wgpuCommandEncoderRelease(enc);
+         if (!g->headless) { wgpuTextureViewRelease(view); wgpuTextureRelease(frame_tex); }
+         return 0;
+     }
+-    wgpuRenderPassEncoderSetBindGroup(rp, 0, g->frame_bg, 0, NULL);
+     const StrokeInst *s_src = strokes_sorted ? strokes : g->strokes;
+     draw_layer(g, rp, 0u, base_q, 0u, base_t, 0u, base_i, s_src, 0u, base_s, 0u, base_g,
+         base_max_band, base_mask, base_g_mask,
+         base_max_band ? base_g_first : NULL, base_max_band ? base_g_count : NULL);
++    if (frost) {
++        end_pass(rp);
++        for (uint32_t i = 0; i < 2u; i++) {
++            rp = begin_pass(enc, g->under[i + 1u].view, (WGPUColor){0}, g);
++            if (!rp) continue;
++            draw_whole(rp, g->blur_pso[i], g->under[i].group);
++            end_pass(rp);
++        }
++        rp = begin_pass(enc, view, clear, g);
++        if (!rp) {
++            wgpuCommandEncoderRelease(enc);
++            if (!g->headless) { wgpuTextureViewRelease(view); wgpuTextureRelease(frame_tex); }
++            return 0;
++        }
++        draw_whole(rp, g->page_pso, g->under[0].group);
++        wgpuRenderPassEncoderSetPipeline(rp, g->frost_pso);
++        wgpuRenderPassEncoderSetBindGroup(rp, 1, g->under[2].group, 0, NULL);
++        for (uint32_t i = base_q; i < base_q + ov_q; i++) if (g->quads[i].flags & QUAD_FROST) wgpuRenderPassEncoderDraw(rp, 6, 1, 0, i);
++    }
+     draw_layer(g, rp, base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s, base_g, ov_g,
+         ov_max_band, ov_mask, ov_g_mask,
+         ov_max_band ? ov_g_first : NULL, ov_max_band ? ov_g_count : NULL);
+-    wgpuRenderPassEncoderEnd(rp);
+-    wgpuRenderPassEncoderRelease(rp);
++    end_pass(rp);
+     if (g->post_next) {
+         UiLinuxPostPass fn = g->post_next;
+         void *ctx = g->post_ctx;
+@@ -1441,6 +1518,9 @@
+     ui_measure_forget_text(g->text);
+ #endif
+     ui_text_destroy(g->text);
++    for (uint32_t i = 0; i < 3u; i++) drop_image(&g->under[i]);
++    WGPURenderPipeline frosts[4] = { g->page_pso, g->blur_pso[0], g->blur_pso[1], g->frost_pso };
++    for (int i = 0; i < 4; i++) if (frosts[i]) wgpuRenderPipelineRelease(frosts[i]);
+     free(g->tris);
+     if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
+     if (g->tri_pso) wgpuRenderPipelineRelease(g->tri_pso);
+@@ -1553,18 +1633,19 @@
  // Matches ui.engine.size_pt_to_milli (pkg/ui/gpu/abi.blood) for finite sizes and ft_size_milli (text_linux.c); invalid/non-finite sizes return 0.
  static uint16_t ui_linux_size_milli(float size_pt) {
      if (!(size_pt > 0.0f) || !isfinite(size_pt)) return 0u;
@@ -2426,7 +2704,7 @@
  }
  
  static uint64_t ui_measure_fnv1a(const uint8_t *bytes, size_t len) {
-@@ -1603,6 +1604,7 @@
+@@ -1603,6 +1684,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
  #include <hb-ft.h>
@@ -2434,7 +2712,7 @@
  
  #define MEASURE_PATH_CAP  1024u
  #define MEASURE_FONT_CAP  64u
-@@ -1644,6 +1646,7 @@
+@@ -1644,6 +1726,7 @@
      MeasureSizedFont  fonts[MEASURE_FONT_CAP];
      uint64_t          clock;
      MeasureWidthEntry widths[MEASURE_WIDTH_CAP];
@@ -2442,7 +2720,7 @@
  } UiMeasureCtx;
  
  static pthread_mutex_t g_measure_mu = PTHREAD_MUTEX_INITIALIZER;
-@@ -1768,11 +1771,11 @@
+@@ -1768,11 +1851,11 @@
      }
      FT_Face ft_face = NULL;
      if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
@@ -2456,7 +2734,7 @@
              double best_diff = fabs((double)ft_face->available_sizes[0].height - want_px);
              for (int si = 1; si < ft_face->num_fixed_sizes; si++) {
                  double d = fabs((double)ft_face->available_sizes[si].height - want_px);
-@@ -1946,6 +1949,30 @@
+@@ -1946,6 +2029,30 @@
      }
      if (fb == f) fb = NULL;
  
@@ -2487,7 +2765,7 @@
      hb_buffer_clear_contents(g_measure.buf);
      hb_buffer_add_utf8(g_measure.buf, (const char *)text, (int)text_len, 0, (int)text_len);
      hb_buffer_guess_segment_properties(g_measure.buf);
-@@ -1953,17 +1980,17 @@
+@@ -1953,17 +2060,17 @@
      unsigned int count = 0;
      const hb_glyph_info_t *info = hb_buffer_get_glyph_infos(g_measure.buf, &count);
      const hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(g_measure.buf, &count);
@@ -2507,7 +2785,7 @@
      float out_pt = w_px > 0.0 ? (float)(w_px / (double)sc) : 0.0f;
      if (cacheable) {
          MeasureWidthEntry *we = &g_measure.widths[wslot];
-@@ -2000,9 +2027,9 @@
+@@ -2000,9 +2107,9 @@
      const uint8_t *s, uint32_t len, float *out_pt
  ) {
      // Clamp size_milli >= 96 (6.0 pt, matching text_linux.c's get_font floor) so box_h = 1.5 * real_pt
@@ -2520,7 +2798,7 @@
      double need_w = (double)len * (double)real_pt * 2.0 + 512.0;
      float box_w = need_w > 1048576.0 ? 1048576.0f : (float)need_w;
      float box_h = real_pt * 1.5f;
-@@ -2056,7 +2083,7 @@
+@@ -2056,7 +2163,7 @@
      float sc = (isfinite(scale) && scale >= 0.25f) ? scale : 1.0f;
      uint16_t size_milli = ui_linux_size_milli(size_pt);
      if (size_milli == 0u) return 0.0f;
@@ -3473,14 +3751,17 @@
          shown.clip.push(p_clip)
          shown.clip_radii.push(p_clip_radii)
          push_style_reserved(decl, i, mut shown.style)
-@@ -433,6 +469,7 @@
+@@ -433,8 +469,9 @@
          let snap_fade = shown.style[i].transition is .Snap
          let inherit_ov = false
          let next_fade = if snap_fade { false } else { cur_fade }
 +        let ease_above: Option<ui.motion.Token> = .None
          // Resolve the layer once, in tree order. Only a declared overlay
-         // owns a backdrop or frosts the content underneath it.
+-        // owns a backdrop or frosts the content underneath it.
++        // owns a backdrop; what stands in it frosts the content underneath where it says so.
          if p_node != ui.NO_NODE {
+             let p_ix = p_node.to_u64()
+             if any_overlay && !shown.style[i].overlay && shown.style[p_ix].overlay {
 @@ -442,10 +479,11 @@
              }
              if !snap_fade && (cur_fade || shown.style[p_ix].fade_exit) {
@@ -3494,24 +3775,24 @@
              let st = std.buf.slice_mut<ui.Style>(mut shown.style.items, i, i + 1u64)
              if tracked {
                  op = motion.opacity(id, op, t_ns).x
-@@ -453,11 +491,15 @@
+@@ -453,11 +491,12 @@
              }
              if has_pad { st[0u64].pad = decl.pad[i] }
              if motion.styling { motion.surface_at(id, mut st[0u64], t_ns) }
+-            if inherit_ov {
+-                st[0u64].overlay = true
+-                st[0u64].frost = 0.0
 +            if motion.looks.len() > 0 { motion.look_at(id, mut st[0u64], t_ns) }
-             if inherit_ov {
-                 st[0u64].overlay = true
-                 st[0u64].frost = 0.0
-             }
--            if next_fade != cur_fade { st[0u64].fade_exit = next_fade }
++            if inherit_ov { st[0u64].overlay = true }
 +            if next_fade != cur_fade {
 +                st[0u64].fade_exit = next_fade
 +                if next_fade && ease_above is .Some(_) { st[0u64].ease = ease_above }
-+            }
+             }
+-            if next_fade != cur_fade { st[0u64].fade_exit = next_fade }
          }
          let inh = shown.style[i].inherit_hover
          let has_hop = shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_)
-@@ -486,10 +528,20 @@
+@@ -486,10 +525,20 @@
          }
      }
      shown.has_hover_effects = any_hover_fx
@@ -3532,7 +3813,7 @@
      paint_live(decl, t_ns, mut shown)
      collect_surfaces(decl, mut shown)
      resolve_tris(decl, mut shown)
-@@ -536,6 +588,10 @@
+@@ -536,6 +585,10 @@
          for i in rec.from.to_u64()..rec.to.to_u64() {
              let moved = if rec.drifts { ui.canvas.drifted(decl.strokes[i], decl.drift[i], t_ns) } else { decl.strokes[i] }
              let local = decl.canvas_clip[i]
@@ -3543,7 +3824,7 @@
              let no_local = is_no_clip(local)
              let (eff, eff_r) = if no_local {
                  (clip, clip_r)
-@@ -643,6 +699,65 @@
+@@ -643,6 +696,65 @@
          || (decl.has_routes && (decl.msg[i] is .Some(_) || is_draggable_node(decl, i) || is_input_handler_node(decl, i))))
  }
  
@@ -3609,7 +3890,7 @@
  /// Point hits already stop at backdrops. Remove buttons hidden entirely behind
  /// one as well, so Tab, direct activation and host targets see the same scene.
  /// Partly visible buttons remain usable. No extra pass without an overlay.
-@@ -761,6 +876,7 @@
+@@ -761,6 +873,7 @@
          if paint && quad { out.quads.push(ui.engine.Quad { at, clip, state: shown.state[i], alpha }) }
          if paint && run { out.runs.push(ui.engine.Run { at, clip, text_at: decl.text_at[i], text_len: decl.text_len[i], alpha }) }
      }
@@ -3617,7 +3898,7 @@
      if has_backdrop { remove_covered(mut out.hits) }
  }
  
-@@ -797,7 +913,7 @@
+@@ -797,7 +910,7 @@
  priv fn button_covered(d: Decl, s: Shown, i: u64, at: ui.Rect) -> bool {
      if !d.has_overlay { return false }
      for k in 0..d.len() {

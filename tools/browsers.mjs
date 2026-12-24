@@ -210,7 +210,25 @@ await expect('a drawing is kept', 'trial.svg', () => drawing.suggestedFilename()
 const drawn = await (async () => { let said = ''; for await (const part of await drawing.createReadStream()) said += part; return said })()
 await expect('its words are words', true, () => /<text [^>]*>Words that are only there to be read\.<\/text>/.test(drawn))
 await expect('its icon is a shape', true, () => /<path transform="translate[^>]* d="M/.test(drawn))
+// Two pages for the printer, which is not asked here: they are written in fonts the page has, and are not to be seen on it.
+await page.evaluate(() => { window.print = () => { window.printed = document.title } })
+await click('Print')
+await page.waitForFunction(() => window.printed, null, { timeout: 10000 })
+await expect('pages are printed', 'Two pages, 2, none, true, Page 1 Page 2', () => page.evaluate(() => {
+  const paper = document.querySelector('.raktui-paper'), words = [...paper.querySelectorAll('text')]
+  const known = new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replaceAll('"', '')))
+  return [window.printed, paper.querySelectorAll('svg').length, getComputedStyle(paper).display,
+    words.every(at => known.has(at.parentNode.getAttribute('font-family').split(',')[0].replaceAll('"', ''))),
+    words.map(at => at.textContent).filter(said => said.startsWith('Page')).join(' ')].join(', ')
+}))
+if (await page.pdf().catch(() => null)) await expect('and nothing else is on the paper', '2 true true', async () => {
+  const said = (await page.pdf({ preferCSSPageSize: true })).toString('latin1'), box = said.match(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/)
+  // It takes sheets in whole units of its own.
+  const near = (said, wanted) => Math.abs(said / 0.75 - wanted) < 1.5
+  return `${said.match(/\/Type \/Page\b/g).length} ${near(box[1], 480)} ${near(box[2], 270)}`
+})
 await click('Another look')
+await expect('its pages are put away', 0, () => page.evaluate(() => document.querySelectorAll('.raktui-paper').length))
 await expect('the app asks for a look', 'lumen #2d4fd6 true', () => page.evaluate(() => `${app.worn.look} ${app.worn.palette} ${app.worn.dark}`))
 await page.waitForTimeout(500)
 await expect('and keeps what it had', 'Name Mira日本; notes one\ntwo; ticks 3; found 2', label)

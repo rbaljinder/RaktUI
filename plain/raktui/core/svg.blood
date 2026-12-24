@@ -25,9 +25,7 @@ const ICON_CUTS: str = "icons/outlines.txt"
 /// Writes the drawings asked for, of those things that are there, for `Theme.reach` to keep.
 fn Theme.draw_svgs<Msg>(mut t: Theme, w: ui.Scene<Msg>, sh: ui.Window) needs { ui.WindowHost } {
     if t.drawings.len() == 0 { return }
-    // In a page the outlines come a moment later.
-    if std.os.target() is .Wasm && t.cuts.len() == 0 && t.cut_waits < CUT_PATIENCE { t.cut_waits += 1; return }
-    t.cut_waits = 0
+    if t.lacks_cuts() { return }
     let d = w.slab.v.decl
     for ask in std.mem.take(mut t.drawings) {
         for i in 0..std.num.min<u64>(d.len(), w.slab.shown.presented.len()) {
@@ -38,16 +36,32 @@ fn Theme.draw_svgs<Msg>(mut t: Theme, w: ui.Scene<Msg>, sh: ui.Window) needs { u
     }
 }
 
+/// Whether the outlines of the icons are still to come, as in a page they are for a moment. Asked once a frame.
+fn Theme.lacks_cuts(mut t: Theme) -> bool {
+    if std.os.target() is .Wasm && t.cuts.len() == 0 && t.cut_waits < CUT_PATIENCE { t.cut_waits += 1; return true }
+    t.cut_waits = 0
+    false
+}
+
 /// This many frames the icons are waited for.
 const CUT_PATIENCE: u64 = 60
 
 /// What `w` shows in `at`, as the text of an SVG file. Pictures and what only the system draws, such as emoji, are left out. `zoom` is how much
 /// larger the file is than `at`.
 pub fn svg<Msg>(t: Theme, w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect, zoom: f32 = 1.0) -> str needs { ui.WindowHost } {
+    let names = SvgNames {}
+    svg_of(t, w, sh, at, zoom, mut names)
+}
+
+/// For several drawings in one page: `mark` stands before each name in one. With `own` words are written in the look's own cuts, by the names of their
+/// files, which are added to `used`.
+struct SvgNames { mark: str = "", own: bool = false, used: Vec<str> = [] }
+
+fn svg_of<Msg>(t: Theme, w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect, zoom: f32, mut names: SvgNames) -> str needs { ui.WindowHost } {
     let fb = ui.engine.FrameBuffers.empty()
     fb.ensure_for(w.slab.v.decl, w.slab.shown)
     ui.engine.encode_gpu(w.slab.v.decl, w.slab.shown, if t.mode == .Dark { .Dark } else { .Light }, mut fb)
-    let p = SvgPen { at, defs: "", body: "", held: "", marks: 0, clips: [], grounds: [] }
+    let p = SvgPen { at, mark: names.mark.clone(), defs: "", body: "", held: "", marks: 0, clips: [], grounds: [] }
     let bytes: [u8] = if fb.text.len() > 0 { fb.text.view_of() } else { w.slab.v.decl.bytes.view_of() }
     // The window, then what lies over it; in each, what is drawn later comes in a higher band, and in a band the kinds follow each other.
     let steps: Vec<u32> = []
@@ -60,7 +74,7 @@ pub fn svg<Msg>(t: Theme, w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect, zoom: f3
         for q in fb.quads { if svg_order(q.flags) == step { p.quad(fb, q) } }
         p.tris(fb, step)
         for s in fb.strokes { if svg_order(std.simd.u32x4.to_array(s.meta)[2]) == step { p.stroke(fb, s) } }
-        for r in fb.runs { if svg_order(run_flags(r)) == step { p.run(fb, t, sh, bytes, r) } }
+        for r in fb.runs { if svg_order(run_flags(r)) == step { p.run(fb, t, sh, bytes, r, mut names) } }
     }
     p.let_go()
     let (wide, high) = (short(at.w), short(at.h))
@@ -87,7 +101,7 @@ fn run_flags(r: ui.engine.TextRun) -> u32 {
 ///
 /// The window mixes a see-through colour with the ground as light is mixed, and a file as numbers are, so a colour is written as one that comes out
 /// the same on what lies under it: `grounds` are the boxes drawn so far, with their colours in light.
-struct SvgPen { at: ui.Rect, defs: str, body: str, held: str, marks: u64, clips: Vec<str>, grounds: Vec<(ui.Rect, [f32; 4])> }
+struct SvgPen { at: ui.Rect, mark: str, defs: str, body: str, held: str, marks: u64, clips: Vec<str>, grounds: Vec<(ui.Rect, [f32; 4])> }
 
 /// The colour under `x`, `y`.
 fn SvgPen.ground(p: SvgPen, x: f32, y: f32) -> [f32; 4] {
@@ -119,7 +133,7 @@ fn SvgPen.sees(p: SvgPen, r: ui.Rect) -> bool {
 
 fn SvgPen.name(mut p: SvgPen, kind: str) -> str {
     p.marks += 1
-    "$kind${p.marks}"
+    "${p.mark}$kind${p.marks}"
 }
 
 /// Goes on inside the clip `rect` with corners `radii`, for something that covers `over`. False where nothing of it is left.
@@ -138,12 +152,12 @@ fn SvgPen.within(mut p: SvgPen, rect: [f32; 4], radii: [f32; 4], over: ui.Rect) 
         let i = match p.clips.find_index({ s => s == shape }) {
             .Some(i) => i
             .None => {
-                p.defs.push("<clipPath id=\"c${p.clips.len()}\"><path d=\"$shape\"/></clipPath>\n")
+                p.defs.push("<clipPath id=\"${p.mark}c${p.clips.len()}\"><path d=\"$shape\"/></clipPath>\n")
                 p.clips.push(shape.clone())
                 p.clips.len() - 1
             }
         }
-        p.body.push("<g clip-path=\"url(#c$i)\">\n")
+        p.body.push("<g clip-path=\"url(#${p.mark}c$i)\">\n")
         p.held = move shape
     }
     true
@@ -440,7 +454,7 @@ fn SvgPen.stroke(mut p: SvgPen, fb: ui.engine.FrameBuffers, s: ui.engine.StrokeI
     else { p.body.push("<path d=\"$shape$last") }
 }
 
-fn SvgPen.run(mut p: SvgPen, fb: ui.engine.FrameBuffers, t: Theme, sh: ui.Window, bytes: [u8], r: ui.engine.TextRun) needs { ui.WindowHost } {
+fn SvgPen.run(mut p: SvgPen, fb: ui.engine.FrameBuffers, t: Theme, sh: ui.Window, bytes: [u8], r: ui.engine.TextRun, mut names: SvgNames) needs { ui.WindowHost } {
     let a = std.simd.f32x4.to_array(r.rect)
     let shift = std.simd.f32x2.to_array(r.shift)
     let at = ui.Rect.new(a[0] + shift[0], a[1] + shift[1], a[2], a[3])
@@ -475,6 +489,12 @@ fn SvgPen.run(mut p: SvgPen, fb: ui.engine.FrameBuffers, t: Theme, sh: ui.Window
     let host = sh.host_handle()
     let lines: Vec<TakenLine> = if trimmed { [TakenLine { from: 0, to: said.len(), y: 0.0, h: at.h }] } else { taken_lines(said, at.w, at.h, size, m.line_h(), std.os.target() is .MacOs) { move some => taken_wide(host, font, some) } }
     let dress = svg_font(spec, r.face)
+    if names.own && spec.len() > 0 {
+        let name = cut_file(spec)
+        if !names.used.contains(name) { names.used.push(name.clone()) }
+        // How far its letters stand apart is in the cut.
+        dress = " font-family=\"$name\""
+    }
     let (anchor, x) = match side { 1u8 => (" text-anchor=\"middle\"", at.x + at.w / 2.0), 2u8 => (" text-anchor=\"end\"", at.x + at.w), _ => ("", at.x) }
     p.body.push("<g font-size=\"${short(size)}\"$dress$anchor$paint>")
     // As wide as here, also in the font that stands in for a missing one.

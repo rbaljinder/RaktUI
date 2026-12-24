@@ -349,6 +349,10 @@ export function letters(strip, arrived) {
   return {
     voice, forget,
     get failed() { return failed },
+    // What a page calls the cut in the file `name`.
+    cut(name) {
+      for (const [path, f] of files) if (path.endsWith(`/${name}.ttf`)) return { family: f.family, weight: f.weight, waits: !!(f.absent || f.shape?.late) }
+    },
     get fonts() { return shapes.size },
   }
 }

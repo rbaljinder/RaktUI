@@ -250,7 +250,7 @@ and as far as the door of the real one, not with an account yet: how well a mode
 taken as lines of `NAME=` only. Lines break at spaces and hyphens. A text of 5,000 lines in an editor without a height of its own takes
 145 ms a key; with one, 2.5 ms.
 
-**workspace**: no cells drawn by the app in the range grid; a deck does not print; no picture of the slide being dragged; the app uses the
+**workspace**: no cells drawn by the app in the range grid; no picture of the slide being dragged; the app uses the
 clipboard and passes the focus on (`deck_focus`, `range_grid_focus`). Under the pointer and pressed it was compared in Workshop light only.
 
 **fields**: holding a drag still outside the text area does not go on scrolling; every move does. Input methods work in tests but have
@@ -276,7 +276,8 @@ navigation groups no arrow keys; the navigation menu neither opens on hover nor 
 
 **menus**: a context menu opens by Shift and F10, and by the key for it only in the browser build.
 
-**overlays**: no blur behind. Touch sizes under 640 points only on the drawer's cross.
+**overlays**: the page behind a dialog is blurred on Linux and in a browser, not yet on a Mac or on Windows, nor on Blood's own toolkit; a dialog under
+another stays sharp. Touch sizes under 640 points only on the drawer's cross.
 
 **charts**: a chart kept as an SVG has neither pictures nor emoji; numbers in US English.
 
@@ -288,7 +289,7 @@ drops under Wayland. Windows has none of it. Pictures and files cannot be pasted
 **layout**: `flow` lines things up by their tops, middles or feet, not by their letters, and does not stretch them. Panes and scroll areas
 have not been dragged in a live window.
 
-**shell**: nothing is blurred behind the drawer; the tabs of a head in a narrow window follow
+**shell**: the tabs of a head in a narrow window follow
 the chosen one only, and cannot be scrolled by hand.
 
 Still off: the "+" of "99+" sits lower (`counted` 1.7%) until the fonts are cut again with `tools/fonts.py` as it is now; with them it

@@ -4,6 +4,7 @@
 
 import { painter } from './draw.js'
 import { letters } from './text.js'
+import { print } from './print.js'
 import { reader, theirs } from './reader.js'
 import { touches } from './touch.js'
 
@@ -194,6 +195,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     },
     files_welcome(_, yes) { welcome = !!yes; return 1n },
     save_file(_, name, n, at, len) {
+      if (said(name, n).endsWith('.print.html')) return print(said(at, len), text.cut) ? 1n : 0n
       const link = document.createElement('a')
       link.href = URL.createObjectURL(new Blob([bytes(at, len).slice()]))
       link.download = said(name, n)

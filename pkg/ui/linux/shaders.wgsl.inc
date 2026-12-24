@@ -820,3 +820,63 @@ fn tri_fs(in: TriVOut) -> @location(0) vec4f {
     }
     return in.color * clip_cov;
 }
+
+// A frosted backdrop, as CSS's `backdrop-filter: blur(4px)`: the page out of focus under an overlay quad. The page is drawn beside the
+// window first; blur_x_fs and blur_y_fs blur it at half the size, in the colours as they are written, which is how a browser does it.
+@vertex
+fn whole_vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(select(-1.0, 3.0, vid == 1u), select(-1.0, 3.0, vid == 2u), 0.0, 1.0);
+}
+@fragment
+fn page_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureLoad(image_tex, vec2<i32>(at.xy), 0);
+}
+fn as_written(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(max(c, vec3<f32>(0.0031308)), vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+}
+fn frost_tap(at: vec2<f32>, light: bool) -> vec3<f32> {
+    let c = textureSampleLevel(image_tex, image_samp, at, 0.0).rgb;
+    return select(c, as_written(c), light);
+}
+fn frost_blur(at: vec2<f32>, along: vec2<f32>, light: bool) -> vec4<f32> {
+    let spread = min(2.0 * max(u.scale, 0.25), 16.0);
+    var sum = frost_tap(at, light);
+    var all = 1.0;
+    for (var i = 1.0; i <= ceil(spread * 3.0); i += 1.0) {
+        let w = exp(-i * i / (2.0 * spread * spread));
+        sum += w * (frost_tap(at + along * i, light) + frost_tap(at - along * i, light));
+        all += 2.0 * w;
+    }
+    return vec4<f32>(sum / all, 1.0);
+}
+@fragment
+fn blur_x_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image_tex));
+    return frost_blur(at.xy * 2.0 / size, vec2<f32>(2.0 / size.x, 0.0), true);
+}
+@fragment
+fn blur_y_fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(image_tex));
+    return frost_blur(at.xy / size, vec2<f32>(0.0, 1.0 / size.y), false);
+}
+// The blur inside the quad's shape, at the opacity in `border.w`.
+@fragment
+fn frost_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+    let q = quads[in.iid];
+    let aa = 0.5 / max(u.scale, 1.0);
+    var cov = f16x4(q.border).w;
+    if ((q.flags & 32u) != 0u) {
+        let cslot = q.flags >> 16u;
+        if (cslot >= arrayLength(&clips)) { discard; }
+        cov *= clip_coverage(clips[cslot], in.pt, aa);
+    } else if (clipped(q.clip, in.pt)) {
+        discard;
+    }
+    let half_sz = q.rect.zw * 0.5;
+    let p = in.pt - (q.rect.xy + half_sz);
+    cov *= clamp(0.5 - sdf_rrect(p, half_sz, quad_corner_radius(p, f16x4(q.radii)), (q.flags & 1u) != 0u) / (2.0 * aa), 0.0, 1.0);
+    if (cov <= 0.0005) { discard; }
+    let c = textureSampleLevel(image_tex, image_samp, in.pt / max(u.viewport_pt, vec2<f32>(1.0)), 0.0).rgb;
+    let lit = vec4<f32>(select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045)), 1.0);
+    return vec4<f32>(ign_dither_srgb(in.pos.xy, lit) * cov, cov);
+}
