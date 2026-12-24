@@ -40,6 +40,10 @@ enum Act {
     See { seen: Against }
     /// Hands the keyboard to the story, or takes it back.
     Keyboard
+    /// Gives the story the whole window, or takes it back.
+    Full
+    /// Puts away what the full view has open, or the full view itself.
+    Leave
 }
 
 /// What the desk knows of a story: all of it but how it is drawn.
@@ -90,6 +94,14 @@ struct Desk {
     /// Whether what is typed goes to the story.
     typing: bool = false
     copied: bool = false
+    /// Whether the story has the window to itself, under a ribbon that is gone while the pointer rests.
+    full: bool = false
+    awake: bool = true
+    /// Whether the ribbon's search has its list open, and is to be left.
+    finding: bool = false
+    unfocus: bool = false
+    /// What the library draws behind the story.
+    ground: Option<ui.Color> = .None
     /// The story's reference, which of the two the canvas shows, and the share of its pixels that are visibly off.
     reference: Option<Picture> = .None
     seen: Against = .Story
@@ -114,13 +126,19 @@ const LONG: u64 = 40
 /// The field the search is typed in, for the key that goes there.
 fn search_id() -> ui.Id { ui.Id.root().child("window").child("rail").child("search").child("field") }
 
+/// The same in the ribbon of the full view, and the list under it.
+fn ribbon_search_id() -> ui.Id { ui.Id.root().child("window").child("full").child("ribbon").child("search") }
+
 /// The tree, and the line in it of story `story`.
 fn tree_id() -> ui.Id { ui.Id.root().child("window").child("rail").child("tree") }
 fn leaf_id(story: u64) -> ui.Id { tree_id().child("story").index(story) }
 
 /// The picker of the axis called `name`, and the list it opens.
-fn axis_id(name: str) -> ui.Id { ui.Id.root().child("window").child("main").child("toolbar").child("axis-$name") }
-fn list_id(name: str) -> ui.Id { axis_id(name).child("under").child("list") }
+fn axis_id(name: str, full: bool) -> ui.Id {
+    let window = ui.Id.root().child("window")
+    (if full { window.child("full").child("ribbon").child("axes") } else { window.child("main").child("toolbar") }).child("axis-$name")
+}
+fn list_id(name: str, full: bool) -> ui.Id { axis_id(name, full).child("under").child("list") }
 
 priv fn Sheet.of(s: Story) -> Sheet {
     Sheet {
@@ -249,10 +267,15 @@ fn Desk.settle_in(mut d: Desk) {
     d.trod = 0
 }
 
+/// What a link says of the full view.
+const FULL: str = "view=full"
+
 /// What is on show: the story's id, and each axis that is not at its first option.
 fn Desk.link(d: Desk) -> str {
     let worn = [i for i in 0..d.axes.len() if d.worn[i] != d.axes[i].first]
-    let said = std.text.join(["${d.axes[i].name}=${d.axes[i].options[d.worn[i]]}" for i in worn], "&")
+    let all = ["${d.axes[i].name}=${d.axes[i].options[d.worn[i]]}" for i in worn]
+    if d.full { all.push(FULL.clone()) }
+    let said = std.text.join(all, "&")
     if said.len() == 0 { d.now.story.clone() } else { "${d.now.story}?$said" }
 }
 
@@ -260,8 +283,10 @@ fn Desk.link(d: Desk) -> str {
 fn Desk.go(mut d: Desk, link: str) -> bool {
     let parts = link.split("?")
     let worn = [a.first for a in d.axes]
+    let full = false
     if parts.len() > 1 {
         for pair in parts[1].split("&") {
+            if pair == FULL { full = true }
             for i in 0..d.axes.len() {
                 for o in 0..d.axes[i].options.len() { if pair == "${d.axes[i].name}=${d.axes[i].options[o]}" { worn[i] = o } }
             }
@@ -270,11 +295,42 @@ fn Desk.go(mut d: Desk, link: str) -> bool {
     d.worn = move worn
     d.follow()
     d.open_axis = .None
+    d.fill(full)
     d.start(parts[0])
 }
 
+/// Gives the story the window, or takes it back.
+fn Desk.fill(mut d: Desk, full: bool) {
+    d.full = full
+    d.awake = true
+    d.finding = false
+    d.listing = false
+    d.open_axis = .None
+    d.reveal = !full
+}
+
+/// Ends the search in the ribbon.
+priv fn Desk.found(mut d: Desk) {
+    if !d.full { return }
+    d.finding = false
+    d.unfocus = true
+    d.query = ""
+}
+
+/// What the ribbon's search lists: what it finds, or the stories beside this one. No more than nine, with the one on show among them.
+fn Desk.offers(d: Desk) -> Vec<u64> {
+    let here = d.outline.entries[d.story]
+    let all = if d.query.trim_view().len() > 0 { d.outline.search(d.query) } else { [i for i in 0..d.outline.entries.len() if d.outline.entries[i].section == here.section && d.outline.entries[i].aside == here.aside] }
+    let at = all.find_index({ i => i == d.story }) ?? 0
+    let from = std.num.min(if at > 4 { at - 4 } else { 0 }, if all.len() > OFFERS { all.len() - OFFERS } else { 0 })
+    [all[i] for i in from..std.num.min(from + OFFERS, all.len())]
+}
+
+const OFFERS: u64 = 9
+
 /// The areas of a window of `window` points.
 fn Desk.plan(d: Desk, window: ui.Size) -> Plan {
+    if d.full { return Plan.full(window) }
     Plan.of(window, Needs { head: !d.sheets[d.story].bare, tools: d.has_tools(window.w < NARROW), panel: d.panel_open(), tabs: !d.sheets[d.story].bare, panel_h: d.panel_h })
 }
 
@@ -324,6 +380,7 @@ impl ui.App<Act> for Desk {
             .Open { story } => {
                 d.show(story)
                 d.listing = false
+                d.found()
             }
             .Stories => {
                 d.listing = !d.listing
@@ -346,13 +403,14 @@ impl ui.App<Act> for Desk {
                     if !d.walked || !found.contains(d.story) { d.show(found[0]) }
                     d.listing = false
                 }
+                if found.len() > 0 || d.query.trim_view().len() == 0 { d.found() }
             }
             .Fold { section } => { if !d.folded.remove(section) { let _ = d.folded.insert(section) } }
             .Aside { section } => { if !d.aside.remove(section) { let _ = d.aside.insert(section) } }
             .FindStory => {
-                d.listing = true
+                d.listing = !d.full
                 d.typing = false
-                cmds.focus(search_id())
+                cmds.focus(if d.full { ribbon_search_id().child("field") } else { search_id() })
             }
             .Search { text } => {
                 d.query = text.clone()
@@ -401,6 +459,11 @@ impl ui.App<Act> for Desk {
                 d.edited = true
             }
             .Keyboard => { d.typing = !d.typing }
+            .Full => {
+                d.found()
+                d.fill(!d.full)
+            }
+            .Leave => if d.finding || d.query.len() > 0 { d.found() } else { d.fill(false) }
         }
     }
 }

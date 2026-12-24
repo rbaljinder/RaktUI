@@ -17,6 +17,7 @@ anything new. What is known to be off stands in [status](status.md).
 - **Every component on a page of its own** on the site, with its code, its options and its keys.
 - **Answers that are screens.** What a model writes is drawn with the library's parts, and an app adds blocks of its own.
 - **Files and clipboard.** Choosing, dropping, saving and copying are done by the library instead of by each app.
+- **Only the story.** Bloodpanel gives a component the whole window, with one ribbon to go on to the next.
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
 
 ## Now

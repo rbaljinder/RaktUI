@@ -115,7 +115,8 @@ pub fn Panel.due<S: Library<Msg>, Msg: std.Clone + std.Show>(p: Panel<S, Msg>) -
     let story = p.screen.stage.scene.next_deadline_ns()
     let look = if Library.waits(p.reader.lib) { Option<u64>.Some(p.screen.stage.scene.now_ns + WAITS_NS) } else { Option<u64>.None }
     let first: Option<u64> = .None
-    for due in [window, story, look] { if due is .Some(a) && (first ?? a) >= a { first = due } }
+    let ribbon = if p.screen.dozes(p.reader.desk) { Option<u64>.Some(p.screen.stirred_ns + REST_NS) } else { Option<u64>.None }
+    for due in [window, story, look, ribbon] { if due is .Some(a) && (first ?? a) >= a { first = due } }
     first
 }
 
@@ -203,6 +204,7 @@ fn Reader.follow<S>(mut r: Reader<S>, args: Vec<str>) -> Job fails { BadFlag } {
     }
     r.desk.follow()
     if f.dark { r.desk.dark = true }
+    if f.full { r.desk.fill(true) }
     for (name, value) in f.set {
         if !r.desk.now.read(name, value) { fail BadFlag { problem: "${r.desk.now.story} has no control $name that can be $value" } }
     }
@@ -255,6 +257,9 @@ struct Screen<Msg> {
     held: bool = false
     /// Whether the pointer was last over the story.
     over: bool = false
+    /// Whether the pointer has moved since the last look at the ribbon of the full view, and when it last had.
+    stirred: bool = true
+    stirred_ns: u64 = 0
 }
 
 const OPEN_SIZE: ui.Size = ui.Size { w: 1400.0, h: 900.0 }
@@ -325,11 +330,19 @@ fn Screen.route<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, 
     let pointer = kind == ui.engine.EV_MOVE || kind == ui.engine.EV_DOWN || kind == ui.engine.EV_UP || kind == ui.engine.EV_SCROLL
     let keys = kind == ui.engine.EV_KEY || kind == ui.engine.EV_KEY_UP || kind == ui.engine.EV_TEXT || kind == ui.engine.EV_PREEDIT || kind == ui.engine.EV_COMMIT
     if keys && r.desk.typing && !ours(ev) {
+        let still = !s.stage.scene.wants_frame_now()
         s.play(mut r, ev)
+        // Escape gives the keyboard back once the story has no more use for it.
+        if r.desk.full && closes(ev) && still && !s.stage.scene.wants_frame_now() { r.desk.typing = false }
         return true
     }
     if kind == ui.engine.EV_TICK || kind == ui.engine.EV_BLUR || kind == ui.engine.EV_MODS { s.play(mut r, ev) }
-    if closes(ev) && r.desk.open_axis.is_none() { s.play(mut r, ev) }
+    if closes(ev) && r.desk.open_axis.is_none() {
+        let still = !s.stage.scene.wants_frame_now()
+        s.play(mut r, ev)
+        // What the story had open is closed first, and the full view with the next.
+        if r.desk.full && !r.desk.finding && still && s.stage.scene.wants_frame_now() { return true }
+    }
     if pointer { s.point(mut r, ev) }
     if kind == ui.engine.EV_FILES {
         s.files(mut r, ev)
@@ -358,7 +371,17 @@ fn Screen.point<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, 
         return
     }
     s.pointer = (ev.a.to_f32() / 16.0, ev.b.to_f32() / 16.0)
-    if ev.kind == ui.engine.EV_DOWN && r.desk.open_axis is .Some(axis) && !s.in_list(r.desk.axes[axis].name) {
+    s.stirred = true
+    if ev.kind == ui.engine.EV_DOWN && r.desk.finding && !s.in_search() {
+        r.desk.finding = false
+        r.desk.unfocus = true
+        r.desk.query = ""
+        s.scene.invalidate()
+        // A press that puts the list away does nothing to the story under it.
+        s.held = false
+        return
+    }
+    if ev.kind == ui.engine.EV_DOWN && r.desk.open_axis is .Some(axis) && !s.in_list(r.desk.axes[axis].name, r.desk.full) {
         r.desk.open_axis = .None
         s.scene.invalidate()
     }
@@ -398,14 +421,47 @@ fn Screen.files<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, 
 fn Screen.covered<Msg>(s: Screen<Msg>, d: Desk) -> bool { d.listing && d.plan(s.scene.vp()).rail == 0.0 }
 
 /// Whether a finger or the pointer at `x`, `y` is on the story.
-fn Screen.on_story<Msg>(s: Screen<Msg>, d: Desk, x: f32, y: f32) -> bool { d.open_axis.is_none() && !s.covered(d) && s.framed.at.contains(x, y) }
+fn Screen.on_story<Msg>(s: Screen<Msg>, d: Desk, x: f32, y: f32) -> bool { d.open_axis.is_none() && !d.finding && !s.covered(d) && s.framed.at.contains(x, y) }
 
 /// Whether the pointer is on the picker of the axis called `name`, or on the list it has open.
-fn Screen.in_list<Msg>(s: Screen<Msg>, name: str) -> bool {
-    for id in [axis_id(name), list_id(name)] {
+fn Screen.in_list<Msg>(s: Screen<Msg>, name: str, full: bool) -> bool {
+    for id in [axis_id(name, full), list_id(name, full)] {
         if s.scene.rect_of(id) is .Some(rect) && rect.contains(s.pointer.0, s.pointer.1) { return true }
     }
     false
+}
+
+/// Whether the pointer is on the ribbon's search, or on the list it has open.
+fn Screen.in_search<Msg>(s: Screen<Msg>) -> bool {
+    for id in [ribbon_search_id(), ribbon_search_id().child("under").child("list")] {
+        if s.scene.rect_of(id) is .Some(rect) && rect.contains(s.pointer.0, s.pointer.1) { return true }
+    }
+    false
+}
+
+/// How long the pointer rests before the ribbon goes.
+const REST_NS: u64 = 2_400_000_000
+
+/// Whether the ribbon of the full view goes once the pointer rests. It stays where there is none, and while it is in use.
+fn Screen.dozes<Msg>(s: Screen<Msg>, d: Desk) -> bool {
+    d.full && d.awake && !s.inside && !d.small && !d.finding && d.open_axis.is_none() && s.scene.focused().is_none() && (s.pointer.1 < 0.0 || s.pointer.1 > RIBBON_H)
+}
+
+/// Shows the ribbon, or takes it away.
+fn Screen.doze<Msg>(mut s: Screen<Msg>, mut d: Desk) needs { ui.WindowHost } {
+    if !d.full || s.inside { return }
+    // The scene's own clock stands still while nothing moves.
+    let now = ui.WindowHost.now_ns()
+    let finding = d.finding || (!d.unfocus && s.scene.focused() == ribbon_search_id().child("field"))
+    let awake = d.awake
+    if s.stirred || d.opened || d.finding {
+        s.stirred = false
+        s.stirred_ns = now
+        awake = true
+    } else if s.dozes(d) && now >= s.stirred_ns + REST_NS { awake = false }
+    if awake != d.awake || finding != d.finding { s.scene.invalidate() }
+    d.awake = awake
+    d.finding = finding
 }
 
 /// The wheel over the canvas: with Ctrl or Command it zooms, over something in the story that scrolls it scrolls that, and
@@ -431,8 +487,9 @@ fn Screen.wheel<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, 
 fn Screen.follow<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, mut r: Reader<S>) needs { ui.WindowHost, std.sys.Fs } {
     r.desk.small = s.scene.vp().w < NARROW
     r.desk.canvas = r.desk.plan(s.scene.vp()).canvas
+    s.doze(mut r.desk)
     // Only one of the two windows has the keyboard, and shows it.
-    if r.desk.typing && !s.scene.focused().is_none() { s.scene.input(mut r.desk, .Focus { id: ui.Id.none() }) }
+    if (r.desk.typing || std.mem.replace(mut r.desk.unfocus, false)) && !s.scene.focused().is_none() { s.scene.input(mut r.desk, .Focus { id: ui.Id.none() }) }
     if r.dress(mut s.stage.worn) { s.stage.scene.invalidate() }
     if r.desk.edited || r.desk.anew { Library.open(mut r.lib, r.desk.now, r.desk.anew) }
     r.desk.anew = false
@@ -476,6 +533,12 @@ fn Screen.draw<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, m
         drawn = s.stage.settle(mut r) || drawn
     }
     if s.alone { return }
+    // Read here, because what the library is dressed in may only be on it once its window is ready.
+    let ground = Library.ground(r.lib)
+    if ground != r.desk.ground {
+        r.desk.ground = ground
+        s.scene.invalidate()
+    }
     if drawn || r.desk.picture.is_none() || s.scene.wants_frame_now() {
         s.stage.picture(mut r.desk, s.framed, mut s.main)
     }
