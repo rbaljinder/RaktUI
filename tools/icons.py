@@ -2,9 +2,10 @@
 """Cuts mistri's icon glyphs into two fonts (regular and bold), one code point an icon from U+E000, and names them for
 Blood. The marks of the services someone can sign in with follow from U+F000, the same in every weight. An icon is then text: any size, any colour, its colour following a hover as the words beside it do.
 
-    python3 tools/icons.py      writes assets/fonts/rakt-icons.ttf, rakt-icons-bold.ttf and rakt/core/icon_names.blood
+    python3 tools/icons.py            writes assets/fonts/rakt-icons.ttf, rakt-icons-bold.ttf and rakt/core/icon_names.blood
+    python3 tools/icons.py --blocks   writes rakt/core/icon_blocks.blood from tools/icon_blocks.txt, and needs no mistri
 """
-import json, os, subprocess
+import json, os, re, subprocess, sys
 from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.cu2quPen import Cu2QuPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
@@ -12,6 +13,61 @@ from fontTools.pens.transformPen import TransformPen
 from fontTools.svgLib.path import parse_path
 
 RAKT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def drawn():
+    """The icons of tools/icon_blocks.txt by name, nine rows of '#' and '.' each."""
+    out = {}
+    with open(f"{RAKT}/tools/icon_blocks.txt") as f:
+        for band in f.read().split("\n\n")[1:]:
+            head, *rows = band.strip().split("\n")
+            for at, name in enumerate(head.split()):
+                out[name] = [r.split()[at] for r in rows]
+                assert len(out[name]) == 9 and all(len(r) == 9 for r in out[name]), name
+    return out
+
+
+def full(rows):
+    """The same filled in: all that its lines enclose, but for signs that stand in it by themselves, which are cut out."""
+    ink = {(x, y) for y in range(9) for x in range(9) if rows[y][x] == "#"}
+
+    def reach(seen, go, steps):
+        todo = list(seen)
+        while todo:
+            x, y = todo.pop()
+            for i, j in steps:
+                p = (x + i, y + j)
+                if p not in seen and go(p):
+                    seen.add(p)
+                    todo.append(p)
+        return seen
+
+    near = [(0, 1), (0, -1), (1, 0), (-1, 0)]
+    out = reach({(-1, -1)}, lambda p: all(-1 <= c <= 9 for c in p) and p not in ink, near)
+    edge = {p for p in ink if any((p[0] + i, p[1] + j) in out for i, j in near)}
+    line = reach(edge, lambda p: p in ink, near + [(1, 1), (1, -1), (-1, 1), (-1, -1)])
+    return ["".join("." if (x, y) in out or (x, y) in ink - line else "#" for x in range(9)) for y in range(9)]
+
+
+def blocks():
+    with open(f"{RAKT}/rakt/core/icon_names.blood") as f:
+        names = [n.lower().replace("_", "-") for n in re.findall(r'pub const (\w+): str = "\\u\{e', f.read())]
+    have = drawn()
+    assert not set(have) - set(names), set(have) - set(names)
+    digits = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+    code = lambda rows: "".join(digits[n >> 5] + digits[n & 31] for n in (int(r.replace("#", "1").replace(".", "0"), 2) for r in rows))
+    with open(f"{RAKT}/rakt/core/icon_blocks.blood", "w") as f:
+        f.write("/// The icons in squares, in the order of their code points: two digits of base 32 for each of nine rows, dashes for one that is\n")
+        f.write("/// not drawn so. Written by `tools/icons.py --blocks` from tools/icon_blocks.txt; do not edit.\nnamespace rakt\n\n")
+        for what, name, of in [("Their lines.", "ICON_BLOCKS", lambda r: r), ("Filled in.", "ICON_BLOCKS_FULL", full)]:
+            f.write(f'/// {what}\npub const {name}: str = "' + "".join(code(of(have[n])) if n in have else "-" * 18 for n in names) + '"\n')
+    print(f"{len(have)} of {len(names)} icons in squares")
+
+
+if "--blocks" in sys.argv:
+    blocks()
+    sys.exit()
+
 MISTRI = os.path.abspath(os.environ.get("MISTRI_DIR", os.path.join(RAKT, "../rbaljinder/mistri")))
 SCRIPT = f"""
 import {{ APP_ICON_GLYPHS as a }} from '{MISTRI}/packages/engine/src/shared/iconGlyphs.ts';

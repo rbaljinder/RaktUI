@@ -126,7 +126,8 @@ fields of a part and the recipes below. `examples/nightwatch` is a screen made f
 | `meter_fine` | a bar of █ that ends at an eighth of a character, and is one piece |
 | `busy` | the characters a sign of work goes through: `"⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"` |
 | `scroll_way` | the shade under a scroll bar's thumb |
-| `plot` | `"braille"`: charts and sparklines in dots, two across and four down to a cell |
+| `plot` | `"braille"`: charts and sparklines in dots, two across and four down to a cell, bars too, with a line at their value |
+| `icons` | `"blocks"`: icons built of squares, nine across and nine down, each a whole number of the screen's dots (`tools/icon_blocks.txt`) |
 | `banners` | figures and the largest headings in letters built of blocks |
 | `block_caret` | the caret is a block that blinks |
 | `comes` | how titles and figures come in: `"typed"` or `"decoded"`, in a fifth of a second |
@@ -144,7 +145,7 @@ filled with burns. Any look can have what it is made of:
 | | |
 |---|---|
 | `fire` | how large a pixel of flame is, in points: bars, areas, meters and gauges burn, and a line says where the true value is |
-| `forged` | main buttons have a molten core; flames climb under the pointer, a press strikes sparks |
+| `forged` | main buttons have a molten core; flames climb under the pointer, a press strikes sparks. Switches and sliders are slabs in molten grooves, ticks are branded into their boxes, chosen round buttons glow like rivets, chosen days are struck, and selects burn along their foot while they are open |
 | `embers` | how strong the light of a fire under the page is, with cracks in the ground and sparks that rise |
 | `p.rule = .Plate` | a two-toned edge, `p.ink` its light and dark sides, and a rivet in each corner of a box large enough |
 | `p.cast` on letters | the edge they stand on |

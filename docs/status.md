@@ -260,12 +260,12 @@ the chosen one only, and cannot be scrolled by hand.
 Still off: the "+" of "99+" sits lower (`counted` 1.7%) until the fonts are cut again with `tools/fonts.py` as it is now; with them it
 is 0.2%.
 
-**looks/ichor** (the terminal), still to come: lines between a table's columns; tile pickers with written marks; icons built of blocks, which
-are still thin strokes; bars and heatmaps in charts from blocks, where only lines, curves and areas are in dots; arrows at the ends of
-scroll bars; components whose roots of `mono` are not measured yet have their sizes in points, not in cells.
+**looks/ichor** (the terminal), still to come: lines between a table's columns; heatmaps from blocks; arrows at the ends of scroll bars;
+components whose roots of `mono` are not measured yet have their sizes in points, not in cells. The marks of Google and GitHub keep
+their own shape among icons of squares.
 
 **looks/brimstone** (the forge), still to come: its fires are drawn in triangles, so a window holds at most 8192 of them and larger pixels
-above that; small pictures would do it finer. Pickers, switches and icon buttons are not forged yet, dialogs come in as in lumen.
+above that; small pictures would do it finer. Icon buttons and segments are plain iron, dialogs come in as in lumen.
 
 **ai**: the app clears "Copied" after a moment, and gives the next item's name
 (`review_name`) the keyboard after a decision; the line to pull the panel wider by goes back to its own width with Alt+Backspace

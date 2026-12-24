@@ -74,6 +74,8 @@ upstream.
 
 - **A window on macOS keeps its title bar.** The page ran under a hidden one, so that the window's buttons lay over it and there
   was no bar to move the window by or to double-click. One with a unified toolbar is as it was.
+- **What an app says of the screen reaches all it draws** (`View.dot`): how large a dot is, so that a sign made of squares can have
+  whole ones without every caller handing the number on. The toolkit only carries it.
 
 The macOS and Windows parts are the size unit, that shader line, that title bar and opening an address. They have not been
 compiled where RaktUI is tested, which is Linux.

@@ -11,10 +11,11 @@ greys, blues, reds, greens and yellows, its shadows and its sizes were taken fro
 - **Greys without a hue.** Every ink and ground is a plain grey, so that colour always says something. Blue means on, chosen
   or to be followed; red, green and yellow are only ever about how something went.
 - **Hairlines.** Edges are half a point wide, a sharp one on a window at scale 2, with a shadow no one notices under what can
-  be pressed.
-- **Small and even.** Controls are 28 high, 24 in a bar, rows 28 to 32. Letters are 13 on 20. Corners go 4, 6, 8, 10, 12 as
+  be pressed. Only the empty boxes of ticks and choices have a whole one, as nothing else shows them.
+- **Small and even.** Controls are 28 high, 22 and 24 in a bar, 32 when they are large, rows 28 to 32. Letters are 13 on 20. Corners go 4, 6, 8, 10, 12 as
   things get larger.
 - **Two weights.** Inter at 440 and 530, a hair tighter than it was drawn. What matters more is darker, not bolder.
+  Codes and what is typed as code are in Plex Mono, tables and names in Inter.
 - **One lit thing.** The filled button is near black and lit from above, a fifth of white at its head. There is one in a view.
 - **Focus** is a blue ring 2 wide, 2 off the control; in a field it takes the edge's place.
 

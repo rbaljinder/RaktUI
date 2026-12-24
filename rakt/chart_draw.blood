@@ -21,6 +21,8 @@ enum ChartMark {
     Tri { a: ChartPt, b: ChartPt, c: ChartPt, ink: ui.Color }
     /// The run between two edges, in `ink` as strong as `veil` says at each height.
     Area { top: Vec<ChartPt>, foot: Vec<ChartPt>, veil: Veil }
+    /// A bar in rows of dots from the zero line on, a line at its far end.
+    Dotted { at: ui.Rect, ink: ui.Color, tip: BarTip }
     /// The same on fire, or a bar with the corners of `top` and `foot`. `line` marks its height, over which it reaches where there is `loft`.
     Fire { top: Vec<ChartPt>, foot: Vec<ChartPt>, ink: ui.Color, base: ui.Color, line: bool, loft: bool }
     /// An arc on fire, its value at `to`.
@@ -219,6 +221,11 @@ fn plot_in_dots<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: f32, h: f32, marks: 
                 .Block { .. } => return paint_flat(mut v, t, marks[i])
                 .Words { .. } => return paint_flat(mut v, t, marks[i])
                 .Line { a, b, width, round, ink, .. } => {
+                    // A point is a square of its own size.
+                    if round && (a.x - b.x).abs() < 0.02 && a.y == b.y {
+                        let side = (width * 0.8).round()
+                        return paint_flat(mut v, t, ChartMark.Block { at: ui.Rect.new(a.x.to_f32() - side / 2.0, a.y.to_f32() - side / 2.0, side, side), ink, radius: 0.0 })
+                    }
                     if !round && width <= 1.5 && (a.x == b.x || a.y == b.y) {
                         v.canvas_static("c", ui.Size { w, h }) { c => paint_stroke(mut c, marks[i]) }
                         return
@@ -229,6 +236,7 @@ fn plot_in_dots<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: f32, h: f32, marks: 
                 .Arc { ink, .. } => ink
                 .Tri { ink, .. } => ink
                 .Area { veil, .. } => veil.ink
+                .Dotted { at, ink, tip } => return bar_in_dots(mut v, w, h, at, ink, tip, step)
                 .Fire { ink, .. } => ink
                 .Ring { ink, .. } => ink
             }
@@ -236,14 +244,53 @@ fn plot_in_dots<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: f32, h: f32, marks: 
             on.on = [false for _k in 0..on.w * on.h]
             marks[i].on_dots(mut on, step)
             let area = marks[i].kind() == 4
-            for y in 0..on.h { for x in 0..on.w {
-                if !on.at(x, y) { continue }
-                let up = (y.to_f32() + 0.5) * step
-                let shown = if area { ui.Color { a: ink.a * 0.55, ..ink } } else { ink }
-                braille_dot(mut v, (x.to_f32() + 0.5) * step, up, step * 2.0, shown)
-            } }
+            let shown = if area { ui.Color { a: ink.a * 0.55, ..ink } } else { ink }
+            v.canvas_static("c", ui.Size { w, h }) { c => for r in on.runs() { dot_run(mut c, r, step, shown) } }
         }
     }
+}
+
+/// Dots in a row as one dashed line.
+fn dot_run(mut c: ui.canvas.Ctx, r: DotRun, step: f32, ink: ui.Color) {
+    let dot = step * 0.6
+    let (x, y) = ((r.x.to_f32() + 0.5) * step, (r.y.to_f32() + 0.5) * step)
+    let apart = r.apart.to_f32() * step
+    let long = apart * r.n.to_f32()
+    let (a, b) = if r.down { (ui.canvas.Pt.new(x, y - dot / 2.0), ui.canvas.Pt.new(x, y - dot / 2.0 + long)) } else { (ui.canvas.Pt.new(x - dot / 2.0, y), ui.canvas.Pt.new(x - dot / 2.0 + long, y)) }
+    c.line(a, b, ui.canvas.StrokeStyle { width: dot, ink, caps: ui.CAP_DASH, dash_period: apart, dash_duty: dot / apart })
+}
+
+/// Rows of square dots about `step` apart, as many as go into the bar, and where its value is a line two points wide.
+fn bar_in_dots<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, at: ui.Rect, ink: ui.Color, tip: BarTip, step: f32) {
+    let along = tip == .Left || tip == .Right
+    let (long, thick) = if along { (at.w, at.h) } else { (at.h, at.w) }
+    let lanes = std.f32.max((thick / step).round(), 1.0)
+    let apart = thick / lanes
+    let dot = step * 0.6
+    let line: f32 = if tip == .None { 0.0 } else { 2.0 }
+    // The dots lie along the shorter way in one dashed line, so that a tall bar costs no more than its rows.
+    let rows = ((long - line + step - dot) / step).floor().to_u64()
+    v.canvas_static("c", ui.Size { w, h }) { c =>
+        for r in 0..rows {
+            let off = r.to_f32() * step + dot / 2.0
+            let side = (apart - dot) / 2.0
+            let (a, b) = match tip {
+                .Right => (ui.canvas.Pt.new(at.x + off, at.y + side), ui.canvas.Pt.new(at.x + off, at.y + at.h))
+                .Left => (ui.canvas.Pt.new(at.x + at.w - off, at.y + side), ui.canvas.Pt.new(at.x + at.w - off, at.y + at.h))
+                .Bottom => (ui.canvas.Pt.new(at.x + side, at.y + off), ui.canvas.Pt.new(at.x + at.w, at.y + off))
+                _ => (ui.canvas.Pt.new(at.x + side, at.y + at.h - off), ui.canvas.Pt.new(at.x + at.w, at.y + at.h - off))
+            }
+            c.line(a, b, ui.canvas.StrokeStyle { width: dot, ink, caps: ui.CAP_DASH, dash_period: apart, dash_duty: dot / apart })
+        }
+    }
+    let end = match tip {
+        .None => return
+        .Top => ui.Rect.new(at.x, at.y, at.w, line)
+        .Bottom => ui.Rect.new(at.x, at.y + at.h - line, at.w, line)
+        .Left => ui.Rect.new(at.x, at.y, line, at.h)
+        .Right => ui.Rect.new(at.x + at.w - line, at.y, line, at.h)
+    }
+    let _ = v.paint_rect(ui.PaintRect { at: end, fill: ink })
 }
 
 /// Sets the dots a mark goes over, `step` points from one to the next.
@@ -314,7 +361,7 @@ fn ChartMark.on_dots(m: ChartMark, mut on: Dots, step: f32) {
 
 fn paint_flat<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, m: ChartMark) {
     match m {
-        .Block { at, ink, radius } => { let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius }) }
+        .Block { at, ink, radius } => { let _ = v.paint_rect(ui.PaintRect { at, fill: ink, radius: if t.manner.bar_round > 0.0 { radius } else { 0.0 } }) }
         .Words { said, x, y, at, ink, skin, plate } => {
             let p = t.part(skin)
             let room: f32 = 600.0

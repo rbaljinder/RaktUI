@@ -19,7 +19,7 @@ pieces = {name: html.escape(textwrap.dedent(said).strip()) for name, said in re.
 page = re.sub(r'@@VISITS (\w+)@@', lambda m: pieces[m[1]], page)
 web = root / '.artifacts/web'
 panel, live = [(web / f'{name}.wasm').exists() for name in ('showcase', 'centre')]
-page = page.replace('@@LOOKS@@', str(len(looks.IDS))).replace('@@LOOKLIST@@', json.dumps(looks.IDS)).replace('@@OWN@@', json.dumps(looks.OWN)).replace('@@PANEL@@', 'true' if panel else 'false').replace('@@APP@@', 'true' if live else 'false')
+page = page.replace('@@LOOKS@@', str(len(looks.IDS))).replace('@@LOOKLIST@@', json.dumps(looks.IDS)).replace('@@FRONT@@', json.dumps(looks.FRONT)).replace('@@OWN@@', json.dumps(looks.OWN)).replace('@@PANEL@@', 'true' if panel else 'false').replace('@@APP@@', 'true' if live else 'false')
 out = root / 'site/out'
 (out / 'pictures').mkdir(parents=True, exist_ok=True)
 (out / '_headers').write_text('/pictures/*\n  Cache-Control: public, max-age=86400\n/app/assets/fonts/*.woff2\n  Cache-Control: public, max-age=31536000, immutable\n')
