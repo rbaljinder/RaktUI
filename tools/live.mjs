@@ -54,10 +54,16 @@ await front.goto(site);
 const card = await front.getAttribute('meta[property="og:image"]', 'content'), picture = await fetch(card);
 console.log(`card: ${card} ${picture.status} ${picture.headers.get('content-type')}`);
 if (!picture.ok) faults.push('the picture of the card is not there');
+// The sample of a look of one's own is a film: it has to arrive, and to move once it is on the screen.
+const fire = front.locator('#fire');
+await fire.scrollIntoViewIfNeeded();
+await front.waitForFunction(() => document.getElementById('fire').currentTime > 0.3, null, { timeout: 20000 });
+console.log(`the film of Brimstone runs: ${await fire.evaluate(f => `${f.videoWidth}x${f.videoHeight}, ${f.duration.toFixed(1)} s`)}`);
+
 const looks = front.locator('#looks button');
 await looks.first().waitFor();
 console.log(`looks: ${(await looks.allTextContents()).join(', ')}`);
-for (const name of ['Vein', 'Ichor']) {
+for (const name of ['Vein', 'Ichor', 'Brimstone']) {
   await looks.filter({ hasText: name }).click();
   await front.waitForTimeout(6000);
   await front.screenshot({ path: `${folder}/${name.toLowerCase()}.png` });

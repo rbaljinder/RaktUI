@@ -41,6 +41,10 @@ WEIGHTS = {400: "Regular", 500: "Medium", 600: "SemiBold", 700: "Bold"}
 STATIC = {"barlow": {400: "barlow-400", 600: "barlow-600"}, "barlowsc": {700: "barlow-semi-condensed-700"},
           "plexmono": {400: "ibm-plex-mono-400", 500: "ibm-plex-mono-500"}}
 
+# Display faces of one weight that a look here brings, from the npm packages @fontsource/new-rocker and @fontsource/black-ops-one.
+FACES = os.path.join(HERE, "faces")
+DISPLAY = {"rocker": "new-rocker-latin-400-normal", "blackops": "black-ops-one-latin-400-normal"}
+
 # The scripts and symbols kept of the two faces taken from the system, which cover far more than an interface says.
 KEEP = [(0x20, 0x24F), (0x2B0, 0x4FF), (0x1E00, 0x1EFF), (0x2000, 0x22FF), (0x2300, 0x23FF), (0x2500, 0x27BF), (0xFFFD, 0xFFFD)]
 
@@ -75,6 +79,8 @@ def source(family, weight, italic=False):
         return installed.format(style=("Italic" if style == "Regular" else style + "Italic") if italic else style), None
     if family in VARIABLE:
         return f"{SRC}/{VARIABLE[family]}.woff2", weight
+    if family in DISPLAY:
+        return f"{FACES}/{DISPLAY[family]}.woff2", None
     if family in STATIC:
         return f"{SRC}/{STATIC[family][nearest(list(STATIC[family]), weight)]}.woff2", None
     if family == "sys.sans":
@@ -277,7 +283,7 @@ def cut(spec):
         os2.usBreakChar = getattr(os2, "usBreakChar", 32)
         os2.version = 4
     os2.fsSelection |= 1 << 7
-    name = "Rakt " + spec.replace("plexmono", "mono").replace("/", " ")  # "Plex" is a reserved name
+    name = "Rakt " + spec.replace("plexmono", "mono").replace("rocker", "scorch").replace("/", " ")  # "Plex" and "New Rocker" are reserved names
     for record in list(font["name"].names):
         if record.nameID in (1, 4, 16):
             record.string = name
@@ -286,7 +292,7 @@ def cut(spec):
         elif record.nameID in (3, 17, 21, 22, 25):
             font["name"].names.remove(record)
     font["name"].setName(name, 3, 3, 1, 0x409)
-    trim(font, None if path.startswith(SRC) else [c for a, b in KEEP for c in range(a, b + 1)])
+    trim(font, None if path.startswith((SRC, FACES)) else [c for a, b in KEEP for c in range(a, b + 1)])
     font.save(os.path.join(OUT, file_name(spec)))
     return spec
 

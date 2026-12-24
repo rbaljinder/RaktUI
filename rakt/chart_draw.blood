@@ -21,6 +21,10 @@ enum ChartMark {
     Tri { a: ChartPt, b: ChartPt, c: ChartPt, ink: ui.Color }
     /// The run between two edges, in `ink` as strong as `veil` says at each height.
     Area { top: Vec<ChartPt>, foot: Vec<ChartPt>, veil: Veil }
+    /// The same on fire, or a bar with the corners of `top` and `foot`. `line` marks its height, over which it reaches where there is `loft`.
+    Fire { top: Vec<ChartPt>, foot: Vec<ChartPt>, ink: ui.Color, base: ui.Color, line: bool, loft: bool }
+    /// An arc on fire, its value at `to`.
+    Ring { o: ChartPt, r: f32, from: f32, to: f32, width: f32, ink: ui.Color, base: ui.Color }
 }
 
 fn chart_line(a: ChartPt, b: ChartPt, width: f32, ink: ui.Color) -> ChartMark { ChartMark.Line { a, b, width, ink, dash: 0.0, gap: 0.0, round: false } }
@@ -157,8 +161,8 @@ fn stroke_through(mut out: Vec<ChartMark>, pts: Vec<ChartPt>, smooth: bool, widt
 
 // Painting
 
-/// How a mark is painted: 0 boxes, 1 words, 2 triangles, 3 lines, 4 an area.
-fn ChartMark.kind(m: ChartMark) -> u64 { match m { .Block { .. } => 0, .Words { .. } => 1, .Tri { .. } => 2, .Area { .. } => 4, _ => 3 } }
+/// How a mark is painted: 0 boxes, 1 words, 2 triangles, 3 lines, 4 an area, 5 a fire.
+fn ChartMark.kind(m: ChartMark) -> u64 { match m { .Block { .. } => 0, .Words { .. } => 1, .Tri { .. } => 2, .Area { .. } => 4, .Fire { .. } | .Ring { .. } => 5, _ => 3 } }
 
 /// How many strokes a mark may take of a canvas's 256.
 fn ChartMark.cost(m: ChartMark) -> u64 { match m { .Curve { .. } => 16, _ => 1 } }
@@ -169,12 +173,17 @@ fn paint_chart<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, key: str, w: f32, h: f32
         v.decorative()
         if t.manner.plot == "braille" { return plot_in_dots(mut v, t, w, h, marks) }
         let n = marks.len()
+        let burns = false
+        for m in marks { if m.kind() == 5 { burns = true } }
+        let tick = if burns { flicker(mut v, t) } else { 0.0 }
         let i: u64 = 0
         while i < n {
             let kind = marks[i].kind()
             let to = i + 1
             if kind == 4 {
                 paint_area(mut v, i, w, h, marks[i])
+            } else if kind == 5 {
+                v.stack_ix(i, ui.Box.fixed(w, h)) { v => paint_fire(mut v, t, marks[i], tick) }
             } else if kind < 2 {
                 while to < n && (marks[to].kind() == kind || (kind == 0 && marks[to].kind() == 1)) { to += 1 }
                 // Boxes are painted before words, whatever order they were given in.
@@ -220,6 +229,8 @@ fn plot_in_dots<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, w: f32, h: f32, marks: 
                 .Arc { ink, .. } => ink
                 .Tri { ink, .. } => ink
                 .Area { veil, .. } => veil.ink
+                .Fire { ink, .. } => ink
+                .Ring { ink, .. } => ink
             }
             let on = Dots { w: (w / step).ceil().to_u64(), h: (h / step).ceil().to_u64(), on: [] }
             on.on = [false for _k in 0..on.w * on.h]
@@ -326,6 +337,48 @@ fn paint_stroke(mut c: ui.canvas.Ctx, m: ChartMark) {
         .Tri { a, b, c: d, ink } => c.tri_solid(a.on(), b.on(), d.on(), ink, 0u32)
         _ => ()
     }
+}
+
+/// A fire in columns of pixels as wide as the look has them, or as go evenly into a bar.
+fn paint_fire<Msg>(mut v: ui.View<Msg>, t: rakt.Theme, m: ChartMark, tick: f32) {
+    if m is .Ring { o, r, from, to, width, ink, base } { return burn_ring(mut v, BurningRing { x: o.x.to_f32(), y: o.y.to_f32(), r, from, to, width }, t.manner.fire * 0.875, ink, base, tick) }
+    let .Fire { top, foot, ink, base, line, loft } = m else { return }
+    let inks = flames(ink, base)
+    let last = top.len() - 1
+    let (x, y, w, h) = (top[0].x.to_f32(), top[0].y.to_f32(), (top[last].x - top[0].x).to_f32(), (foot[0].y - top[0].y).to_f32())
+    if line { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink.with_alpha(0.07) }) }
+    // Larger pixels where a window holds more fire than can be drawn.
+    let px = t.manner.fire
+    let mesh: Vec<ui.engine.TriInst> = []
+    for _try in 0..6 {
+        let f = burning_shape(top, foot, px)
+        mesh = burn(f, inks, tick, if loft { (44.0 / px).round() } else { 0.0 })
+        if room_for(v, mesh.len() + 2) { break }
+        mesh.clear()
+        px *= 1.6
+    }
+    if mesh.len() == 0 && line { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, w, h), fill: ink }) }
+    if line { texel(mut mesh, ui.Rect.new(x, y - 1.0, w, 2.0), mark_of(ink, base)) }
+    v.tris(mesh[..])
+}
+
+/// The columns of pixels under a mark's upper edge, as wide as go into it.
+fn burning_shape(top: Vec<ChartPt>, foot: Vec<ChartPt>, px: f32) -> Burning {
+    let last = top.len() - 1
+    let (x0, x1) = (top[0].x, top[last].x)
+    let n = std.f64.max(1.0, std.f64.round((x1 - x0) / px.to_f64())).to_u64()
+    let step = std.f64.max(0.01, (x1 - x0) / n.to_f64())
+    let f = Burning { x: x0.to_f32(), step: step.to_f32(), top: [], foot: [] }
+    let k: u64 = 1
+    for i in 0..n {
+        let x = x0 + (i.to_f64() + 0.5) * step
+        while k < last && top[k].x < x { k += 1 }
+        let wide = top[k].x - top[k - 1].x
+        let u = if wide > 0.0 { (x - top[k - 1].x) / wide } else { 0.0 }
+        f.top.push((top[k - 1].y + (top[k].y - top[k - 1].y) * u).to_f32())
+        f.foot.push((foot[k - 1].y + (foot[k].y - foot[k - 1].y) * u).to_f32())
+    }
+    f
 }
 
 /// An area as a mesh: its colour changes evenly from corner to corner, so each slice is cut into three to follow the fade.

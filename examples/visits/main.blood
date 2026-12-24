@@ -1,0 +1,123 @@
+/// A day's visits to a blood donation centre, kept in SQLite or behind an API.
+///
+///     visits                               from the file visits.db
+///     visits http://127.0.0.1:8124         from the API at that address
+///     visits serve                         that API, on port 8124
+///
+/// The site shows the parts between the lines that begin with `// Page:`.
+namespace visits
+
+// Page: state
+/// All the window knows.
+pub struct Day {
+    visits: rakt.Remote<Vec<Visit>>
+    edits: rakt.Edits<Visit>
+}
+
+/// All that can happen to it.
+pub enum Msg {
+    Open
+    Given { visit: Visit }
+    Came { want: Want, got: Result<Vec<Visit>, str> }
+}
+// Page: end
+
+/// What it can ask of its source.
+@derive(std.Json)
+pub enum Want { Today, Save { visit: Visit } }
+
+pub fn Day.new() -> Day { Day { visits: rakt.Remote {}, edits: rakt.Edits {} } }
+
+impl rakt.LiveApp<Msg, Want, Vec<Visit>> for Day {
+    fn draw(s: Day, t: rakt.Theme, mut v: ui.View<Msg>) {
+        let ground = v.style(ui.Style { bg: .Some(t.ground()) })
+        v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill, gap: t.gap(.Field), pad: ui.Insets.all(24.0) }) { v =>
+            rakt.heading(mut v, t, "title", .Lg, "Visits today")
+            rakt.remote(mut v, t, "visits", s.visits, .Open, { v, all => list(mut v, t, s, all) })
+        }
+    }
+
+    // Page: on
+    fn on(
+        mut s: Day, mut _t: rakt.Theme, msg: Msg,
+        mut _cmds: ui.Cmds<Msg>, mut wants: rakt.Wants<Want>,
+    ) {
+        match msg {
+            .Open => {
+                s.visits.ask()
+                wants.read("today", .Today)
+            }
+            .Given { visit } => {
+                let now = Visit { given: true, ..visit.clone() }
+                s.edits.put(now.clone())
+                wants.write("visit ${now.id}", .Save { visit: now })
+            }
+            .Came { want, got } => {
+                if want is .Save { visit } { s.edits.answered(rakt.Keyed.key(visit)) }
+                s.visits.take(got.clone())
+            }
+        }
+    }
+    // Page: end
+
+    fn came(want: Want, got: Result<Vec<Visit>, str>) -> Msg { .Came { want: want.clone(), got: got.clone() } }
+}
+
+fn list(mut v: ui.View<Msg>, t: rakt.Theme, s: Day, all: Vec<Visit>) {
+    let spec = rakt.ItemsSpec {}
+    rakt.item_list(mut v, t, "list", spec) { v => for i in 0..all.len() {
+        // Page: row
+        let visit = s.edits.over(rakt.Keyed.key(all[i]), all[i])
+        rakt.item_row(mut v, t, spec.at(i, all.len()), visit.item()) { v =>
+            if visit.given {
+                rakt.badge(mut v, t, "given", "Has given", rakt.BadgeSpec { tone: .Good })
+            } else {
+                let small = rakt.ButtonSpec { size: .Sm }
+                let press = Msg.Given { visit: visit.to_owned() }
+                rakt.button(mut v, t, "give", "Has given", small, move press)
+            }
+        }
+        // Page: end
+    } }
+}
+
+fn Visit.item(o: Visit) -> rakt.Item { rakt.Item { title: o.name.clone(), note: "Blood group ${o.group}", meta: o.at.clone() } }
+
+// Page: work
+/// Runs beside the window, which never waits for it.
+pub fn work(want: Want) -> Result<Vec<Visit>, str> needs { Visits } {
+    try {
+        match want {
+            .Today => .Ok(Visits.today()?)
+            .Save { visit } => .Ok(Visits.save(visit)?)
+        }
+    } catch { Refused { why } => .Err(why) }
+}
+// Page: end
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, sql.Error, http.RouteConflict } {
+    let api = std.os.args().get(0) ?? ""
+    provide { std.tasks.PoolTasks, ui.WindowHost, http.DnsLookup } {
+        if api == "serve" {
+            provide { sql.sqlite.Open("visits.db", .{}) } { provide { Visits.Sql } { provide { VisitsApi.Served, VisitsApi.App } { http.serve(8124u16)? } } }
+            return 0u8
+        }
+        let t = rakt.Theme.load("assets", "lumen", "blood", .Light)?
+        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+            rakt.live.run("Visits", 560.0, 520.0, move t, Day.new(), Msg.Open) { want => answer(want, api) }
+        }
+    }
+}
+
+// Page: provide
+fn answer(want: Want, api: str) -> Result<Vec<Visit>, str>
+    needs { std.sys.Fs, http.Client }
+{
+    if api.len() > 0 {
+        return provide { http.Call.FromClient, Visits.Http(api) } { work(want) }
+    }
+    provide { sql.sqlite.Open("visits.db", .{}), Visits.Sql } {
+        work(want)
+    } catch { e => .Err(refused(e).why) }
+}
+// Page: end

@@ -117,6 +117,22 @@ Lines, blocks, shades and braille are drawn as shapes on the cell and not taken 
 `rakt.cells` draws a row of such characters in a component of your own, `rakt.Dots` is a field to plot on, `rakt.banner` writes large.
 With `Theme.motion = .Still` nothing blinks, turns or comes in, and assistive technology is told the whole words from the start.
 
+### Fire
+
+`looks/brimstone.blood` is iron over a fire: plates with a lit edge and rivets, figures as large as a gauge's, and what a chart is
+filled with burns. Any look can have what it is made of:
+
+| | |
+|---|---|
+| `fire` | how large a pixel of flame is, in points: bars, areas, meters and gauges burn, and a line says where the true value is |
+| `forged` | main buttons have a molten core; flames climb under the pointer, a press strikes sparks |
+| `embers` | how strong the light of a fire under the page is, with cracks in the ground and sparks that rise |
+| `p.rule = .Plate` | a two-toned edge, `p.ink` its light and dark sides, and a rivet in each corner of a box large enough |
+| `p.cast` on letters | the edge they stand on |
+
+A fire is worked out from its place and the time, twelve times a second and only while some of it is in the window. With
+`Theme.motion = .Still`, and in pictures, the flames stand still.
+
 To wear it, put it into the `looks` package, name it in `looks/main.blood`, and write its tables and cut its faces:
 
     blood run looks.main -- harbor
@@ -131,8 +147,8 @@ let t = rakt.dress(looks.Harbor {}, "assets", "tide", .Light)?
 
 A look can start from any that has roots, in `assets/roots`: `lumen` and `mono`. They say what each number of each part hangs on,
 and were measured in a browser once; `node tools/extract.mjs --roots --look parlor` measures another. When an
-area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood` and
-`looks/ichor.blood` are whole looks made this way.
+area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood`,
+`looks/ichor.blood` and `looks/brimstone.blood` are whole looks made this way.
 
 ## A theme file of mistri's
 

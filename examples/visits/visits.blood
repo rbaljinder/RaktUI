@@ -1,0 +1,80 @@
+/// The visits, and the places they can come from.
+namespace visits
+
+@derive(Eq, Show, std.Json, sql.Table)
+@sql.Table(name: "visits")
+pub struct Visit { pub id: i64, pub at: str, pub name: str, pub group: str, pub given: bool }
+
+impl rakt.Keyed for Visit { fn key(o: Visit) -> str { "${o.id}" } }
+
+/// Why a source did not do what it was asked, in words for the reader.
+pub struct Refused { pub why: str }
+
+// Page: service
+/// What the window needs of its source, whatever that is.
+pub service Visits {
+    fn today() -> Vec<Visit> fails { Refused }
+    /// Returns the day as it is then.
+    fn save(visit: Visit) -> Vec<Visit> fails { Refused }
+}
+
+pub layer Visits.Sql: Visits needs { sql.Db } {
+    fn today() -> Vec<Visit> fails { Refused } {
+        day() catch { e => fail refused(e) }
+    }
+    fn save(visit: Visit) -> Vec<Visit> fails { Refused } {
+        let _ = Visit.update(visit) catch { e => fail refused(e) }
+        day() catch { e => fail refused(e) }
+    }
+}
+// Page: end
+
+pub layer Visits.Http(base: str): Visits needs { http.Call } {
+    fn today() -> Vec<Visit> fails { Refused } {
+        api(base).today() catch { e => fail unanswered(e) }
+    }
+    fn save(visit: Visit) -> Vec<Visit> fails { Refused } {
+        api(base).save(visit.id, visit) catch { e => fail unanswered(e) }
+    }
+}
+
+fn api(base: str) -> VisitsApi.Client { VisitsApi.Client { base: base.clone() } }
+
+/// The day's visits by the clock; made up the first time.
+fn day() -> Vec<Visit> needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(Visit.create_table_sql(.Sqlite))?
+    if sql"SELECT count(*) FROM visits".scalar<i64>()? == 0 { for o in made_up() { let _ = Visit.insert(o)? } }
+    sql"SELECT * FROM visits ORDER BY at".query_as<Visit>()?
+}
+
+pub fn refused(e: sql.Error) -> Refused { Refused { why: match e { .Busy => "The database is busy.", _ => "The database answered $e." } } }
+
+fn unanswered(e: http.ClientError) -> Refused { Refused { why: if e is .Response { .. } { "The server does not accept this." } else { "The server cannot be reached." } } }
+
+impl http.Status for Refused { fn status(_r: Refused) -> u16 { 422u16 } }
+
+/// The API, for the server and for its clients.
+@derive(http.Api)
+pub service VisitsApi {
+    @http.get(path: "/visits")
+    fn today() -> Vec<Visit> fails { Refused }
+    @http.put(path: "/visits/{id}")
+    fn save(id: i64, visit: Visit) -> Vec<Visit> fails { Refused }
+}
+
+pub layer VisitsApi.Served: VisitsApi needs { Visits } {
+    fn today() -> Vec<Visit> fails { Refused } { Visits.today()? }
+    fn save(id: i64, visit: Visit) -> Vec<Visit> fails { Refused } { Visits.save(Visit { id, ..visit.clone() })? }
+}
+
+/// Nobody's visits.
+pub fn made_up() -> Vec<Visit> {
+    [
+        Visit { id: 1, at: "10:00", name: "Ngozi Eze", group: "O+", given: true },
+        Visit { id: 2, at: "10:10", name: "Linnea Berg", group: "AB+", given: true },
+        Visit { id: 3, at: "10:15", name: "Omar Farouk", group: "A+", given: false },
+        Visit { id: 4, at: "10:20", name: "Mei Chen", group: "O+", given: false },
+        Visit { id: 5, at: "10:35", name: "Zanele Dube", group: "O-", given: false },
+        Visit { id: 6, at: "10:45", name: "Aleksander Nowak", group: "A+", given: false },
+    ]
+}

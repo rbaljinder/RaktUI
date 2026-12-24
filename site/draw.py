@@ -9,8 +9,9 @@ from concurrent.futures import ThreadPoolExecutor
 from PIL import Image
 
 root = pathlib.Path(__file__).resolve().parent.parent
-LOOKS = ['workshop', 'lumen', 'mono', 'ledger', 'atelier', 'graphite', 'gallery', 'parlor', 'signal', 'porcelain', 'storefront', 'vein', 'ichor']
+LOOKS = ['workshop', 'lumen', 'mono', 'ledger', 'atelier', 'graphite', 'gallery', 'parlor', 'signal', 'porcelain', 'storefront', 'vein', 'ichor', 'brimstone']
 PALETTES = ['blood', 'crimson', 'safety', 'amber', 'moss', 'fern', 'emerald', 'teal', 'sky', 'cobalt', 'violet', 'plum', 'rose', 'slate', 'ink']
+OWN = {'brimstone': ['brimstone', 'bile'], 'vein': ['bone']}
 out = root / 'site/out/pictures/window'
 out.mkdir(parents=True, exist_ok=True)
 
@@ -25,7 +26,7 @@ def draw(job):
     return to
 
 wanted = sys.argv[1:] or LOOKS
-jobs = [(l, p, m) for m in ('light', 'dark') for l in wanted for p in PALETTES]
+jobs = [(l, p, m) for m in ('light', 'dark') for l in wanted for p in PALETTES + OWN.get(l, [])]
 with ThreadPoolExecutor(2) as pool:
     made = list(pool.map(draw, jobs))
 print(len(made), 'pictures,', sum(p.stat().st_size for p in made) // 1024, 'KB')

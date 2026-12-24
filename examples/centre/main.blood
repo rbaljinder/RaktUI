@@ -4,14 +4,19 @@
 ///     centre --look parlor --palette teal --dark     in another look
 ///     centre --open drives                           start at a page, or at find, book, new, looks, alerts, a drive's code
 ///     centre --picture FILE --size 1440x900          save it as a PNG, without a window
+///     centre --film DIR --hand 1200,110,14,24,27     36 pictures a twelfth of a second apart, the pointer at 1200,110
+///                                                    from the 14th on, pressing at the 24th and letting go at the 27th
 ///
 /// Run it from the repository's root, or say where the looks are with `--assets DIR`.
 namespace centre
 
-struct Asked { assets: str, look: str, palette: str, dark: bool, picture: str, open: str, w: f32, h: f32 }
+/// A strip: where to, how many pictures a twelfth of a second apart, and where the pointer comes, presses and lets go, at which.
+struct Film { dir: str = "", many: u64 = 36, x: f32 = 0.0, y: f32 = 0.0, comes: u64 = 999, down: u64 = 999, up: u64 = 999 }
+
+struct Asked { film: Film, assets: str, look: str, palette: str, dark: bool, picture: str, open: str, w: f32, h: f32 }
 
 fn asked() -> Asked needs { std.sys.Env } {
-    let a = Asked { assets: "assets", look: "lumen", palette: "blood", dark: false, picture: "", open: "", w: 1440.0, h: 900.0 }
+    let a = Asked { film: Film {}, assets: "assets", look: "lumen", palette: "blood", dark: false, picture: "", open: "", w: 1440.0, h: 900.0 }
     let args = std.os.args()
     for i in 0..args.len() {
         if args[i] == "--dark" { a.dark = true }
@@ -23,6 +28,12 @@ fn asked() -> Asked needs { std.sys.Env } {
             "--palette" => { a.palette = move next }
             "--open" => { a.open = move next }
             "--picture" => { a.picture = move next }
+            "--film" => { a.film.dir = move next }
+            "--hand" => {
+                let by = [x.parse_u64() ?? 0 for x in next.split(",")]
+                if by.len() == 5 { a.film = Film { x: by[0].to_f32(), y: by[1].to_f32(), comes: by[2], down: by[3], up: by[4], ..a.film } }
+            }
+            "--pictures" => { a.film = Film { many: next.parse_u64() ?? 36, ..a.film } }
             "--size" => {
                 let by = next.split("x")
                 if by.len() == 2 {
@@ -54,6 +65,7 @@ pub fn main() -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
 
 fn show(a: Asked) -> u8 needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, std.Malformed } {
     let t = rakt.Theme.load(a.assets, a.look, a.palette, if a.dark { .Dark } else { .Light })?
+    if a.film.dir.len() > 0 { return if film(a, move t) { 0u8 } else { 3u8 } }
     if a.picture.len() > 0 { return if picture(a, move t) { 0u8 } else { 3u8 } }
     let centre = Centre.new(t)
     centre.run(mut t, a.open)
@@ -77,4 +89,38 @@ fn picture(a: Asked, move t: rakt.Theme) -> bool needs { ui.WindowHost } {
     let kind = rakt.settle(mut scene, mut sh, mut app)
     let _ = sh.present_offscreen(mut scene, kind, false)
     sh.screenshot(a.picture)
+}
+
+const FRAME_NS: u64 = 83_000_000
+
+fn film(a: Asked, move t: rakt.Theme) -> bool needs { ui.WindowHost } {
+    let sh = ui.Window.open(a.w, a.h, CENTRE, if a.dark { ui.tokens.Theme.Dark } else { ui.tokens.Theme.Light }, ui.SurfaceMode.Headless {})
+    if !sh.is_open() { return false }
+    defer sh.close()
+    t.density = .Compact
+    t.register(mut sh)
+    let _ = t.upload(mut sh)
+    let scene = ui.Scene.new<Msg>(a.w, a.h)
+    let centre = Centre.new(t)
+    centre.run(mut t, a.open)
+    centre.arrange(t)
+    let app = rakt.Dressed { app: move centre, theme: move t }
+    // A second first, for what comes in.
+    for n in 0..12 + a.film.many {
+        // Ten steps to a picture, as a window would have them.
+        for k in 0..10 {
+            scene.input(mut app, .Tick { now_ns: (n * 10 + k + 40) * FRAME_NS / 10 })
+            if n >= 12 && k == 0 {
+                let (i, x, y) = (n - 12, a.film.x, a.film.y)
+                if i == a.film.comes { scene.input(mut app, .Move { x, y }) }
+                if i == a.film.down { scene.input(mut app, .Down { x, y }) }
+                if i == a.film.up { scene.input(mut app, .Up { x, y }) }
+            }
+            if app.theme.follow(scene) { scene.invalidate() }
+            let kind = rakt.settle(mut scene, mut sh, mut app)
+            let _ = sh.present_offscreen(mut scene, kind, false)
+        }
+        if n >= 12 && !sh.screenshot("${a.film.dir}/${(n - 12) / 10}${(n - 12) % 10}.png") { return false }
+    }
+    true
 }

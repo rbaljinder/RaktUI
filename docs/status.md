@@ -194,6 +194,9 @@ Still off: a caller's button in the top bar at phone width is 2 points narrower 
 are still thin strokes; bars and heatmaps in charts from blocks, where only lines, curves and areas are in dots; arrows at the ends of
 scroll bars; components whose roots of `mono` are not measured yet have their sizes in points, not in cells.
 
+**looks/brimstone** (the forge), for 0.0.2: its fires are drawn in triangles, so a window holds at most 8192 of them and larger pixels
+above that; small pictures would do it finer. Pickers, switches and icon buttons are not forged yet, dialogs come in as in lumen.
+
 **ai**: the app clears "Copied" after a moment, and gives the next item's name
 (`review_name`) the keyboard after a decision; the line to pull the panel wider by goes back to its own width with Alt+Backspace
 only, not with a double click, and lights up a point further in.
