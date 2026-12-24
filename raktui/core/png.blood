@@ -1,0 +1,90 @@
+/// PNG files, read into their pixels.
+namespace raktui
+
+/// The pixels of a PNG file: what a browser, a phone or the screenshot key of a computer saves. One that is written in seven passes is refused.
+pub fn Pixels.read(png: [u8]) -> Pixels fails { std.Malformed } {
+    let start: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    if png.len() < 33 { fail std.Malformed { at: 0 } }
+    for i in 0..8 { if png[i] != start[i] { fail std.Malformed { at: i } } }
+    let (w, h) = (four(png, 16), four(png, 20))
+    let (deep, kind) = (png[24].to_u64(), png[25])
+    // How many numbers a pixel is: grey, a colour, one of a list, grey and alpha, a colour and alpha.
+    let many: u64 = match kind { 0u8 | 3u8 => 1, 2u8 => 3, 4u8 => 2, 6u8 => 4, _ => fail std.Malformed { at: 25 } }
+    if png[28] != 0u8 || w == 0 || h == 0 || w > 16384 || h > 16384 { fail std.Malformed { at: 28 } }
+    if !(deep == 8 || deep == 16 && kind != 3u8 || deep < 8 && (deep == 1 || deep == 2 || deep == 4) && many == 1) { fail std.Malformed { at: 24 } }
+    let packed: Vec<u8> = []
+    let listed: Vec<u8> = []
+    let clear: Vec<u8> = []
+    let at = 8u64
+    while at + 12 <= png.len() {
+        let long = four(png, at)
+        if long > png.len() - at - 12 { fail std.Malformed { at } }
+        let body = png[at + 8..at + 8 + long]
+        match std.text.from_utf8_lossy(png[at + 4..at + 8]) {
+            "IDAT" => packed.push_bytes(body)
+            "PLTE" => listed.push_bytes(body)
+            "tRNS" => clear.push_bytes(body)
+            "IEND" => break
+            _ => {}
+        }
+        at += long + 12
+    }
+    let bits = many * deep
+    let row = (w * bits + 7) / 8
+    let whole = (row + 1) * h
+    if packed.len() < 6 { fail std.Malformed { at } }
+    // Two bytes say how it is packed, four at the end are a sum.
+    let raw = try { std.compress.deflate.inflate_raw(packed[2..], whole)? } catch { _ => fail std.Malformed { at: 33 } }
+    if raw.len() != whole { fail std.Malformed { at: 33 } }
+    let back = (bits + 7) / 8
+    for y in 0..h {
+        let from = y * (row + 1) + 1
+        let how = raw[from - 1]
+        for x in 0..row {
+            let i = from + x
+            let left = if x >= back { raw[i - back].to_u64() } else { 0 }
+            let up = if y > 0 { raw[i - row - 1].to_u64() } else { 0 }
+            let far = if y > 0 && x >= back { raw[i - row - 1 - back].to_u64() } else { 0 }
+            let add: u64 = match how { 0u8 => 0, 1u8 => left, 2u8 => up, 3u8 => (left + up) / 2, 4u8 => nearest_of(left, up, far), _ => fail std.Malformed { at: 33 } }
+            raw[i] = ((raw[i].to_u64() + add) & 255).to_u8()
+        }
+    }
+    let rgba: Vec<u8> = Vec.with_capacity(w * h * 4)
+    let step = deep / 8
+    let most = (1u64 << (if deep < 8 { deep } else { 8 })) - 1
+    for y in 0..h {
+        let from = y * (row + 1) + 1
+        for x in 0..w {
+            let one = if deep >= 8 { raw[from + x * many * step].to_u64() } else { (raw[from + x * deep / 8].to_u64() >> (8 - deep - x * deep % 8)) & most }
+            let of: (u64, u64, u64, u64) = match kind {
+                3u8 => {
+                    if one * 3 + 2 >= listed.len() { fail std.Malformed { at: 33 } }
+                    (listed[one * 3].to_u64(), listed[one * 3 + 1].to_u64(), listed[one * 3 + 2].to_u64(), if one < clear.len() { clear[one].to_u64() } else { 255 })
+                }
+                0u8 | 4u8 => {
+                    let grey = one * 255 / most
+                    (grey, grey, grey, if kind == 4u8 { raw[from + (x * 2 + 1) * step].to_u64() } else { 255 })
+                }
+                _ => {
+                    let i = from + x * many * step
+                    (one, raw[i + step].to_u64(), raw[i + step * 2].to_u64(), if kind == 6u8 { raw[i + step * 3].to_u64() } else { 255 })
+                }
+            }
+            rgba.push(of.0.to_u8())
+            rgba.push(of.1.to_u8())
+            rgba.push(of.2.to_u8())
+            rgba.push(of.3.to_u8())
+        }
+    }
+    Pixels { w, h, rgba }
+}
+
+fn four(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 24) | (b[at + 1].to_u64() << 16) | (b[at + 2].to_u64() << 8) | b[at + 3].to_u64() }
+
+/// Whichever of the three is nearest to the first two less the third.
+fn nearest_of(left: u64, up: u64, far: u64) -> u64 {
+    let (a, b, c) = (gap_of(up, far), gap_of(left, far), gap_of(left + up, far * 2))
+    if a <= b && a <= c { left } else if b <= c { up } else { far }
+}
+
+fn gap_of(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }

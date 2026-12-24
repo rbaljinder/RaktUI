@@ -25,6 +25,8 @@ anything new. What is known to be off stands in [status](status.md).
   right. See [languages](languages.md).
 - **One file to hand over.** An app can have its look and letters inside the program: 4.6 MB for one with a chart, a table and a drawn answer.
   See [what an app ships](theming.md#what-an-app-ships).
+- **Your own controls, kept.** A test holds a component against a picture of the control you have, and names the parts of the look that are
+  still off.
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
 
 ## Now

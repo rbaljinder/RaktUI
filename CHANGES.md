@@ -4,7 +4,18 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `dd8d7a31`
+## Next, after `cd2e829e`
+
+**New**
+
+- `raktui.matches` holds one component against a picture of an app's own control, and says where they differ and which parts of the look are drawn
+  there, with what they are now: `button.FACE_PRIMARY_MD: h 40, radius 10, padding 0 12`. It needs no window and runs in a test.
+  `MatchSpec.browser` is for pictures from a browser, `Theme.said` says what a part is, and `raktui.parts.name_of` what it is called.
+  *Make it look like what you have* in `docs/theming.md` goes through it for one button, and `examples/alike` is that button.
+- `Pixels.read` reads a PNG file, for `raktui.changed_places` and `Theme.keep_picture`.
+- `t.live.alone` keeps controls as high as the look has them in a window as small as a phone's.
+
+## `cd2e829e`, 24 December 2026, after `dd8d7a31`
 
 **New**
 

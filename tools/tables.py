@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Checks that every look has a measurement for every part the widgets name: `tools/extract.mjs` was run for all looks since
-the parts last changed. A look left behind draws one part with another's sizes."""
-import pathlib, re, sys
+the parts last changed. A look left behind draws one part with another's sizes. `tools/names.py` has the parts' names."""
+import pathlib, re, subprocess, sys
 
 root = pathlib.Path(__file__).resolve().parent.parent
 behind = []
@@ -14,4 +14,5 @@ for parts in sorted((root / 'raktui/parts').glob('*.blood')):
         measured = int(table.open().readline().split()[1]) if table.exists() else 0
         if measured != max(named) + 1: behind.append(f'{area} in {look.name}: {measured} of {max(named) + 1} parts')
 print('\n'.join(behind) or 'every look is measured')
-sys.exit(1 if behind else 0)
+named = subprocess.run([sys.executable, str(root / 'tools/names.py'), '--check']).returncode
+sys.exit(1 if behind or named else 0)

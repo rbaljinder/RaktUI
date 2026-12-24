@@ -218,6 +218,56 @@ and were measured in a browser once; `node tools/extract.mjs --roots --look parl
 area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood`,
 `looks/ichor.blood`, `looks/brimstone.blood` and the four above are whole looks made this way.
 
+## Make it look like what you have
+
+An app that has controls of its own can move to RaktUI without anybody noticing. `parts` sets every part by name, and `raktui.matches`
+says which are still off: it draws one component without a window and holds it against a picture of the control you have. For one button
+it goes like this; `examples/alike` is all of it, for a button drawn with plain `ui`.
+
+**1. Take the pictures.** One for each state, `rest`, `hover`, `pressed`, `focus` and `disabled`, by day and by night, with some of the page
+round the button. Twice as many pixels as points is best, since the colour of thin letters is hard to tell in fewer. A screenshot does, saved
+as PNG. On a Mac choose the display's sRGB profile for it, or its colours are not the ones you wrote down.
+
+**2. Draw the same with RaktUI.** The same page, the same place, the same words, and what is not the look's to say, such as a width:
+
+```blood
+fn draw(a: raktui.Dressed<bool>, mut v: ui.View<()>) {
+    let page = v.style(ui.Style { bg: .Some(a.theme.ground()) })
+    v.col("page", ui.Box { style: page, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+        v.row("room", ui.Box { w: .Fixed { pt: 136.0 }, h: .Hug }) { v =>
+            raktui.button(mut v, a.theme, "give", "Give blood", raktui.ButtonSpec { variant: .Primary, block: true, disabled: a.app }, ())
+        }
+    }
+}
+```
+
+**3. Write the look,** as far as you know it, and ask. The picture is 200 by 72 points here, and `false` is what `draw` gets as `a.app`:
+
+```blood
+let t = raktui.dress(Mine {}, "assets", "clay", .Light)?
+t.density = .Compact
+t.like_css()
+let off = raktui.matches("button-hover.png", 200.0, 72.0, mut t, false, raktui.MatchSpec { state: .Hover }, draw)?
+```
+
+`.Compact` makes a point a point: a look is drawn an eighth larger otherwise. `t.like_css()` stands words by their line, as a browser and
+plain `ui` do, where RaktUI has the capitals in the middle. An app that keeps its own controls says both when it starts, too.
+
+**4. Set what it names,** until `off.why()` is `.None`. Until then it reads like this, in points from the picture's corner:
+
+    off at 157.5, 16, 10.5 wide and 10.5 high
+        button.FACE_PRIMARY_MD: h 40, radius 10 11 10 10, padding 0 12, gap 6, bg #7a3b28, fg #fff8ef, letters 14, lines 20, inter 600, track -12
+
+The part that covers most of the place is first. To find out, each part is drawn in other colours and what changes is looked at, so what is named is
+what is seen there, whichever way the component draws it.
+
+**5. Keep it as a test,** and no newer RaktUI changes the look without your noticing: `assert off.why() == .None`. The package needs
+`caps: [.Env, .Fs, .Stdio]` and the test `provide { std.sys.Host, ui.WindowHost }`.
+
+What differs only by how the edges of letters are smoothed is left out. A browser smooths corners its own way as well: for a picture from one start
+from `raktui.MatchSpec.browser()`, which finds a corner a point off all the same. `off`, `shade` and `letters` say how far a colour may be off at an
+edge, on an even ground and in letters. With `phone: true` a control is as high as a finger needs it, as in a narrow window.
+
 ## What an app ships
 
 A look is a folder of tables and letters, and there are two ways to give an app one.
