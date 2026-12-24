@@ -207,6 +207,10 @@ Each of these but the first three looks like a slip in mistri. Say so and it is 
 mistri has nothing like `rakt.DrawnAnswer` ([docs/drawn.md](drawn.md)), so no picture is compared with one of its. Tests draw every example in the
 guide, feed it what is broken, endless or out of order, and build the code it writes. No real model has been asked yet: how well one
 keeps to the guide is not known, and `examples/ask` answers with what was written beforehand.
+- The edge of a field and of an outlined button at rest is fainter than 3:1 in Plain, Meridian, Leaf and Delta, as in what they are
+  after. The focus has a ring that can be seen.
+- Words that stand on the page itself right at the foot of Brimstone, by night, where the ground glows, are under 4.5:1 when they
+  are of the faint kind. On cards and panels they are not.
 
 ## Worth a look in mistri
 
@@ -304,5 +308,5 @@ mistri's do not.
 (`TableState.renumber`). A carried head scrolls the columns only while the pointer moves. A cell that is too long is not shown in full
 anywhere. The pointer's shape over a column's edge is set on macOS and Windows; the toolkit has none on Linux.
 
-**everywhere in a window up to 640 wide**: buttons and framed selects are at least 44 points high, as mistri's are; the other field
-controls are not yet.
+**everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high. The cells of a table are
+not, on purpose. The editors have not been looked at in a window 360 wide.

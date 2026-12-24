@@ -121,6 +121,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |
 | `docs/porting.md` | how a component is made and measured |
+| `docs/parity.md` | every component of mistri, and what it is called here |
 | `docs/roadmap.md` | what comes next, in order |
 | `docs/status.md` | what is ported, how close it is, and what is not |
 
