@@ -56,6 +56,8 @@ for one. Then:
     blood build my_app.main -o my_app
     ./my_app
 
+And `python3 tools/page.py ../my-app`, from this folder again, puts the same app in a browser: [docs/web.md](docs/web.md).
+
 | | |
 | --- | --- |
 | `--from counter` | a window, a button and a number; what you get without `--from` |
@@ -118,7 +120,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `looks/` | looks written in Blood, `vein` to `delta`: [theming](docs/theming.md), [Vein](docs/vein.md) |
 | `assets/` | theme tables, fonts and icons, all generated |
 | `reference/` | the same specimens made with mistri's own components, for the browser |
-| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `pack` (an app's assets), `vendor` |
+| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `page` (that app in a browser), `pack` (an app's assets), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
 | `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |

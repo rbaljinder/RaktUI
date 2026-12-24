@@ -28,6 +28,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
+# Where the looks and fonts are: RaktUI's, or the few an app of one's own has gathered with tools/pack.py.
+ASSETS = ROOT / "assets"
 
 # The letters of a font's first file.
 CORE = {*range(0x20, 0x7F), *map(ord, "\u00a0–—‘’“”…•·×−→←↑↓⌘⇧⌥⌃↵€£©°«»‹›✓✕")}
@@ -117,7 +119,7 @@ def wider(out, name, far, more):
         return -1
     family, weight, features, _, _, slant = parts
     file = f"{family}_{weight}_{'alt' if family == 'inter' and 'cv11' in features else '-'}_{slant}.ttf"
-    source = ROOT / "assets/fonts/more" / file
+    source = ASSETS / "fonts/more" / file
     if not source.exists():
         return -1
     files = [f for f, _ in far]
@@ -142,7 +144,7 @@ def fonts(out, kept):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     index, made, more, far = {}, {}, [], []
-    for file in sorted((ROOT / "assets/fonts").glob("*.ttf")):
+    for file in sorted((ASSETS / "fonts").glob("*.ttf")):
         data = file.read_bytes()
         t = tables_of(data)
         key = hashlib.sha256(CUT.encode())
@@ -165,7 +167,7 @@ def fonts(out, kept):
             made[key] = [files[0], more.index(rest) if rest else -1]
         index[file.stem] = [*made[key], *heights(t, file.name), wider(out, file.stem, far, more)]
     (out / "index.json").write_text(json.dumps({"core": ranges(CORE), "more": more, "far": far, "fonts": index}, separators=(",", ":")))
-    shutil.copytree(ROOT / "assets/fonts/licenses", out / "licenses")
+    shutil.copytree(ASSETS / "fonts/licenses", out / "licenses")
 
 
 def named(out):
@@ -182,6 +184,33 @@ def named(out):
     (out / "names.json").write_text(json.dumps(names, separators=(",", ":")))
 
 
+def around(out, given=ASSETS):
+    """Puts the scripts, the looks in `given` and their fonts in `out`."""
+    global ASSETS
+    ASSETS = given
+    shutil.copytree(WEB / "js", out / "js", dirs_exist_ok=True)
+    assets = out / "assets"
+    (assets / "looks").mkdir(parents=True, exist_ok=True)
+    for look in sorted((ASSETS / "themes").iterdir()):
+        pack(look, assets / "looks" / f"{look.name}.txt")
+    # What a look made on the spot is worked out from.
+    for base in sorted((ASSETS / "roots").glob("lumen-*")):
+        pack(base, assets / "looks" / f"roots-{base.name}.txt")
+    shutil.copy(ASSETS / "emoji.rgba", assets)
+    for more in ("samples", "words"):
+        if (ASSETS / more).exists():
+            shutil.copytree(ASSETS / more, assets / more, dirs_exist_ok=True)
+    fonts(assets / "fonts", ROOT / ".artifacts/web-fonts" if given != ROOT / "assets" else out.parent / "web-fonts")
+
+
+def module(package, to, root=ROOT):
+    """Builds the package of a page into one WebAssembly module."""
+    env = dict(os.environ)
+    if shutil.which("clang-20"):
+        env.setdefault("BLOOD_CC", "clang-20")
+    subprocess.run(["blood", "build", package, "--emit", "cdylib", "--target", "wasm32-unknown-unknown", "--opt", "z", "-o", str(to)], cwd=root, env=env, check=True)
+
+
 def main():
     args = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     args.add_argument("apps", nargs="*", default=["centre"])
@@ -193,31 +222,17 @@ def main():
 
     for page in WEB.glob("*.html"):
         shutil.copy(page, a.out)
-    shutil.copytree(WEB / "js", a.out / "js", dirs_exist_ok=True)
+    around(a.out)
     assets = a.out / "assets"
-    (assets / "looks").mkdir(parents=True, exist_ok=True)
-    for look in sorted((ROOT / "assets/themes").iterdir()):
-        pack(look, assets / "looks" / f"{look.name}.txt")
-    # What a look made on the spot is worked out from.
-    for base in sorted((ROOT / "assets/roots").glob("lumen-*")):
-        pack(base, assets / "looks" / f"roots-{base.name}.txt")
-    shutil.copy(ROOT / "assets/emoji.rgba", assets)
-    shutil.copytree(ROOT / "assets/samples", assets / "samples", dirs_exist_ok=True)
-    shutil.copytree(ROOT / "assets/words", assets / "words", dirs_exist_ok=True)
     (assets / "cells.txt").write_text("".join(f"={f.stem}\n{f.read_text().rstrip()}\n" for f in sorted((ROOT / "assets/cells").glob("*.txt"))))
-    fonts(assets / "fonts", a.out.parent / "web-fonts")
     shutil.copy(ROOT / "assets/fonts/faces.txt", assets / "fonts")
     if a.no_wasm:
         if a.names:
             named(a.out)
         return
 
-    env = dict(os.environ)
-    if shutil.which("clang-20"):
-        env.setdefault("BLOOD_CC", "clang-20")
     for app in a.apps:
-        subprocess.run(["blood", "build", f"web.{app}", "--emit", "cdylib", "--target", "wasm32-unknown-unknown",
-                        "--opt", "z", "-o", str(a.out / f"{app}.wasm")], cwd=ROOT, env=env, check=True)
+        module(f"web.{app}", a.out / f"{app}.wasm")
         more = WEB / app / "files.py"
         if more.exists():
             subprocess.run([sys.executable, str(more), str(a.out)], cwd=ROOT, check=True)

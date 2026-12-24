@@ -103,7 +103,7 @@ def main():
         locked = subprocess.run(["blood", "pkg", "lock"], cwd=to).returncode == 0
     except FileNotFoundError:
         locked = False
-    print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name}\n")
+    print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name}\n" + ("" if want.example == "window" else f"\nIn a browser, from RaktUI's folder: python3 tools/page.py {want.folder}\n"))
 
 
 main()

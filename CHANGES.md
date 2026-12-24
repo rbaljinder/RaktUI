@@ -4,7 +4,16 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `cd2e829e`
+## Next, after `612d622e`
+
+**New**
+
+- `python3 tools/page.py ../my-app` puts an app of your own in a browser: it writes what the page calls, builds the module and gathers the look and
+  its fonts in `site/`. What is yours in `web/` is one short file, `app.blood`. *An app of your own* in `docs/web.md` goes through it. A page you
+  wrote by hand works as it did.
+- An app from outside can have `raktui.page` from GitHub: it asked for more than it needs, and was refused.
+
+## `612d622e`, 24 December 2026, after `cd2e829e`
 
 **New**
 

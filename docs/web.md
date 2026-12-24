@@ -17,9 +17,32 @@ The files are static, but have to be served: opened from a folder a browser runs
 
 ## An app of your own
 
-An app is a package `web.<name>`: the exports in `web/centre/page.blood`, with your app's type in place of the centre's.
-`page_open`, `page_turn` and `page_dress` it cannot do without. Without `page_finger`, `page_flick` and `page_reveal` a finger only
-taps, and a phone's keyboard may cover the field.
+One command puts an app you began with `tools/start.py`, or any other that has RaktUI from GitHub, in a browser:
+
+    python3 tools/page.py ../my-app
+    python3 -m http.server 8765 -d ../my-app/site
+
+`site/` is all of it, with the looks and fonts in the app's own `assets` and no others: 3.3 MB for the smallest app, of which a page fetches
+what it draws with. In `web/` in the app's folder two files are yours, `app.blood` and `index.html`, the page round the app:
+
+```blood
+const TITLE: str = "Counter"
+
+fn opened(_t: raktui.Theme) -> my_app.Counter { my_app.Counter { count: 0 } }
+
+/// Optional, for an app of many places: where it stands, for the page's address, and the message that goes where an address says.
+fn place(s: my_app.Counter) -> str { … }
+fn go(link: str) -> my_app.Msg { … }
+
+/// Optional: the message for what the page says with `app.tell(what, said)`, such as news from a server.
+fn told(what: str, said: str) -> my_app.Msg { … }
+```
+
+An app that loads its data (`raktui.LiveApp`) has two more there: `first()`, the message it starts with, and `work(want)`, which does what it
+wants in a worker. A page has no files, so `work` begins by saying that it cannot do that yet; `web/records/app.blood` asks a server and a
+database. `page.blood` beside it, what the browser calls, is written anew by the command each time: `--write` does only that.
+
+A page of your own opens the app so:
 
     import { open } from './js/page.js'
     const app = await open(canvas, { wasm: 'centre.wasm', assets: 'assets', look: 'lumen', palette: 'teal', dark: true })
