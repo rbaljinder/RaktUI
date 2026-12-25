@@ -15,7 +15,7 @@ SPECIAL = ["@name", "@months", "@months short", "@weekdays", "@weekdays short"]
 # Units a language may have its own signs for: "Mo".
 MAY = [", ", "B", "kB", "KB", "MB", "GB", "TB", "PB", "EB", "@weekdays narrow"]
 
-KEPT = ["sign_in_failure", "answer", "submit", "wizard_problem", "date_presets", "range_presets", "table_column_menu", "side_menu", "read_cells", "prepare_edits", "take", "save", "make"]
+KEPT = ["ready_boards", "sign_in_failure", "answer", "submit", "wizard_problem", "date_presets", "range_presets", "table_column_menu", "side_menu", "read_cells", "prepare_edits", "take", "save", "make"]
 
 
 def plain(s):

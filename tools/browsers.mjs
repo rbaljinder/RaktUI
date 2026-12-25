@@ -286,7 +286,7 @@ async function phone(device) {
       await to(i)
       await page.waitForTimeout(16)
     }
-    await page.waitForTimeout(linger)
+    if (typeof linger === 'number') await page.waitForTimeout(linger); else for (let i = 0; i < 50 && !await linger(); i++) await page.waitForTimeout(100)
     await touch('touchEnd')
   }
   // Quick, however busy the machine is.
@@ -433,7 +433,8 @@ async function phone(device) {
     await tap(await copy())
     await expect(note('over more than one line'), 'After 3\nAfter 4', clip)
     const before = await stands('After 4')
-    await drag([end + 2, below + 14], [0, page.viewportSize().height - below - 24], { rest: 60, linger: 700 })
+    // Held there until it does, for a slow machine draws few pictures in a second.
+    await drag([end + 2, below + 14], [0, page.viewportSize().height - below - 24], { rest: 60, linger: async () => ((await where('After 4'))?.[1] ?? GONE) < before - 60 })
     await expect(note('past the edge the page goes along'), true, async () => await stands('After 4') < before - 40)
     await drag([30, page.viewportSize().height * 0.6], [0, 60], { linger: 120 })
     await expect(note('a drag elsewhere scrolls and leaves it taken'), true, bar)

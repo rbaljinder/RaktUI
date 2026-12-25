@@ -57,6 +57,8 @@ pub enum WhiteboardAct {
     Save { at: EaselPlace }
     /// Shows one of its slides, or ends that.
     Slide { ix: Option<u64>, at: EaselPlace }
+    /// Begins with one of `raktui.easel.ready_boards()`.
+    Begin { ix: u64, at: EaselPlace }
 }
 
 /// Does what someone did, from inside an app's `on`.
@@ -101,6 +103,14 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             s.easel.picked = []
             t.aim(at.root)
         }
+        .Begin { ix, at } => {
+            s.settle(at)
+            let all = raktui.easel.ready_boards()
+            if ix >= all.len() { return }
+            let _ = s.hear(all[ix].with([t.say(w) for w in all[ix].words]))
+            s.easel.act(.Use(.Pick))
+            t.aim(at.root)
+        }
         .Save { at } => {
             s.settle(at)
             s.easel.picked = []
@@ -128,6 +138,8 @@ pub struct WhiteboardSpec {
     /// What an empty board says.
     pub title: str = ""
     pub hint: str = ""
+    /// Whether an empty board offers some to begin with.
+    pub begins: bool = true
 }
 
 const EASEL_SHEET: str = "board-sheet"
@@ -196,7 +208,7 @@ fn easel_all<Msg: std.Clone>(
     v.end(move sheet)
     v.on_input { move ev => easel_heard(state, spec, at, ev, on) }
     raktui.grab(mut v, .Any)
-    if e.sheet.shapes.len() == 0 && e.writing == 0 && e.doing is .Nothing && !spec.read_only { easel_empty(mut v, t, spec) }
+    if e.sheet.shapes.len() == 0 && e.writing == 0 && e.doing is .Nothing && !spec.read_only { easel_empty(mut v, t, spec, spec.begins && (e.tool == .Pick || e.tool == .Hand), at, on) }
     if shown is .Some((ix, _)) { easel_showing(mut v, t, ix, state.easel.sheet.slides().len(), at, on) } else {
         easel_head(mut v, t, e, spec, at, on, above)
         easel_foot(mut v, t, e, spec, at, on)
@@ -252,10 +264,46 @@ fn easel_told(t: raktui.Theme, s: raktui.easel.Sheet, spec: WhiteboardSpec) -> s
     if words.len() == 0 { name } else { "$name: ${std.text.join(words, ", ")}" }
 }
 
-fn easel_empty<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: WhiteboardSpec) {
+fn easel_empty<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: WhiteboardSpec, begins: bool, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     v.col("none", ui.Box { w: .Fill, h: .Fill, gap: t.space(.S2), align: .Center, justify: .Center, pad: ui.Insets { left: 24.0, right: 24.0, top: 0.0, bottom: 40.0 } }) { v =>
         raktui.text_in(mut v, "title", t.text(.Md, .Semibold), if spec.title.len() > 0 { spec.title.clone() } else { t.say("Draw something") }, .Hug, t.ink())
         raktui.text_in(mut v, "hint", t.text(.Sm, .Regular), if spec.hint.len() > 0 { spec.hint.clone() } else { t.say("Pick a tool below, or press twice to write.") }, .Hug, t.ink_muted())
+        if begins { easel_begins(mut v, t, at, on) }
+    }
+}
+
+/// The boards to begin with, each drawn small.
+fn easel_begins<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    let all = raktui.easel.ready_boards()
+    let wide = at.room.x > EASEL_NARROW
+    let (w, h, gap): (f32, f32, f32) = if wide { (128.0, 84.0, 10.0) } else { (108.0, 70.0, 8.0) }
+    let tall = h + t.text(.Xs, .Medium).line() + 10.0
+    let each = std.num.min(all.len(), std.num.max((ui.nonneg_f32(at.room.x - 32.0 + gap) / (w + gap)).to_u64(), 1))
+    let rows = (all.len() + each - 1) / each
+    // Not where they would come to lie under the bars.
+    if (tall + gap) * rows.to_f32() > at.room.y - 330.0 { return }
+    let col = v.open_col("begins", ui.Box { w: .Hug, h: .Hug, gap, align: .Center, pad: ui.Insets { left: 0.0, right: 0.0, top: 14.0, bottom: 0.0 } })
+    for r in 0..rows {
+        let row = v.open_row_ix(r, ui.Box { w: .Hug, h: .Hug, gap })
+        for i in r * each..std.num.min((r + 1) * each, all.len()) { easel_begin(mut v, t, all[i], i, w, h, tall, on(WhiteboardAct.Begin { ix: i, at })) }
+        v.end(move row)
+    }
+    v.end(move col)
+}
+
+fn easel_begin<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Ready, i: u64, w: f32, h: f32, tall: f32, move msg: Msg) {
+    let name = t.say(x.name)
+    let sheet = raktui.easel.Sheet {}
+    let _ = sheet.take(x.with([t.say(word) for word in x.words]))
+    let e = raktui.easel.Easel.of(move sheet)
+    let room = raktui.easel.Pt { x: w, y: h }
+    e.room = room
+    if e.sheet.around([y.id for y in e.sheet.shapes]) is .Some(a) { let (to, near) = e.view_of(a, 9.0, 0.0); e.at = to; e.zoom = near }
+    raktui.press(mut v, t, "begin$i", raktui.parts.media.GALLERY_CARD, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: tall }, align: .Center }, name, 0u8, raktui.Wear { clip: true }, move msg) { v, p, _ =>
+        v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center }) { v =>
+            v.stack("small", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { v => easel_shapes(mut v, t, e, room, p.bg ?? t.surface()) }
+            raktui.text_in(mut v, "name", t.text(.Xs, .Medium), name, .Hug, t.ink())
+        }
     }
 }
 
@@ -582,10 +630,11 @@ fn easel_key(e: raktui.easel.Easel, key: ui.KeyIn, m: ui.Mods, read_only: bool) 
         .Char { ch } => {
             if m.opt { return .None }
             if ch == '!' || (ch == '1' && m.shift) { return .Some(.Whole) }
+            // By themselves too: in a browser, with Ctrl they zoom the page.
+            if ch == '=' || ch == '+' { return .Some(.Zoom(1)) }
+            if ch == '-' { return .Some(.Zoom(-1)) }
+            if ch == '0' { return .Some(.Zoom(0)) }
             if main {
-                if ch == '=' || ch == '+' { return .Some(.Zoom(1)) }
-                if ch == '-' { return .Some(.Zoom(-1)) }
-                if ch == '0' { return .Some(.Zoom(0)) }
                 if ch == 'a' { .Some(.All) } else if ch == 'd' { .Some(.Double) } else if ch == 'g' || ch == 'G' { .Some(.Group(!m.shift)) } else if ch == 'z' || ch == 'Z' { .Some(if m.shift { .Redo } else { .Undo }) } else if ch == 'y' { .Some(.Redo) } else { .None }
             } else if ch == '[' { .Some(.Back) } else if ch == ']' { .Some(.Front) } else {
                 let found: Option<raktui.easel.Act> = .None
@@ -696,9 +745,9 @@ fn easel_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, 
     let row = v.open_col("right", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, gap: 8.0, pad: ui.Insets { left: 0.0, right: 16.0, top: 0.0, bottom: foot } })
     easel_map(mut v, t, e, at, on)
     let bar = easel_bar_open(mut v, t, "zoom", t.say("Zoom"))
-    easel_button(mut v, t, "out", t.say("Zoom out"), t.chord("mod+-"), raktui.icons.MINUS, false, 0.0, on(WhiteboardAct.Do { what: .Zoom(-1), at }))
+    easel_button(mut v, t, "out", t.say("Zoom out"), "-", raktui.icons.MINUS, false, 0.0, on(WhiteboardAct.Do { what: .Zoom(-1), at }))
     easel_share(mut v, t, e.zoom, at, on)
-    easel_button(mut v, t, "in", t.say("Zoom in"), t.chord("mod+="), raktui.icons.PLUS, false, 0.0, on(WhiteboardAct.Do { what: .Zoom(1), at }))
+    easel_button(mut v, t, "in", t.say("Zoom in"), "+", raktui.icons.PLUS, false, 0.0, on(WhiteboardAct.Do { what: .Zoom(1), at }))
     easel_bar_close(mut v, t, move bar)
     v.end(move row)
 }

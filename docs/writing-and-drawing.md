@@ -44,7 +44,7 @@ controls at the top left. The board takes the room it is given.
 | Draw | boxes, ovals, diamonds, arrows, lines, a pen, words, sticky notes; <kbd>R</kbd> <kbd>O</kbd> <kbd>D</kbd> <kbd>A</kbd> <kbd>L</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>N</kbd>, <kbd>E</kbd> to rub out |
 | Connect | an arrow let go on a shape holds on to it and follows; pull its middle to bend it |
 | Dress | colour, fill, thickness, dashes, opacity, in front or behind, locked, in a group |
-| Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel to zoom; a small map shows while part of the board is out of sight |
+| Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel, <kbd>+</kbd> and <kbd>-</kbd> to zoom, <kbd>0</kbd> for full size, <kbd>Shift</kbd> <kbd>1</kbd> for all of it; a small map shows while part of the board is out of sight |
 | Present | every box with something in it is a slide, from left to right and row by row; the screen button at the top, then the arrow keys |
 | Take along | copy and paste between boards; words pasted become words, and a flowchart in Mermaid becomes shapes to move |
 | By hand or with a ruler | `sheet.neat` |
@@ -55,6 +55,10 @@ up with every change, which tells an app when to save.
 **Pictures.** `t.keep_picture("hall", w, h, rgba)` gives the theme the pixels, `s.board.picture(t, "hall", "The hall from above")` puts them on the
 board. The sheet keeps only the name, so an app keeps the pixels and hands them over again before it shows a board it has read.
 `raktui.Pixels.read(bytes)` opens a PNG file. With `t.keeps_pictures` a board that is downloaded has them in it.
+
+**Boards to begin with.** An empty board offers five: looking back, tasks, two by two, an idea map and steps, in the app's language. A press puts
+one on the board, and one undo takes it away. `WhiteboardSpec { begins: false }` leaves them out, and `raktui.easel.ready_boards()` lists them for a
+menu of your own.
 
 **Presenting.** `s.board.slide = .Some(0)` starts with the first slide from the app's own button, `.None` ends it, and `sheet.slides()` are the boxes.
 The board moves from one to the next, or jumps where the reader wants less movement.
