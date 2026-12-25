@@ -1,0 +1,61 @@
+diff --git a/pkg/ui/linux/shaders.wgsl.inc b/pkg/ui/linux/shaders.wgsl.inc
+index 956086c1..9cde9c8b 100644
+--- a/pkg/ui/linux/shaders.wgsl.inc
++++ b/pkg/ui/linux/shaders.wgsl.inc
+@@ -365,6 +365,8 @@ fn quad_fs(in: QuadVOut) -> @location(0) vec4<f32> {
+     if (has_shadow) {
+         let sp = p - vec2<f32>(0.0, shadow.y);
+         out_col = vec4<f32>(0.0, 0.0, 0.0, shadow_rounded_box(sp, half_sz, shadow_corner_radius(sp, r4, shadow.x), shadow.x, max_rad <= 0.01) * shadow.w);
++        // A box with no fill has nothing to hide the shadow under it, so it is cut out there.
++        if (fill.w <= 0.0) { out_col *= 1.0 - fill_cov; }
+     }
+     // 2. Partition the shared outer SDF coverage between inner border ring and interior fill
+     //    so outer AA is never double-counted, then composite once over the shadow.
+diff --git a/pkg/ui/linux_shadow_tests.blood b/pkg/ui/linux_shadow_tests.blood
+new file mode 100644
+index 00000000..47f9041e
+--- /dev/null
++++ b/pkg/ui/linux_shadow_tests.blood
+@@ -0,0 +1,42 @@
++/// The Linux renderer's shadow under a box with no fill, read back from what the host drew.
++namespace ui.linux_shadow_tests
++
++priv fn shadow_draw(filled: bool, mut v: ui.View<u64>) {
++    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(40.0), style: v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) }) }) { v =>
++        let ink = ui.Color.from_rgb(0xffffff, 1.0)
++        let card = v.style(ui.Style { radius: 8.0, bg: if filled { .Some(ink) } else { .None }, shadow_blur: 12.0, shadow_dy: 4.0, shadow_alpha: 0.5 })
++        v.rect("card", ui.Box { style: card, w: .Fixed(80.0), h: .Fixed(60.0) })
++    }
++}
++
++/// Blue at `(x, y)` in a 160 by 140 frame, 255 on a white page; empty without a renderer.
++priv fn blue_at(filled: bool, points: [(u64, u64); 2]) -> Vec<u8> needs { ui.WindowHost } {
++    let out: Vec<u8> = []
++    let sh = ui.Window.open(160.0, 140.0, "shadow", .Light, .Headless { scale: .Scale1x })
++    if !sh.is_open() { return out }
++    defer sh.close()
++    let w = ui.Scene.open<u64>(16, 160.0, 140.0)
++    let kind = w.step_host_with(filled, mut sh, shadow_draw)
++    let _ = sh.present_offscreen(mut w, kind, false)
++    let px: buf<u8> = std.buf.filled<u8>(160 * 140 * 4, 0u8)
++    let n = {
++        let all: [u8] = std.buf.slice_u8_mut(mut px, 0u64, 160u64 * 140u64 * 4u64)
++        sh.read_pixels(mut all)
++    }
++    if n == 0u64 { return out }
++    for p in points { out.push(px.get((p.1 * 160u64 + p.0) * 4u64)) }
++    out
++}
++
++test "a box with no fill does not show its own shadow through itself" {
++    provide { ui.WindowHost } {
++        if ui.host_capabilities().is_empty() { return }
++        let points = [(80u64, 70u64), (80u64, 104u64)]
++        let open = blue_at(false, points)
++        let full = blue_at(true, points)
++        if full.len() == 0 { return }
++        // Inside it is the page; below, the same shadow as the filled box has.
++        assert full[0] == 255 && full[1] < 240
++        assert open[0] == 255 && open[1] == full[1]
++    }
++}

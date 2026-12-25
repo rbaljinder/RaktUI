@@ -1,0 +1,339 @@
+diff --git a/pkg/ui/routing/routes.blood b/pkg/ui/routing/routes.blood
+index 4fa75b2e..5faa87fc 100644
+--- a/pkg/ui/routing/routes.blood
++++ b/pkg/ui/routing/routes.blood
+@@ -72,7 +72,7 @@ pub struct ScrollRange { key: u64, height: f32, most: f32, pub overscroll: ui.Ov
+ 
+ /// Scroll node `i`'s viewport height as laid out, and how far its content can move in it.
+ @budget(max_heap_allocs: 0)
+-priv fn laid_scroll_range(decl: Decl, laid: Laid, i: u64, id: ui.Id) -> ScrollRange {
++fn laid_scroll_range(decl: Decl, laid: Laid, i: u64, id: ui.Id) -> ScrollRange {
+     let height = scroll_viewport_h(decl, i, laid.target[i])
+     let extent = content_h_laid(decl, i, laid.target)
+     let most = if height > 0.0 { ui.nonneg_f32(extent - height) } else { 0.0 }
+@@ -658,6 +658,68 @@ pub fn Scene.control<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.authority.Pick>
+     if ui.authority.admit(w.authority, p) is .Some(_) { .Some(p) } else { .None }
+ }
+ 
++/// Works out, from the innermost out, where each `Scroll` around node `i` has to stand for all of
++/// it to show, with up to 8 pt to spare, and scrolls there when `go`. True when that is not where
++/// they stand; `.None` when something else on the way cuts the node off.
++@budget(max_heap_allocs: 0)
++fn Scene.scroll_into_view<Msg>(mut w: Scene<Msg>, i: u64, go: bool) -> Option<bool> {
++    if i >= w.slab.v.decl.len() || i >= w.slab.laid.target.len() { return .None }
++    let r = w.slab.laid.target[i]
++    let moves = false
++    let up = w.slab.v.decl.parent[i]
++    while up != ui.NO_NODE {
++        let a = up.to_u64()
++        up = w.slab.v.decl.parent[a]
++        let is_scroll = w.slab.v.decl.kind[a] is .Scroll
++        if !is_scroll && !(w.slab.v.decl.kind[a] is .List { at: _ }) && !w.slab.v.decl.clips_children(a) { continue }
++        let (inner, _) = ui.engine.inner_clip_box(w.slab.v.decl.style_of(a), w.slab.laid.target[a])
++        if is_scroll {
++            let id = w.slab.v.decl.id[a]
++            let range = ui.engine.laid_scroll_range(w.slab.v.decl, w.slab.laid, a, id)
++            let at = w.eph.scroll_at(id, w.now_ns).x
++            let spare = std.num.min<f32>(8.0, 0.5 * ui.nonneg_f32(range.height - r.h))
++            let top = r.y - inner.y
++            let bottom = top + r.h
++            let want = if r.h >= range.height || top < at { top - spare } else if bottom > at + range.height { bottom + spare - range.height } else { at }
++            let to = ui.engine.clamp(want, range.most)
++            if to != at {
++                moves = true
++                if go { let _ = w.eph.scroll_by(id, to - at, range.most, w.now_ns) }
++            }
++            r.y -= to
++        }
++        r = ui.engine.clip_to(inner, r)
++        if !(r.w > 0.0 && r.h > 0.0) { return .None }
++    }
++    .Some(moves)
++}
++
++/// Whether Tab stops at node `i`: an admitted control, on screen or only scrolled out of it.
++@budget(max_heap_allocs: 0)
++fn Scene.tab_stop<Msg>(mut w: Scene<Msg>, i: u64) -> bool {
++    let id = w.slab.v.decl.id[i]
++    if w.slab.v.decl.kind[i] is .Scroll || w.live_control(id) is .None { return false }
++    if w.control(id) is .Some(_) { return true }
++    let n = w.slab.shown.exiting_from.to_u64()
++    if n != w.slab.v.decl.len() || w.slab.shown.id[i] != id { return false }
++    let alpha = w.slab.shown.alpha[i]
++    if !std.f32.is_finite(alpha) || !(alpha > 0.0) { return false }
++    let seen = ui.engine.clip_to(w.slab.shown.clip[i], w.slab.shown.presented[i])
++    if seen.w > 0.0 && seen.h > 0.0 { return false }
++    if ui.engine.node_occluded_by(w.slab.v.decl, w.slab.shown, i, w.routing.backdrops.view_of()) { return false }
++    w.scroll_into_view(i, false) == .Some(true)
++}
++
++/// The enabled button, field or input node mounted as `id`, whether or not this frame shows it.
++@budget(max_heap_allocs: 0)
++fn Scene.live_control<Msg>(w: Scene<Msg>, id: ui.Id) -> Option<ui.authority.Target> {
++    let r = w.authority.right(id.bits)?
++    if r.enabled && r.target.window == w.routing.window
++        && (r.target.action == ui.engine.Action.Press.to_u32() || r.target.action == ui.engine.Action.Field.to_u32()) {
++        .Some(r.target)
++    } else { .None }
++}
++
+ @budget(max_heap_allocs: 0)
+ pub fn Scene.pointer_routes_len<Msg>(w: Scene<Msg>) -> u64 {
+     if w.routing.pointer_frozen { w.routing.pointer_routes.rows.len() } else { w.latch.routes().rows.len() }
+diff --git a/pkg/ui/step.blood b/pkg/ui/step.blood
+index fe6b4dc8..9f7b659b 100644
+--- a/pkg/ui/step.blood
++++ b/pkg/ui/step.blood
+@@ -1349,6 +1349,9 @@ priv fn Scene.step_finish_ops<Msg, S: ui.engine.Backend, T: ui.engine.TextSystem
+     w.surfaces_dirty = false
+     if paint {
+         if w.eph.advance_stretches(w.now_ns) { w.scroll_moved = true }
++        if w.pending_focus is .Some(pf) && w.control(ui.Id { bits: pf.owner.key }) is .None
++            && w.slab.v.decl.find(ui.Id { bits: pf.owner.key }) is .Some(node)
++            && w.scroll_into_view(node.to_u64(), true) == .Some(true) { w.scroll_moved = true }
+         let projects_paint = S.projects_paint()
+         let quiescent_same_pose = hover_only
+             && can_reuse_shown_pose(w, kind, build, layout, flushed_deferred_selection, did_fullscreen)
+@@ -1592,10 +1595,8 @@ priv fn run_effect<Msg>(mut w: ui.Scene<Msg>, move effect: ui.Effect<Msg>) {
+                 if moved || field_moved { w.pending = w.pending.join(.Paint) }
+             } else {
+                 let moved = focus_button(mut w.eph, ui.Id.none())
+-                if w.authority.right(key.bits) is .Some(r) && r.enabled
+-                    && r.target.window == w.routing.window
+-                    && (r.target.action == ui.engine.Action.Press.to_u32() || r.target.action == ui.engine.Action.Field.to_u32()) {
+-                    w.pending_focus = .Some(r.target)
++                if w.live_control(key) is .Some(target) {
++                    w.pending_focus = .Some(target)
+                     w.pending = w.pending.join(.Paint)
+                 } else if moved {
+                     w.pending = w.pending.join(.Paint)
+@@ -3734,22 +3735,20 @@ pub fn Scene.edit_field<A: App<Msg>, Msg: std.Clone>(mut w: Scene<Msg>, mut app:
+     drv.edited()
+ }
+ 
+-/// Cycle confirmed, still-admitted controls, wrapping in either direction.
++/// The admitted control next to `from` in declaration order, wrapping in either direction, those a
++/// scroll view hides included.
+ @budget(max_heap_allocs: 0)
+-fn tab_focus<Msg>(w: Scene<Msg>, reverse: bool) -> ui.Id {
+-    let table = w.latch.routes()
+-    let n = w.routing.displayed.tabs.len()
++fn tab_focus<Msg>(mut w: Scene<Msg>, from: ui.Id, reverse: bool) -> ui.Id {
++    let n = w.slab.v.decl.len()
+     let first = ui.Id.none()
+-    let seen = w.eph.focus.is_none()
++    let seen = from.is_none()
+     for k in 0..n {
+         let i = if reverse { n - k - 1 } else { k }
+-        let target = w.routing.displayed.tabs[i]
+-        let p = ui.authority.Pick { stamp: table.stamp, target }
+-        if ui.authority.admit(w.authority, p) is .None { continue }
+-        let id = ui.Id { bits: target.owner.key }
++        if !w.tab_stop(i) { continue }
++        let id = w.slab.v.decl.id[i]
+         if first.is_none() { first = id }
+         if seen { return id }
+-        if id == w.eph.focus { seen = true }
++        if id == from { seen = true }
+     }
+     first
+ }
+@@ -3945,20 +3944,31 @@ priv fn caret_action<Msg>(mut w: ui.Scene<Msg>, unit: ui.CaretUnit, go_right: bo
+ /// Editing chords decode once through `ui.edit_key`, the table `TextField.key` reads too: arrows
+ /// step graphemes, Option (Control off macOS) words and Command line edges, Home/End jump to the
+ /// edges, Shift extends, and Backspace/Delete remove the same units in the focused field.
+-/// Tab / Shift+Tab cycle focus across visible enabled buttons, plain Enter or Space presses the
+-/// focused one, Up/Down jump a single-line field to its edges on macOS, and Escape collapses a
+-/// field's selection.
++/// Tab / Shift+Tab cycle focus across enabled buttons, scrolling to those out of view, plain Enter
++/// or Space presses the focused one, Up/Down jump a single-line field to its edges on macOS, and
++/// Escape collapses a field's selection.
+ priv fn own_key<Msg: std.Clone>(mut w: ui.Scene<Msg>, key: ui.KeyIn, mods: ui.Mods) -> (ui.engine.FrameKind, InputAction<Msg>) {
+     let edit = ui.edit_key(key, mods)
+     if !(edit is .Pass) { return own_edit(mut w, edit) }
+     if mods.cmd || mods.ctrl || mods.opt { return (ui.engine.FrameKind.Idle, .Done) }
+     match key {
+         ui.KeyIn.Tab => {
++            // A second Tab before the frame that shows the first one's target goes on from there.
++            let from = if w.pending_focus is .Some(pf) { ui.Id { bits: pf.owner.key } } else { w.eph.focus }
+             clear_pending_focus(mut w)
+-            let target = tab_focus(w, mods.shift)
++            let target = tab_focus(mut w, from, mods.shift)
++            if !target.is_none() && w.control(target) is .None {
++                // Scrolled out: the next frame brings it into view and gives it the focus.
++                let _ = focus_button(mut w.eph, ui.Id.none())
++                w.pending_focus = w.live_control(target)
++                return (.Paint, .Done)
++            }
+             let moved = focus_button(mut w.eph, target)
+             let field_moved = ui.engine.place_field_focus(mut w, target)
+-            (paint_if(moved || field_moved), .Done)
++            // One that is cut off at an edge is brought in whole.
++            let slid = w.slab.v.decl.find(target) is .Some(node) && w.scroll_into_view(node.to_u64(), true) == .Some(true)
++            if slid { w.scroll_moved = true }
++            (paint_if(moved || field_moved || slid), .Done)
+         }
+         ui.KeyIn.Enter | ui.KeyIn.Space => {
+             if key is ui.KeyIn.Space && ui.engine.focused_single_field(w) is .Some {
+diff --git a/pkg/ui/tab_scroll_tests.blood b/pkg/ui/tab_scroll_tests.blood
+new file mode 100644
+index 00000000..484e968d
+--- /dev/null
++++ b/pkg/ui/tab_scroll_tests.blood
+@@ -0,0 +1,156 @@
++/// Tests for Tab, Shift+Tab and `Cmds.focus` on controls a `View.scroll` hides: they are scrolled
++/// into view and take the focus, and what no scrolling can show is still skipped.
++namespace ui.tab_scroll_tests
++
++@derive(Copy)
++priv struct FormApp { off: bool = false, modal: bool = false, fired: u64 = 0u64 }
++
++@derive(Copy)
++priv enum FormMsg { Fire { row: u64 }, Off, Modal, Last }
++
++priv fn form_draw(s: FormApp, mut v: ui.View<FormMsg>) {
++    v.stack("root", ui.Box.fill()) { v =>
++        v.scroll("page", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }) { v =>
++            for i in 0..6u64 { v.button_box("b$i", "b", .Fixed(100.0), .Fixed(40.0), ui.StyleId.none(), .Fire { row: i }) }
++            v.col("off", ui.Box { w: .Fill, h: .Hug }) { v =>
++                if s.off { v.describe(ui.DISABLED, "") }
++                v.button_box("o", "o", .Fixed(100.0), .Fixed(40.0), ui.StyleId.none(), .Fire { row: 6 })
++            }
++            let cut = v.style(ui.Style { clip_children: true })
++            v.col("cut", ui.Box { style: cut, w: .Fixed(100.0), h: .Fixed(20.0) }) { v =>
++                v.spacer("gap", .Fixed(1.0), .Fixed(30.0))
++                v.button_box("never", "n", .Fixed(100.0), .Fixed(40.0), ui.StyleId.none(), .Fire { row: 7 })
++            }
++        }
++        if s.modal {
++            let over = v.style(ui.Style { overlay: true, bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })
++            v.col("modal", ui.Box { style: over, w: .Fill, h: .Fill }) { v =>
++                v.button_box("ok", "OK", .Fixed(60.0), .Fixed(24.0), ui.StyleId.none(), .Fire { row: 8 })
++                v.button_box("no", "No", .Fixed(60.0), .Fixed(24.0), ui.StyleId.none(), .Fire { row: 9 })
++            }
++        }
++    }
++}
++
++priv fn form_on(mut s: FormApp, move msg: FormMsg, move cmds: ui.Cmds<FormMsg>) -> ui.Cmds<FormMsg> {
++    match msg {
++        .Fire { row } => { s.fired = row }
++        .Off => { s.off = true }
++        .Modal => { s.modal = true }
++        .Last => cmds.focus(page().child("b5"))
++    }
++    cmds
++}
++
++priv fn page() -> ui.Id { ui.key("root").child("page") }
++
++@budget(max_heap_allocs: 0)
++priv fn tab(mut w: ui.Scene<FormMsg>, mut app: FormApp, mut sh: ui.FakeShell, shift: bool) {
++    w.input_with(mut app, .Key { key: .Tab, mods: ui.Mods { shift } }, form_draw, form_on)
++    let _ = w.step_with(app, mut sh, ui.OutlineText {}, form_draw)
++}
++
++priv fn open_form(app: FormApp, mut sh: ui.FakeShell) -> ui.Scene<FormMsg> {
++    let w = ui.Scene.open<FormMsg>(64, 200.0, 200.0)
++    w.prefer(.Instant)
++    let _ = w.step_with(app, mut sh, ui.OutlineText {}, form_draw)
++    w
++}
++
++test "Tab and Shift+Tab go to controls scrolled out of view and bring them in" {
++    let app = FormApp {}
++    let sh = ui.FakeShell {}
++    let w = open_form(app, mut sh)
++    let ids = [page().child("b0"), page().child("b1"), page().child("b2"), page().child("b3"), page().child("b4"), page().child("b5"), page().child("off").child("o")]
++    for id in ids {
++        tab(mut w, mut app, mut sh, false)
++        assert w.focused() == id
++        let .Some(r) = w.rect_of(id) else { assert false; return }
++        assert r.y >= 0.0 && r.y + r.h <= 100.0
++        assert w.control(id) is .Some(_)
++    }
++    // Enter presses the one just reached.
++    w.input_with(mut app, .Key { key: .Enter }, form_draw, form_on)
++    assert app.fired == 6
++    // Round to the first, and back to the last.
++    tab(mut w, mut app, mut sh, false)
++    assert w.focused() == ids[0] && w.scroll_of(page()) == 0.0
++    tab(mut w, mut app, mut sh, true)
++    assert w.focused() == ids[6]
++    tab(mut w, mut app, mut sh, true)
++    assert w.focused() == ids[5]
++    let a0 = std.perf.heap_allocs()
++    for _ in 0..14u64 { tab(mut w, mut app, mut sh, false) }
++    assert w.focused() == ids[5] && std.perf.heap_allocs() == a0
++}
++
++test "Tab skips a scrolled-out control that is disabled, behind a modal, or cut off by a box that does not scroll" {
++    let app = FormApp {}
++    let sh = ui.FakeShell {}
++    let w = open_form(app, mut sh)
++    ui.dispatch_with(mut w, mut app, .Off, form_draw, form_on)
++    let _ = w.step_with(app, mut sh, ui.OutlineText {}, form_draw)
++    tab(mut w, mut app, mut sh, true)
++    assert w.focused() == page().child("b5")
++    tab(mut w, mut app, mut sh, false)
++    assert w.focused() == page().child("b0")
++    ui.dispatch_with(mut w, mut app, .Modal, form_draw, form_on)
++    let _ = w.step_with(app, mut sh, ui.OutlineText {}, form_draw)
++    let modal = ui.key("root").child("modal")
++    let at = w.scroll_of(page())
++    tab(mut w, mut app, mut sh, false)
++    assert w.focused() == modal.child("ok")
++    tab(mut w, mut app, mut sh, false)
++    assert w.focused() == modal.child("no")
++    tab(mut w, mut app, mut sh, false)
++    assert w.focused() == modal.child("ok") && w.scroll_of(page()) == at
++}
++
++test "Cmds.focus on a control scrolled out of view scrolls to it" {
++    let app = FormApp {}
++    let sh = ui.FakeShell {}
++    let w = open_form(app, mut sh)
++    ui.dispatch_with(mut w, mut app, .Last, form_draw, form_on)
++    let _ = w.step_with(app, mut sh, ui.OutlineText {}, form_draw)
++    assert w.focused() == page().child("b5") && w.scroll_of(page()) == 148.0
++}
++
++test "two Tabs before a frame go two controls on" {
++    let app = FormApp {}
++    let sh = ui.FakeShell {}
++    let w = open_form(app, mut sh)
++    for _ in 0..3 { tab(mut w, mut app, mut sh, false) }
++    assert w.focused() == page().child("b2")
++    for _ in 0..2 { w.input_with(mut app, .Key { key: .Tab }, form_draw, form_on) }
++    let _ = w.step_with(app, mut sh, ui.OutlineText {}, form_draw)
++    assert w.focused() == page().child("b4")
++}
++
++priv fn nested_draw(_s: u64, mut v: ui.View<u64>) {
++    v.col("root", ui.Box.fill()) { v =>
++        v.scroll("outer", ui.Box { w: .Fixed(200.0), h: .Fixed(100.0) }) { v =>
++            v.button_box("top", "t", .Fixed(100.0), .Fixed(40.0), ui.StyleId.none(), 1)
++            v.spacer("gap", .Fixed(1.0), .Fixed(200.0))
++            v.scroll("inner", ui.Box { w: .Fixed(150.0), h: .Fixed(60.0) }) { v =>
++                v.spacer("gap", .Fixed(1.0), .Fixed(200.0))
++                v.button_box("deep", "d", .Fixed(100.0), .Fixed(40.0), ui.StyleId.none(), 2)
++            }
++        }
++    }
++}
++
++priv fn nested_on(mut s: u64, move msg: u64, move cmds: ui.Cmds<u64>) -> ui.Cmds<u64> { s = msg; cmds }
++
++test "Tab scrolls every scroll view around the next control" {
++    let app: u64 = 0
++    let sh = ui.FakeShell {}
++    let w = ui.Scene.open<u64>(64, 200.0, 200.0)
++    let _ = w.step_with(app, mut sh, ui.OutlineText {}, nested_draw)
++    for _ in 0..2 {
++        w.input_with(mut app, .Key { key: .Tab }, nested_draw, nested_on)
++        let _ = w.step_with(app, mut sh, ui.OutlineText {}, nested_draw)
++    }
++    let deep = ui.key("root").child("outer").child("inner").child("deep")
++    let .Some(r) = w.rect_of(deep) else { assert false; return }
++    assert w.focused() == deep && r.y >= 0.0 && r.y + r.h <= 100.0
++}
