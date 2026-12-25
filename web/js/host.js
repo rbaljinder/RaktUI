@@ -34,7 +34,7 @@ const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
 export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '', hands = null, disk = null }) {
   const paint = painter(canvas)
   let memory = null, dpr = 1, cssW = 0, cssH = 0, queue = [], again = false, pictures = 1, lately = 0
-  let clipboard = '', preedit = '', commits = [], ime = null, pressed = [0, 0], field = null, tree = null, opened = 1, brought = [], over = '', welcome = false
+  let clipboard = '', storing = null, preedit = '', commits = [], ime = null, pressed = [0, 0], field = null, tree = null, opened = 1, brought = [], over = '', welcome = false
   const stats = { frames: 0, quads: 0, runs: 0, strips: 0, strokes: 0, tris: 0, images: 0 }, unmet = new Set()
   const text = letters((...strip) => paint.strip(...strip), () => wake('fonts'))
   // `ui` is the window's own scale, `dots` the screen's pixels to a point of it.
@@ -179,7 +179,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     },
     clipboard_write(_, at, n) {
       clipboard = said(at, n)
-      navigator.clipboard?.writeText(clipboard).catch(() => {})
+      // The browser takes a moment to have it; what is pasted before then is this.
+      const mine = storing = navigator.clipboard?.writeText(clipboard).catch(() => {}).finally(() => { if (storing === mine) storing = null })
       return 1n
     },
     // The dialog opens only within a press: a browser wants to see that the reader asked for it.
@@ -464,7 +465,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     })
     field.addEventListener('paste', e => {
       e.preventDefault()
-      clipboard = e.clipboardData.getData('text/plain')
+      if (!storing) clipboard = e.clipboardData.getData('text/plain')
       if (clipboard) push(EV.key, MOD.primary, 'v'.codePointAt(0))
     })
     const commit = (t, composed) => { if (t) { commits.push(t); push(EV.commit, composed ? 1 : 0) } }

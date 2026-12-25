@@ -38,7 +38,7 @@ const until = async (seconds, done) => {
   return false;
 };
 let panel;
-const visit = async (button, name, click) => {
+const visit = async (button, name, click, least = 500) => {
   const page = await context.newPage(), began = Date.now();
   page.on('pageerror', e => faults.push(`${name}: ${e.message}`));
   page.on('console', m => { if (m.type() === 'error') console.log(`${name} says: ${m.text().slice(0, 300)}`); });
@@ -48,7 +48,7 @@ const visit = async (button, name, click) => {
   await page.waitForURL(u => u.pathname !== '/'); // the host may leave out .html
   const shot = () => page.screenshot();
   let first;
-  const drawn = await until(60, async () => (await look(first = await shot())).colours > 500);
+  const drawn = await until(60, async () => (await look(first = await shot())).colours > least);
   const took = ((Date.now() - began) / 1000).toFixed(1);
   if (!drawn) faults.push(`${name}: nothing is drawn after a minute. The page says: ${(await page.innerText('body')).slice(0, 300)}`);
   await page.waitForTimeout(1500);
@@ -80,6 +80,15 @@ await fire.scrollIntoViewIfNeeded();
 const runs = await front.waitForFunction(() => document.getElementById('fire').currentTime > 0.3, null, { timeout: 20000 }).catch(() => null);
 if (!runs) faults.push(`the film of Brimstone stands still: ${await fire.evaluate(f => f.error?.message || `state ${f.readyState}, ${f.currentSrc}`)}`);
 else console.log(`the film of Brimstone runs: ${await fire.evaluate(f => `${f.videoWidth}x${f.videoHeight}, ${f.duration.toFixed(1)} s`)}`);
+// The film with music waits for a press. Muted, since a browser plays nothing aloud that nobody pressed.
+const film = front.locator('#film video');
+await film.evaluate(f => { f.muted = true; f.play().catch(() => {}); });
+const plays = await front.waitForFunction(() => document.querySelector('#film video').currentTime > 0.3, null, { timeout: 20000 }).catch(() => null);
+// The browsers of a test machine cannot all read this kind of film, so elsewhere it is enough that it is there.
+const reel = await fetch(new URL('pictures/film.mp4', site), { method: 'HEAD' });
+if (!reel.ok || !reel.headers.get('content-type')?.startsWith('video/')) faults.push(`the film is not there: ${reel.status} ${reel.headers.get('content-type')}`);
+if (!plays) (kind === 'chromium' ? faults : { push: console.log }).push(`the film does not play: ${await film.evaluate(f => f.error?.message || `state ${f.readyState}, ${f.currentSrc}`)}`);
+else console.log(`the film plays: ${await film.evaluate(f => { f.pause(); return `${f.videoWidth}x${f.videoHeight}, ${f.duration.toFixed(1)} s`; })}`);
 
 const looks = front.locator('#looks button');
 await looks.first().waitFor();
@@ -92,6 +101,7 @@ for (const name of ['Vein', 'Ichor', 'Brimstone']) {
 await visit('Open the sample app', 'sample-app', [75, 208]);
 await visit('Open Bloodpanel', 'bloodpanel', [65, 159]);
 await visit('Ask it something', 'assistant', [340, 385]);
+await visit('Talk to it yourself', 'clinic', [340, 385], 100);
 // The whiteboard: a line drawn by hand, and the board kept as a file.
 {
   const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true })).newPage();

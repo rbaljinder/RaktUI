@@ -148,6 +148,17 @@ await page.keyboard.press('ControlOrMeta+x')
 await expect('select all and cut', 'Name ; notes ; ticks 0; found 0', label)
 await page.keyboard.press('ControlOrMeta+v')
 await expect('and Ctrl+V', 'Name Xpasted Añe ; notes ; ticks 0; found 0', label)
+if (kind !== 'firefox') {
+  // A browser that takes its time to store what was cut still hands out what it had before.
+  await page.evaluate(() => { navigator.clipboard.writeText = () => new Promise(done => setTimeout(done, 1500)) })
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.press('ControlOrMeta+x')
+  await expect('cut again', 'Name ; notes ; ticks 0; found 0', label)
+  await dispatch('something older')
+  await expect('and pasted at once, before the browser has it', 'Name Xpasted Añe ; notes ; ticks 0; found 0', label)
+  await page.evaluate(() => { delete navigator.clipboard.writeText })
+  await page.waitForTimeout(1600)
+}
 await page.keyboard.press('ControlOrMeta+a')
 await paste('Mira')
 await expect('paste over', 'Name Mira; notes ; ticks 0; found 0', label)

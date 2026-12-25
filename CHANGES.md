@@ -37,6 +37,7 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **Works again**
 
+- In a browser, what was cut or copied can be pasted at once. Pasted within a moment, it was what had been on the clipboard before.
 - A drawing kept with `save_svg` leaves out what lies over it, such as a tooltip or an app's own buttons.
 - The count beside the open page in a sidebar is read in looks that fill that row with a strong colour.
 - Bloodpanel gives the keys for zooming to a story that fills its room, such as the whiteboard, while that has the keyboard.
