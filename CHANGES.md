@@ -4,7 +4,24 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `2a02cf60`
+## Next, after `570cc4c3`
+
+**New**
+
+- RaktUI runs on Windows. The windows open, draw and take keys, pointer and wheel as on Linux; text runs from right to left where its language does, and
+  a name in any European language is written in the look's own letters; files come from Windows' own dialog or are dropped on the window; and the page
+  behind a dialog is blurred. Tried on GitHub's machines, which have no graphics card, and on no other yet.
+
+**Looks different**
+
+- A search field in a sidebar says "Ctrl+K" on Windows and Linux. It said "⌘K" everywhere. `search_keys` is "mod+k" now unless you say otherwise.
+- In a window on Linux, boxes and lines stand on whole pixels, and Ichor's icons are made of whole squares. Pictures and browsers had that already; a
+  window did not, as the toolkit did not say how many pixels it has.
+- On a Mac the page behind a dialog is a little out of focus, as it is elsewhere, and a name in another European language, Greek or Cyrillic is
+  written in the look's own letters.
+- On a Mac, Brimstone's fires and the fade under an area chart have no fine lines through them any more.
+
+## `570cc4c3`, 25 December 2026, after `2a02cf60`
 
 **Write instead**
 

@@ -258,8 +258,8 @@ the page's own: the file is in the page's memory, up to 256 MB in all, and nothi
 - `t.clip(text)` copies. The button of a component that shows that text says "Copied" for a moment by itself; for a button of your own,
   `t.clipped(text)` is true for as long.
 
-On Linux the dialog is `zenity` or `kdialog`, whichever the desktop has; without either, `t.choose` does nothing. On Windows none of the
-file parts works yet.
+On Linux the dialog is `zenity` or `kdialog`, whichever the desktop has; without either, `t.choose` does nothing. On Windows it
+is the system's own.
 
 ## In a browser
 

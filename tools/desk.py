@@ -60,7 +60,7 @@ if files:
     one, two, three = room / "Blutgruppen März.csv", room / "rota.pdf", room / "drives.csv"
     one.write_text("a,b\n1,2\n"); two.write_bytes(b"x" * 48000); three.write_text("c\n")
     c = ctypes.wintypes.RECT(); u.GetClientRect(h, ctypes.byref(c)); mid = o.x + c.right // 2
-    press(mid, o.y + c.bottom * 396 // 700); time.sleep(5); shot("files-1-dialog")
+    press(mid, o.y + c.bottom * 332 // 700); time.sleep(5); shot("files-1-dialog")
     paste(str(one)); time.sleep(1); key(0x0D); time.sleep(3); shot("files-2-chosen")
     said = room / "said.txt"
     import os

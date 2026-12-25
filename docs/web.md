@@ -138,5 +138,5 @@ upright and on its side, and a Pixel 7. `.github/workflows/browsers.yml` runs it
 WebKit, which Safari is made of, on a Mac: all of it passes in all three. In the last two the fingers and the input method are
 made up from the page's own events. `tools/live.mjs` opens the site in the same three each time it is put online. A played phone
 is not the phone: its keyboard, its notch and the browser's moving bars are made up or missing. **Not tried: any real phone,
-Safari itself, Windows, a real screen reader.**
+Safari itself, a browser on Windows, a real screen reader.**
 `embed.html` has not been tried since the pages learnt to say why they cannot run.

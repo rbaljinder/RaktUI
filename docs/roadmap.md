@@ -37,7 +37,8 @@ anything new. What is known to be off stands in [status](status.md).
 
 ## Then: for real apps
 
-- **Windows and Linux as good as the Mac.** Windows has not been tried at all, and files are not taken there. Wayland, input methods and pointer shapes on Linux.
+- **Windows and Linux as good as the Mac.** Windows is drawn and used on GitHub's machines: a graphics card, a screen with small dots, typing with an input
+  method and a screen reader are still to be tried there. Wayland, input methods and pointer shapes on Linux.
 - **Data that lasts.** Pages of rows as they are scrolled to, changes made offline and sent later, and live updates on the desktop as in the browser.
 - **Names that stay.** Public names settle, and versions are tagged. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
   check sees to it that no public name goes or changes without being in there.
