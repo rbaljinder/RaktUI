@@ -16,8 +16,9 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 
 ## Try it
 
-You need [Blood 0.0.19](https://github.com/anomalyco/blood#install) and clang 16 or newer: on a Mac Apple's own will do; on
-Linux `tools/linux.sh` installs all of it on Ubuntu 24.04. Fetch what the library depends on, once:
+You need [Blood 0.0.22](https://github.com/anomalyco/blood#install) and clang 16 or newer: on a Mac Apple's own will do; on
+Linux `tools/linux.sh` installs all of it on Ubuntu 24.04. An older Blood gets that version by itself in this folder. Fetch what the
+library depends on, once:
 
     blood pkg fetch
 

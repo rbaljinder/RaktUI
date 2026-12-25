@@ -35,8 +35,8 @@ upstream.
   where to put one. The host brings an `EV_FILES`. On a Mac these are AppKit's panels and dragging; on Linux drops come by XDND or
   Wayland's data device and the dialog is the desktop's own `zenity` or `kdialog`; a browser has a chooser, its own drops, and a
   download. On Windows there is none of it yet, and the calls say so.
-- **Linux draws up to 16384 triangles and lines in a frame**, four times what it did: a page of charts passes 4096 of each, and
-  what is over the limit is silently not drawn. macOS has no such limit; Windows still stops at 4096.
+- **Windows stops at 4096 triangles and lines in a frame**, which a page of charts passes: what is over is silently not drawn. The
+  others make room for more. RaktUI does not change this yet.
 - **A mark can have a squircle's corners** (`PaintRect.squircle`), as a box can with `Style.squircle`: a focus ring or a border painted
   round such a box had a circle's. And what such a box cuts off (`inner_clip_box`) goes along the arc that is nearest to its corner; it
   went along one of the same radius, which left the box's own ground showing.

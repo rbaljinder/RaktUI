@@ -23,7 +23,7 @@ anything new. What is known to be off stands in [status](status.md).
 - **Languages.** The library's own words in Arabic, German, Spanish, French, Hindi, Punjabi and Japanese, an app's beside them, with
   plurals, dates, numbers and sorting, changed while the app runs. In Arabic and Hebrew the page is turned over, to be read from the
   right. See [languages](languages.md).
-- **One file to hand over.** An app can have its look and letters inside the program: 4.6 MB for one with a chart, a table and a drawn answer.
+- **One file to hand over.** An app can have its look and letters inside the program: 5.1 MB for one with a chart, a table and a drawn answer.
   See [what an app ships](theming.md#what-an-app-ships).
 - **Your own controls, kept.** A test holds a component against a picture of the control you have, and names the parts of the look that are
   still off.

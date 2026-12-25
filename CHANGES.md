@@ -4,7 +4,32 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `a36a2813`
+## Next, after `2a02cf60`
+
+**Write instead**
+
+- RaktUI is written for Blood 0.0.22. In your app's folder: name the new commit of RaktUI in `package.blood`, then
+
+      blood toolchain use 0.0.22
+      blood pkg update
+
+  The first writes `toolchain: "0.0.22"` in your `workspace.blood`, or in `package.blood` where there is none, and from then on Blood gets that
+  version by itself, on macOS and Linux. In a checkout of RaktUI there is nothing to write, only `blood pkg fetch` to run once more.
+- What opens SQLite with `provide { sql.sqlite.Open(…) }` outside of `main` says `needs { std.sys.Clock }` too. Without it: "cannot provide layer
+  `sql.sqlite.Open` in a non-entry function without holding its service". In a test, `provide { std.sys.Host, sql.sqlite.Memory }`.
+- `v.on_key`, `v.on_click`, `v.describe` and `v.decorative` right after a block that has ended, or after a component, now mean that block. They meant the
+  last thing in it. This compiles as before, so look for it: keys for a field go right after the field, inside the block.
+- A test that reads what a screen reader is told asks `scene.a11y.node(id)` for a thing and `scene.a11y.curr.name_bytes()` for the names; `.nodes` and
+  `.bytes` are private now. No package can read the private fields of another any longer; Blood's notes for 0.0.22 list what to call instead.
+- With Blood 0.0.19 an app on Blood's own toolkit stops at "no method `.name_bytes` on `ui.engine.SemTree`". One on RaktUI's toolkit still compiles
+  there, which nothing here tests any more.
+
+**In the toolkit**
+
+- On Linux letters no longer go missing for a frame once very many different ones have been drawn.
+- In a browser every button says its name to a screen reader, out of the words in it. Only those with a label of their own did.
+
+## `2a02cf60`, 25 December 2026, after `a36a2813`
 
 **Write instead**
 

@@ -257,7 +257,10 @@ def main():
         (web / "package.blood").write_text(package(name, root / "package.blood", live))
     space = root / "workspace.blood"
     if not space.exists():
-        chain = re.search(r'toolchain: "[^"]+"', (ROOT / "workspace.blood").read_text())[0]
+        # Which Blood it is for stands in the workspace, once there is one, and no longer in the package.
+        said = (root / "package.blood").read_text()
+        chain = (re.search(r'toolchain: "[^"]+"', said) or re.search(r'toolchain: "[^"]+"', (ROOT / "workspace.blood").read_text()))[0]
+        (root / "package.blood").write_text(re.sub(r'\n *toolchain: "[^"]+",?', "", said))
         space.write_text(f'Workspace {{\n    members: [".", "web"]\n    {chain}\n}}\n')
     elif not re.search(r'members: \[[^\]]*"(?:web|\*)"', space.read_text()):
         sys.exit(f'Add "web" to the members in {space}, then run this again.')

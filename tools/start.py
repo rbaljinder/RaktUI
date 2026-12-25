@@ -34,6 +34,12 @@ def commit():
     return out.stdout.strip() if out.returncode == 0 else sys.exit("This folder is not a git checkout. Name a commit of RaktUI with --at.")
 
 
+def toolchain(rev):
+    """The version of Blood that RaktUI is written for at that commit, as its manifest says it. Blood gets it if it is not there."""
+    out = subprocess.run(["git", "show", f"{rev}:workspace.blood"], cwd=ROOT, capture_output=True, text=True)
+    return re.search(r'toolchain: "[^"]+"', out.stdout if out.returncode == 0 else (ROOT / "workspace.blood").read_text())[0]
+
+
 def deps(text, rev, places):
     """The dependencies of an example, each with where it comes from."""
     out = []
@@ -85,6 +91,7 @@ def main():
         if file.name == "package.blood":
             text = re.sub(r"\n    deps: \[\n.*?\n    \]\n", lambda _: deps(text, rev, PLAIN if want.example == "window" else RAKTUI), text, flags=re.S)
             text = re.sub(r"^///.*\n", "", text).replace(f'"{want.example}', f'"{name}')
+            text = re.sub(r"\n}\s*$", lambda _: f"\n    {toolchain(rev)}\n}}\n", text)
         text = re.sub(rf"^namespace {want.example}\b", f"namespace {name}", text, flags=re.M)
         text = text.replace('"assets", "workshop", "cobalt", .Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}')
         if want.inside:

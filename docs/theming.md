@@ -300,7 +300,7 @@ on Linux and `~/Library/Caches/raktui` on a Mac. That takes a moment the first t
 | RaktUI's own words in other languages, `--words de,fr` | 0.01 MB each |
 | for a look of the app's own with `raktui.dress`, `lumen --base` | 1.2 MB |
 
-A program with a chart, a table and a drawn answer comes to 4.6 MB with its look, as `python3 tools/start.py ../my-app --from figures --inside`
+A program with a chart, a table and a drawn answer comes to 5.1 MB with its look, as `python3 tools/start.py ../my-app --from figures --inside`
 starts one. Only what an app draws is in it, so there is no smaller RaktUI to choose. What Blood fetches of RaktUI for an app is its
 source, 3 MB, and none of the assets.
 

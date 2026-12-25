@@ -34,7 +34,16 @@ async function expect(what, wanted, read) {
   const ok = got === wanted
   if (!ok) failed++
   console.log(ok ? 'ok  ' : 'FAIL', what, ok ? '' : `\n     wanted ${wanted}\n     got    ${got}`)
+  last = Date.now()
 }
+// A page that hangs, or a wait that never ends, says where it was and not only that the time was up.
+let last = Date.now()
+setInterval(async () => {
+  if (Date.now() - last < 120000) return
+  const at = await Promise.race([page.evaluate(async () => JSON.stringify({ draws: await Promise.race([new Promise(done => requestAnimationFrame(() => done(true))), new Promise(done => setTimeout(done, 2000, false))]), busy: app.busy, frames: app.view.stats.frames, says: document.querySelector('[role=button][aria-label]')?.getAttribute('aria-label') })), new Promise(done => setTimeout(done, 5000, 'the page does not answer'))]).catch(String)
+  console.log('FAIL nothing for two minutes after the line above:', at)
+  process.exit(1)
+}, 5000).unref()
 // The state is read as a screen reader finds it.
 const label = () => page.evaluate(() => document.querySelector('[role=button][aria-label^="Name "]')?.getAttribute('aria-label'))
 const box = name => page.evaluate(name => {
@@ -160,6 +169,7 @@ await expect(mac ? 'Meta+K' : 'Ctrl+K and Meta+K', 'Name Mira日本; notes one\n
 await click('Name Mira')
 await expect('timers, with nothing else going on', 'Name Mira日本; notes one\ntwo; ticks 3; found 2', label)
 const frames = () => page.evaluate(() => app.view.stats.frames)
+await page.waitForFunction(() => !app.busy)
 const before = await frames()
 await page.waitForTimeout(700)
 await expect('no frames while nothing moves', before, frames)
@@ -304,11 +314,13 @@ async function phone(device) {
     await flick(await where('Thing'), [0, -60])
     await expect(note('a flick glides on'), true, async () => await stands('Card') - head < -220)
     // To the top, however far the flick went.
-    for (let was = null; was !== head || head === GONE;) {
+    const heads = [head]
+    for (let was = null; (was !== head || head === GONE) && heads.length < 25;) {
       was = head
       await drag([30, 60], [0, 400], { linger: 150 })
-      head = await stands('Card')
+      heads.push(head = await stands('Card'))
     }
+    await expect(note('drags bring it back to the top'), true, async () => heads.length < 25 || heads.join(' '))
 
     const row = await stands('Row 1')
     await drag(await where('Row 2'), [0, -100], { linger: 150 })
