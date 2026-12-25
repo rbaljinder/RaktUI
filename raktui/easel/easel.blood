@@ -2,10 +2,10 @@
 namespace raktui.easel
 
 @derive(Copy, Eq, Show)
-pub enum Tool { Pick, Hand, Box, Oval, Diamond, Arrow, Line, Pen, Words, Note, Rubber }
+pub enum Tool { Pick, Hand, Box, Oval, Diamond, Arrow, Line, Pen, Words, Note, Sticker, Rubber }
 
 pub fn Tool.kind(t: Tool) -> Option<Kind> {
-    match t { .Box => .Some(.Box), .Oval => .Some(.Oval), .Diamond => .Some(.Diamond), .Arrow => .Some(.Arrow), .Line => .Some(.Line), .Pen => .Some(.Pen), .Words => .Some(.Words), .Note => .Some(.Note), _ => .None }
+    match t { .Box => .Some(.Box), .Oval => .Some(.Oval), .Diamond => .Some(.Diamond), .Arrow => .Some(.Arrow), .Line => .Some(.Line), .Pen => .Some(.Pen), .Words => .Some(.Words), .Note => .Some(.Note), .Sticker => .Some(.Sticker), _ => .None }
 }
 
 /// What the pointer is in the middle of.
@@ -44,6 +44,8 @@ pub enum Act {
     /// Turning the wheel or two fingers: moves, or with `zoom` makes it larger or smaller around `at`.
     Wheel { dx: f32, dy: f32, zoom: bool, at: Pt }
     Use(Tool)
+    /// Puts the sticker of this name in the middle of the window.
+    Stick(str)
     Hue(u64)
     Filled(Fill)
     Dashed(bool)
@@ -92,6 +94,8 @@ pub struct Easel {
     thick: u64 = 1
     shows: u64 = 100
     bend: Bend = .Straight
+    /// The sticker a press puts down: one of `STICKERS`.
+    sticker: str = "drop"
     /// The shape whose words are being typed, or 0.
     writing: u64 = 0
     /// What an arrow would hold on to right now, or 0.
@@ -115,6 +119,7 @@ priv const FURTHEST: f32 = 0.1
 /// How large something is that one only clicked for.
 priv const USUAL: Pt = Pt { x: 160.0, y: 80.0 }
 priv const PAPER: Pt = Pt { x: 180.0, y: 130.0 }
+const STICKER: f32 = 96.0
 /// How far the grip that turns a shape is from its corner, across and down, on the screen.
 priv const GRIP: f32 = 17.0
 /// How near to upright, or lying on a side, is taken for it, in degrees.
@@ -299,6 +304,15 @@ pub fn Easel.act(mut e: Easel, move what: Act) {
             let n = if on { e.fresh_group() } else { 0 }
             for i in 0..e.sheet.shapes.len() { if e.picked.contains(e.sheet.shapes[i].id) { e.sheet.shapes[i].group = n } }
         }
+        .Stick(name) => {
+            if sticker_layers(name).len() == 0 { return }
+            e.sticker = name.clone()
+            let p = e.on_sheet(Pt { x: e.room.x / 2.0, y: e.room.y / 2.0 })
+            // Each one beside the last.
+            for _ in 0..40u64 { if [x.id for x in e.sheet.shapes if x.kind == .Sticker && far(x.area().middle(), p) < 12.0].len() == 0 { break }; p = Pt { x: p.x + 28.0, y: p.y + 20.0 } }
+            e.stick(p)
+            e.tool = .Pick
+        }
         .Next(side) => e.next(side)
         .Tidy => e.tidied()
         .Neat(on) => { e.sheet.neat = on; e.turn += 1 }
@@ -310,7 +324,7 @@ pub fn Easel.act(mut e: Easel, move what: Act) {
                 e.near = 0
             } else if e.tool != .Pick { e.tool = .Pick } else { e.picked = [] }
         }
-        .Write => { if e.only() is .Some(i) { if e.sheet.shapes[i].kind != .Pen && e.sheet.shapes[i].kind != .Picture { e.writing = e.sheet.shapes[i].id } } }
+        .Write => { if e.only() is .Some(i) { if e.sheet.shapes[i].kind != .Pen && !e.sheet.shapes[i].kind.shown() { e.writing = e.sheet.shapes[i].id } } }
         .Drop => {
             if e.loose().len() == 0 { return }
             e.keep()
@@ -452,6 +466,14 @@ pub fn Easel.picture(mut e: Easel, name: str, said: str, w: f32, h: f32) {
     e.writing = 0
     e.picked = [id]
 }
+/// Puts the sticker chosen last about `p`, and picks it.
+priv fn Easel.stick(mut e: Easel, p: Pt) {
+    e.keep()
+    let id = e.sheet.fresh()
+    e.sheet.shapes.push(Shape { id, kind: .Sticker, picture: e.sticker.clone(), x: p.x - STICKER / 2.0, y: p.y - STICKER / 2.0, w: STICKER, h: STICKER })
+    e.writing = 0
+    e.picked = [id]
+}
 /// Puts `all` in as new shapes, and picks them. Arrows between them hold on to the new ones.
 pub fn Easel.paste(mut e: Easel, all: Vec<Shape>) {
     if all.len() == 0 { return }
@@ -484,6 +506,7 @@ priv fn Easel.down(mut e: Easel, at: Pt, clicks: u64, shift: bool, opt: bool, ha
     let slack = e.reach / e.zoom
     if hand || e.tool == .Hand { e.doing = .Slide { from: at, at: e.at }; return }
     if e.tool == .Rubber { e.keep(); e.doing = .Rub; e.rub(p, slack); return }
+    if e.tool == .Sticker { e.stick(p); if !shift { e.tool = .Pick }; return }
     if e.tool.kind() is .Some(kind) {
         e.keep()
         let id = e.sheet.fresh()
@@ -590,13 +613,13 @@ priv fn Easel.moves(mut e: Easel, at: Pt, shift: bool, opt: bool) {
                 // Pulled along its own sides, whichever way they lie.
                 let by = e.sheet.shapes[i].turned
                 let q = twist(p, still, 0.0 - by)
-                if shift { q = straight(still, q, false) }
+                if shift || e.sheet.shapes[i].kind == .Sticker { q = straight(still, q, false) }
                 let mid = twist(Pt { x: (still.x + q.x) / 2.0, y: (still.y + q.y) / 2.0 }, still, by)
                 let (w, h) = (std.f32.abs(q.x - still.x), std.f32.abs(q.y - still.y))
                 e.put_in(i, Area { x: mid.x - w / 2.0, y: mid.y - h / 2.0, w, h })
                 return
             }
-            let to = if e.sheet.shapes[i].kind != .Picture { if shift { straight(still, p, false) } else { p } } else {
+            let to = if !e.sheet.shapes[i].kind.shown() { if shift { straight(still, p, false) } else { p } } else {
                 // A picture keeps its proportions.
                 let ratio = e.sheet.shapes[i].h / more(e.sheet.shapes[i].w, 1.0)
                 let w = more(more(std.f32.abs(p.x - still.x), std.f32.abs(p.y - still.y) / more(ratio, 0.001)), 16.0)

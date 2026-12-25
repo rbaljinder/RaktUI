@@ -161,4 +161,5 @@ def main():
         print(f"{name}: {len(rows)} letters, {os.path.getsize(os.path.join(out, name + '.txt')) // 1024} KB")
 
 
-main()
+if __name__ == "__main__":
+    main()

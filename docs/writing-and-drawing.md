@@ -42,6 +42,7 @@ controls at the top left. The board takes the room it is given.
 | | |
 | --- | --- |
 | Draw | boxes, ovals, diamonds, arrows, lines, a pen, words, sticky notes; <kbd>R</kbd> <kbd>O</kbd> <kbd>D</kbd> <kbd>A</kbd> <kbd>L</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>N</kbd>, <kbd>E</kbd> to rub out |
+| Stick | <kbd>S</kbd> opens a tray of sixteen stickers. A press puts one in the middle, to be pulled where it belongs, or press the board instead, which puts the last one there |
 | Connect | an arrow let go on a shape holds on to it and follows; pull its middle to bend it |
 | Go on | the dots beside a shape that is picked put the next one there, with an arrow to it, or pulled at, draw one; <kbd>⌘</kbd> and an arrow key does the same |
 | Tidy up | <kbd>Y</kbd> puts what is picked in even rows and columns, as it lies already |
@@ -62,6 +63,10 @@ an SVG drawing; a small window has the first only. `t.save_board("plan.png", s.b
 **Slanted words.** Blood's toolkit sets text level only, so the words of a shape that is turned are drawn from the outlines of their letters, in
 `assets/letters`: Latin with its accents in the font of every look, and Greek and Cyrillic where the font has them. Words in other scripts stay level.
 
+**Stickers.** `raktui.easel.STICKERS` names them. They are drawings, not letters of an emoji font, so they are the same on every machine and in
+every look, sharp at any size, and turn like anything else. They are shapes of the kind `.Sticker` with the name in `picture`, and keep as wide as
+they are high. `tools/stickers.py` is where they are drawn: add one there, run it, name it in `GRAMMAR`, and it is in the tray.
+
 **Pictures.** `t.keep_picture("hall", w, h, rgba)` gives the theme the pixels, `s.board.picture(t, "hall", "The hall from above")` puts them on the
 board. The sheet keeps only the name, so an app keeps the pixels and hands them over again before it shows a board it has read.
 `raktui.Pixels.read(bytes)` opens a PNG file. With `t.keeps_pictures` a board that is kept as a PNG or an SVG has them in it.
@@ -80,6 +85,7 @@ box 1 "Drop Inn" at 0,0 size 160x90
 oval 2 "Van" at 300,0 size 150x90 orange hatched
 arrow 3 1 -> 2 "twice a day"
 note 4 "Ask about Friday" at 60,160 size 150x130 yellow turned 354
+sticker 5 "alert" at 185,140 size 60x60 turned 10
 ```
 
 `raktui.easel.GRAMMAR` explains those lines to a model, and `s.board.hear(lines)` draws what it answers, as one step to take back. Shapes
@@ -88,4 +94,4 @@ without a place are put where there is room, by what points at what. `hear` take
 **A board with controls of its own.** `raktui.easel` has no look and draws nothing: `Easel.act` answers a press, a drag or a key, and
 `Sheet.ink` says which strokes a shape is made of.
 
-What it does not do yet: turning a shape, PNG, and several people at one board.
+What it does not do yet: comments, pictures dropped on it from a folder, and several people at one board.

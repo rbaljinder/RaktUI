@@ -34,7 +34,7 @@ anything new. What is known to be off stands in [status](status.md).
 
 - **Drawn answers with a real model.** `examples/ask` can ask one. How well it keeps to the guide has to be seen, and the guide to be bettered.
 - **Languages, the rest.** The translations read through by people who speak them.
-- **The whiteboard, the rest.** Pictures dropped on it from a folder, and several people at one board.
+- **The whiteboard, the rest.** Comments, pictures dropped on it from a folder, and several people at one board.
 - **Screen readers.** The names and roles are there; nobody has listened yet, with VoiceOver, NVDA or Orca.
 
 ## Then: for real apps

@@ -118,10 +118,12 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             s.easel.picked = []
             s.easel.act(.Whole)
             t.save_svg(EASEL_SHEET, "${s.file()}.svg")
+            t.aim(at.root)
         }
         .Snap { at } => {
             s.settle(at)
             t.save_board("${s.file()}.png", s.easel.sheet)
+            t.aim(at.root)
         }
     }
 }
@@ -269,7 +271,11 @@ fn easel_leafs<Msg>(ix: u64, all: u64, place: EaselPlace, ev: ui.InputEvent, on:
 
 fn easel_told(t: raktui.Theme, s: raktui.easel.Sheet, spec: WhiteboardSpec) -> str {
     let name = if spec.name.len() > 0 { spec.name.clone() } else if s.name.len() > 0 { s.name.clone() } else { t.say("Whiteboard") }
-    let words = [x.text.clone() for x in s.shapes if x.text.len() > 0]
+    let words: Vec<str> = []
+    for x in s.shapes {
+        if x.text.len() > 0 { words.push(x.text.clone()) }
+        if x.kind == .Sticker { for one in raktui.easel.STICKERS { if one.0 == x.picture { words.push(t.say(one.1)) } } }
+    }
     if words.len() == 0 { name } else { "$name: ${std.text.join(words, ", ")}" }
 }
 
@@ -427,6 +433,17 @@ fn easel_shapes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel
         if x.kind == .Picture {
             if l.lines.len() + l.fills.len() > 0 { easel_lay(mut v, t, l, k, e, room, ground); k += 1; l = EaselCoat {} }
             easel_picture(mut v, t, x, k, e, ground)
+            k += 1
+            continue
+        }
+        if x.kind == .Sticker {
+            if l.lines.len() + l.fills.len() > 0 { easel_lay(mut v, t, l, k, e, room, ground); k += 1; l = EaselCoat {} }
+            let mid = e.on_screen(x.area().middle())
+            let side = std.f32.min(x.w, x.h) * e.zoom
+            v.stack_ix(k, ui.Box { w: .Fill, h: .Fill }) { v =>
+                // One that a later RaktUI has.
+                if !sticker_in(mut v, t, x.picture, side, mid, x.turned) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(mid.x - side / 2.0, mid.y - side / 2.0, side, side), fill: oklab_mix(ground, t.ink(), 0.06), radius: side / 2.0, border_w: 1.0, border_color: oklab_mix(ground, t.ink(), 0.3) }) }
+            }
             k += 1
             continue
         }
@@ -768,10 +785,11 @@ fn easel_key(e: raktui.easel.Easel, key: ui.KeyIn, m: ui.Mods, read_only: bool) 
 // The controls over it
 
 /// The tools, each with its picture, its key and its name.
-const EASEL_TOOLS: [(raktui.easel.Tool, str, u32, str); 11] = [
+const EASEL_TOOLS: [(raktui.easel.Tool, str, u32, str); 12] = [
     (.Pick, raktui.icons.CURSOR, 'v', "Select"), (.Hand, raktui.icons.HAND, 'h', "Move the board"), (.Box, raktui.icons.SQUARE, 'r', "Box"), (.Oval, raktui.icons.CIRCLE, 'o', "Oval")
     (.Diamond, raktui.icons.DIAMOND, 'd', "Diamond"), (.Arrow, raktui.icons.ARROW_UP_RIGHT, 'a', "Arrow"), (.Line, raktui.icons.LINE_SEGMENT, 'l', "Line"), (.Pen, raktui.icons.PENCIL_SIMPLE, 'p', "Pen")
-    (.Words, raktui.icons.TEXT_T, 't', "Words"), (.Note, raktui.icons.NOTE, 'n', "Sticky note"), (.Rubber, raktui.icons.ERASER, 'e', "Eraser")
+    (.Words, raktui.icons.TEXT_T, 't', "Words"), (.Note, raktui.icons.NOTE, 'n', "Sticky note"), (.Sticker, raktui.icons.SMILEY, 's', "Stickers")
+    (.Rubber, raktui.icons.ERASER, 'e', "Eraser")
 ]
 
 const EASEL_HUE_NAMES: [str; 8] = ["Plain", "Teal", "Orange", "Yellow", "Red", "Blue", "Green", "Violet"]
@@ -938,13 +956,35 @@ fn easel_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, tool: raktui.easel.Too
     let wide = at.room.x > EASEL_NARROW
     let bar = easel_bar_open(mut v, t, "tools", t.say("Tools"))
     // In a phone's window they are as wide as fits beside each other.
-    let each = if wide { 0.0 } else { std.f32.min(34.0, std.f32.floor((at.room.x - 52.0) / 11.0)) }
+    let each = if wide { 0.0 } else { std.f32.min(34.0, std.f32.floor((at.room.x - 52.0) / 12.0)) }
     for i in 0..EASEL_TOOLS.len() {
-        if wide && (i == 2 || i == 10) { easel_rule(mut v, t, "gap$i") }
+        if wide && (i == 2 || i == 11) { easel_rule(mut v, t, "gap$i") }
         let letter = std.text.from_scalar(EASEL_TOOLS[i].2).upper()
         easel_button(mut v, t, "tool$i", t.say(EASEL_TOOLS[i].3), letter, EASEL_TOOLS[i].1, tool == EASEL_TOOLS[i].0, each, on(WhiteboardAct.Do { what: .Use(EASEL_TOOLS[i].0), at }))
     }
     easel_bar_close(mut v, t, move bar)
+}
+
+/// The stickers there are. A press puts one in the middle; the one put down last goes where the board is pressed.
+fn easel_stickers<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    let all = raktui.easel.STICKERS
+    let across: u64 = if at.room.x > EASEL_NARROW { all.len() } else { 8 }
+    let side = std.f32.min(42.0, std.f32.floor((at.room.x - 28.0) / across.to_f32()) - 2.0)
+    let d = raktui.open(mut v, t, "stickers", easel_bar_part(t), .Col, ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, raktui.Wear {})
+    v.describe(0u8, t.say("Stickers"))
+    for r in 0..(all.len() + across - 1) / across {
+        v.row_ix(r, ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { v => for i in r * across..std.num.min((r + 1) * across, all.len()) { easel_sticker_button(mut v, t, all[i].0, t.say(all[i].1), side, e.sticker == all[i].0, on(WhiteboardAct.Do { what: .Stick(all[i].0.clone()), at })) } }
+    }
+    easel_bar_close(mut v, t, move d)
+}
+
+fn easel_sticker_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, side: f32, on: bool, move msg: Msg) {
+    let id = v.scope_id().child(key)
+    raktui.press(mut v, t, key, easel_skin(on), ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, pad: ui.Insets.zero() }, name, if on { ui.SELECTED } else { 0u8 }, raktui.Wear { gives: .Some(true) }, move msg) { v, _p, _ =>
+        let w = side - 8.0
+        v.stack("art", ui.Box.fixed(w, w)) { v => v.decorative(); let _ = sticker_in(mut v, t, key, w, raktui.easel.Pt { x: w / 2.0, y: w / 2.0 }, 0.0) }
+    }
+    raktui.tooltip(mut v, t, "$key-tip", id, name)
 }
 
 /// How large it shows, which goes to full size and from there to all of it.
@@ -1004,6 +1044,7 @@ fn easel_dot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, on: bool, ink: u
 /// How what is picked looks, or what is drawn next.
 fn easel_looks<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     if !(e.doing is .Nothing) || e.writing != 0 { return }
+    if e.tool == .Sticker { return easel_stickers(mut v, t, e, at, on) }
     let drawn = e.tool.kind()
     if drawn is .None && e.picked.len() == 0 { return }
     let one: Option<u64> = if e.picked.len() > 0 { e.sheet.find(e.picked[0]) } else { .None }
@@ -1016,7 +1057,7 @@ fn easel_styling<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shap
     let wide = at.room.x > EASEL_NARROW
     let raised = t.part(raktui.parts.choices.BULK_FLOAT).bg ?? t.raised()
     let held = picked && x.fixed
-    let plain = x.kind == .Picture
+    let plain = x.kind.shown()
     if !held && !(plain && one is .None) {
         let bar = easel_bar_open(mut v, t, "hues", t.say("Color"))
         for i in 0..EASEL_HUE_NAMES.len() { easel_dot(mut v, t, i, x.hue == i, easel_line(t, i, raised), on(WhiteboardAct.Do { what: .Hue(i), at })) }
@@ -1029,9 +1070,9 @@ fn easel_styling<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shap
     }
     let bar = easel_bar_open(mut v, t, "more", t.say("Style"))
     if !held && !plain { easel_styles(mut v, t, x, at, on) }
-    if !held && plain { easel_shows(mut v, t, x, at, on) }
+    if !held && x.kind == .Picture { easel_shows(mut v, t, x, at, on) }
     if picked {
-        if !held { easel_rule(mut v, t, "then") }
+        if !held && x.kind != .Sticker { easel_rule(mut v, t, "then") }
         easel_acts(mut v, t, held, .None, at, on)
     }
     easel_bar_close(mut v, t, move bar)

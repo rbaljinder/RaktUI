@@ -1,7 +1,7 @@
 /// A whiteboard as text: the file it is kept in, and the lines that an assistant reads and writes.
 namespace raktui.easel
 
-priv const KINDS: [(Kind, str); 9] = [(.Box, "box"), (.Oval, "oval"), (.Diamond, "diamond"), (.Arrow, "arrow"), (.Line, "line"), (.Pen, "pen"), (.Words, "words"), (.Note, "note"), (.Picture, "picture")]
+priv const KINDS: [(Kind, str); 10] = [(.Box, "box"), (.Oval, "oval"), (.Diamond, "diamond"), (.Arrow, "arrow"), (.Line, "line"), (.Pen, "pen"), (.Words, "words"), (.Note, "note"), (.Picture, "picture"), (.Sticker, "sticker")]
 /// The names of the colors, in their order.
 pub const HUES: [str; 8] = ["black", "teal", "orange", "yellow", "red", "blue", "green", "violet"]
 
@@ -89,7 +89,7 @@ pub fn read(text: str) -> Option<Sheet> {
 // For an assistant
 
 /// How a line of a board is written, for whoever is to read or write one.
-pub const GRAMMAR: str = "One shape on each line, back to front, as: kind id \"text\" at x,y size WxH color. The kinds are box, oval, diamond, note (a sticky note) and words (text alone). Colors are black, teal, orange, yellow, red, blue, green and violet. \"filled\" or \"hatched\" at the end fills a shape. An arrow is written as: arrow id a -> b \"text\", with the ids of the two shapes it holds on to, and \"line\" in place of \"arrow\" has no tip. \"dashed\", \"thin\" and \"thick\" go for all of them, and \"curved\" and \"elbow\" for arrows and lines. \"turned 15\" slants any other shape by so many degrees, clockwise. x grows to the right and y downwards. Where \"at\" is left out, the shape gets a free place, by what points at what. A box around other shapes is a group of them, and needs a place and a size."
+pub const GRAMMAR: str = "One shape on each line, back to front, as: kind id \"text\" at x,y size WxH color. The kinds are box, oval, diamond, note (a sticky note) and words (text alone). Colors are black, teal, orange, yellow, red, blue, green and violet. \"filled\" or \"hatched\" at the end fills a shape. An arrow is written as: arrow id a -> b \"text\", with the ids of the two shapes it holds on to, and \"line\" in place of \"arrow\" has no tip. \"dashed\", \"thin\" and \"thick\" go for all of them, and \"curved\" and \"elbow\" for arrows and lines. \"turned 15\" slants any other shape by so many degrees, clockwise. A sticker is written as: sticker id \"fire\" at x,y, and in place of fire may stand drop, sleepy, love, yes, no, star, question, alert, idea, coffee, biscuit, plaster, party, eyes or bug. x grows to the right and y downwards. Where \"at\" is left out, the shape gets a free place, by what points at what. A box around other shapes is a group of them, and needs a place and a size."
 
 priv fn quoted(s: str) -> str { "\"${std.text.replace(std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n")}\"" }
 priv fn whole(n: f32) -> str { let k = std.f32.round(n); if k < 0.0 { "-${(-k).to_u64()}" } else { "${k.to_u64()}" } }
@@ -105,7 +105,7 @@ pub fn Sheet.told(s: Sheet) -> str {
             let to = if x.to > 0 { "${x.to}" } else { "${whole(b.x)},${whole(b.y)}" }
             l = "$l $from -> $to"
         }
-        if x.text.len() > 0 { l = "$l ${quoted(x.text)}" }
+        if x.kind == .Sticker { l = "$l ${quoted(x.picture)}" } else if x.text.len() > 0 { l = "$l ${quoted(x.text)}" }
         if !x.kind.reaches() {
             l = "$l at ${whole(x.x)},${whole(x.y)} size ${whole(x.w)}x${whole(x.h)}"
             if x.turned != 0.0 { l = "$l turned ${whole(x.turned)}" }
@@ -153,6 +153,7 @@ priv fn pair(word: str, mark: str) -> Option<Pt> {
 }
 /// About how large a shape has to be for `text`.
 priv fn room_for(kind: Kind, text: str) -> Pt {
+    if kind == .Sticker { return Pt { x: STICKER, y: STICKER } }
     let widest: u64 = 0
     let rows: u64 = 0
     for l in std.text.lines(text) { widest = std.num.max(widest, std.text.char_count(l)); rows += 1 }
@@ -193,20 +194,23 @@ pub fn Sheet.take(mut s: Sheet, text: str) -> u64 {
         let new = id == 0
         // It can move a picture, not make one.
         if kind == .Picture && (new || !(s.shapes[s.find(id) ?? 0].kind == .Picture)) { continue }
+        // Nor a sticker there is not.
+        if kind == .Sticker && new && ![one.0.clone() for one in STICKERS].contains(if w.len() > 2 && w[2].len() > 0 { w[2][1..w[2].len()].clone() } else { "" }) { continue }
         if new { id = next; next += 1; names.push((w[1].clone(), id)); s.shapes.push(Shape { id, kind, fill: if kind == .Note { .Tint } else { .None }, hue: if kind == .Note { 3 } else { 0 } }) }
         let .Some(i) = s.find(id) else { continue }
         let (placed, sized) = (!new, !new)
         s.shapes[i].kind = kind
         for k in 2..w.len() {
-            if w[k].starts_with("\"") { s.shapes[i].text = w[k][1..w[k].len()].clone() }
+            if w[k].starts_with("\"") { let said = w[k][1..w[k].len()].clone(); if kind != .Sticker { s.shapes[i].text = said } else if sticker_layers(said).len() > 0 { s.shapes[i].picture = said } }
             else if w[k - 1] == "at" { if pair(w[k], ",") is .Some(p) { s.shapes[i].x = p.x; s.shapes[i].y = p.y; placed = true } }
             else if w[k - 1] == "size" { if pair(w[k], "x") is .Some(p) { s.shapes[i].w = more(std.f32.abs(p.x), 10.0); s.shapes[i].h = more(std.f32.abs(p.y), 10.0); sized = true } }
             else if w[k - 1] == "turned" { if kind.turns() { let by = std.num.parse_f64(w[k]) catch { _ => 0.0 }; if std.f64.abs(by) < 1.0e6 { s.shapes[i].turned = full_turn(by.to_f32()) } } }
             else { dress_by(mut s.shapes[i], w[k]) }
         }
         if (!sized || kind == .Words) && kind != .Picture { let p = room_for(kind, s.shapes[i].text); s.shapes[i].w = p.x; s.shapes[i].h = p.y }
+        if kind == .Sticker { let side = more(s.shapes[i].w, s.shapes[i].h); s.shapes[i].w = side; s.shapes[i].h = side }
         if !placed { loose.push(id) }
-        if placed && kind != .Words && kind != .Picture { grown.push(id) }
+        if placed && kind != .Words && !kind.shown() { grown.push(id) }
         took += 1
     }
     // An assistant guesses how much room words take, and often too little.

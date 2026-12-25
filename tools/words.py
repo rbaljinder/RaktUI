@@ -84,6 +84,9 @@ def said():
             for m in re.finditer(r"const (?:EASEL_TOOLS|EASEL_HUE_NAMES).*? = \[(.*?)\]\n", text, re.S):
                 for s in re.findall(LIT, m[1]):
                     all.setdefault(plain(s), os.path.basename(path))
+        if path.endswith("/easel/stickers.blood"):
+            for s in re.findall(r'\("\w+", ' + LIT + r"\)", text):
+                all.setdefault(plain(s), os.path.basename(path))
         for m in re.finditer(r'for shape in \[(.*?)\]', text):
             for s in re.findall(LIT, m[1]):
                 all.setdefault(plain(s), os.path.basename(path))
