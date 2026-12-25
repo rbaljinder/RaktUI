@@ -37,7 +37,7 @@ def said():
     all, counted = {}, dict(MADE)
     for path in sorted(glob.glob(f"{ROOT}/raktui/**/*.blood", recursive=True)):
         # An answer's own words are the model's.
-        if path.endswith("_tests.blood") or "/drawn" in path or ("/core/" in path and "tongue" not in path):
+        if path.endswith("_tests.blood") or "/drawn" in path or "/diagrams/" in path or ("/core/" in path and "tongue" not in path):
             continue
         text = "\n".join(l for l in open(path).read().split("\n") if not l.lstrip().startswith("//"))
         for m in re.finditer(r"\.count\(" + LIT + r", " + LIT, text):
@@ -47,6 +47,8 @@ def said():
             for s in (m[1], m[2]):
                 if s and "${" not in s:
                     all[plain(s)] = os.path.basename(path)
+        # What a model is told of the board's lines is for the model.
+        text = re.sub(r"const GRAMMAR: str = " + LIT, "", text)
         # What a spec, a choice or a list of names says unless it is given something else, which goes through `say` where it is drawn.
         for m in re.finditer(r": str = " + LIT, text):
             if re.search(r"[A-Za-z]{2}", m[1]) and re.search(r"[A-Z ]", m[1]) and not m[1].startswith(" ") and m[1] not in ("KEY_NAME", "KEY=VALUE", "USD", "Tab", "Enter", "English"):
@@ -76,6 +78,11 @@ def said():
         if path.endswith("/json_check.blood"):
             for s in re.findall(LIT, text.replace("'\"'", "")):
                 if re.match(r"[A-Z][a-z]+ |JSON value", s) and "$" not in s:
+                    all.setdefault(plain(s), os.path.basename(path))
+        # The board's tools, and its colours.
+        if path.endswith("/raktui/whiteboard.blood"):
+            for m in re.finditer(r"const (?:EASEL_TOOLS|EASEL_HUE_NAMES).*? = \[(.*?)\]\n", text, re.S):
+                for s in re.findall(LIT, m[1]):
                     all.setdefault(plain(s), os.path.basename(path))
         for m in re.finditer(r'for shape in \[(.*?)\]', text):
             for s in re.findall(LIT, m[1]):

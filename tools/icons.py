@@ -4,6 +4,7 @@ Blood. The marks of the services someone can sign in with follow from U+F000, th
 
     python3 tools/icons.py            writes assets/fonts/rakt-icons.ttf, rakt-icons-bold.ttf and raktui/core/icon_names.blood
     python3 tools/icons.py --outlines writes assets/icons/outlines.txt from the fonts, for a drawing kept as a file, and needs no mistri
+    python3 tools/icons.py --more     adds the icons of tools/icons_more.txt after mistri's own, and needs no mistri
     python3 tools/icons.py --blocks   writes raktui/core/icon_blocks.blood from tools/icon_blocks.txt, and needs no mistri
 """
 import json, os, re, subprocess, sys
@@ -65,8 +66,43 @@ def blocks():
     print(f"{len(have)} of {len(names)} icons in squares")
 
 
+def more():
+    """The icons of tools/icons_more.txt, added to the fonts and to the names after those that are there."""
+    from fontTools.ttLib import TTFont
+    with open(f"{RAKT}/tools/icons_more.txt") as f:
+        rows = [line for line in f.read().split("\n") if line and not line.startswith("#")]
+    extra = [(rows[i], rows[i + 1:i + 4]) for i in range(0, len(rows), 4)]
+    path = f"{RAKT}/raktui/core/icon_names.blood"
+    with open(path) as f:
+        said = f.read()
+    have = re.findall(r'pub const (\w+): str = "\\u\{e', said)
+    const = lambda n: n.upper().replace("-", "_")
+    extra = [(n, d) for n, d in extra if const(n) not in have]
+    for face, name in enumerate(["rakt-icons", "rakt-icons-bold", "rakt-icons-fill"]):
+        font = TTFont(f"{RAKT}/assets/fonts/{name}.ttf", recalcTimestamp=False)
+        glyf, hmtx, cmaps = font["glyf"], font["hmtx"], [t for t in font["cmap"].tables if t.isUnicode()]
+        for i, (n, d) in enumerate(extra):
+            pen = TTGlyphPen(None)
+            parse_path(d[face], TransformPen(Cu2QuPen(pen, 0.25, reverse_direction=False), (1, 0, 0, -1, 0, 256)))
+            glyf[n] = pen.glyph(dropImpliedOnCurves=False)
+            glyf[n].recalcBounds(glyf)
+            hmtx[n] = (256, glyf[n].xMin)
+            for table in cmaps:
+                table.cmap[0xE000 + len(have) + i] = n
+        font.save(f"{RAKT}/assets/fonts/{name}.ttf")
+    if extra:
+        lines = "".join(f'pub const {const(n)}: str = "\\u{{{0xE000 + len(have) + i:x}}}"\n' for i, (n, _) in enumerate(extra))
+        arms = "".join(f'        "{n}" => .Some(raktui.icons.{const(n)})\n' for n, _ in extra)
+        said = said.replace("\n\npub const GITHUB_MARK", "\n" + lines + "\npub const GITHUB_MARK", 1).replace("        _ => .None\n", arms + "        _ => .None\n", 1)
+        with open(path, "w") as f:
+            f.write(said)
+    print(f"{len(extra)} more icons")
+
+
 def outlines():
-    """Every icon as an SVG path, for drawings kept as files: the font it is in, its code point, its outline."""
+    """Every icon as an SVG path, for drawings kept as files: the font it is in, its code point, its outline. Then the handwriting of the whiteboard
+    as a WOFF2 file, which a board that is kept brings along."""
+    import base64, io
     from fontTools.pens.svgPathPen import SVGPathPen
     from fontTools.ttLib import TTFont
     os.makedirs(f"{RAKT}/assets/icons", exist_ok=True)
@@ -78,9 +114,18 @@ def outlines():
                 pen = SVGPathPen(glyphs)
                 glyphs[glyph].draw(pen)
                 f.write(f"{face} {code} {pen.getCommands()}\n")
+        hand, out = TTFont(f"{RAKT}/assets/fonts/rakt-hand.ttf", recalcTimestamp=False), io.BytesIO()
+        hand.flavor = "woff2"
+        hand.save(out)
+        f.write(f"hand {base64.b64encode(out.getvalue()).decode()}\n")
 
 
 if "--outlines" in sys.argv:
+    outlines()
+    sys.exit()
+
+if "--more" in sys.argv:
+    more()
     outlines()
     sys.exit()
 
@@ -154,4 +199,5 @@ with open(f"{RAKT}/raktui/core/icon_names.blood", "w") as f:
         f.write(f'        "{n}" => .Some(raktui.icons.{const(n)})\n')
     f.write("        _ => .None\n    }\n}\n")
 print(f"{len(names)} icons")
+more()
 outlines()

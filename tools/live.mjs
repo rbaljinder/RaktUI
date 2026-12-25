@@ -2,7 +2,7 @@
 // It fails where a page has an error, an app does not draw, or an app does not answer a click. Needs Playwright with that browser.
 // WebKit is what Safari is made of.
 import { createRequire } from 'node:module';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 const browsers = createRequire((process.env.NODE_PATH ?? process.cwd() + '/node_modules') + '/')('playwright');
 const [site = 'https://raktui.dev', folder = '.artifacts/live', kind = 'chromium'] = process.argv.slice(2);
 mkdirSync(folder, { recursive: true });
@@ -37,6 +37,7 @@ const until = async (seconds, done) => {
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await new Promise(r => setTimeout(r, 500))) if (await done()) return true;
   return false;
 };
+let panel;
 const visit = async (button, name, click) => {
   const page = await context.newPage(), began = Date.now();
   page.on('pageerror', e => faults.push(`${name}: ${e.message}`));
@@ -57,6 +58,7 @@ const visit = async (button, name, click) => {
   if (!answered) faults.push(`${name}: a click changes nothing`);
   await page.screenshot({ path: `${folder}/${name}-2.png` });
   console.log(`${name}: ${drawn ? 'drawn' : 'blank'} after ${took} s, ${answered ? 'answers' : 'does not answer'} a click, ${page.url()}`);
+  if (name === 'bloodpanel') panel = page.url().split('#')[0];
 };
 for (const file of ['app/centre.wasm', 'app/showcase.wasm', 'app/ask.wasm']) {
   // The bytes as they come: fetch() would unpack them.
@@ -90,6 +92,31 @@ for (const name of ['Vein', 'Ichor', 'Brimstone']) {
 await visit('Open the sample app', 'sample-app', [75, 208]);
 await visit('Open Bloodpanel', 'bloodpanel', [65, 159]);
 await visit('Ask it something', 'assistant', [340, 385]);
+// The whiteboard: a line drawn by hand, and the board kept as a file.
+{
+  const page = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, acceptDownloads: true })).newPage();
+  page.on('pageerror', e => faults.push(`whiteboard: ${e.message}`));
+  await page.goto(`${panel}#drawing/whiteboard?look=blood&view=full`);
+  const shot = () => page.screenshot();
+  let before;
+  if (!await until(60, async () => (await look(before = await shot())).colours > 100)) faults.push('whiteboard: nothing is drawn after a minute');
+  await page.waitForTimeout(2000);
+  before = await shot();
+  await page.mouse.click(640, 660);
+  await page.keyboard.press('p');
+  await page.mouse.move(160, 600);
+  await page.mouse.down();
+  for (let i = 1; i <= 20; i++) await page.mouse.move(160 + i * 12, 600 + 30 * Math.sin(i / 3));
+  await page.mouse.up();
+  const drew = await until(10, async () => (await look(before, await shot())).moved > 0.0005);
+  if (!drew) faults.push('whiteboard: the pen draws nothing');
+  const [file] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }).catch(() => null), page.mouse.click(1241, 85)]);
+  const kept = file ? readFileSync(await file.path(), 'utf8') : '';
+  if (!kept.includes('<svg') || !kept.includes('@font-face')) faults.push(`whiteboard: ${file ? 'what is kept is not the board' : 'nothing is kept'}`);
+  await page.screenshot({ path: `${folder}/whiteboard.png` });
+  console.log(`whiteboard: ${drew ? 'takes a line' : 'takes no line'}, ${file ? `kept as ${file.suggestedFilename()}, ${(kept.length / 1024).toFixed(0)} KB` : 'not kept'}`);
+  await page.close();
+}
 // The pages beside the front one: whole, and with every picture there.
 for (const [path, name, least] of [['looks', 'looks', 23], ['components', 'components', 190], ['components/tables/data-table', 'component', 1]]) {
   const page = await context.newPage();

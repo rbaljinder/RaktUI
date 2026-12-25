@@ -1,0 +1,270 @@
+/// Reads flowcharts.
+namespace raktui.diagrams
+
+/// Text with a place in it.
+struct Reader { s: str, at: u64 = 0 }
+fn Reader.rest(r: Reader) -> view str { r.s[r.at..r.s.len()] }
+fn Reader.done(r: Reader) -> bool { r.at >= r.s.len() }
+fn Reader.byte(r: Reader, k: u64) -> u8 { if r.at + k < r.s.len() { r.s.byte(r.at + k) } else { 0 } }
+fn Reader.space(mut r: Reader) { while r.byte(0) == ' ' || r.byte(0) == '\t' { r.at += 1 } }
+fn Reader.take(mut r: Reader, mark: str) -> bool { if r.rest().starts_with(mark) { r.at += mark.len(); true } else { false } }
+/// Everything up to `mark`, which is skipped. Marks in quotes don't count.
+fn Reader.until(mut r: Reader, mark: str) -> Option<str> {
+    let (i, quoted) = (r.at, false)
+    while i < r.s.len() {
+        if mark != "\"" && r.s.byte(i) == '"' { quoted = !quoted }
+        if !quoted && r.s.byte(i) < 128 && r.s[i..r.s.len()].starts_with(mark) {
+            let out = r.s[r.at..i].clone()
+            r.at = i + mark.len()
+            return .Some(out)
+        }
+        i += 1
+    }
+    .None
+}
+/// A name. A dash belongs to it unless a line starts there.
+fn Reader.name(mut r: Reader) -> str {
+    let from = r.at
+    while !r.done() {
+        let b = r.byte(0)
+        let next = r.byte(1)
+        if b == '-' && (next == '-' || next == '.' || next == '>' || next == 0 || next == ' ') { break }
+        if b == '.' && (next == '-' || next == 0) { break }
+        if !(letter(b) || digit(b) || b == '_' || b == '-' || b == '.' || b == '/' || b == '#' || b == '$' || b == '%' || b == '*' || b == '\'' || b == '!' || b == '+' || b == '?' || b >= 128) { break }
+        r.at += 1
+    }
+    r.s[from..r.at].clone()
+}
+
+fn way_of(s: str) -> Option<Way> {
+    match std.text.upper(std.text.trim(s)) { "TB" | "TD" => .Some(.Down), "BT" => .Some(.Up), "LR" => .Some(.Right), "RL" => .Some(.Left), _ => .None }
+}
+
+/// The statements of a diagram: its lines, split at each `;` outside quotes and brackets.
+fn statements(lines: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in lines {
+        let (from, quoted, deep) = (0u64, false, 0i64)
+        for i in 0..l.len() {
+            let b = l.byte(i)
+            if b == '"' { quoted = !quoted }
+            if quoted { continue }
+            if b == '[' || b == '(' || b == '{' { deep += 1 } else if b == ']' || b == ')' || b == '}' { deep -= 1 }
+            // A `;` can also end the code of a sign.
+            if b == ';' && deep <= 0 && !coded(l, i) { out.push(std.text.trim(l[from..i]).clone()); from = i + 1 }
+        }
+        out.push(std.text.trim(l[from..l.len()]).clone())
+    }
+    [s.clone() for s in out if s.len() > 0]
+}
+priv fn coded(l: str, end: u64) -> bool {
+    let i = end
+    while i > 0 && end - i < 9 { i -= 1; let b = l.byte(i); if b == '#' || b == '&' { return end > i + 1 }; if !letter(b) && !digit(b) { return false } }
+    false
+}
+
+fn read_flow(first: str, lines: Vec<str>) -> Chart {
+    let c = Chart {}
+    let (_, way) = split_word(first)
+    if way.len() > 0 { let (w, _) = split_word(std.text.replace(way, ";", " ")); c.way = way_of(w) ?? .Down }
+    let open: Vec<u64> = []
+    let styles: Vec<(str, Tone)> = []
+    let wants: Vec<(str, str)> = []
+    for s in statements(lines) {
+        let (word, rest) = split_word(s)
+        match word {
+            "subgraph" => {
+                let (id, title) = group_name(rest)
+                c.groups.push(Group { id, title, parent: if open.len() > 0 { .Some(open[open.len() - 1]) } else { .None } })
+                open.push(c.groups.len() - 1)
+                continue
+            }
+            "end" => { let _ = open.pop() catch { _ => 0u64 }; continue }
+            "direction" => { if open.len() > 0 { c.groups[open[open.len() - 1]].way = way_of(rest) } else if way_of(rest) is .Some(w) { c.way = w }; continue }
+            "class" => { let (ids, name) = split_word(rest); for i in std.text.split(ids, ",") { wants.push((std.text.trim(i).clone(), name.clone())) }; continue }
+            "classDef" | "style" => { read_style(word, rest, mut styles, mut wants); continue }
+            "linkStyle" | "click" | "accTitle:" | "accDescr:" | "href" => continue
+            _ => {}
+        }
+        c.read_line(s, if open.len() > 0 { .Some(open[open.len() - 1]) } else { .None }, mut wants)
+    }
+    // A name can stand for a group that comes later. Then it is no box of its own.
+    c.name_groups()
+    c.paint(styles, wants)
+    c
+}
+/// A colour that has a name, or belongs to one box.
+fn read_style(word: str, rest: str, mut styles: Vec<(str, Tone)>, mut wants: Vec<(str, str)>) {
+    let (ids, css) = split_word(rest)
+    let .Some(t) = fill_of(css) else { return }
+    for i in std.text.split(ids, ",") {
+        let id = std.text.trim(i).clone()
+        if word == "classDef" { styles.push((id, t)) } else { let own = "style $id"; styles.push((own.clone(), t)); wants.push((id, own)) }
+    }
+}
+/// Gives everything its colour. `wants` says which one each box or group asked for.
+fn Chart.paint(mut c: Chart, styles: Vec<(str, Tone)>, wants: Vec<(str, str)>) {
+    for (name, t) in styles { if name == "default" { for x in mut c.items { x.tone = t } } }
+    for (id, name) in wants {
+        for (known, t) in styles {
+            if known != name { continue }
+            for x in mut c.items { if x.id == id { x.tone = t } }
+            for g in mut c.groups { if g.id == id { g.tone = t } }
+        }
+    }
+}
+/// The name and title in `subgraph one [Title]`.
+priv fn group_name(rest: str) -> (str, str) {
+    if rest.starts_with("\"") { return (plain(rest), plain(rest)) }
+    if rest.contains("[") && !rest.starts_with("[") && rest.ends_with("]") {
+        if split_at(rest[0..rest.len() - 1], "[") is .Some((id, title)) { return (id, plain(title)) }
+    }
+    (rest.clone(), plain(rest))
+}
+/// The colour that tells most: the fill, or else the border.
+fn fill_of(css: str) -> Option<Tone> {
+    let edge: Option<Tone> = .None
+    for part in std.text.split(css, ",") {
+        let .Some((k, v)) = split_at(part, ":") else { continue }
+        // White, black and grey say nothing in a theme of its own.
+        if colour(v) is .Some(t) && !greyish(t) { if k == "fill" { return .Some(t) }; if k == "stroke" { edge = .Some(t) } }
+    }
+    edge
+}
+priv fn greyish(t: Tone) -> bool {
+    let .Own(n) = t else { return false }
+    let (r, g, b) = ((n >> 16) & 255, (n >> 8) & 255, n & 255)
+    std.num.max(r, std.num.max(g, b)) - std.num.min(r, std.num.min(g, b)) < 14
+}
+
+fn Chart.name_groups(mut c: Chart) {
+    for g in 0..c.groups.len() {
+        let id = c.groups[g].id.clone()
+        let at: Option<u64> = .None
+        for i in 0..c.items.len() { if c.items[i].id == id { at = .Some(i) } }
+        let .Some(i) = at else { continue }
+        for l in mut c.links { l.from = after(l.from, i, g); l.to = after(l.to, i, g) }
+        let _ = c.items.remove(i) catch { _ => Item { id: "" } }
+    }
+}
+priv fn after(e: End, gone: u64, g: u64) -> End { match e { .Box(k) => if k == gone { .Frame(g) } else if k > gone { .Box(k - 1) } else { .Box(k) }, .Frame(o) => .Frame(o) } }
+
+/// `a & b --> c -- words --> d`.
+priv fn Chart.read_line(mut c: Chart, s: str, group: Option<u64>, mut wants: Vec<(str, str)>) {
+    let r = Reader { s: s.clone() }
+    let was = c.read_items(mut r, group, mut wants)
+    while was.len() > 0 {
+        r.space()
+        let .Some(l) = read_link(mut r) else { return }
+        r.space()
+        let next = c.read_items(mut r, group, mut wants)
+        for a in was { for b in next { let n = l.clone(); n.from = .Box(a); n.to = .Box(b); c.links.push(move n) } }
+        was = next
+    }
+}
+priv fn Chart.read_items(mut c: Chart, mut r: Reader, group: Option<u64>, mut wants: Vec<(str, str)>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    loop {
+        r.space()
+        let id = r.name()
+        if id.len() == 0 { break }
+        let known = c.items.len()
+        let i = c.item(id)
+        if i == known || c.items[i].group is .None { c.items[i].group = group }
+        if read_shape(mut r) is .Some((look, text)) {
+            c.items[i].look = look
+            if text.len() > 0 { c.items[i].text = plain(text) }
+        }
+        if r.take(":::") { wants.push((id.clone(), r.name())) }
+        out.push(i)
+        r.space()
+        if !r.take("&") { break }
+    }
+    out
+}
+
+/// What is in the brackets after a name.
+priv fn read_shape(mut r: Reader) -> Option<(Look, str)> {
+    let all: Vec<(str, str, Look)> = [("(((", ")))", .Rings), ("((", "))", .Circle), ("([", "])", .Pill), ("[[", "]]", .Twice), ("[(", ")]", .Drum), ("{{", "}}", .Hexagon), ("(-", "-)", .Pill), ("(", ")", .Rounded), ("{", "}", .Diamond), (">", "]", .Flag)]
+    if r.take("@{") {
+        let inside = r.until("}") ?? ""
+        let (look, text) = (Look.Box, "")
+        for part in std.text.split(inside, ",") {
+            let .Some((k, v)) = split_at(part, ":") else { continue }
+            if k == "label" { text = v } else if k == "shape" { look = named_look(plain(v)) }
+        }
+        return .Some((look, text))
+    }
+    for (open, close, look) in all { if r.take(open) { return .Some((look, r.until(close) ?? "")) } }
+    if !r.take("[") { return .None }
+    let first = r.byte(0)
+    if first == '/' || first == '\\' {
+        r.at += 1
+        let text = r.until("]") ?? ""
+        if text.len() == 0 { return .Some((.Box, "")) }
+        let last = text.byte(text.len() - 1)
+        let words = if last == '/' || last == '\\' { text[0..text.len() - 1].clone() } else { text.clone() }
+        return .Some((if first == '/' { if last == '/' { .Right } else { .Roof } } else if last == '/' { .Bowl } else { .Left }, words))
+    }
+    // Brackets inside a label come in pairs.
+    let text = r.until("]") ?? ""
+    while std.text.count(text, "[") > std.text.count(text, "]") { let .Some(more) = r.until("]") else { break }; text.push("]$more") }
+    .Some((.Box, text))
+}
+priv fn named_look(s: str) -> Look {
+    match s {
+        "rounded" | "event" => .Rounded, "stadium" | "pill" | "terminal" => .Pill, "cyl" | "cylinder" | "db" | "database" | "disk" | "lin-cyl" | "h-cyl" | "das" => .Drum
+        "circle" | "circ" | "sm-circ" | "start" => .Circle, "dbl-circ" | "double-circle" | "fr-circ" | "stop" => .Rings, "diam" | "diamond" | "decision" | "question" => .Diamond
+        "hex" | "hexagon" | "prepare" => .Hexagon, "lean-r" | "lean-right" | "in-out" => .Right, "lean-l" | "lean-left" | "out-in" => .Left, "trap-b" | "trapezoid" | "priority" | "tri" => .Roof
+        "trap-t" | "inv-trapezoid" | "manual" | "flip-tri" => .Bowl, "fr-rect" | "subproc" | "subprocess" | "subroutine" => .Twice, "odd" | "flag" | "bow-rect" => .Flag, "text" => .Bare
+        "fork" | "join" => .Bar, "notch-rect" | "card" | "note" | "brace" | "comment" => .Paper, _ => .Box
+    }
+}
+
+/// A line, with the words on it.
+priv fn read_link(mut r: Reader) -> Option<Link> {
+    let start = r.at
+    // A line can have a name: `e1@-->`.
+    let _ = r.name()
+    if !r.take("@") { r.at = start }
+    let l = Link { from: .Box(0), to: .Box(0) }
+    if r.take("~~~") { l.hidden = true; l.tips = .Some((.None, .None)); return .Some(l) }
+    let head = Tip.None
+    let b = r.byte(0)
+    if b == '<' { head = .Arrow; r.at += 1 } else if (b == 'o' || b == 'x') && (r.byte(1) == '-' || r.byte(1) == '=') { head = if b == 'o' { .Dot } else { .Cross }; r.at += 1 }
+    let kind = r.byte(0)
+    if kind != '-' && kind != '=' { r.at = start; return .None }
+    l.thick = kind == '='
+    let from = r.at
+    while r.byte(0) == '-' || r.byte(0) == '=' || r.byte(0) == '.' { r.at += 1 }
+    let first = r.s[from..r.at].clone()
+    if first.len() < 2 { r.at = start; return .None }
+    l.dashed = first.contains(".")
+    let end = tip_after(mut r)
+    let long = first.len()
+    // `-- words -->` only starts with two, and has its end after the words.
+    let opens = end == .None && (first == "--" || first == "==" || first == "-.")
+    if opens {
+        let close = if first == "==" { "==" } else if first == "-." { ".-" } else { "--" }
+        let .Some(words) = r.until(close) else { r.at = start; return .None }
+        l.text = plain(words)
+        long = 2
+        while r.byte(0) == '-' || r.byte(0) == '=' || r.byte(0) == '.' { r.at += 1; long += 1 }
+        end = tip_after(mut r)
+        if first == "-." { long += 1 }
+    }
+    l.tips = .Some((head, end))
+    // Each sign more makes it a row longer.
+    let usual: u64 = if l.dashed { if end == .None { 3 } else { 2 } } else if end == .None { 3 } else { 2 }
+    if l.dashed { l.least = std.num.max(std.text.count(first, "."), 1) } else if long > usual { l.least = std.num.min(long - usual + 1, 8) }
+    r.space()
+    if r.take("|") { l.text = plain(r.until("|") ?? "") }
+    .Some(l)
+}
+/// The end of a line, unless it is the start of a name such as `order`.
+priv fn tip_after(mut r: Reader) -> Tip {
+    let b = r.byte(0)
+    if b == '>' { r.at += 1; return .Arrow }
+    if (b == 'o' || b == 'x') && (r.byte(1) == ' ' || r.byte(1) == '|' || r.byte(1) == 0) { r.at += 1; return if b == 'o' { .Dot } else { .Cross } }
+    .None
+}

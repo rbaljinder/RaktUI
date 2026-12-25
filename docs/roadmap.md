@@ -28,11 +28,13 @@ anything new. What is known to be off stands in [status](status.md).
 - **Your own controls, kept.** A test holds a component against a picture of the control you have, and names the parts of the look that are
   still off.
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
+- **Text, diagrams and a whiteboard.** Markdown as it is written, Mermaid's diagrams in the look, and a board to draw on, for people and models.
 
 ## Now
 
 - **Drawn answers with a real model.** `examples/ask` can ask one. How well it keeps to the guide has to be seen, and the guide to be bettered.
 - **Languages, the rest.** The translations read through by people who speak them.
+- **The whiteboard, the rest.** Pictures on it, turning a shape, frames as slides, a small map of it all, and several people at one board.
 - **Screen readers.** The names and roles are there; nobody has listened yet, with VoiceOver, NVDA or Orca.
 
 ## Then: for real apps

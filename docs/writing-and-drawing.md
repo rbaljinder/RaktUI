@@ -1,0 +1,68 @@
+# Text, diagrams and a whiteboard
+
+Three components that take plain text, from a person, a file or a model, and show it in the look: `raktui.markdown`,
+`raktui.diagram_frame` and `raktui.whiteboard`. All three are drawn by the library, on the desktop and in the browser alike. Bloodpanel has
+them under *Writing and drawing*, with the text beside them to change.
+
+## Markdown
+
+```blood
+raktui.markdown(mut v, t, "answer", s.text, s.read, raktui.MarkdownSpec { live: s.writing }) { move act => .Read(move act) }
+```
+
+`s.read` is a `raktui.MarkdownState`, and in `on`: `.Read(act) => s.read.take(mut s.t, move act)`.
+
+- Headings, lists in lists, boxes that are ticked, tables, quotes, notes (`> [!TIP]`), code in its colours, folds (`<details>`), links, and
+  Mermaid in a block of code that says so.
+- `live` is for text that is still being written. A bold word without its end, half a link or half a table never shows its marks.
+- Links to the web open. An app with links of its own looks at `.Follow { to }` before it hands the act on.
+- Pictures are links to them. The HTML people do use in Markdown is read as what it means, and the rest is left out.
+
+## Diagrams
+
+```blood
+raktui.diagram_frame(mut v, t, "plan", s.source, s.diagram, raktui.DiagramFrameSpec {}) { move act => .Diagram(move act) }
+```
+
+`s.diagram` is a `raktui.DiagramState`. The text is Mermaid's: flowcharts, sequences, states, classes, entities, plans, pies, timelines, mind
+maps, journeys, quadrants, git graphs and bar or line charts. A press opens it over the window, to zoom, to pull about and to keep as SVG.
+Text that is no diagram is shown as it was written, with why.
+
+What is behind a rarer option of Mermaid's, its themes and its styles is left out: the look decides on colours, type and corners.
+
+## Whiteboard
+
+```blood
+raktui.whiteboard(mut v, t, "board", s.board, raktui.WhiteboardSpec {}, { move act => .Board(move act) }) { v => }
+```
+
+`s.board` starts as `raktui.WhiteboardState.of(sheet)` and follows with `s.board.take(mut s.t, move act)`. The last block draws the app's own
+controls at the top left. The board takes the room it is given.
+
+| | |
+| --- | --- |
+| Draw | boxes, ovals, diamonds, arrows, lines, a pen, words, sticky notes; <kbd>R</kbd> <kbd>O</kbd> <kbd>D</kbd> <kbd>A</kbd> <kbd>L</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>N</kbd>, <kbd>E</kbd> to rub out |
+| Connect | an arrow let go on a shape holds on to it and follows; pull its middle to bend it |
+| Dress | colour, fill, thickness, dashes, opacity, in front or behind, locked |
+| Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel to zoom |
+| Take along | copy and paste between boards; words pasted become words, and a flowchart in Mermaid becomes shapes to move |
+| By hand or with a ruler | `sheet.neat` |
+
+**Keeping one.** `s.board.easel.sheet.written()` is JSON, and `raktui.easel.read(text)` is the sheet again, or `.None`. `s.board.easel.turn` goes
+up with every change, which tells an app when to save.
+
+**An assistant at the board.** `sheet.told()` says what is on it, a line a shape:
+
+```
+box 1 "Drop Inn" at 0,0 size 160x90
+oval 2 "Van" at 300,0 size 150x90 orange hatched
+arrow 3 1 -> 2 "twice a day"
+```
+
+`raktui.easel.GRAMMAR` explains those lines to a model, and `s.board.hear(lines)` draws what it answers, as one step to take back. Shapes
+without a place are put where there is room, by what points at what. `hear` takes a flowchart in Mermaid as well.
+
+**A board with controls of its own.** `raktui.easel` has no look and draws nothing: `Easel.act` answers a press, a drag or a key, and
+`Sheet.ink` says which strokes a shape is made of.
+
+What it does not do yet: pictures on the board, turning a shape, PNG, and several people at one board.

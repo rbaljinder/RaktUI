@@ -1,0 +1,83 @@
+namespace raktui.mark_tests
+
+fn show(s: Vec<raktui.mark.Span>) -> str {
+    let out = ""
+    for x in s {
+        let marks = "${if x.bold { "b" } else { "" }}${if x.italic { "i" } else { "" }}${if x.code { "c" } else { "" }}${if x.struck { "s" } else { "" }}${if x.to.len() > 0 { "@${x.to}" } else { "" }}"
+        out.push(if marks.len() == 0 { x.text.clone() } else { "{$marks ${x.text}}" })
+    }
+    std.text.replace(out, "\n", "/")
+}
+fn all(blocks: Vec<raktui.mark.Block>) -> str {
+    let out: Vec<str> = []
+    for b in blocks {
+        out.push(match b {
+            .Text { spans, .. } => show(spans)
+            .Heading { level, spans, .. } => "H$level ${show(spans)}"
+            .List { first, loose, items } => "${match first { .Some(n) => "$n", .None => "-" }}${if loose { "~" } else { "" }}(${std.text.join(["${match i.done { .Some(d) => if d { "[x]" } else { "[ ]" }, .None => "" }}${all(i.blocks)}" for i in items], "; ")})"
+            .Quote { kind, blocks } => "Q$kind(${all(blocks)})"
+            .Code { language, lines, open } => "C$language${if open { "…" } else { "" }}<${std.text.join(lines, "/")}>"
+            .Table { sides, rows } => "T${sides.len()}<${std.text.join([std.text.join([show(c) for c in r], "|") for r in rows], "/")}>"
+            .Fold { title, open, blocks, .. } => "F${if open { "+" } else { "" }}${show(title)}(${all(blocks)})"
+            .Rule => "---"
+        })
+    }
+    std.text.join(out, " + ")
+}
+fn reads(text: str, want: str) needs { std.test.Asserts } { std.test.assert_eq_str(text, all(raktui.mark.parse(text, false)), want) }
+
+test "blocks" {
+    reads("One\ntwo  \nthree\\\nfour\n\nFive", "One two/three/four + Five")
+    reads("# A #\n## B `c`\n#not\n\nTitle\n===\nSub\n---\n\n---", "H1 A + H2 B {c c} + #not + H1 Title + H2 Sub + ---")
+    reads("```ts\nlet a\n\n  b\n```\n~~~\n```\n~~~\n    four\n     in\n\nend", "Cts<let a//  b> + C<```> + C<four/ in> + end")
+    reads("```mermaid\ngraph", "Cmermaid…<graph>")
+    reads("> a\nb\n> - c\n\n> [!WARNING]\n> Hot", "Q(a b + -(c)) + Qwarning(Hot)")
+    reads("| a | b |\n|:-:|--:|\n| 1 \\| `x|y` | 2 |\n| 3 |\nend\n", "T2<a|b/1 | {c x|y}|2/3|> + end")
+}
+
+test "lists in lists, with code and more words in them" {
+    reads("- one\n  more\n  - two\n    - three\n- [ ] four\n- [x] five", "-(one more + -(two + -(three)); [ ]four; [x]five)")
+    reads("1. one\n   ```sh\n   ls\n   ```\n2. two\n\n   words\n\n3. three", "1~(one + Csh<ls>; two + words; three)")
+    reads("1. one\n  - in\n2. two\nlazy\n\nafter", "1(one + -(in); two lazy) + after")
+    reads("- a\n\ntext\n* b\n- c", "-(a) + text + -(b) + -(c)")
+    reads("In 2024. was\n2. not a list", "In 2024. was 2. not a list")
+}
+
+test "words" {
+    reads("**bold é** *it* ***both*** ~~gone~~ `a_b` ``x`y``", "{b bold é} {i it} {bi both} {s gone} {c a_b} {c x`y}")
+    reads("**a *b* `c**`** snake_case_name __init__ 2 * 3 * 4", "{b a }{bi b}{b  }{bc c**} snake_case_name {b init} 2 * 3 * 4")
+    reads("[two **x**](http://x \"t\") ![pic](a.png) <https://e.org> see https://a.b/c_(d)_e. [r][Ref] [Ref]\n\n[ref]: https://r.x", "{@http://x two }{b@http://x x} {@a.png pic} {@https://e.org https://e.org} see {@https://a.b/c_(d)_e https://a.b/c_(d)_e}. {@https://r.x r} {@https://r.x Ref}")
+    reads("\\*no\\* &lt;b&gt; a < b <b>yes</b><br>x<kbd>K</kbd>", "*no* <b> a < b {b yes}/x{c K}")
+    reads("a<!-- gone\nstill -->b\n\n<details>\n<summary>More</summary>\n\nin\n</details>", "a b + FMore(in)")
+    // As review robots write them.
+    reads("> [!NOTE]\n> <details>\n> <summary><strong><picture><source srcset=\"x\"><img src=\"y\" alt=\"\"></picture> Set up</strong></summary>\n> <dl>\n> <dd>\n> <br>\n>\n> - **a**: b\n>\n> </dd>\n> </dl>\n> </details>\n>\n> end", "Qnote(FSet up(-({b a}: b)) + end)")
+    reads("<details open><summary>A</summary>\n<details>\n<summary>B</summary>\nx\n</details>\ny\n</details>\nz", "F+A(FB(x) + y) + z")
+    reads("<details>\nnever\n\n- closed", "FDetails(never + -(closed))")
+}
+
+test "marks with no partner stay as written, and nothing breaks" {
+    for text in ["2 ** 3", "a ` b", "[x] done", "**", "``", "[a](b", "漢`", "_", "~~", "![", "<", "&", "\\", "**a", "a*", "[]()"] { reads(text, text) }
+    assert raktui.mark.parse("", false).len() == 0
+    let deep = ""
+    for _ in 0..60 { deep.push("> - ") }
+    let _ = raktui.mark.parse(deep, false)
+}
+
+priv fn so_far(text: str, want: str) needs { std.test.Asserts } { std.test.assert_eq_str(text, raktui.mark.closed(text), want) }
+
+test "what is still being written is closed for now" {
+    so_far("Two **glasses of", "Two **glasses of**")
+    so_far("Two **glasses*", "Two **glasses**")
+    so_far("Set `name", "Set `name`")
+    so_far("Was ~~nosy", "Was ~~nosy~~")
+    so_far("See [the scouts](https://exam", "See the scouts")
+    so_far("See [the sco", "See the sco")
+    so_far("See [the scouts](https://example.org) for", "See [the scouts](https://example.org) for")
+    // What is done, code, and lists stay as they are.
+    so_far("**a** `b`", "**a** `b`")
+    so_far("```\nlet a = [1", "```\nlet a = [1")
+    so_far("- [", "- ")
+    so_far("- [x", "- ")
+    so_far("- [x] Bo", "- [x] Bo")
+    so_far("Open **\n\nnew", "Open **\n\nnew")
+}

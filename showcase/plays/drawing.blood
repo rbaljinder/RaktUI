@@ -1,0 +1,222 @@
+/// Writing and drawing: Markdown, diagrams, and a board to draw on.
+namespace showcase.drawing
+
+pub struct State {
+    board: raktui.WhiteboardState = raktui.WhiteboardState.of(raktui.easel.Sheet {})
+    draft: raktui.Draft = raktui.Draft {}
+    /// How much of the answer has come so far.
+    come: u64 = 0
+    mark: raktui.MarkdownState = raktui.MarkdownState {}
+    diagram: raktui.DiagramState = raktui.DiagramState {}
+    /// The kind of diagram that was asked for last.
+    kind: Sample = .Flowchart
+}
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum Sample { Flowchart, States, Classes, Entities, Sequence, Gantt, Timeline, Journey, Pie, Quadrants, Bars, Mindmap, Commits }
+
+fn Sample.text(k: Sample) -> str {
+    gallery.diagrams.source(match k {
+        .Flowchart => "flow", .States => "states", .Classes => "classes", .Entities => "entities", .Sequence => "sequence", .Gantt => "gantt", .Timeline => "timeline", .Journey => "journey"
+        .Pie => "pie", .Quadrants => "quadrants", .Bars => "bars", .Mindmap => "mindmap", .Commits => "commits"
+    })
+}
+
+@derive(Show)
+pub enum Msg {
+    Board(raktui.WhiteboardAct)
+    /// Puts these lines on the board, as an assistant would.
+    Hear(str)
+    Write(raktui.Draft)
+    Mark(raktui.MarkdownAct)
+    Diagram(raktui.DiagramAct)
+    More
+    Again
+}
+
+pub fn stories() -> Vec<bloodpanel.Story> { [board_story(), told_story(), markdown_story(), stream_story(), diagram_story()] }
+
+const PLAN: str = "words 1 \"How a bag gets there\" at 0,-90\nbox 2 \"${showcase.CENTRE}\" at 0,0 size 170x90 red filled\noval 3 \"Van\" at 280,0 size 150x90 orange hatched\ndiamond 4 \"Cold enough?\" at 520,-20 size 190x130 blue\nbox 5 \"Hospital\" at 830,0 size 170x90 green filled\nnote 6 \"Ask about the freezer before Friday\" at 240,190 size 170x170 yellow\nnote 7 \"Biscuits!\" at 440,210 size 130x130 violet\nbox 8 \"Back home\" at 720,230 size 170x80 dashed\narrow 9 2 -> 3 \"twice a day\"\narrow 10 3 -> 4 curved\narrow 11 4 -> 5 \"yes\" thick teal\narrow 12 4 -> 8 \"no\" elbow red\nline 13 6 -> 3 dashed"
+const ADDED: str = "note 90 \"The freezer is fine. I asked.\" at 1040,190 size 170x170 teal\narrow 91 90 -> 5 curved dashed"
+const FLOW: str = "flowchart LR\n  A([Donor arrives]) --> B{Slept and eaten?}\n  B -->|Yes| C[Quick check]\n  B -->|No| D[Tea and a biscuit]\n  D --> B\n  C --> E([Donate])"
+
+const GUIDE: str = "# Before you give\n\nEat something, drink **two glasses of water**, and bring a card with your name on it. It takes _about an hour_, most of which is tea.\n\n## What happens\n\n1. Somebody asks you questions, some of them ~~nosy~~ necessary.\n2. A drop from your finger says whether your iron is above `125 g/L`.\n3. You lie down. It takes eight to ten minutes.\n\n> [!NOTE]\n> The biscuit is not optional.\n\n| Group | Can give to | Bags |\n|:--|:--|--:|\n| O− | everybody | 12 |\n| O+ | anybody who is `Rh+` | 148 |\n\n- [x] Book the hall\n- [ ] Ask [the scouts](https://example.org/scouts) for chairs\n\n```mermaid\nflowchart LR\n  A([Morning]) --> B{Raining?}\n  B -->|Yes| C[Town hall]\n  B -->|No| D[Market]\n```\n"
+const ANSWER: str = "**O−** runs out on Saturday. Everything else lasts for more than a week.\n\n| Group | Bags | Days left |\n|:--|--:|--:|\n| O− | 11 | 2.2 |\n| A− | 16 | 5.3 |\n| O+ | 88 | 8.4 |\n\nI would do three things, in this order:\n\n1. Call the **twelve regulars** who are due this week\n2. Send the van to `Tern Bay` a day early\n3. Buy better biscuits\n\n```mermaid\nflowchart LR\n  A[Call] --> B{Enough?}\n  B -->|Yes| C([Tea])\n  B -->|No| D[Send the van]\n```\n\n> [!TIP]\n> Regulars pick up more often before nine."
+
+pub fn open(mut s: State, _t: raktui.Theme, now: bloodpanel.Values, anew: bool) {
+    if !anew {
+        if now.story == "drawing/diagram" && now.pick<Sample>("kind") is .Some(kind) && kind != s.kind { s.kind = kind; s.draft = raktui.Draft.of(kind.text()); s.diagram = raktui.DiagramState {} }
+        return
+    }
+    s = State {}
+    match now.story {
+        "drawing/markdown" => { s.draft = raktui.Draft.of(GUIDE) }
+        "drawing/diagram" => { s.kind = now.pick<Sample>("kind") ?? .Flowchart; s.draft = raktui.Draft.of(s.kind.text()) }
+        "drawing/whiteboard" => { let sheet = raktui.easel.Sheet { name: "How a bag gets there" }; let _ = sheet.take(PLAN); s.board = raktui.WhiteboardState.of(move sheet) }
+        "drawing/whiteboard-told" => { s.draft = raktui.Draft.of(FLOW); let _ = s.board.hear(FLOW); s.board.easel.picked = [] }
+        _ => ()
+    }
+}
+
+pub fn on(mut s: State, mut t: raktui.Theme, mut _now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+    match msg {
+        .Board(act) => s.board.take(mut t, act.clone())
+        .Hear(lines) => { let _ = s.board.hear(lines) }
+        .Write(d) => { s.draft = d.clone() }
+        .Mark(act) => s.mark.take(mut t, act.clone())
+        .Diagram(act) => s.diagram.take(mut t, act.clone())
+        .More => {
+            if s.come >= ANSWER.len() { return }
+            // A few letters at a time, as a model writes.
+            s.come = std.num.min(s.come + 4, ANSWER.len())
+            while !ANSWER.is_char_boundary(s.come) { s.come += 1 }
+            cmds.after(std.time.millis(24), .More)
+        }
+        .Again => {
+            let over = s.come == 0 || s.come >= ANSWER.len()
+            s.come = 0
+            if over { cmds.after(std.time.millis(24), .More) }
+        }
+    }
+}
+
+pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
+    let small = v.width() <= 760.0
+    let left = ui.Box { w: if small { .Fill } else { .Fixed { pt: std.f32.min(380.0, v.width() * 0.38) } }, h: .Hug, gap: 12.0 }
+    match now.story {
+        "drawing/whiteboard" => {
+            let spec = raktui.WhiteboardSpec { read_only: now.on("read_only"), dots: now.on("dots"), saves: now.on("saves") }
+            raktui.whiteboard(mut v, t, "board", s.board, spec, { move act => Msg.Board(move act) }) { v =>
+                raktui.button(mut v, t, "ask", "Ask the assistant", raktui.ButtonSpec { variant: .Secondary, size: .Sm }, Msg.Hear(ADDED))
+            }
+        }
+        "drawing/whiteboard-told" => {
+            let all = if small { v.open_col("both", ui.Box { w: .Fill, h: .Fill }) } else { v.open_row("both", ui.Box { w: .Fill, h: .Fill }) }
+            v.col("said", ui.Box { pad: ui.Insets.all(16.0), ..left }) { v =>
+                raktui.text_area(mut v, t, "lines", raktui.FieldFrame { label: "A flowchart in Mermaid, or the board's own lines" }, s.draft, raktui.TextAreaSpec { rows: if small { 5 } else { 14 } }) { move d => .Write(move d) }
+                raktui.button(mut v, t, "draw", "Put it on the board", raktui.ButtonSpec { variant: .Primary }, Msg.Hear(s.draft.text.clone()))
+            }
+            v.col("drawn", ui.Box { w: .Fill, h: .Fill }) { v => raktui.whiteboard(mut v, t, "board", s.board, raktui.WhiteboardSpec {}, { move act => Msg.Board(move act) }) { v => let _ = v } }
+            v.end(move all)
+        }
+        "drawing/markdown-live" => showcase.middle(mut v, 640.0) { v =>
+            if s.come == 0 { raktui.words(mut v, t, "none", "Press the button, and watch it being written.", raktui.WordsSpec { ink: .Muted }) }
+            raktui.markdown(mut v, t, "answer", ANSWER[0..s.come], s.mark, raktui.MarkdownSpec { live: s.come < ANSWER.len() && s.come > 0 }) { move act => .Mark(move act) }
+            raktui.button(mut v, t, "again", if s.come == 0 { "Ask" } else { "Ask again" }, raktui.ButtonSpec { variant: .Secondary, size: .Sm }, Msg.Again)
+        }
+        _ => showcase.page(mut v) { v =>
+            // Diagrams tend to be wide, so theirs has the whole width.
+            if now.story == "drawing/diagram" {
+                raktui.diagram_frame(mut v, t, "diagram", s.draft.text, s.diagram, raktui.DiagramFrameSpec { grows: now.on("grows"), copy: now.on("copy") }) { move act => .Diagram(move act) }
+                raktui.text_area(mut v, t, "text", raktui.FieldFrame { label: "Mermaid" }, s.draft, raktui.TextAreaSpec { rows: 12 }) { move d => .Write(move d) }
+                return
+            }
+            let all = if small { v.open_col("both", ui.Box { w: .Fill, h: .Hug, gap: 24.0 }) } else { v.open_row("both", ui.Box { w: .Fill, h: .Hug, gap: 32.0, align: .Start }) }
+            v.col("said", left) { v =>
+                raktui.text_area(mut v, t, "text", raktui.FieldFrame { label: "Markdown" }, s.draft, raktui.TextAreaSpec { rows: if small { 8 } else { 26 } }) { move d => .Write(move d) }
+            }
+            v.col("drawn", ui.Box { w: .Fill, h: .Hug }) { v =>
+                raktui.markdown(mut v, t, "shown", s.draft.text, s.mark, raktui.MarkdownSpec { breaks: now.on("breaks") }) { move act => .Mark(move act) }
+            }
+            v.end(move all)
+        }
+    }
+}
+
+fn board_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "drawing/whiteboard"
+        title: "Whiteboard"
+        about: "A board for shapes, arrows, notes and a pen."
+        fills: true
+        w: 1040.0
+        h: 660.0
+        controls: [bloodpanel.toggle("read_only", false), bloodpanel.toggle("dots", true), bloodpanel.toggle("saves", true)]
+        source: """
+            raktui.whiteboard(mut v, t, "board", s.board, raktui.WhiteboardSpec { read_only: {read_only}, dots: {dots}, saves: {saves} }, { move act => .Board(move act) }) { v =>
+                raktui.button(mut v, t, "ask", "Ask the assistant", raktui.ButtonSpec {}, .Ask)
+            }
+
+            // In `on`:
+            .Board(act) => s.board.take(mut t, act)
+            // What an assistant wrote, as one step that can be taken back:
+            .Heard(lines) => { let _ = s.board.hear(lines) }
+            // To keep it, and to read it again:
+            let file = s.board.easel.sheet.written()
+            let again = raktui.easel.read(file)
+            """
+        notes: "For what is easier to draw than to say. Arrows hold on to what they connect, and follow when it is moved.\n\nPick a tool and drag, or press twice to write. Pull an arrow by its middle to bend it. The space bar and a drag move the board, Ctrl and the wheel zoom. V, H, R, O, D, A, L, P, T, N and E pick the tools.\n\nPaste a flowchart written in Mermaid and it becomes shapes. An assistant reads the board with `sheet.told()` and draws with `hear`; `raktui.easel.GRAMMAR` tells it how."
+    }
+}
+
+fn told_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "drawing/whiteboard-told"
+        title: "Whiteboard from text"
+        about: "A flowchart as shapes to move, or what an assistant wrote."
+        fills: true
+        w: 1040.0
+        h: 620.0
+        source: """
+            // A flowchart in Mermaid, or lines such as `box 1 "Tea" at 0,0 size 160x90 red filled`.
+            let shapes = s.board.hear(text)
+            """
+        notes: "The same text that draws a diagram, but every box can be moved, coloured and written on afterwards, and the arrows follow."
+    }
+}
+
+fn markdown_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "drawing/markdown"
+        title: "Markdown"
+        about: "Written text as the look shows it."
+        w: 1040.0
+        h: 760.0
+        scrolls: true
+        controls: [bloodpanel.toggle("breaks", false)]
+        source: """
+            raktui.markdown(mut v, t, "notes", text, s.notes, raktui.MarkdownSpec { breaks: {breaks} }) { move act => .Notes(move act) }
+
+            // In `on`:
+            .Notes(act) => s.notes.take(mut t, act)
+            """
+        notes: "Headings, lists, things to tick, tables, quotes, notes, folds, links and code, drawn with the parts the rest of the app is made of. A block of `mermaid` is drawn as a diagram.\n\nPictures are not shown: their words are."
+    }
+}
+
+fn stream_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "drawing/markdown-live"
+        title: "Markdown while it is written"
+        about: "An answer that is still coming."
+        w: 720.0
+        h: 760.0
+        scrolls: true
+        source: """
+            raktui.markdown(mut v, t, "answer", s.answer, s.shown, raktui.MarkdownSpec { live: s.coming }) { move act => .Answer(move act) }
+            """
+        notes: "With `live`, a mark that has no end yet is drawn as if it had one, so that nothing turns bold only once its last star has come, and a caret stands after the last word."
+    }
+}
+
+fn diagram_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "drawing/diagram"
+        title: "Diagram"
+        about: "Thirteen kinds of diagram, written in Mermaid."
+        w: 960.0
+        h: 660.0
+        scrolls: true
+        controls: [bloodpanel.choice_of("kind", Sample.Flowchart), bloodpanel.toggle("grows", true), bloodpanel.toggle("copy", true)]
+        source: """
+            raktui.diagram_frame(mut v, t, "plan", source, s.diagram, raktui.DiagramFrameSpec { grows: {grows}, copy: {copy} }) { move act => .Diagram(move act) }
+
+            // In `on`:
+            .Diagram(act) => s.diagram.take(mut t, act)
+
+            // Without a frame, a copy button and a large view:
+            raktui.diagram(mut v, t, "plan", source, raktui.DiagramSpec {})
+            """
+        notes: "Laid out and drawn by RaktUI itself, in the look's own colours and letters. Change the text and it is drawn again. What cannot be read is shown as text, with what is wrong with it.\n\nOpened large, a drag moves it, the wheel and the plus and minus keys zoom, 0 fits it again and Escape closes it."
+    }
+}

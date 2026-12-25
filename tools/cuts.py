@@ -161,7 +161,7 @@ class Cuts:
         """All there are, without `.ttf`: those of the index, or the files where there is none, as in what tools/pack.py gathers."""
         have = {n[:-4] for n in os.listdir(self.folder) if n.endswith(".ttf")}
         # In the order of the files.
-        return sorted(({n for n in have if n.startswith("rakt-icons")} | set(self.rows)) if self.rows else have, key=lambda n: f"{n}.ttf")
+        return sorted(({n for n in have if n.startswith("rakt-")} | set(self.rows)) if self.rows else have, key=lambda n: f"{n}.ttf")
 
     def outline(self, name):
         if name not in self.kept:

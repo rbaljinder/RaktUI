@@ -1,0 +1,558 @@
+/// Working on a whiteboard: what the pointer and the keys do to it.
+namespace raktui.easel
+
+@derive(Copy, Eq, Show)
+pub enum Tool { Pick, Hand, Box, Oval, Diamond, Arrow, Line, Pen, Words, Note, Rubber }
+
+pub fn Tool.kind(t: Tool) -> Option<Kind> {
+    match t { .Box => .Some(.Box), .Oval => .Some(.Oval), .Diamond => .Some(.Diamond), .Arrow => .Some(.Arrow), .Line => .Some(.Line), .Pen => .Some(.Pen), .Words => .Some(.Words), .Note => .Some(.Note), _ => .None }
+}
+
+/// What the pointer is in the middle of.
+pub enum Doing {
+    Nothing
+    /// Drawing the shape with this id, from where the pointer went down.
+    Draw { id: u64, from: Pt }
+    /// Moving what is picked. `start` has every shape as it was.
+    Move { from: Pt, start: Vec<Shape>, moved: bool }
+    /// Pulling a corner of a shape, the one across staying where it is.
+    Size { id: u64, still: Pt }
+    /// Pulling an end of an arrow or a line.
+    End { id: u64, last: bool }
+    /// Pulling at the middle of an arrow or a line, which bends it.
+    Bow { id: u64 }
+    /// Picking all that lies in an area.
+    Frame { from: Pt, to: Pt, also: Vec<u64> }
+    /// Moving the sheet under the window, from a place on the screen.
+    Slide { from: Pt, at: Pt }
+    Rub
+}
+
+/// What the user does. Places are on the screen, from the top left of the board.
+@derive(Show)
+pub enum Act {
+    Down { at: Pt, clicks: u64, shift: bool, opt: bool, hand: bool }
+    Move { at: Pt, shift: bool, opt: bool }
+    Up
+    Cancel
+    /// Turning the wheel or two fingers: moves, or with `zoom` makes it larger or smaller around `at`.
+    Wheel { dx: f32, dy: f32, zoom: bool, at: Pt }
+    Use(Tool)
+    Hue(u64)
+    Filled(Fill)
+    Dashed(bool)
+    /// How thick its lines are, 0 to 2, and how much of it shows, in hundredths.
+    Thick(u64)
+    Shows(u64)
+    Bend(Bend)
+    /// Holds what is picked where it is, or lets go of it again.
+    Fix(bool)
+    Neat(bool)
+    /// Escape: ends what goes on, one step at a time.
+    Leave
+    /// Writes on what is picked.
+    Write
+    Drop, All, Double, Undo, Redo
+    Nudge { dx: f32, dy: f32 }
+    Front, Back
+    /// One step nearer or further, or to full size with 0.
+    Zoom(i64)
+    /// Shows everything.
+    Whole
+}
+
+pub struct Easel {
+    sheet: Sheet = Sheet {}
+    tool: Tool = .Pick
+    /// What the top left of the window shows, and how large.
+    at: Pt = Pt { x: 0.0, y: 0.0 }
+    zoom: f32 = 1.0
+    picked: Vec<u64> = []
+    doing: Doing = .Nothing
+    /// The look of what is drawn next.
+    hue: u64 = 0
+    fill: Fill = .None
+    dashed: bool = false
+    thick: u64 = 1
+    shows: u64 = 100
+    bend: Bend = .Straight
+    /// The shape whose words are being typed, or 0.
+    writing: u64 = 0
+    /// What an arrow would hold on to right now, or 0.
+    near: u64 = 0
+    /// Where things line up while something is moved.
+    guides: Vec<(Pt, Pt)> = []
+    /// How near is near enough to take hold of something: more for a finger.
+    reach: f32 = 6.0
+    /// How large the window shows it.
+    room: Pt = Pt { x: 800.0, y: 600.0 }
+    /// Counts the changes, to tell what was saved.
+    turn: u64 = 0
+    priv before: Vec<Vec<Shape>> = []
+    priv after: Vec<Vec<Shape>> = []
+}
+
+priv const NEAREST: f32 = 4.0
+priv const FURTHEST: f32 = 0.1
+/// How large something is that one only clicked for.
+priv const USUAL: Pt = Pt { x: 160.0, y: 80.0 }
+priv const PAPER: Pt = Pt { x: 180.0, y: 130.0 }
+/// How many steps can be taken back.
+priv const STEPS: u64 = 200
+
+pub fn Easel.of(move s: Sheet) -> Easel { Easel { sheet: s } }
+/// Where on the sheet a place on the screen is, and the other way round.
+pub fn Easel.on_sheet(e: Easel, p: Pt) -> Pt { Pt { x: e.at.x + p.x / e.zoom, y: e.at.y + p.y / e.zoom } }
+pub fn Easel.on_screen(e: Easel, p: Pt) -> Pt { Pt { x: (p.x - e.at.x) * e.zoom, y: (p.y - e.at.y) * e.zoom } }
+pub fn Easel.can_undo(e: Easel) -> bool { e.before.len() > 0 }
+pub fn Easel.can_redo(e: Easel) -> bool { e.after.len() > 0 }
+/// The one shape that is picked, by its place.
+pub fn Easel.only(e: Easel) -> Option<u64> { if e.picked.len() == 1 { e.sheet.find(e.picked[0]) } else { .None } }
+
+/// Remembers how it is, before a change.
+priv fn Easel.keep(mut e: Easel) {
+    e.before.push([copy(x) for x in e.sheet.shapes])
+    if e.before.len() > STEPS { let _ = e.before.remove(0) catch { _ => [] } }
+    e.after = []
+    e.turn += 1
+}
+/// Forgets the last step, which came to nothing.
+priv fn Easel.unkeep(mut e: Easel) { let _ = try e.before.pop() }
+pub fn copy(x: Shape) -> Shape { Shape { id: x.id, kind: x.kind, x: x.x, y: x.y, w: x.w, h: x.h, points: x.points.clone(), text: x.text.clone(), hue: x.hue, fill: x.fill, dashed: x.dashed, thick: x.thick, shows: x.shows, bend: x.bend, bow: x.bow, fixed: x.fixed, from: x.from, to: x.to } }
+
+/// The places to pull at, of the one shape that is picked: its corners, or its ends and its middle.
+pub fn Easel.handles(e: Easel) -> Vec<Pt> {
+    let .Some(i) = e.only() else { return [] }
+    let x: view Shape = e.sheet.shapes[i]
+    if x.fixed { return [] }
+    if x.kind.reaches() { let (a, b) = e.sheet.ends(x); return [a, b, e.sheet.half(x)] }
+    if x.kind == .Pen || x.kind == .Words { return [] }
+    [Pt { x: x.x, y: x.y }, Pt { x: x.x + x.w, y: x.y }, Pt { x: x.x + x.w, y: x.y + x.h }, Pt { x: x.x, y: x.y + x.h }]
+}
+
+/// With `text` for the shape whose words were being typed, and how large it is written. Something without words goes again if
+/// it is nothing else.
+pub fn Easel.wrote(mut e: Easel, text: str, w: f32, h: f32) {
+    let on = e.writing
+    e.writing = 0
+    let .Some(i) = e.sheet.find(on) else { return }
+    let said = std.text.trim_end(text).clone()
+    if e.sheet.shapes[i].kind == .Words {
+        if said.len() == 0 { e.keep_unless_new(i); let _ = e.sheet.shapes.remove(i) catch { _ => return }; e.loosen([on]); e.picked = []; return }
+        if e.sheet.shapes[i].text != said && e.sheet.shapes[i].text.len() > 0 { e.keep() }
+        e.sheet.shapes[i].w = more(w, 8.0)
+        e.sheet.shapes[i].h = more(h, 8.0)
+    } else if e.sheet.shapes[i].text != said {
+        e.keep()
+        // It grows with its words, and stays as large as the user made it otherwise.
+        let need = e.sheet.shapes[i].room_for(h)
+        if h > 0.0 && !e.sheet.shapes[i].kind.reaches() && e.sheet.shapes[i].h < need { e.sheet.shapes[i].h = need }
+    }
+    e.sheet.shapes[i].text = move said
+    e.turn += 1
+}
+/// New words that nothing was written for leave no step behind.
+priv fn Easel.keep_unless_new(mut e: Easel, i: u64) { if e.sheet.shapes[i].text.len() > 0 { e.keep() } else { e.unkeep() } }
+
+/// What held on to `gone` ends where it was.
+priv fn Easel.loosen(mut e: Easel, gone: Vec<u64>) {
+    for i in 0..e.sheet.shapes.len() {
+        if gone.contains(e.sheet.shapes[i].from) { e.sheet.shapes[i].from = 0 }
+        if gone.contains(e.sheet.shapes[i].to) { e.sheet.shapes[i].to = 0 }
+    }
+}
+/// Puts the ends of arrows that hold on to `ids` where they are drawn, so that they stay there without them.
+priv fn Easel.settle(mut e: Easel, ids: Vec<u64>) {
+    for i in 0..e.sheet.shapes.len() {
+        let (from, to) = (e.sheet.shapes[i].from, e.sheet.shapes[i].to)
+        if !e.sheet.shapes[i].kind.reaches() || (!ids.contains(from) && !ids.contains(to)) { continue }
+        let (a, b) = e.sheet.ends(e.sheet.shapes[i])
+        e.sheet.shapes[i].x = a.x
+        e.sheet.shapes[i].y = a.y
+        e.sheet.shapes[i].w = b.x - a.x
+        e.sheet.shapes[i].h = b.y - a.y
+    }
+}
+
+/// `p` on a square around `from`, or for something that reaches, on the nearest of 24 directions.
+priv fn straight(from: Pt, p: Pt, reaches: bool) -> Pt {
+    let (dx, dy) = (p.x - from.x, p.y - from.y)
+    if !reaches {
+        let side = more(std.f32.abs(dx), std.f32.abs(dy))
+        return Pt { x: from.x + (if dx < 0.0 { -side } else { side }), y: from.y + (if dy < 0.0 { -side } else { side }) }
+    }
+    let long = far(from, p)
+    let best = p
+    let least: f32 = 1.0e9
+    for k in 0..24u64 {
+        let (c, s) = turn_of(k.to_f32() / 24.0)
+        let q = Pt { x: from.x + c * long, y: from.y + s * long }
+        if far(q, p) < least { least = far(q, p); best = q }
+    }
+    best
+}
+
+pub fn Easel.act(mut e: Easel, move what: Act) {
+    match move what {
+        .Down { at, clicks, shift, opt, hand } => e.down(at, clicks, shift, opt, hand)
+        .Move { at, shift, opt } => e.moves(at, shift, opt)
+        .Up => e.up()
+        .Cancel => { e.doing = .Nothing; e.guides = []; e.near = 0 }
+        .Wheel { dx, dy, zoom, at } => {
+            if zoom { e.zoom_to(e.zoom * (1.0 - less(more(dy, -60.0), 60.0) * 0.006), at) }
+            else { e.at = Pt { x: e.at.x + dx / e.zoom, y: e.at.y + dy / e.zoom } }
+        }
+        .Use(t) => { e.tool = t; e.near = 0; if t != .Pick { e.picked = [] } }
+        .Hue(n) => { e.hue = n; e.dress(|mut x| { x.hue = n }) }
+        .Filled(f) => { e.fill = f; e.dress(|mut x| { x.fill = f }) }
+        .Dashed(on) => { e.dashed = on; e.dress(|mut x| { x.dashed = on }) }
+        .Thick(n) => { e.thick = n; e.dress(|mut x| { x.thick = n }) }
+        .Shows(n) => { e.shows = n; e.dress(|mut x| { x.shows = n }) }
+        .Bend(b) => { e.bend = b; e.dress(|mut x| { if x.kind.reaches() { x.bend = b; x.bow = if b == .Curve { BOW } else { 0.0 } } }) }
+        .Fix(on) => {
+            if e.picked.len() == 0 { return }
+            e.keep()
+            for i in 0..e.sheet.shapes.len() { if e.picked.contains(e.sheet.shapes[i].id) { e.sheet.shapes[i].fixed = on } }
+        }
+        .Neat(on) => { e.sheet.neat = on; e.turn += 1 }
+        .Leave => {
+            if e.doing is .Draw { id, .. } {
+                e.unkeep()
+                if e.sheet.find(id) is .Some(i) { let _ = e.sheet.shapes.remove(i) catch { _ => return } }
+                e.doing = .Nothing
+                e.near = 0
+            } else if e.tool != .Pick { e.tool = .Pick } else { e.picked = [] }
+        }
+        .Write => { if e.only() is .Some(i) { if e.sheet.shapes[i].kind != .Pen { e.writing = e.sheet.shapes[i].id } } }
+        .Drop => {
+            if e.loose().len() == 0 { return }
+            e.keep()
+            let gone = e.loose()
+            e.settle(gone)
+            e.loosen(gone)
+            e.sheet.shapes = [copy(x) for x in e.sheet.shapes if !gone.contains(x.id)]
+            e.picked = []
+        }
+        .All => { e.tool = .Pick; e.picked = [x.id for x in e.sheet.shapes] }
+        .Double => { if e.picked.len() > 0 { e.keep(); e.double(16.0) } }
+        .Undo => { if (try e.before.pop()) is .Ok(x) { e.after.push([copy(y) for y in e.sheet.shapes]); e.goes_to(x) } }
+        .Redo => { if (try e.after.pop()) is .Ok(x) { e.before.push([copy(y) for y in e.sheet.shapes]); e.goes_to(x) } }
+        .Nudge { dx, dy } => {
+            let mine = e.loose()
+            if mine.len() == 0 { return }
+            e.keep()
+            for i in 0..e.sheet.shapes.len() { if mine.contains(e.sheet.shapes[i].id) { e.sheet.shapes[i].x += dx; e.sheet.shapes[i].y += dy } }
+        }
+        .Front => e.stack(true)
+        .Back => e.stack(false)
+        .Zoom(by) => {
+            let mid = Pt { x: e.room.x / 2.0, y: e.room.y / 2.0 }
+            e.zoom_to(if by == 0 { 1.0 } else if by > 0 { e.zoom * 1.25 } else { e.zoom / 1.25 }, mid)
+        }
+        .Whole => {
+            let .Some(a) = e.sheet.around([]) else { e.zoom = 1.0; e.at = Pt { x: 0.0, y: 0.0 }; return }
+            let z = less(less((e.room.x - 96.0) / more(a.w, 1.0), (e.room.y - 216.0) / more(a.h, 1.0)), 1.0)
+            e.zoom = more(z, FURTHEST)
+            let mid = a.middle()
+            e.at = Pt { x: mid.x - e.room.x / 2.0 / e.zoom, y: mid.y - (e.room.y - 40.0) / 2.0 / e.zoom }
+        }
+    }
+}
+
+/// What is picked and not held where it is.
+priv fn Easel.loose(e: Easel) -> Vec<u64> { [x.id for x in e.sheet.shapes if e.picked.contains(x.id) && !x.fixed] }
+
+/// Puts what is picked in front of everything else, or behind it.
+priv fn Easel.stack(mut e: Easel, front: bool) {
+    if e.picked.len() == 0 { return }
+    e.keep()
+    let mine = [copy(x) for x in e.sheet.shapes if e.picked.contains(x.id)]
+    let rest = [copy(x) for x in e.sheet.shapes if !e.picked.contains(x.id)]
+    let (first, last) = if front { (rest, mine) } else { (mine, rest) }
+    for x in last { first.push(copy(x)) }
+    e.sheet.shapes = first
+}
+priv fn Easel.goes_to(mut e: Easel, x: Vec<Shape>) {
+    e.sheet.shapes = [copy(y) for y in x]
+    e.picked = [id for id in e.picked if e.sheet.find(id) is .Some(_)]
+    e.writing = 0
+    e.turn += 1
+}
+/// Zooms so that what is at `p` on the screen stays there.
+priv fn Easel.zoom_to(mut e: Easel, z: f32, p: Pt) {
+    let still = e.on_sheet(p)
+    e.zoom = less(more(z, FURTHEST), NEAREST)
+    e.at = Pt { x: still.x - p.x / e.zoom, y: still.y - p.y / e.zoom }
+}
+/// Changes the look of what is picked.
+priv fn Easel.dress(mut e: Easel, how: |mut Shape| -> ()) {
+    if e.picked.len() == 0 { return }
+    e.keep()
+    for i in 0..e.sheet.shapes.len() { if e.picked.contains(e.sheet.shapes[i].id) && !e.sheet.shapes[i].fixed { how(mut e.sheet.shapes[i]) } }
+}
+/// Copies what is picked, `by` further down and to the right, and picks the copies.
+priv fn Easel.double(mut e: Easel, by: f32) {
+    let all = e.taken()
+    e.put(all, by)
+}
+/// What is picked, to put it in somewhere else.
+pub fn Easel.taken(e: Easel) -> Vec<Shape> {
+    let out: Vec<Shape> = []
+    for x in e.sheet.shapes {
+        if !e.picked.contains(x.id) { continue }
+        let y = copy(x)
+        // What it holds on to may not be there, but it stays as long as it is.
+        if y.kind.reaches() { let (a, b) = e.sheet.ends(x); y.x = a.x; y.y = a.y; y.w = b.x - a.x; y.h = b.y - a.y }
+        out.push(y)
+    }
+    out
+}
+/// Draws what an assistant wrote. Returns how many shapes that were.
+pub fn Easel.hear(mut e: Easel, text: str) -> u64 {
+    e.keep()
+    let n = e.sheet.take(text)
+    if n == 0 { e.unkeep(); return 0 }
+    e.writing = 0
+    e.doing = .Nothing
+    e.picked = [id.clone() for id in e.picked if e.sheet.find(id) is .Some(_)]
+    n
+}
+/// Puts `all` in as new shapes, and picks them. Arrows between them hold on to the new ones.
+pub fn Easel.paste(mut e: Easel, all: Vec<Shape>) {
+    if all.len() == 0 { return }
+    e.keep()
+    e.tool = .Pick
+    e.put(all, 16.0)
+}
+priv fn Easel.put(mut e: Easel, all: Vec<Shape>, by: f32) {
+    let next = e.sheet.fresh()
+    let ids: Vec<(u64, u64)> = []
+    for x in all { ids.push((x.id, next)); next += 1 }
+    for x in all {
+        let y = copy(x)
+        let (from, to): (u64, u64) = (0, 0)
+        for (old, new) in ids { if old == x.id { y.id = new }; if old == x.from { from = new }; if old == x.to { to = new } }
+        y.from = from
+        y.to = to
+        y.x += by
+        y.y += by
+        e.sheet.shapes.push(y)
+    }
+    e.picked = [id.1 for id in ids]
+}
+
+priv fn Easel.down(mut e: Easel, at: Pt, clicks: u64, shift: bool, opt: bool, hand: bool) {
+    let p = e.on_sheet(at)
+    let slack = e.reach / e.zoom
+    if hand || e.tool == .Hand { e.doing = .Slide { from: at, at: e.at }; return }
+    if e.tool == .Rubber { e.keep(); e.doing = .Rub; e.rub(p, slack); return }
+    if e.tool.kind() is .Some(kind) {
+        e.keep()
+        let id = e.sheet.fresh()
+        let x = Shape { id, kind, x: p.x, y: p.y, hue: if kind == .Note && e.hue == 0 { 3 } else { e.hue }, fill: if kind == .Note { .Tint } else { e.fill }, dashed: e.dashed, thick: e.thick, shows: e.shows, bend: if kind.reaches() { e.bend } else { .Straight }, bow: if kind.reaches() && e.bend == .Curve { BOW } else { 0.0 } }
+        if kind.reaches() { x.from = e.sheet.hold_at(p, slack, 0) }
+        if kind == .Pen { x.points.push(Pt { x: 0.0, y: 0.0 }) }
+        e.sheet.shapes.push(x)
+        e.picked = []
+        e.doing = .Draw { id, from: p }
+        if kind == .Words { e.doing = .Nothing; e.tool = .Pick; e.picked = [id]; e.writing = id; if e.sheet.find(id) is .Some(i) { e.sheet.shapes[i].y -= WORDS_PT * 0.75 } }
+        return
+    }
+    let all = e.handles()
+    for i in 0..all.len() {
+        if far(all[i], p) > e.reach * 1.5 / e.zoom || clicks > 1 { continue }
+        let id = e.picked[0]
+        e.keep()
+        e.doing = if all.len() == 3 { if i == 2 { .Bow { id } } else { .End { id, last: i == 1 } } } else { .Size { id, still: all[(i + 2) % 4] } }
+        return
+    }
+    let .Some(id) = e.sheet.under(p, slack) else {
+        if clicks == 2 { e.tool = .Words; e.down(at, 1, false, false, false); return }
+        if !shift { e.picked = [] }
+        e.doing = .Frame { from: p, to: p, also: e.picked.clone() }
+        return
+    }
+    if clicks == 2 { e.picked = [id]; e.act(.Write); return }
+    if shift { if e.picked.contains(id) { e.picked = [x for x in e.picked if x != id]; return }; e.picked.push(id) } else if !e.picked.contains(id) { e.picked = [id] }
+    e.keep()
+    if opt { e.double(0.0) }
+    e.doing = .Move { from: p, start: [copy(x) for x in e.sheet.shapes], moved: opt }
+}
+
+/// Takes away what the rubber touches.
+priv fn Easel.rub(mut e: Easel, p: Pt, slack: f32) {
+    let .Some(id) = e.sheet.under(p, slack) else { return }
+    if e.sheet.find(id) is .Some(i) { if e.sheet.shapes[i].fixed { return } }
+    e.settle([id])
+    e.loosen([id])
+    e.sheet.shapes = [copy(x) for x in e.sheet.shapes if x.id != id]
+}
+
+priv fn Easel.moves(mut e: Easel, at: Pt, shift: bool, opt: bool) {
+    let _ = opt
+    let p = e.on_sheet(at)
+    let slack = e.reach / e.zoom
+    match e.doing {
+        .Nothing => { e.near = if e.tool == .Arrow || e.tool == .Line { e.sheet.hold_at(p, slack, 0) } else { 0 } }
+        .Slide { from, at: was } => { e.at = Pt { x: was.x - (at.x - from.x) / e.zoom, y: was.y - (at.y - from.y) / e.zoom } }
+        .Rub => e.rub(p, slack)
+        .Draw { id, from } => {
+            let .Some(i) = e.sheet.find(id) else { return }
+            let kind = e.sheet.shapes[i].kind
+            if kind == .Pen {
+                let step = Pt { x: p.x - e.sheet.shapes[i].x, y: p.y - e.sheet.shapes[i].y }
+                let last = e.sheet.shapes[i].points[e.sheet.shapes[i].points.len() - 1]
+                if far(last, step) > 2.0 / e.zoom { e.sheet.shapes[i].points.push(step) }
+                return
+            }
+            let to = if shift { straight(from, p, kind.reaches()) } else { p }
+            if kind.reaches() {
+                e.sheet.shapes[i].w = to.x - from.x
+                e.sheet.shapes[i].h = to.y - from.y
+                let on = e.sheet.hold_at(p, slack, e.sheet.shapes[i].from)
+                e.near = on
+                e.sheet.shapes[i].to = on
+            } else { e.put_in(i, between(from, to)) }
+        }
+        .Size { id, still } => { if e.sheet.find(id) is .Some(i) { e.put_in(i, between(still, if shift { straight(still, p, false) } else { p })) } }
+        .End { id, last } => {
+            let .Some(i) = e.sheet.find(id) else { return }
+            let (a, b) = e.sheet.ends(e.sheet.shapes[i])
+            let to = if shift { straight(if last { a } else { b }, p, true) } else { p }
+            let on = e.sheet.hold_at(p, slack, if last { e.sheet.shapes[i].from } else { e.sheet.shapes[i].to })
+            e.near = on
+            let (start, end) = if last { (a, to) } else { (to, b) }
+            if last { e.sheet.shapes[i].to = on } else { e.sheet.shapes[i].from = on }
+            e.sheet.shapes[i].x = start.x
+            e.sheet.shapes[i].y = start.y
+            e.sheet.shapes[i].w = end.x - start.x
+            e.sheet.shapes[i].h = end.y - start.y
+        }
+        .Bow { id } => {
+            let .Some(i) = e.sheet.find(id) else { return }
+            if e.sheet.shapes[i].bend == .Straight { e.sheet.shapes[i].bend = .Curve }
+            let bow = e.sheet.bow_at(e.sheet.shapes[i], p)
+            // Nearly straight is straight.
+            let near = std.f32.abs(bow) * (if e.sheet.shapes[i].bend == .Elbow { 1.0 } else { 2.0 }) < 0.03
+            e.sheet.shapes[i].bow = if near { 0.0 } else { bow }
+        }
+        .Frame { from, also, .. } => {
+            let a = between(from, p)
+            let mine = [x.id for x in e.sheet.shapes if e.sheet.area(x).within(a) && !also.contains(x.id)]
+            let all = also.clone()
+            for id in mine { all.push(id) }
+            e.picked = all.clone()
+            e.doing = .Frame { from, to: p, also: also.clone() }
+        }
+        .Move { from, start, moved } => {
+            let by = Pt { x: p.x - from.x, y: p.y - from.y }
+            if shift { if std.f32.abs(by.x) > std.f32.abs(by.y) { by.y = 0.0 } else { by.x = 0.0 } }
+            if !moved && std.f32.abs(by.x) + std.f32.abs(by.y) < 3.0 / e.zoom { return }
+            let was = [copy(x) for x in start]
+            e.sheet.shapes = [copy(x) for x in was]
+            by = e.lined_up(by, 6.0 / e.zoom)
+            for i in 0..e.sheet.shapes.len() {
+                if !e.picked.contains(e.sheet.shapes[i].id) || e.sheet.shapes[i].fixed { continue }
+                e.sheet.shapes[i].x += by.x
+                e.sheet.shapes[i].y += by.y
+                // An arrow that is moved by itself lets go of what it held on to.
+                if e.sheet.shapes[i].kind.reaches() && !e.picked.contains(e.sheet.shapes[i].from) && !e.picked.contains(e.sheet.shapes[i].to) && e.picked.len() == 1 {
+                    let (a, b) = e.sheet.ends(was[i])
+                    e.sheet.shapes[i].x = a.x + by.x
+                    e.sheet.shapes[i].y = a.y + by.y
+                    e.sheet.shapes[i].w = b.x - a.x
+                    e.sheet.shapes[i].h = b.y - a.y
+                    e.sheet.shapes[i].from = 0
+                    e.sheet.shapes[i].to = 0
+                }
+            }
+            e.doing = .Move { from, start: was, moved: true }
+        }
+    }
+}
+priv fn Easel.put_in(mut e: Easel, i: u64, a: Area) { e.sheet.shapes[i].x = a.x; e.sheet.shapes[i].y = a.y; e.sheet.shapes[i].w = a.w; e.sheet.shapes[i].h = a.h }
+
+/// `by`, a little changed if what moves then lines up with something else, edge to edge or middle to middle.
+priv fn Easel.lined_up(mut e: Easel, by: Pt, reach: f32) -> Pt {
+    e.guides = []
+    let .Some(a) = e.sheet.around(e.picked) else { return by }
+    let (dx, dy, bx, by_y): (f32, f32, f32, f32) = (0.0, 0.0, reach, reach)
+    let (on_x, on_y): (Option<(f32, Area)>, Option<(f32, Area)>) = (.None, .None)
+    for x in e.sheet.shapes {
+        if e.picked.contains(x.id) || !x.kind.holds() { continue }
+        let o = x.area()
+        for (mine, its) in [(a.x, o.x), (a.x + a.w / 2.0, o.x + o.w / 2.0), (a.x + a.w, o.x + o.w), (a.x, o.x + o.w), (a.x + a.w, o.x)] {
+            let off = its - mine - by.x
+            if std.f32.abs(off) < bx { bx = std.f32.abs(off); dx = off; on_x = .Some((its, o)) }
+        }
+        for (mine, its) in [(a.y, o.y), (a.y + a.h / 2.0, o.y + o.h / 2.0), (a.y + a.h, o.y + o.h), (a.y, o.y + o.h), (a.y + a.h, o.y)] {
+            let off = its - mine - by.y
+            if std.f32.abs(off) < by_y { by_y = std.f32.abs(off); dy = off; on_y = .Some((its, o)) }
+        }
+    }
+    let to = Pt { x: by.x + dx, y: by.y + dy }
+    let now = Area { x: a.x + to.x, y: a.y + to.y, w: a.w, h: a.h }
+    if on_x is .Some((x, o)) { let u = now.with(o); e.guides.push((Pt { x, y: u.y }, Pt { x, y: u.y + u.h })) }
+    if on_y is .Some((y, o)) { let u = now.with(o); e.guides.push((Pt { x: u.x, y }, Pt { x: u.x + u.w, y })) }
+    to
+}
+
+priv fn Easel.up(mut e: Easel) {
+    let was = e.doing.kept()
+    e.doing = .Nothing
+    e.guides = []
+    e.near = 0
+    match was {
+        .Draw(id) => {
+            let .Some(i) = e.sheet.find(id) else { return }
+            let kind = e.sheet.shapes[i].kind
+            let small = std.f32.abs(e.sheet.shapes[i].w) + std.f32.abs(e.sheet.shapes[i].h) < 8.0 / e.zoom
+            if kind == .Pen { e.tidy(i); return }
+            if kind.reaches() {
+                // Nothing is as short as that, unless it goes from one thing to another.
+                if small && (e.sheet.shapes[i].from == 0 || e.sheet.shapes[i].to == 0) { let _ = e.sheet.shapes.remove(i) catch { _ => return }; e.unkeep(); return }
+            } else if small {
+                let size = if kind == .Note { PAPER } else { USUAL }
+                let (x, y) = (e.sheet.shapes[i].x, e.sheet.shapes[i].y)
+                e.put_in(i, Area { x: x - size.x / 2.0, y: y - size.y / 2.0, w: size.x, h: size.y })
+            }
+            e.tool = .Pick
+            e.picked = [id]
+            // Who only clicked wants to write something there.
+            if kind == .Note || (small && !kind.reaches()) { e.writing = id }
+        }
+        .Moved(moved) => { if !moved { e.unkeep() } else { e.turn += 1 } }
+        .Other => { e.turn += 1 }
+    }
+}
+/// What `up` has to know of what went on.
+priv enum Was { Draw(u64), Moved(bool), Other }
+priv fn Doing.kept(d: Doing) -> Was { match d { .Draw { id, .. } => .Draw(id), .Move { moved, .. } => .Moved(moved), _ => .Other } }
+
+/// Leaves out the points of a pen that a straight line goes through anyway, and sets how much room it takes.
+priv fn Easel.tidy(mut e: Easel, i: u64) {
+    let from = Pt { x: e.sheet.shapes[i].x, y: e.sheet.shapes[i].y }
+    let all = e.sheet.shapes[i].points.clone()
+    if all.len() == 1 { all.push(Pt { x: 0.5, y: 0.5 }) }
+    let left = thinned(all, 0.6 / e.zoom)
+    let (l, t, r, b): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    for q in left { l = less(l, q.x); t = less(t, q.y); r = more(r, q.x); b = more(b, q.y) }
+    e.sheet.shapes[i].x = from.x + l
+    e.sheet.shapes[i].y = from.y + t
+    e.sheet.shapes[i].w = r - l
+    e.sheet.shapes[i].h = b - t
+    e.sheet.shapes[i].points = [Pt { x: q.x - l, y: q.y - t } for q in left]
+}
+fn thinned(all: Vec<Pt>, off: f32) -> Vec<Pt> {
+    let keep: Vec<bool> = [false for _ in all]
+    keep[0] = true
+    keep[all.len() - 1] = true
+    let left: Vec<(u64, u64)> = [(0, all.len() - 1)]
+    while left.len() > 0 {
+        let (a, b) = left.pop() catch { _ => break }
+        let (at, most): (u64, f32) = (0, off)
+        for k in a + 1..b { let d = off_line(all[k], all[a], all[b]); if d > most { most = d; at = k } }
+        if at > 0 { keep[at] = true; left.push((a, at)); left.push((at, b)) }
+    }
+    [all[k] for k in 0..all.len() if keep[k]]
+}

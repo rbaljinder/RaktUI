@@ -126,6 +126,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `cuts` (the font files, out of the letters they share), `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `page` (that app in a browser), `pack` (an app's assets), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
+| `docs/writing-and-drawing.md` | Markdown, Mermaid diagrams and a whiteboard |
 | `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |

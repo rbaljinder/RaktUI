@@ -1,0 +1,200 @@
+/// A diagram in a frame of its own, with buttons to copy what it was written as and to see it over the whole window, where it can be pulled about and
+/// looked at closely.
+namespace raktui
+
+pub struct DiagramFrameSpec {
+    /// Whether it opens over the window.
+    pub grows: bool = true
+    pub copy: bool = true
+}
+
+/// Which diagram fills the window, how much larger than it fits there, and how far from the middle it was pulled. One is enough for all the diagrams
+/// of a page.
+pub struct DiagramState {
+    /// What the diagram over the window was written as.
+    pub open: Option<str> = .None
+    pub zoom: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    /// Where it was when a drag began.
+    from: Option<(f32, f32)> = .None
+}
+
+@derive(Show)
+pub enum DiagramAct {
+    Open { source: str }
+    Close
+    Copy { source: str }
+    /// Keeps it as a file, whole.
+    Save
+    /// `by` times as large; what is at the point `x`, `y` from the middle stays there.
+    Zoom { by: f32, x: f32, y: f32 }
+    /// So many times as large as it fits.
+    Size { to: f32 }
+    Fit
+    Pan { dx: f32, dy: f32 }
+    Drag { dx: f32, dy: f32 }
+    Drop { kept: bool }
+}
+
+const DIAGRAM_LEAST: f32 = 0.3
+const DIAGRAM_MOST: f32 = 12.0
+
+/// How much one press of a button or a key makes of it.
+const DIAGRAM_STEP: f32 = 1.25
+
+/// How far an arrow key moves it.
+const DIAGRAM_PAN: f32 = 80.0
+
+/// What the diagram over the window is keyed, for `Theme.save_svg`.
+const DIAGRAM_VIEW: str = "diagram-view"
+
+/// Does what someone did, from inside an app's `on`.
+pub fn DiagramState.take(mut s: DiagramState, mut t: raktui.Theme, act: DiagramAct) {
+    match act {
+        .Open { source } => s = DiagramState { open: .Some(source.clone()) }
+        .Close => s = DiagramState {}
+        .Copy { source } => t.clip(source)
+        .Save => { s.fit(); t.save_svg(DIAGRAM_VIEW, "diagram.svg") }
+        .Zoom { by, x, y } => s.near(s.zoom * by, x, y)
+        .Size { to } => s.near(to, 0.0, 0.0)
+        .Fit => s.fit()
+        .Pan { dx, dy } => { s.x += dx; s.y += dy }
+        .Drag { dx, dy } => {
+            let from = s.from ?? (s.x, s.y)
+            s.from = .Some(from)
+            s.x = from.0 + dx
+            s.y = from.1 + dy
+        }
+        .Drop { kept } => {
+            if !kept && s.from is .Some(from) { s.x = from.0; s.y = from.1 }
+            s.from = .None
+        }
+    }
+}
+
+fn DiagramState.fit(mut s: DiagramState) { s.zoom = 1.0; s.x = 0.0; s.y = 0.0; s.from = .None }
+
+fn DiagramState.near(mut s: DiagramState, zoom: f32, x: f32, y: f32) {
+    let z = std.f32.max(DIAGRAM_LEAST, std.f32.min(DIAGRAM_MOST, zoom))
+    s.x = x - (x - s.x) * z / s.zoom
+    s.y = y - (y - s.y) * z / s.zoom
+    s.zoom = z
+}
+
+/// The diagram `source` describes, in its frame. While `state` has it open it is over the window as well. One that cannot be read is shown as it was
+/// written, with the reason over it.
+pub fn diagram_frame<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, source: str, state: DiagramState, spec: DiagramFrameSpec, on: |move DiagramAct| -> Msg) {
+    diagram_card(mut v, t, key, source, spec, on)
+    if state.open is .Some(shown) && shown == source { diagram_sheet(mut v, t, "$key-large", state, on) }
+}
+
+/// The frame without what it opens, for a page of several that draws `diagram_sheet` once.
+pub fn diagram_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, source: str, spec: DiagramFrameSpec, on: |move DiagramAct| -> Msg) {
+    let p = raktui.Part { pad: ui.Insets.zero(), ..t.part(raktui.parts.editors.CODE).to_owned() }
+    let ground = p.bg ?? t.surface()
+    let side = t.space(.S4)
+    let room = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() } - side * 2.0 - p.edge.left - p.edge.right
+    let d = diagram_of(mut v, t, source, room) catch { e => {
+        raktui.code_block(mut v, t, key, source, raktui.CodeBlockSpec { title: e.why, inked: false })
+        return
+    } }
+    let scale = std.f32.min(1.0, room / std.f32.max(d.w, 1.0))
+    v.stack(key, ui.Box { w: .Fill, h: .Hug }) { v =>
+        raktui.box(mut v, t, "frame", p, .Col, ui.Box { w: .Fill, h: .Hug, align: .Center, pad: ui.Insets { left: side, right: side, top: DIAGRAM_HEAD, bottom: t.space(.S6) } }) { v =>
+            diagram_drawn(mut v, t, "d", d, d.w * scale, d.h * scale, DiagramAt { scale }, ground)
+        }
+        v.describe(0u8, diagram_said(t, d))
+        if spec.grows {
+            v.on_click(on(DiagramAct.Open { source: source.clone() }))
+            raktui.tab_skip(mut v)
+        }
+        v.row("top", ui.Box { w: .Fill, h: .Fixed { pt: DIAGRAM_HEAD }, align: .Center, gap: t.space(.S1), pad: ui.Insets { left: side, right: t.space(.S1), top: 0.0, bottom: 0.0 } }) { v =>
+            let title = t.text(.Sm, .Semibold)
+            raktui.text_in(mut v, "title", title, d.title, .Fill, t.ink())
+            if spec.copy { diagram_copy(mut v, t, source, .Ghost, on) }
+            if spec.grows { raktui.icon_button(mut v, t, "large", t.say("Enlarge"), raktui.icons.ARROWS_OUT_SIMPLE, raktui.ButtonSpec { variant: .Ghost, size: .Sm }, on(DiagramAct.Open { source: source.clone() })) }
+        }
+    }
+}
+
+const DIAGRAM_HEAD: f32 = 44.0
+
+fn diagram_copy<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, source: str, variant: raktui.ButtonVariant, on: |move DiagramAct| -> Msg) {
+    let done = t.clipped(source)
+    raktui.icon_button(mut v, t, "copy", if done { t.say("Copied") } else { t.say("Copy") }, if done { raktui.icons.CHECK } else { raktui.icons.COPY }, raktui.ButtonSpec { variant, size: .Sm }, on(DiagramAct.Copy { source: source.clone() }))
+}
+
+/// The diagram `state` has open, over the window. The wheel of a mouse and a double press make it larger where the pointer is; two fingers on a
+/// trackpad and a drag move it, and with Command or Control the fingers make it larger too. Plus, minus, 0 for all of it, 1 for its own size, the
+/// arrows, and Escape.
+pub fn diagram_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, state: DiagramState, on: |move DiagramAct| -> Msg) {
+    let .Some(source) = state.open else { return }
+    let room = ui.nonneg_f32(v.width() - 80.0)
+    let drawn: Option<raktui.diagrams.Drawing> = .Some(diagram_of(mut v, t, source, room) catch { _ => return })
+    let .Some(d) = drawn else { return }
+    let title = if d.title.len() > 0 { d.title.clone() } else { t.say("Diagram") }
+    let skin = raktui.parts.overlays.MODAL_FULL
+    let ground = t.part(skin).bg ?? t.surface()
+    let dialog = open_modal(mut v, t, key, title, skin, v.width(), true, .Col, .Some(on(DiagramAct.Close)))
+    let seen = t.size_of(v.scope_id().child("view")) ?? (v.width(), v.height() - DIAGRAM_HEAD)
+    let gap = if seen.0 < NARROW { 16.0 } else { 40.0 }
+    let fit = std.f32.min(std.f32.min((seen.0 - gap * 2.0) / std.f32.max(d.w, 1.0), (seen.1 - gap * 2.0) / std.f32.max(d.h, 1.0)), 2.0)
+    let fit = std.f32.max(fit, 0.02)
+    let scale = fit * state.zoom
+    v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: DIAGRAM_HEAD + 4.0 }, align: .Center, gap: t.space(.S1) }) { v =>
+        raktui.text_in(mut v, "title", t.text(.Md, .Semibold), title, .Fill, t.ink())
+        let quiet = raktui.ButtonSpec { variant: .Ghost, size: .Sm }
+        raktui.icon_button(mut v, t, "out", t.say("Zoom out"), raktui.icons.MINUS, quiet, on(DiagramAct.Zoom { by: 1.0 / DIAGRAM_STEP, x: 0.0, y: 0.0 }))
+        raktui.button(mut v, t, "whole", "${(scale * 100.0).round().to_u64()}%", quiet, on(DiagramAct.Fit))
+        raktui.icon_button(mut v, t, "in", t.say("Zoom in"), raktui.icons.PLUS, quiet, on(DiagramAct.Zoom { by: DIAGRAM_STEP, x: 0.0, y: 0.0 }))
+        diagram_copy(mut v, t, source, .Ghost, on)
+        raktui.icon_button(mut v, t, "save", t.say("Download"), raktui.icons.DOWNLOAD_SIMPLE, quiet, on(DiagramAct.Save))
+        raktui.icon_button(mut v, t, "close", t.say("Close"), raktui.icons.X, quiet, on(DiagramAct.Close))
+    }
+    v.stack("view", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { v =>
+        let at = DiagramAt { scale, x: (seen.0 - d.w * scale) / 2.0 + state.x, y: (seen.1 - d.h * scale) / 2.0 + state.y }
+        diagram_drawn(mut v, t, DIAGRAM_VIEW, d, seen.0, seen.1, at, ground)
+    }
+    v.describe(0u8, diagram_said(t, d))
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start | .Move => .Some(on(DiagramAct.Drag { dx: ev.dx, dy: ev.dy }))
+            .End => .Some(on(DiagramAct.Drop { kept: true }))
+            .Cancel => .Some(on(DiagramAct.Drop { kept: false }))
+        }
+    }
+    v.on_input { move ev =>
+        let (x, y) = (ev.x - ev.rect.w / 2.0, ev.y - ev.rect.h / 2.0)
+        match ev.kind {
+            .Wheel { dx, dy, precise } => {
+                if precise && !ev.mods.cmd && !ev.mods.ctrl { .Send(on(DiagramAct.Pan { dx: 0.0 - dx, dy: 0.0 - dy })) }
+                else { .Send(on(DiagramAct.Zoom { by: std.f32.max(0.7, std.f32.min(1.4, 1.0 - dy * 0.006)), x, y })) }
+            }
+            .Down { button, clicks } => if button == .Left && clicks == 2 { .Send(on(DiagramAct.Zoom { by: 1.6, x, y })) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    raktui.tab_skip(mut v)
+    raktui.grab(mut v, .Any)
+    diagram_keys(mut v, fit, on)
+    close_modal(mut v, t, move dialog, ModalSpec { close_label: "" }, .None)
+}
+
+const PLUS_KEYS: [u32; 2] = ['+', '=']
+const MINUS_KEYS: [u32; 2] = ['-', '_']
+
+fn diagram_keys<Msg>(mut v: ui.View<Msg>, fit: f32, on: |move DiagramAct| -> Msg) {
+    for i in 0..2 {
+        let mods = ui.Mods { shift: i == 1 }
+        for ch in PLUS_KEYS { v.key(.Char { ch }, mods, on(DiagramAct.Zoom { by: DIAGRAM_STEP, x: 0.0, y: 0.0 })) }
+        for ch in MINUS_KEYS { v.key(.Char { ch }, mods, on(DiagramAct.Zoom { by: 1.0 / DIAGRAM_STEP, x: 0.0, y: 0.0 })) }
+    }
+    let bare = ui.Mods {}
+    v.key(.Char { ch: '0' }, bare, on(DiagramAct.Fit))
+    v.key(.Char { ch: '1' }, bare, on(DiagramAct.Size { to: 1.0 / fit }))
+    v.key(.Left, bare, on(DiagramAct.Pan { dx: DIAGRAM_PAN, dy: 0.0 }))
+    v.key(.Right, bare, on(DiagramAct.Pan { dx: 0.0 - DIAGRAM_PAN, dy: 0.0 }))
+    v.key(.Up, bare, on(DiagramAct.Pan { dx: 0.0, dy: DIAGRAM_PAN }))
+    v.key(.Down, bare, on(DiagramAct.Pan { dx: 0.0, dy: 0.0 - DIAGRAM_PAN }))
+}

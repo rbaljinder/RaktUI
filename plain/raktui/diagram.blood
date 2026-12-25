@@ -1,0 +1,283 @@
+/// A diagram written down in Mermaid's language, drawn in the look's own colours and letters.
+namespace raktui
+
+pub struct DiagramSpec {
+    /// How wide it may be; 0 for the room there is.
+    pub width: f32 = 0.0
+    /// How many times its own size it is drawn; 0 for as large as it was laid out, or smaller where there is less room.
+    pub scale: f32 = 0.0
+    /// What it stands on, for the plates behind its words.
+    pub ground: Option<ui.Color> = .None
+}
+
+/// Where a drawing stands on the screen, and how many times its size.
+@derive(Copy)
+struct DiagramAt { scale: f32, x: f32 = 0.0, y: f32 = 0.0 }
+
+/// Lays out `source`. What it fails with says why, for whoever wrote it.
+fn diagram_of<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, source: str, room: f32) -> raktui.diagrams.Drawing fails { raktui.diagrams.Problem } {
+    raktui.diagrams.draw(source, room, { said, pt, strong => v.measure_text(said, diagram_part(t, pt, strong).font()) })?
+}
+
+/// The letters of a diagram, `pt` points high.
+fn diagram_part(t: raktui.Theme, pt: f32, strong: bool) -> raktui.Part {
+    let p = t.text(.Base, if strong { .Semibold } else { .Regular })
+    raktui.Part { size: pt, lead: pt * 1.4, track: p.track * pt / p.size, upper: false, cast: .None, ..p.to_owned() }
+}
+
+/// Draws the diagram `source` describes. One that cannot be read is shown as it was written, with the reason over it.
+pub fn diagram<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, source: str, spec: DiagramSpec) {
+    let room = if spec.width > 0.0 { spec.width } else { match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() } }
+    let d = diagram_of(mut v, t, source, room) catch { e => {
+        raktui.code_block(mut v, t, key, source, raktui.CodeBlockSpec { title: e.why, inked: false })
+        return
+    } }
+    let scale = if spec.scale > 0.0 { spec.scale } else { std.f32.min(1.0, room / std.f32.max(d.w, 1.0)) }
+    v.col(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: room } } else { .Fill }, h: .Hug, align: .Center }) { v =>
+        v.describe(0u8, diagram_said(t, d))
+        if d.title.len() > 0 {
+            v.row("title", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: t.space(.S4) } }) { v => raktui.text(mut v, "t", t.text(.Md, .Semibold), d.title) }
+        }
+        diagram_drawn(mut v, t, "d", d, d.w * scale, d.h * scale, DiagramAt { scale }, spec.ground ?? t.surface())
+    }
+}
+
+/// What a screen reader is told: its title, then its words in the order they are drawn.
+fn diagram_said(t: raktui.Theme, d: raktui.diagrams.Drawing) -> str {
+    let out: Vec<str> = [if d.title.len() > 0 { d.title.clone() } else { t.say("Diagram") }]
+    for m in d.marks { if m is .Words { text, .. } { out.push(text.clone()) } }
+    std.text.join(out, ", ")
+}
+
+/// The marks of `d` as `s` puts them, on a box of `w` by `h`, over `ground`.
+fn diagram_drawn<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, d: raktui.diagrams.Drawing, w: f32, h: f32, s: DiagramAt, ground: ui.Color) {
+    let sides = raktui.upright(mut v)
+    v.stack(key, ui.Box { style: sides, ..ui.Box.fixed(w, h) }) { v =>
+        v.decorative()
+        let i: u64 = 0
+        while i < d.marks.len() {
+            let cost = diagram_cost(d.marks[i])
+            if cost > 0 {
+                // As many lines as fit go on one canvas. Words and boxes in between keep their place in the order.
+                let to = i + 1
+                let sum = cost
+                while to < d.marks.len() {
+                    let next = diagram_cost(d.marks[to])
+                    if next == 0 || sum + next > 230 { break }
+                    sum += next
+                    to += 1
+                }
+                v.stack_ix(i, ui.Box.fixed(w, h)) { v =>
+                    v.canvas_static("ink", ui.Size { w, h }) { c => for k in i..to { diagram_stroke(mut c, t, d.marks[k], s, ground) } }
+                }
+                i = to
+                continue
+            }
+            // Boxes are painted before words, whatever order they were given in, so a box after words begins a new layer.
+            let to = i + 1
+            while to < d.marks.len() && diagram_cost(d.marks[to]) == 0 && !(d.marks[to] is .Block { .. } && d.marks[to - 1] is .Words { .. }) { to += 1 }
+            v.stack_ix(i, ui.Box.fixed(w, h)) { v => for k in i..to { diagram_flat(mut v, t, d.marks[k], s, ground) } }
+            i = to
+        }
+    }
+}
+
+/// A box or words.
+fn diagram_flat<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, m: raktui.diagrams.Mark, s: DiagramAt, ground: ui.Color) {
+    let scale = s.scale
+    match m {
+        .Block { x, y, w, h, round, tone, depth, edge, .. } => {
+            let r = std.f32.min(diagram_round(t, round, h), h / 2.0) * scale
+            let fill = if depth > 0.0 { diagram_ground(t, tone, depth, ground) } else { ui.Color.clear() }
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(s.x + x * s.scale, s.y + y * s.scale, w * s.scale, h * s.scale), fill, radius: r, border_w: if edge { 1.0 } else { 0.0 }, border_color: diagram_rim(t, tone, ground) })
+        }
+        .Words { x, y, text, pt, strong, side, tone, backed } => {
+            let p = diagram_part(t, pt * scale, strong)
+            let ink = diagram_letters(t, tone, ground)
+            let wide = v.measure_text(text, p.font())
+            let left = s.x + x * scale - (match side { .Left => 0.0, .Middle => wide / 2.0, .Right => wide })
+            // Too small to read, a line stands for the words.
+            if pt * scale < 4.5 {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, s.y + y * scale - 1.0, wide, 2.0), fill: oklab_mix(ground, ink, 0.4), radius: 1.0 })
+                return
+            }
+            let tall = p.line()
+            let top = s.y + y * scale - tall / 2.0
+            if backed { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left - 5.0 * scale, top, wide + 10.0 * scale, tall), fill: ground }) }
+            let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(left, top - p.low(), wide + p.size, tall), color: ink, font: ui.Font { align: .Left, ..p.font() } })
+        }
+        _ => {}
+    }
+}
+
+/// How round a box is that Mermaid draws `round`: as the look's cards are, but whole where it is a pill.
+fn diagram_round(t: raktui.Theme, round: f32, tall: f32) -> f32 {
+    if round >= tall / 2.0 { return round }
+    if round <= 0.0 { 0.0 } else { std.f32.min(round, t.corner(.Control).tl) }
+}
+
+/// About how many of a canvas's 256 strokes a mark takes; 0 for one that is not made of any.
+fn diagram_cost(m: raktui.diagrams.Mark) -> u64 {
+    match m {
+        .Line { points, .. } => {
+            let n: u64 = 8
+            for k in 0..points.len() / 3 { n += if points[k * 3] != points[k * 3 + 1] || points[k * 3 + 2] != points[k * 3 + 3] { 16 } else { 1 } }
+            n
+        }
+        .Shape { points, .. } => points.len() * 2 + 1
+        .Slice { .. } => 2
+        _ => 0
+    }
+}
+
+// Colours
+
+fn diagram_hue(t: raktui.Theme, tone: raktui.diagrams.Tone, ground: ui.Color) -> ui.Color {
+    match tone {
+        .Plain => t.ink()
+        .Quiet => t.ink_muted()
+        .Lead => t.accent()
+        .Good => t.tone(.Good).solid
+        .Wait => t.tone(.Warning).solid
+        .Bad => t.tone(.Critical).solid
+        .Hue(n) => if n % 12 < 6 { t.series(n % 6) } else { oklab_mix(ground, t.series(n % 6), 0.55) }
+        // Any colour can be asked for, so it moves towards the words' until it shows on the ground.
+        .Own(rgb) => oklab_mix(t.ink(), ui.Color.from_rgb(rgb, 1.0), 0.72)
+    }
+}
+
+fn diagram_plain(tone: raktui.diagrams.Tone) -> bool { tone == .Plain || tone == .Quiet }
+
+fn diagram_ground(t: raktui.Theme, tone: raktui.diagrams.Tone, depth: f32, ground: ui.Color) -> ui.Color {
+    let hue = diagram_hue(t, tone, ground)
+    if depth > 1.0 { hue } else { oklab_mix(ground, hue, if diagram_plain(tone) { 0.07 * depth } else { 0.24 * depth }) }
+}
+
+fn diagram_rim(t: raktui.Theme, tone: raktui.diagrams.Tone, ground: ui.Color) -> ui.Color {
+    match tone { .Plain => t.line_control(), .Quiet => t.line(), .Lead => t.accent(), _ => oklab_mix(ground, diagram_hue(t, tone, ground), 0.65) }
+}
+
+fn diagram_line(t: raktui.Theme, tone: raktui.diagrams.Tone, ground: ui.Color) -> ui.Color {
+    match tone { .Plain => oklab_mix(ground, t.ink(), 0.6), .Quiet => t.line(), _ => diagram_hue(t, tone, ground) }
+}
+
+fn diagram_letters(t: raktui.Theme, tone: raktui.diagrams.Tone, ground: ui.Color) -> ui.Color {
+    match tone {
+        .Plain => t.ink()
+        .Quiet => t.ink_muted()
+        .Lead => t.accent_ink()
+        .Good => t.tone(.Good).ink
+        .Wait => t.tone(.Warning).ink
+        .Bad => t.tone(.Critical).ink
+        _ => raktui.readable(oklab_mix(t.ink(), diagram_hue(t, tone, ground), 0.5), ground, t.ink())
+    }
+}
+
+// Lines, and what stands at their ends
+
+fn diagram_at(q: raktui.diagrams.Pt, s: DiagramAt) -> ui.canvas.Pt { ui.canvas.Pt.new(s.x + q.x * s.scale, s.y + q.y * s.scale) }
+
+fn diagram_stroke(mut c: ui.canvas.Ctx, t: raktui.Theme, m: raktui.diagrams.Mark, s: DiagramAt, ground: ui.Color) {
+    let scale = s.scale
+    match m {
+        .Line { points, tone, thick, dashed, tips } => {
+            if points.len() < 4 { return }
+            let ink = diagram_line(t, tone, ground)
+            let pen = ui.canvas.StrokeStyle { width: std.f32.max(thick * scale, 0.9), ink, caps: if dashed { ui.CAP_DASH } else { ui.CAP_ROUND }, dash_period: if dashed { 7.0 * scale } else { 0.0 }, dash_duty: if dashed { 0.58 } else { 1.0 } }
+            // The line stops where the sign at its end starts.
+            let q = points.clone()
+            let last = q.len() - 1
+            let (d0, d1) = (tip_way(q[1], q[2], q[3], q[0]), tip_way(q[last - 1], q[last - 2], q[last - 3], q[last]))
+            let (b0, b1) = (tip_long(tips.0), tip_long(tips.1))
+            q[0] = tip_back(q[0], d0, b0)
+            q[1] = tip_back(q[1], d0, b0)
+            q[last] = tip_back(q[last], d1, b1)
+            q[last - 1] = tip_back(q[last - 1], d1, b1)
+            for k in 0..last / 3 {
+                let (a, b, e, f) = (q[k * 3], q[k * 3 + 1], q[k * 3 + 2], q[k * 3 + 3])
+                if a == b && e == f { c.line(diagram_at(a, s), diagram_at(f, s), pen) }
+                else { c.cubic_bezier(diagram_at(a, s), diagram_at(b, s), diagram_at(e, s), diagram_at(f, s), pen) }
+            }
+            let fine = ui.canvas.StrokeStyle { width: std.f32.max(1.3 * scale, 0.9), ink, caps: ui.CAP_ROUND }
+            diagram_tip(mut c, tips.0, points[0], d0, s, ground, fine)
+            diagram_tip(mut c, tips.1, points[last], d1, s, ground, fine)
+        }
+        .Shape { points, tone, depth, edge } => {
+            let fill = diagram_ground(t, tone, depth, ground)
+            for k in 2..points.len() { c.tri_solid(diagram_at(points[0], s), diagram_at(points[k - 1], s), diagram_at(points[k], s), fill, 0) }
+            if !edge { return }
+            let pen = ui.canvas.StrokeStyle { width: 1.0, ink: diagram_rim(t, tone, ground), caps: ui.CAP_ROUND }
+            for k in 0..points.len() { c.line(diagram_at(points[k], s), diagram_at(points[(k + 1) % points.len()], s), pen) }
+        }
+        .Slice { x, y, inner, outer, from, to, tone } => {
+            let quarter: f32 = 1.5707963
+            c.arc(ui.canvas.Pt.new(s.x + x * scale, s.y + y * scale), (inner + outer) / 2.0 * scale, from - quarter, to - quarter, ui.canvas.StrokeStyle { width: (outer - inner) * scale, ink: diagram_hue(t, tone, ground) })
+        }
+        _ => {}
+    }
+}
+
+/// The way a line comes to `end`, from the first of the points before it that is somewhere else.
+fn tip_way(a: raktui.diagrams.Pt, b: raktui.diagrams.Pt, c: raktui.diagrams.Pt, end: raktui.diagrams.Pt) -> (f32, f32) {
+    for q in [a, b, c] {
+        let (x, y) = (end.x - q.x, end.y - q.y)
+        let far = std.f32.sqrt(x * x + y * y)
+        if far > 0.4 { return (x / far, y / far) }
+    }
+    (0.0, 1.0)
+}
+
+fn tip_back(q: raktui.diagrams.Pt, way: (f32, f32), by: f32) -> raktui.diagrams.Pt { raktui.diagrams.Pt { x: q.x - way.0 * by, y: q.y - way.1 * by } }
+
+/// How much of its line a sign takes the place of.
+fn tip_long(x: raktui.diagrams.Tip) -> f32 { match x { .Arrow => 6.0, .Hollow => 11.0, .Diamond | .HollowDiamond => 15.0, .Dot => 7.0, _ => 0.0 } }
+
+/// The place `far` back from the end of a line and `aside` of it.
+fn tip_at(end: raktui.diagrams.Pt, way: (f32, f32), far: f32, aside: f32, s: DiagramAt) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(s.x + (end.x - way.0 * far - way.1 * aside) * s.scale, s.y + (end.y - way.1 * far + way.0 * aside) * s.scale)
+}
+
+@derive(Copy)
+struct TipPlace { end: raktui.diagrams.Pt, way: (f32, f32), s: DiagramAt }
+
+fn TipPlace.of(p: TipPlace, far: f32, aside: f32) -> ui.canvas.Pt { tip_at(p.end, p.way, far, aside, p.s) }
+
+fn diagram_tip(mut c: ui.canvas.Ctx, x: raktui.diagrams.Tip, end: raktui.diagrams.Pt, way: (f32, f32), s: DiagramAt, ground: ui.Color, pen: ui.canvas.StrokeStyle) {
+    let at = TipPlace { end, way, s }
+    match x {
+        .None => {}
+        .Arrow => c.tri_solid(at.of(0.0, 0.0), at.of(8.5, 4.0), at.of(8.5, -4.0), pen.ink, 0)
+        .Open => { c.line(at.of(0.0, 0.0), at.of(8.0, 4.5), pen); c.line(at.of(0.0, 0.0), at.of(8.0, -4.5), pen) }
+        .Hollow => {
+            c.tri_solid(at.of(0.0, 0.0), at.of(11.0, 6.0), at.of(11.0, -6.0), ground, 0)
+            c.line(at.of(0.0, 0.0), at.of(11.0, 6.0), pen)
+            c.line(at.of(11.0, 6.0), at.of(11.0, -6.0), pen)
+            c.line(at.of(11.0, -6.0), at.of(0.0, 0.0), pen)
+        }
+        .Diamond | .HollowDiamond => {
+            let fill = if x == .Diamond { pen.ink } else { ground }
+            c.tri_solid(at.of(0.0, 0.0), at.of(7.5, 4.5), at.of(15.0, 0.0), fill, 0)
+            c.tri_solid(at.of(0.0, 0.0), at.of(15.0, 0.0), at.of(7.5, -4.5), fill, 0)
+            c.line(at.of(0.0, 0.0), at.of(7.5, 4.5), pen)
+            c.line(at.of(7.5, 4.5), at.of(15.0, 0.0), pen)
+            c.line(at.of(15.0, 0.0), at.of(7.5, -4.5), pen)
+            c.line(at.of(7.5, -4.5), at.of(0.0, 0.0), pen)
+        }
+        .Dot => c.arc(at.of(3.5, 0.0), 3.0 * s.scale, 0.0, 6.2831853, pen)
+        .Cross => { c.line(at.of(2.0, 4.0), at.of(10.0, -4.0), pen); c.line(at.of(2.0, -4.0), at.of(10.0, 4.0), pen) }
+        // How many there can be: a bar for one, a ring for none, three toes for many.
+        .One => { c.line(at.of(7.0, 5.0), at.of(7.0, -5.0), pen); c.line(at.of(11.0, 5.0), at.of(11.0, -5.0), pen) }
+        .MaybeOne => { c.line(at.of(7.0, 5.0), at.of(7.0, -5.0), pen); diagram_hole(mut c, at.of(13.5, 0.0), 3.5 * s.scale, ground, pen) }
+        .Many => { diagram_toes(mut c, end, way, s, pen); c.line(at.of(13.0, 5.0), at.of(13.0, -5.0), pen) }
+        .MaybeMany => { diagram_toes(mut c, end, way, s, pen); diagram_hole(mut c, at.of(14.0, 0.0), 3.5 * s.scale, ground, pen) }
+    }
+}
+
+fn diagram_hole(mut c: ui.canvas.Ctx, q: ui.canvas.Pt, r: f32, ground: ui.Color, pen: ui.canvas.StrokeStyle) {
+    c.arc(q, r / 2.0, 0.0, 6.2831853, ui.canvas.StrokeStyle { width: r, ink: ground })
+    c.arc(q, r, 0.0, 6.2831853, pen)
+}
+
+fn diagram_toes(mut c: ui.canvas.Ctx, end: raktui.diagrams.Pt, way: (f32, f32), s: DiagramAt, pen: ui.canvas.StrokeStyle) {
+    for side in [5.5f32, -5.5] { c.line(tip_at(end, way, 10.0, 0.0, s), tip_at(end, way, 0.0, side, s), pen) }
+}

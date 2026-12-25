@@ -18,7 +18,13 @@ pub struct Run {
     pub over: bool = false
     /// The mark where words are still arriving, after the last of them: the part's own size, blinking.
     pub caret: bool = false
+    /// One part of the caller's own, instead of `part`.
+    pub own: Vec<raktui.Part> = []
+    /// Where a press on it leads, with `rich_links`.
+    pub to: str = ""
 }
+
+fn run_part(t: raktui.Theme, r: Run) -> view raktui.Part { if r.own.len() > 0 { r.own[0] } else { t.part(r.part) } }
 
 /// The key of the column its lines stand in.
 const RICH_LINES: str = "lines"
@@ -28,7 +34,12 @@ struct RichBit { run: u64, said: str }
 
 /// Draws the runs one after another, breaking lines at spaces and after hyphens to the width it is given, and wherever a run has a line break.
 /// `p` gives the line height, which a taller chip stretches, and where the lines stand; every run should be of its size.
-pub fn rich<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, runs: Vec<Run>) {
+pub fn rich<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, runs: Vec<Run>) { rich_in(mut v, t, key, p, runs, { move _to => .None }) }
+
+/// `rich`, whose runs with an address are links: a press on one sends what `on` makes of it.
+pub fn rich_links<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, runs: Vec<Run>, on: |move str| -> Msg) { rich_in(mut v, t, key, p, runs, { move to => .Some(on(move to)) }) }
+
+fn rich_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, runs: Vec<Run>, on: |move str| -> Option<Msg>) {
     let room = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
     let lines = rich_lines(runs, room) { said, i => rich_width(mut v, t, runs[i], said) }
     let all = ""
@@ -47,21 +58,21 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part,
                 let tall = p.line()
                 let hung = false
                 for bit in lines[n] {
-                    let q = t.part(runs[bit.run].part)
+                    let q = run_part(t, runs[bit.run])
                     if !runs[bit.run].chip { continue }
                     let h = q.h + (runs[bit.run].drop ?? 0.0)
                     if h > tall && !runs[bit.run].over { tall = h }
                     if runs[bit.run].drop is .Some(_) { hung = true }
                 }
-                v.row_ix(n, ui.Box { h: .Fixed { pt: tall }, align: if hung { .Start } else { .Center }, justify: if p.center { .Center } else if against { .End } else { .Start } }) { v =>
+                v.row_ix(n, ui.Box { h: .Fixed { pt: tall }, align: if hung { .Start } else { .Center }, justify: if p.center { .Center } else if p.right || against { .End } else { .Start } }) { v =>
                     let hang: ui.Align = if hung { .Start } else { .Center }
                     let line = rich_sides(lines[n], runs, leftward)
                     if !flips && !line.find_index({ one => one.leftward }).is_none() {
-                        rich_mixed(mut v, t, p, line, runs, leftward, hang)
+                        rich_mixed(mut v, t, p, line, runs, leftward, hang, on)
                         return
                     }
                     if !flips {
-                        for i in 0..lines[n].len() { rich_bit(mut v, t, p, i, lines[n][i], runs[lines[n][i].run]) }
+                        for i in 0..lines[n].len() { rich_bit(mut v, t, p, i, lines[n][i], runs[lines[n][i].run], on) }
                         return
                     }
                     let i: u64 = 0
@@ -72,9 +83,9 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part,
                             let from = i
                             let own = raktui.upright(mut v)
                             v.row("latin$i", ui.Box { style: own, w: .Hug, h: .Fill, align: hang }) { v =>
-                                for at in from..end { rich_bit(mut v, t, p, at, line[at].bit, runs[line[at].bit.run]) }
+                                for at in from..end { rich_bit(mut v, t, p, at, line[at].bit, runs[line[at].bit.run], on) }
                             }
-                        } else { rich_bit(mut v, t, p, i, line[i].bit, runs[line[i].bit.run]) }
+                        } else { rich_bit(mut v, t, p, i, line[i].bit, runs[line[i].bit.run], on) }
                         i = end
                     }
                 }
@@ -171,6 +182,19 @@ fn rich_group(line: [RichSide], from: u64, leftward: bool) -> u64 {
     end
 }
 
+/// Words with the line under them or through them that their part asks for.
+fn rich_lined<Msg>(mut v: ui.View<Msg>, p: raktui.Part, said: str, ink: ui.Color) {
+    if !p.underline && !p.strike { return raktui.text_in(mut v, "t", p, said, .Hug, ink) }
+    v.stack("lined", ui.Box { w: .Hug, h: .Hug }) { v =>
+        raktui.text_in(mut v, "t", p, said, .Hug, ink)
+        let top = std.f32.floor(if p.strike { p.line() / 2.0 + p.size * 0.06 } else { p.line() / 2.0 + p.size * 0.4 + 2.0 })
+        v.col("line", ui.Box { h: .Fill, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { v =>
+            v.decorative()
+            v.rect("rule", ui.Box { style: v.style(ui.Style { bg: .Some(ink.with_alpha(if p.strike { 0.9 } else { 0.45 })) }), w: .Fill, h: .Fixed { pt: 1.0 } })
+        }
+    }
+}
+
 /// The pieces in the order they stand in from the left.
 fn rich_order(line: [RichSide], leftward: bool) -> Vec<u64> {
     let out: Vec<u64> = []
@@ -184,7 +208,7 @@ fn rich_order(line: [RichSide], leftward: bool) -> Vec<u64> {
 }
 
 /// A line with words of the other direction in it: its pieces are declared as they are read, and each stands where it belongs.
-fn rich_mixed<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, line: [RichSide], runs: [Run], leftward: bool, hang: ui.Align) {
+fn rich_mixed<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, line: [RichSide], runs: [Run], leftward: bool, hang: ui.Align, on: |move str| -> Option<Msg>) {
     let at: Vec<f32> = [0.0 for _ in 0..line.len()]
     let x: f32 = 0.0
     for i in rich_order(line, leftward) {
@@ -193,20 +217,20 @@ fn rich_mixed<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, line: [
     }
     v.stack("mixed", ui.Box { w: .Fixed { pt: x }, h: .Fill }) { v =>
         for i in 0..line.len() {
-            v.row("at$i", ui.Box { w: .Hug, h: .Fill, align: hang, pad: ui.Insets { left: at[i], top: 0.0, right: 0.0, bottom: 0.0 } }) { v => rich_bit(mut v, t, p, i, line[i].bit, runs[line[i].bit.run]) }
+            v.row("at$i", ui.Box { w: .Hug, h: .Fill, align: hang, pad: ui.Insets { left: at[i], top: 0.0, right: 0.0, bottom: 0.0 } }) { v => rich_bit(mut v, t, p, i, line[i].bit, runs[line[i].bit.run], on) }
         }
     }
 }
 
 /// How wide `said` is as a piece of run `r`.
 fn rich_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, r: Run, said: str) -> f32 {
-    let q = t.part(r.part)
+    let q = run_part(t, r)
     if r.caret { return q.margin.left + q.w }
     v.measure_text(said, q.font()) + (if r.chip { q.margin.left + q.insets().left + q.insets().right + rich_dot(t, r) } else { 0.0 })
 }
 
-fn rich_bit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, i: u64, bit: RichBit, r: Run) {
-    let q = t.part(r.part)
+fn rich_bit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, i: u64, bit: RichBit, r: Run, on: |move str| -> Option<Msg>) {
+    let q = run_part(t, r)
     if r.caret {
         rich_caret(mut v, q)
         return
@@ -225,7 +249,20 @@ fn rich_bit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, i: u64, b
     let off = r.lift * 2.0
     let pad = ui.Insets { left: 0.0, right: 0.0, top: ui.nonneg_f32(-off), bottom: ui.nonneg_f32(off) }
     let one = raktui.Part { lead: p.line() - pad.top - pad.bottom, center: false, ..q.to_owned() }
-    v.col("bit$i", ui.Box { w: .Hug, pad }) { v => raktui.text(mut v, "t", one, bit.said) }
+    if r.to.len() == 0 {
+        v.col("bit$i", ui.Box { w: .Hug, pad }) { v => rich_lined(mut v, one, bit.said, one.fg) }
+        return
+    }
+    let state = t.state(mut v, v.scope_id().child("bit$i"))
+    let ink = if state == .Rest { one.fg } else { t.ink() }
+    let radii = ui.CornerRadii.new(3.0, 3.0, 3.0, 3.0)
+    let ring = raktui.Part { pad: ui.Insets.zero(), edge: ui.Insets.zero(), radii, ring_w: if state == .Focus { 2.0 } else { 0.0 }, ring_off: 1.0, ring: .Some(t.focus_ink()), ..raktui.Part {} }
+    raktui.box(mut v, t, "bit$i", ring, .Col, ui.Box { w: .Hug, h: .Hug, pad }) { v => rich_lined(mut v, one, bit.said, ink) }
+    if on(r.to.clone()) is .Some(msg) {
+        v.on_click(move msg)
+        raktui.leads_to(mut v, r.to)
+    }
+    v.describe(0u8, r.said)
 }
 
 fn rich_caret<Msg>(mut v: ui.View<Msg>, p: raktui.Part) {
@@ -240,7 +277,7 @@ fn rich_caret<Msg>(mut v: ui.View<Msg>, p: raktui.Part) {
 /// How much of a chip its mark takes.
 fn rich_dot(t: raktui.Theme, r: Run) -> f32 {
     match r.dot {
-        .Some(mark) if t.part(mark).present => t.part(mark).w + t.part(r.part).gap
+        .Some(mark) if t.part(mark).present => t.part(mark).w + run_part(t, r).gap
         _ => 0.0
     }
 }

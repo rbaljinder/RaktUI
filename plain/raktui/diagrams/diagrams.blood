@@ -1,0 +1,160 @@
+/// Draws Mermaid diagrams.
+namespace raktui.diagrams
+
+/// A diagram's title, its first line with the kind and what follows that, and its other lines without notes and settings.
+struct Opened { title: str, first: str, kind: str, rest: str, lines: Vec<str> }
+
+fn opened(source: str) -> Opened fails { Problem } {
+    let lines: Vec<str> = []
+    let title = ""
+    let all = std.text.lines(source)
+    let i: u64 = 0
+    while i < all.len() && std.text.trim(all[i]).len() == 0 { i += 1 }
+    // Settings before the diagram, of which only the title matters.
+    if i < all.len() && std.text.trim(all[i]) == "---" {
+        i += 1
+        while i < all.len() && std.text.trim(all[i]) != "---" { if std.text.trim(all[i]).starts_with("title:") { title = plain(std.text.trim(all[i])[6..std.text.trim(all[i]).len()]) }; i += 1 }
+        i += 1
+    }
+    let set = false
+    while i < all.len() {
+        let l: view str = all[i]
+        i += 1
+        let t = std.text.trim(l)
+        if t.starts_with("%%{") { set = !t.contains("}%%"); continue }
+        if set { if t.contains("}%%") { set = false }; continue }
+        if t.starts_with("%%") || t.len() == 0 { continue }
+        let note = std.text.find(l, " %%") catch { _ => l.len() }
+        lines.push(std.text.trim_end(l[0..note]).clone())
+    }
+    if lines.len() == 0 { fail Problem { why: "There is nothing in this diagram yet." } }
+    let first = std.text.trim(lines[0]).clone()
+    let _ = lines.remove(0) catch { _ => "" }
+    let (kind, rest) = split_word(first)
+    if kind.ends_with(";") { kind = kind[0..kind.len() - 1].clone() }
+    if (kind == "graph" || kind.starts_with("flowchart")) && split_at(first, ";") is .Some((a, b)) {
+        // Everything can be on the first line, after a `;`.
+        first = a
+        if b.len() > 0 { lines.insert(0, b) catch { _ => {} } }
+    }
+    Opened { title, first, kind, rest, lines }
+}
+
+/// The smallest its own size a drawing is still read at.
+priv const READ_AT: f32 = 0.62
+
+/// A chart as it was written, or turned on its side where it would have to be too small to read otherwise: on a phone what goes from left to right goes
+/// from the top down.
+priv fn fitted(mut c: Chart, room: f32, measure: |view str, f32, bool| -> f32) -> Drawing fails { Problem } {
+    let d = c.draw(measure)?
+    if d.w * READ_AT <= room { return d }
+    c.way = match c.way { .Right => .Down, .Left => .Up, .Down => .Right, .Up => .Left }
+    let turned = c.draw(measure)?
+    if turned.w < d.w { turned } else { d }
+}
+
+/// Reads `source` and finds a place for everything in it. `measure` tells how wide a text is, from
+/// its size and whether it is bold. `room` is how wide the drawing should be if it can choose.
+pub fn draw(source: str, room: f32, measure: |view str, f32, bool| -> f32) -> Drawing fails { Problem } {
+    let Opened { title, first, kind, rest, lines } = opened(source)?
+    let d = match kind {
+        "graph" | "flowchart" | "flowchart-elk" => {
+            let c = read_flow(first, lines)
+            fitted(mut c, room, measure)?
+        }
+        "stateDiagram" | "stateDiagram-v2" => { let c = read_states(lines); fitted(mut c, room, measure)? }
+        "classDiagram" | "classDiagram-v2" => { let c = read_classes(lines); fitted(mut c, room, measure)? }
+        "erDiagram" => { let c = read_entities(lines); fitted(mut c, room, measure)? }
+        "sequenceDiagram" => { let c = read_sequence(lines); c.draw(measure)? }
+        "gantt" => draw_gantt(lines, room, measure)?
+        "timeline" => draw_timeline(lines, room, measure)?
+        "journey" => draw_journey(lines, room, measure)?
+        "pie" => draw_pie(rest, lines, room, measure)?
+        "quadrantChart" => draw_quadrants(lines, room, measure)?
+        "xychart-beta" | "xychart" => draw_bars(lines, room, measure)?
+        "mindmap" => draw_mindmap(lines, measure)?
+        "gitGraph" | "gitGraph:" => draw_commits(lines, measure)?
+        _ => fail Problem { why: "This kind of diagram can't be drawn yet: $kind." }
+    }
+    if title.len() > 0 { d.title = title }
+    d
+}
+
+/// How much larger a diagram is on a board, whose letters are larger too.
+priv const ON_BOARD: f32 = 1.4
+
+/// A flowchart or a state diagram as shapes for a board, its arrows holding on to them. `measure` is as for `draw`.
+pub fn shapes(source: str, measure: |view str, f32, bool| -> f32) -> Vec<raktui.easel.Shape> fails { Problem } {
+    let Opened { title, first, kind, rest: _, lines } = opened(source)?
+    let c = match kind {
+        "graph" | "flowchart" | "flowchart-elk" => read_flow(first, lines)
+        "stateDiagram" | "stateDiagram-v2" => read_states(lines)
+        _ => fail Problem { why: "Only flowcharts and state diagrams can be taken apart into shapes." }
+    }
+    let Planned { plan, sizes: _, titles: _, words: _ } = c.planned(measure)?
+    let all: Vec<raktui.easel.Shape> = []
+    if title.len() > 0 { all.push(raktui.easel.Shape { id: 1, kind: .Words, x: 0.0, y: -60.0, w: 300.0, h: 30.0, text: title }) }
+    let (frames, items): (u64, u64) = (2, 2 + c.groups.len())
+    for deep in 0..12 {
+        for g in 0..c.groups.len() {
+            if !plan.frames[g].used || plan.around(c.groups[g].parent).len() != deep { continue }
+            let f: view Frame = plan.frames[g]
+            all.push(raktui.easel.Shape { id: frames + g, kind: .Box, x: f.x * ON_BOARD, y: f.y * ON_BOARD, w: f.w * ON_BOARD, h: f.h * ON_BOARD, text: c.groups[g].title.clone(), hue: hue_of(c.groups[g].tone), dashed: true })
+        }
+    }
+    for i in 0..c.items.len() {
+        let x: view Item = c.items[i]
+        let b: view Box = plan.boxes[i]
+        let kind: raktui.easel.Kind = match x.look { .Pill | .Circle | .Rings | .Start | .End => .Oval, .Diamond | .Hexagon => .Diamond, .Paper => .Note, _ => .Box }
+        let dot = x.look == .Start || x.look == .End
+        all.push(raktui.easel.Shape {
+            id: items + i, kind, x: b.x * ON_BOARD, y: b.y * ON_BOARD, w: b.w * ON_BOARD, h: b.h * ON_BOARD, text: if dot { "" } else { x.text.clone() }
+            hue: hue_of(x.tone), fill: if kind == .Note || dot || x.tone != .Plain { .Tint } else { .None }
+        })
+    }
+    let id = items + c.items.len()
+    for l in c.links {
+        if l.hidden { continue }
+        let (a, b) = (match l.from { .Box(i) => items + i, .Frame(g) => frames + g }, match l.to { .Box(i) => items + i, .Frame(g) => frames + g })
+        if a == b { continue }
+        let tips = l.tips ?? (Tip.None, Tip.Arrow)
+        // An arrow that only points back is one the other way round.
+        let back = tips.0 != .None && tips.1 == .None
+        all.push(raktui.easel.Shape {
+            id, kind: if tips.0 == .None && tips.1 == .None { .Line } else { .Arrow }, from: if back { b } else { a }, to: if back { a } else { b }, text: l.text.clone(), hue: hue_of(l.tone), dashed: l.dashed
+            thick: if l.thick { 2 } else { 1 }
+        })
+        id += 1
+    }
+    // Two between the same shapes bend away from each other.
+    for i in 0..all.len() {
+        if !all[i].kind.reaches() { continue }
+        for k in 0..all.len() {
+            let same = k != i && all[k].kind.reaches() && ((all[k].from == all[i].to && all[k].to == all[i].from) || (all[k].from == all[i].from && all[k].to == all[i].to))
+            if same { all[i].bend = .Curve; all[i].bow = if all[k].from == all[i].from && k > i { 0.0 - raktui.easel.BOW } else { raktui.easel.BOW } }
+        }
+    }
+    all
+}
+
+/// The board's colour nearest to a tone's.
+priv fn hue_of(t: Tone) -> u64 {
+    match t {
+        .Plain | .Quiet => 0
+        .Lead => 5
+        .Good => 6
+        .Wait => 2
+        .Bad => 4
+        .Hue(n) => 1 + n % 7
+        .Own(rgb) => {
+            let (best, off): (u64, u64) = (0, 0)
+            for i in 0..8u64 {
+                let c = raktui.EASEL_HUES[i]
+                let far: u64 = 0
+                for at in [0u32, 8, 16] { let (a, b) = (((rgb >> at) & 255).to_u64(), ((c >> at) & 255).to_u64()); let d = if a > b { a - b } else { b - a }; far += d * d }
+                if i == 0 || far < off { best = i; off = far }
+            }
+            best
+        }
+    }
+}

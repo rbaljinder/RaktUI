@@ -1,0 +1,217 @@
+/// Reads class diagrams and those of entities.
+namespace raktui.diagrams
+
+fn read_classes(lines: Vec<str>) -> Chart {
+    let c = Chart { class_like: true }
+    let styles: Vec<(str, Tone)> = []
+    let wants: Vec<(str, str)> = []
+    // The class or namespace whose lines are being read.
+    let (body, space): (Option<u64>, Option<u64>) = (.None, .None)
+    let members: Vec<(u64, str)> = []
+    for l in lines {
+        let s = std.text.trim(l).clone()
+        if s.ends_with(";") { s = s[0..s.len() - 1].clone() }
+        if s.len() == 0 { continue }
+        if body is .Some(at) {
+            if s == "}" { body = .None; continue }
+            members.push((at, s))
+            continue
+        }
+        if s == "}" { space = .None; continue }
+        let (word, rest) = split_word(s)
+        match word {
+            "direction" => { if way_of(rest) is .Some(w) { c.way = w }; continue }
+            "classDef" | "style" => { read_style(word, rest, mut styles, mut wants); continue }
+            "cssClass" => { let q = std.text.replace(rest, "\"", ""); let (ids, name) = split_word(q); for k in std.text.split(ids, ",") { wants.push((std.text.trim(k).clone(), name.clone())) }; continue }
+            "click" | "link" | "callback" | "accTitle:" | "accDescr:" => continue
+            "namespace" => {
+                let name = std.text.trim(std.text.replace(rest, "{", "")).clone()
+                c.groups.push(Group { id: "namespace $name", title: name })
+                space = .Some(c.groups.len() - 1)
+                continue
+            }
+            "note" => {
+                let (whom, text) = ("", rest.clone())
+                if rest.starts_with("for ") { let (a, b) = split_word(rest[4..rest.len()]); whom = a; text = b }
+                c.items.push(Item { id: "note ${c.items.len()}", text: plain(text), look: .Paper, group: space })
+                let note = c.items.len() - 1
+                if whom.len() > 0 { let at = c.class_named(whom, space); c.links.push(Link { from: .Box(at), to: .Box(note), dashed: true, tips: .Some((.None, .None)), tone: .Quiet }) }
+                continue
+            }
+            "class" => {
+                let r = Reader { s: rest.clone() }
+                let name = r.class_name()
+                let at = c.class_named(name, space)
+                r.space()
+                if r.take("[") { c.items[at].text = plain(r.until("]") ?? "") }
+                if r.take(":::") { wants.push((c.items[at].id.clone(), r.class_name())) }
+                r.space()
+                if r.take("<<") { c.items[at].above = std.text.trim(r.until(">>") ?? "").clone() }
+                r.space()
+                if r.take("{") {
+                    let inside = std.text.trim(r.rest()).clone()
+                    if inside.ends_with("}") { let few = inside[0..inside.len() - 1].clone(); for m in std.text.split(few, ";") { if std.text.trim(m).len() > 0 { members.push((at, std.text.trim(m).clone())) } } } else { body = .Some(at); if inside.len() > 0 { members.push((at, inside)) } }
+                }
+                continue
+            }
+            _ => {}
+        }
+        if s.starts_with("<<") {
+            if split_at(s[2..s.len()], ">>") is .Some((what, whom)) { let at = c.class_named(whom, space); c.items[at].above = what }
+            continue
+        }
+        let r = Reader { s: s.clone() }
+        let a = r.class_name()
+        if a.len() == 0 { continue }
+        r.space()
+        let card = if r.take("\"") { r.until("\"") ?? "" } else { "" }
+        r.space()
+        if read_relation(mut r) is .Some((tips, dashed)) {
+            r.space()
+            let other = if r.take("\"") { r.until("\"") ?? "" } else { "" }
+            r.space()
+            let b = r.class_name()
+            if b.len() == 0 { continue }
+            r.space()
+            let text = if r.take(":") { plain(r.rest()) } else { "" }
+            let (from, to) = (c.class_named(a, space), c.class_named(b, space))
+            c.links.push(Link { from: .Box(from), to: .Box(to), text, tips: .Some(tips), dashed, ends: .Some((card, other)) })
+        } else {
+            let at = c.class_named(a, space)
+            if r.take(":::") { wants.push((c.items[at].id.clone(), r.class_name())) } else if r.take(":") { members.push((at, std.text.trim(r.rest()).clone())) }
+        }
+    }
+    for (at, m) in members { if m.starts_with("<<") && m.ends_with(">>") { c.items[at].above = std.text.trim(m[2..m.len() - 2]).clone() } }
+    // What it knows comes first, and then what it can do.
+    for does in [false, true] {
+        for at in 0..c.items.len() {
+            let mine: Vec<Vec<str>> = [[member(m.1)] for m in members if m.0 == at && m.1.contains("(") == does && !m.1.starts_with("<<")]
+            if mine.len() == 0 { continue }
+            c.items[at].rows.push([])
+            for m in mine { c.items[at].rows.push(m.clone()) }
+        }
+    }
+    c.paint(styles, wants)
+    c
+}
+/// `List~int~` stands for `List<int>`. The signs for static and abstract at the end are left out.
+priv fn member(m: str) -> str {
+    let t = generic(m)
+    if t.ends_with("$$") || t.ends_with("*") { t = t[0..t.len() - 1].clone() }
+    cut(t, 60)
+}
+priv fn generic(s: str) -> str {
+    let all = std.text.split(s, "~")
+    let out = ""
+    for i in 0..all.len() {
+        // The last sign closes, and so does one before a sign that can't start a name.
+        if i > 0 {
+            let next = if all[i].len() > 0 { all[i].byte(0) } else { ' ' }
+            // A single one, as for package visibility, stays.
+            if all.len() < 3 { out.push("~") } else { out.push(if letter(next) && i + 1 < all.len() { "<" } else { ">" }) }
+        }
+        out.push(all[i])
+    }
+    out
+}
+priv fn Chart.class_named(mut c: Chart, name: str, space: Option<u64>) -> u64 {
+    let id = if split_at(name, "~") is .Some((a, _)) { a } else { name.clone() }
+    let n = c.items.len()
+    let at = c.item(id)
+    if at == n || name.contains("~") { c.items[at].text = generic(name) }
+    if at == n || c.items[at].group is .None { c.items[at].group = space }
+    at
+}
+priv fn Reader.class_name(mut r: Reader) -> str {
+    r.space()
+    if r.take("`") { return r.until("`") ?? "" }
+    let from = r.at
+    while !r.done() {
+        let b = r.byte(0)
+        let next = r.byte(1)
+        if !(letter(b) || digit(b) || b == '_' || b >= 128 || b == '~' || (b == '-' || b == '.') && (letter(next) || digit(next)) && r.at > from) { break }
+        // What is between two `~` belongs to the name, with commas and all.
+        if b == '~' { r.at += 1; while !r.done() && r.byte(0) != '~' { r.at += 1 } }
+        r.at += 1
+    }
+    if r.at > r.s.len() { r.at = r.s.len() }
+    r.s[from..r.at].clone()
+}
+/// The signs at both ends of a line such as `<|--`, and whether it is dashed.
+priv fn read_relation(mut r: Reader) -> Option<((Tip, Tip), bool)> {
+    let start = r.at
+    let a = Tip.None
+    if r.take("<|") { a = .Hollow } else if r.take("*") { a = .Diamond } else if r.take("()") { a = .Dot } else if r.byte(0) == 'o' && (r.byte(1) == '-' || r.byte(1) == '.') { r.at += 1; a = .HollowDiamond } else if r.take("<") { a = .Arrow }
+    let dashed = r.take("..")
+    if !dashed && !r.take("--") { r.at = start; return .None }
+    let b = Tip.None
+    if r.take("|>") { b = .Hollow } else if r.take("*") { b = .Diamond } else if r.take("()") { b = .Dot } else if r.byte(0) == 'o' && (r.byte(1) == ' ' || r.byte(1) == '"') { r.at += 1; b = .HollowDiamond } else if r.take(">") { b = .Arrow }
+    .Some(((a, b), dashed))
+}
+
+fn read_entities(lines: Vec<str>) -> Chart {
+    let c = Chart { class_like: true }
+    let styles: Vec<(str, Tone)> = []
+    let wants: Vec<(str, str)> = []
+    let body: Option<u64> = .None
+    for l in lines {
+        let s = std.text.trim(l).clone()
+        if s.len() == 0 { continue }
+        if body is .Some(at) {
+            if s.starts_with("}") { body = .None; continue }
+            if c.items[at].rows.len() == 0 { c.items[at].rows.push([]) }
+            c.items[at].rows.push(attribute(s))
+            continue
+        }
+        let (word, rest) = split_word(s)
+        match word {
+            "direction" => { if way_of(rest) is .Some(w) { c.way = w }; continue }
+            "classDef" | "style" => { read_style(word, rest, mut styles, mut wants); continue }
+            "class" => { let (ids, name) = split_word(rest); for k in std.text.split(ids, ",") { wants.push((std.text.trim(k).clone(), name.clone())) }; continue }
+            "accTitle:" | "accDescr:" | "title" => continue
+            _ => {}
+        }
+        let r = Reader { s: s.clone() }
+        let from = c.entity(mut r, mut wants)
+        let .Some(a) = from else { continue }
+        r.space()
+        if r.take("{") {
+            let inside = std.text.trim(r.rest()).clone()
+            if inside.ends_with("}") { let one = std.text.trim(inside[0..inside.len() - 1]).clone(); if one.len() > 0 { c.items[a].rows.push([]); c.items[a].rows.push(attribute(one)) } } else { body = .Some(a) }
+            continue
+        }
+        let (tip_a, tip_b) = (Tip.None, Tip.None)
+        for (mark, t) in [("||", Tip.One), ("|o", Tip.MaybeOne), ("}|", Tip.Many), ("}o", Tip.MaybeMany)] { if tip_a == .None && r.take(mark) { tip_a = t } }
+        let dashed = r.take("..")
+        if !dashed && !r.take("--") { continue }
+        for (mark, t) in [("||", Tip.One), ("o|", Tip.MaybeOne), ("|{", Tip.Many), ("o{", Tip.MaybeMany)] { if tip_b == .None && r.take(mark) { tip_b = t } }
+        r.space()
+        let .Some(b) = c.entity(mut r, mut wants) else { continue }
+        r.space()
+        let text = if r.take(":") { plain(r.rest()) } else { "" }
+        c.links.push(Link { from: .Box(a), to: .Box(b), text, tips: .Some((tip_a, tip_b)), dashed })
+    }
+    c.paint(styles, wants)
+    c
+}
+/// An entity, with the name to show in brackets after it.
+priv fn Chart.entity(mut c: Chart, mut r: Reader, mut wants: Vec<(str, str)>) -> Option<u64> {
+    r.space()
+    let id = if r.take("\"") { r.until("\"") ?? "" } else { r.class_name() }
+    if id.len() == 0 { return .None }
+    let at = c.item(id)
+    if r.take("[") { c.items[at].text = plain(r.until("]") ?? "") }
+    if r.take(":::") { wants.push((id, r.class_name())) }
+    .Some(at)
+}
+/// `string name PK "What it is"` as columns.
+priv fn attribute(s: str) -> Vec<str> {
+    let (kind, rest) = split_word(s)
+    let note = ""
+    if split_at(rest, "\"") is .Some((a, b)) { rest = a; note = std.text.replace(b, "\"", "") }
+    let (name, keys) = split_word(rest)
+    let out: Vec<str> = [kind, name]
+    if keys.len() > 0 || note.len() > 0 { out.push(keys) }
+    if note.len() > 0 { out.push(cut(note, 40)) }
+    out
+}

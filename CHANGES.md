@@ -8,6 +8,11 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **New**
 
+- `raktui.markdown`: a text in Markdown in the look, finished or still being written, with tables, notes, ticked boxes, folds and diagrams.
+- `raktui.diagram_frame`: diagrams written in Mermaid's language, 13 kinds, in the look's colours; a press opens one over the window to zoom and keep.
+- `raktui.whiteboard`: shapes, arrows that hold on to them, a pen, words and sticky notes, by hand or with a ruler, with undo, copying, locking,
+  and a language for a model to draw in. `raktui.easel` is the board without a look. See [text, diagrams and a whiteboard](docs/writing-and-drawing.md).
+- A `Rich` run can be a link, underlined or struck out, and a text area can stand without its box.
 - `blood`, a look after blood-lang.org: one typewriter face, one red with torn edges, and charts in dots. There are 24 looks now.
 - `raktui.Rule` has `Torn`, which a `match` over it has to name: `p.rule = .Torn` tears the edge of whatever a part is filled with, and a look may plot in dots (`plot: "braille"`) without a grid of characters.
 
@@ -17,10 +22,14 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 - Names beside bars that run across have the room they want, up to a third of the chart, and are cut only after that.
 - In the palette `blood`, the looks written in Blood have the red they ask for. It was measured a little off, and up to a fifth of the way
   to another colour in words and edges.
+- The name of a slide that is too long for the deck editor's list ends in an ellipsis, and does not run under the slide.
+- A donut drawn in dots has slices with straight ends, and no dot of one gets into the gap or onto the next.
 - An axis over more than four days of hours is ruled at round figures: 300 h, 600 h, 900 h.
 
 **Works again**
 
+- A drawing kept with `save_svg` leaves out what lies over it, such as a tooltip or an app's own buttons.
+- What a story keeps as a drawing is kept in Bloodpanel too, on the desktop and in the browser.
 - On a slow phone a quick drag that arrives as one movement scrolls as far as the finger went. All of it but the first steps used to be lost.
 
 ## `95f7a295`, 25 December 2026, after `4c8cadf3`

@@ -1,0 +1,107 @@
+/// Reads state raktui.diagrams.
+namespace raktui.diagrams
+
+fn read_states(lines: Vec<str>) -> Chart {
+    let c = Chart {}
+    let open: Vec<u64> = []
+    let styles: Vec<(str, Tone)> = []
+    let wants: Vec<(str, str)> = []
+    // Parts of a state that go on at the same time each have a start of their own.
+    let part: u64 = 0
+    let i: u64 = 0
+    while i < lines.len() {
+        let s = std.text.trim(lines[i]).clone()
+        i += 1
+        if s.ends_with(";") { s = s[0..s.len() - 1].clone() }
+        if s.len() == 0 { continue }
+        let here: Option<u64> = if open.len() > 0 { .Some(open[open.len() - 1]) } else { .None }
+        if s == "}" { let _ = open.pop() catch { _ => 0u64 }; continue }
+        if s == "--" { part += 1; continue }
+        let (word, rest) = split_word(s)
+        match word {
+            "direction" => { if here is .Some(g) { c.groups[g].way = way_of(rest) } else if way_of(rest) is .Some(w) { c.way = w }; continue }
+            "class" => { let (ids, name) = split_word(rest); for k in std.text.split(ids, ",") { wants.push((std.text.trim(k).clone(), name.clone())) }; continue }
+            "classDef" | "style" => { read_style(word, rest, mut styles, mut wants); continue }
+            "accTitle:" | "accDescr:" | "hide" | "scale" | "click" => continue
+            "note" => {
+                let (text, whom) = ("", rest.clone())
+                if split_at(rest, ":") is .Some((a, b)) { whom = a; text = b } else {
+                    while i < lines.len() && std.text.trim(lines[i]) != "end note" { if text.len() > 0 { text.push("\n") }; text.push(std.text.trim(lines[i])); i += 1 }
+                    i += 1
+                }
+                for lead in ["right of ", "left of "] { if whom.starts_with(lead) { whom = whom[lead.len()..whom.len()].clone() } }
+                let at = c.state(whom, here, mut wants)
+                let group = c.items[at].group
+                c.items.push(Item { id: "note $i", text: plain(text), look: .Paper, group })
+                c.links.push(Link { from: .Box(at), to: .Box(c.items.len() - 1), dashed: true, tips: .Some((.None, .None)), tone: .Quiet })
+                continue
+            }
+            "state" => {
+                let opens = rest.ends_with("{")
+                let what = if opens { std.text.trim(rest[0..rest.len() - 1]).clone() } else { rest.clone() }
+                let look = Look.Rounded
+                for (mark, l) in [("<<choice>>", Look.Diamond), ("[[choice]]", Look.Diamond), ("<<fork>>", Look.Bar), ("[[fork]]", Look.Bar), ("<<join>>", Look.Bar), ("[[join]]", Look.Bar)] { if what.ends_with(mark) { look = l; what = std.text.trim(what[0..what.len() - mark.len()]).clone() } }
+                let title = ""
+                if what.starts_with("\"") && split_at(what, "\" as ") is .Some((a, b)) { title = plain(a[1..a.len()]); what = b }
+                if opens {
+                    c.groups.push(Group { id: what.clone(), title: if title.len() > 0 { title } else { plain(what) }, parent: here })
+                    open.push(c.groups.len() - 1)
+                    continue
+                }
+                let at = c.state(what, here, mut wants)
+                c.items[at].look = look
+                if look != .Rounded { c.items[at].text = "" } else if title.len() > 0 { c.items[at].text = title }
+                continue
+            }
+            _ => {}
+        }
+        if split_at(s, "-->") is .Some((a, right)) {
+            let (b, text) = (right.clone(), "")
+            // `:::` gives a colour, a single `:` starts the words.
+            if words_after(right) is .Some((x, y)) { b = x; text = y }
+            let from = if a == "[*]" { c.edge("start", part, here) } else { c.state(a, here, mut wants) }
+            let to = if b == "[*]" { c.edge("end", part, here) } else { c.state(b, here, mut wants) }
+            c.links.push(Link { from: .Box(from), to: .Box(to), text: plain(text) })
+            continue
+        }
+        if words_after(s) is .Some((a, text)) {
+            let at = c.state(a, here, mut wants)
+            c.items[at].text = if c.items[at].text == c.items[at].id { plain(text) } else { "${c.items[at].text}\n${plain(text)}" }
+            continue
+        }
+        if !s.contains(" ") { let _ = c.state(s, here, mut wants) }
+    }
+    c.name_groups()
+    c.paint(styles, wants)
+    c
+}
+/// What stands before and after the first `:` that isn't part of `:::`.
+priv fn words_after(s: str) -> Option<(str, str)> {
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == ':' {
+            let n: u64 = 1
+            while i + n < s.len() && s.byte(i + n) == ':' { n += 1 }
+            if n < 3 { return .Some((std.text.trim(s[0..i]).clone(), std.text.trim(s[i + 1..s.len()]).clone())) }
+            i += n
+            continue
+        }
+        i += 1
+    }
+    .None
+}
+priv fn Chart.state(mut c: Chart, name: str, here: Option<u64>, mut wants: Vec<(str, str)>) -> u64 {
+    let id = name.clone()
+    if split_at(name, ":::") is .Some((a, b)) { id = a.clone(); wants.push((a, b)) }
+    let n = c.items.len()
+    let at = c.item(id)
+    if at == n { c.items[at].look = .Rounded; c.items[at].group = here }
+    at
+}
+/// The dot where it starts or ends.
+priv fn Chart.edge(mut c: Chart, kind: str, part: u64, here: Option<u64>) -> u64 {
+    let n = c.items.len()
+    let at = c.item("$kind $part ${here ?? 9999}")
+    if at == n { c.items[at].look = if kind == "start" { .Start } else { .End }; c.items[at].text = ""; c.items[at].group = here }
+    at
+}

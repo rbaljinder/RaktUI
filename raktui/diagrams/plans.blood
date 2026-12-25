@@ -1,0 +1,333 @@
+/// Diagrams about time: Gantt charts, timelines and journeys.
+namespace raktui.diagrams
+
+struct Bar { name: str, id: str = "", section: u64 = 0, from: i64 = 0, to: i64 = 0, state: str = "", late: bool = false, stone: bool = false }
+
+/// Days since 1970, and back.
+fn day_number(y: i64, m: i64, d: i64) -> i64 {
+    let y2 = if m <= 2 { y - 1 } else { y }
+    let era = (if y2 >= 0 { y2 } else { y2 - 399 }) / 400
+    let yoe = y2 - era * 400
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+fn day_parts(day: i64) -> (i64, i64, i64) {
+    let z = day + 719468
+    let era = (if z >= 0 { z } else { z - 146096 }) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let m = if mp < 10 { mp + 3 } else { mp - 9 }
+    (yoe + era * 400 + (if m <= 2 { 1 } else { 0 }), m, doy - (153 * mp + 2) / 5 + 1)
+}
+const DAY: i64 = 86400
+
+/// Seconds since 1970, for `s` written like `format`.
+fn date_in(s: str, format: str) -> Option<i64> {
+    let (y, m, d, h, min, sec) = (1970i64, 1i64, 1i64, 0i64, 0i64, 0i64)
+    let (i, k) = (0u64, 0u64)
+    while k < format.len() {
+        let left = format[k..format.len()].clone()
+        if left == "X" || left == "x" { let .Some(n) = number(s) else { return .None }; return .Some(if left == "X" { n.to_i64() } else { (n / 1000.0).to_i64() }) }
+        let n: u64 = if left.starts_with("YYYY") { 4 } else if left.starts_with("YY") || left.starts_with("MM") || left.starts_with("DD") || left.starts_with("HH") || left.starts_with("mm") || left.starts_with("ss") { 2 } else { 0 }
+        if n == 0 {
+            if i >= s.len() || s.byte(i) != format.byte(k) { return .None }
+            i += 1
+            k += 1
+            continue
+        }
+        let v: i64 = 0
+        let from = i
+        while i < s.len() && i < from + n && digit(s.byte(i)) { v = v * 10 + (s.byte(i) - '0').to_i64(); i += 1 }
+        if i == from { return .None }
+        if n == 4 { y = v } else if left.starts_with("YY") { y = 2000 + v } else if left.starts_with("MM") { m = v } else if left.starts_with("DD") { d = v } else if left.starts_with("HH") { h = v } else if left.starts_with("mm") { min = v } else { sec = v }
+        k += n
+    }
+    if i != s.len() || m < 1 || m > 12 || d < 1 || d > 31 || h > 24 || min > 59 || sec > 60 || y > 9000 { return .None }
+    .Some(day_number(y, m, d) * DAY + h * 3600 + min * 60 + sec)
+}
+priv fn either_date(s: str, format: str) -> Option<i64> { if date_in(s, format) is .Some(t) { .Some(t) } else { date_in(s, "YYYY-MM-DD") } }
+/// The seconds in `3d` or `1.5h`.
+priv fn span_of(s: str) -> Option<i64> {
+    let i: u64 = 0
+    while i < s.len() && (digit(s.byte(i)) || s.byte(i) == '.') { i += 1 }
+    if i == 0 { return .None }
+    let n = number(s[0..i]) ?? 0.0
+    if n > 1000000.0 { return .None }
+    let one: f64 = match s[i..s.len()] { "ms" => 0.001, "s" => 1.0, "m" => 60.0, "h" => 3600.0, "d" => 86400.0, "w" => 604800.0, "M" => 2592000.0, "y" => 31536000.0, _ => return .None }
+    .Some((n * one).to_i64())
+}
+/// Monday is 0.
+priv fn weekday(t: i64) -> i64 { let d = (floor_div(t, DAY) + 3) % 7; if d < 0 { d + 7 } else { d } }
+priv fn floor_div(a: i64, b: i64) -> i64 { let q = a / b; if a % b < 0 { q - 1 } else { q } }
+priv fn is_off(t: i64, off: str) -> bool {
+    if off.len() == 0 { return false }
+    let d = weekday(t)
+    if d >= 5 && off.contains("weekend") { return true }
+    let names: Vec<str> = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+    if off.contains(names[d.to_u64()]) { return true }
+    let (y, m, dd) = day_parts(floor_div(t, DAY))
+    off.contains("$y-${two(m)}-${two(dd)}")
+}
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+/// The end of work that starts at `t` and takes `span`, with days off left out.
+priv fn ends_at(t: i64, span: i64, off: str) -> i64 {
+    if off.len() == 0 || span < DAY || span > DAY * 2000 { return t + span }
+    let (at, left, n) = (t, span, 0u64)
+    while left > 0 && n < 6000 { if !is_off(at, off) { left -= DAY }; at += DAY; n += 1 }
+    at
+}
+
+fn draw_gantt(lines: Vec<str>, room: f32, measure: |view str, f32, bool| -> f32) -> Drawing fails { Problem } {
+    let (title, format, axis, off) = ("", "YYYY-MM-DD", "", "")
+    let sections: Vec<str> = []
+    let bars: Vec<Bar> = []
+    for l in lines {
+        let s = std.text.trim(l).clone()
+        let (word, rest) = split_word(s)
+        match word {
+            "title" => { title = plain(rest); continue }
+            "dateFormat" => { format = rest; continue }
+            "axisFormat" => { axis = rest; continue }
+            "excludes" => { off = std.text.lower(rest); continue }
+            "section" => { sections.push(plain(rest)); continue }
+            "tickInterval" | "todayMarker" | "includes" | "weekday" | "weekend" | "inclusiveEndDates" | "topAxis" | "displayMode" | "click" | "accTitle:" | "accDescr:" => continue
+            _ => {}
+        }
+        let .Some((name, how)) = split_at(s, ":") else { continue }
+        let b = Bar { name: plain(name), section: if sections.len() > 0 { sections.len() - 1 } else { 0 } }
+        let parts: Vec<str> = []
+        for q in std.text.split(how, ",") {
+            let t = std.text.trim(q).clone()
+            if parts.len() == 0 { match t { "done" | "active" => { b.state = t; continue }, "crit" => { b.late = true; continue }, "milestone" | "vert" => { b.stone = true; continue }, _ => {} } }
+            if t.len() > 0 { parts.push(t) }
+        }
+        let was = if bars.len() > 0 { bars[bars.len() - 1].to } else { 0i64 }
+        let start: Option<i64> = .None
+        let end = ""
+        if parts.len() == 0 { continue }
+        end = parts[parts.len() - 1].clone()
+        if parts.len() > 2 { b.id = parts[0].clone() }
+        if parts.len() > 1 {
+            let first = parts[parts.len() - 2].clone()
+            if first.starts_with("after ") {
+                let ids = first[6..first.len()].clone()
+                for id in std.text.split(ids, " ") { for o in bars { if o.id == id && o.id.len() > 0 { start = .Some(std.num.max(start ?? -9000000000000i64, o.to)) } } }
+            } else if either_date(first, format) is .Some(t) { start = .Some(t) } else if parts.len() == 2 { b.id = first }
+        }
+        b.from = start ?? was
+        if end.starts_with("after ") {
+            let ids = end[6..end.len()].clone()
+            for id in std.text.split(ids, " ") { for o in bars { if o.id == id { b.from = std.num.max(b.from, o.to) } } }
+            b.to = b.from + DAY
+        } else if span_of(end) is .Some(n) { b.to = ends_at(b.from, n, off) }
+        else if either_date(end, format) is .Some(t) { b.to = t }
+        else { b.to = b.from }
+        if b.to < b.from { b.to = b.from }
+        bars.push(move b)
+        if bars.len() > 200 { fail Problem { why: "This diagram is too large to draw." } }
+    }
+    if bars.len() == 0 { fail Problem { why: "There is nothing in this diagram yet." } }
+    let (t0, t1) = (bars[0].from, bars[0].to)
+    for b in bars { t0 = std.num.min(t0, b.from); t1 = std.num.max(t1, b.to) }
+    if t1 - t0 < 60 { t1 = t0 + 60 }
+    if t1 - t0 > DAY * 200000 { fail Problem { why: "The dates in this diagram are too far apart to draw." } }
+    // The names are on the left, so that they never hide a bar.
+    let names: Vec<Fitted> = []
+    let left: f32 = 60.0
+    for b in bars { let t = fit(b.name, SMALL, false, 200.0, measure); left = up(left, t.w); names.push(t) }
+    left += 20.0
+    let wide = up(room - left - 6.0, 260.0)
+    let whole = (t1 - t0).to_f32()
+    let d = Drawing { title, w: left + wide + 6.0 }
+    let ticks = ticks_for(t0, t1, std.num.max((wide / 76.0).to_u64(), 2), axis)
+    let y: f32 = 26.0
+    let rows: Vec<f32> = []
+    let heads: Vec<(f32, str)> = []
+    let seen: Option<u64> = .None
+    for i in 0..bars.len() {
+        if sections.len() > 0 && seen != .Some(bars[i].section) { y += if i > 0 { 10.0 } else { 2.0 }; heads.push((y + 10.0, sections[bars[i].section].clone())); y += 22.0; seen = .Some(bars[i].section) }
+        rows.push(y)
+        y += up(names[i].h, 17.0) + 9.0
+    }
+    d.h = y + 2.0
+    for (t, text) in ticks {
+        let x = left + (t - t0).to_f32() / whole * wide
+        d.line(Pt { x, y: 22.0 }, Pt { x, y: d.h }, .Quiet, 1.0, false, (.None, .None))
+        let w = measure(text, 11.0, false)
+        d.say(text, up(low(x, d.w - w / 2.0), w / 2.0), 9.0, 11.0, false, .Middle, .Quiet)
+    }
+    for (at, text) in heads { d.say(text, 0.0, at, SMALL, true, .Left, .Quiet) }
+    for i in 0..bars.len() {
+        let b: view Bar = bars[i]
+        let high = up(names[i].h, 17.0)
+        d.tell(names[i], 0.0, rows[i] + high / 2.0, .Left, if b.state == "done" { .Quiet } else { .Plain }, false)
+        let (x, w) = (left + (b.from - t0).to_f32() / whole * wide, (b.to - b.from).to_f32() / whole * wide)
+        let tone = if b.late { Tone.Bad } else if b.stone { Tone.Lead } else { Tone.Hue(b.section) }
+        let mid = rows[i] + high / 2.0
+        if b.stone {
+            let q = x + w / 2.0
+            d.marks.push(.Shape { points: [Pt { x: q, y: mid - 7.5 }, Pt { x: q + 7.5, y: mid }, Pt { x: q, y: mid + 7.5 }, Pt { x: q - 7.5, y: mid }], tone, depth: 9.0, edge: false })
+            continue
+        }
+        d.marks.push(.Block { x, y: mid - 8.5, w: up(w, 5.0), h: 17.0, round: 5.0, tone, depth: if b.state == "done" { 0.5 } else if b.state == "active" { 9.0 } else { 1.0 }, edge: b.state != "active", dashed: false })
+    }
+    d
+}
+
+priv fn month_name(m: i64) -> str { let all: Vec<str> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]; all[(m - 1).to_u64()].clone() }
+/// At most about `most` moments that are easy to name.
+priv fn ticks_for(t0: i64, t1: i64, most: u64, axis: str) -> Vec<(i64, str)> {
+    let out: Vec<(i64, str)> = []
+    for step in [60i64, 300, 900, 1800, 3600, 10800, 21600, 43200, DAY, 2 * DAY, 7 * DAY, 14 * DAY] {
+        if (t1 - t0) / step > most.to_i64() { continue }
+        // Weeks start on a Monday.
+        let base: i64 = if step >= 7 * DAY { 4 * DAY } else { 0 }
+        let t = floor_div(t0 - base, step) * step + base
+        if t < t0 { t += step }
+        while t <= t1 {
+            let (y, m, d) = day_parts(floor_div(t, DAY))
+            let s = t - floor_div(t, DAY) * DAY
+            out.push((t, if axis.len() > 0 { dressed(t, axis) } else if step < DAY && (s > 0 || t1 - t0 <= DAY) { "${two(s / 3600)}:${two(s % 3600 / 60)}" } else { let _ = y; "$d ${month_name(m)}" }))
+            t += step
+        }
+        return out
+    }
+    for months in [1i64, 3, 6, 12, 24, 60, 120, 600] {
+        if (t1 - t0) / (months * 30 * DAY) > most.to_i64() { continue }
+        let (y, m, _) = day_parts(floor_div(t0, DAY))
+        let k = floor_div(y * 12 + m - 1, months) * months
+        for _ in 0..most + 3 {
+            let t = day_number(floor_div(k, 12), k % 12 + 1, 1) * DAY
+            if t >= t0 && t <= t1 { out.push((t, if axis.len() > 0 { dressed(t, axis) } else if months >= 12 { "${k / 12}" } else if k % 12 == 0 || out.len() == 0 { "${month_name(k % 12 + 1)} ${k / 12}" } else { month_name(k % 12 + 1) })) }
+            k += months
+        }
+        return out
+    }
+    out
+}
+/// A moment written like `%Y-%m-%d`.
+priv fn dressed(t: i64, axis: str) -> str {
+    let (y, m, d) = day_parts(floor_div(t, DAY))
+    let s = t - floor_div(t, DAY) * DAY
+    let days: Vec<str> = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    let out = axis.clone()
+    for (k, v) in [("%Y", "$y"), ("%y", two(y % 100)), ("%m", two(m)), ("%d", two(d)), ("%e", "$d"), ("%b", month_name(m)), ("%B", month_name(m)), ("%H", two(s / 3600)), ("%M", two(s % 3600 / 60)), ("%S", two(s % 60)), ("%a", days[weekday(t).to_u64()].clone()), ("%A", days[weekday(t).to_u64()].clone()), ("%W", "${(t / DAY - day_number(y, 1, 1)) / 7 + 1}"), ("%j", "${t / DAY - day_number(y, 1, 1) + 1}")] { out = std.text.replace(out, k, v) }
+    out
+}
+
+fn draw_timeline(lines: Vec<str>, room: f32, measure: |view str, f32, bool| -> f32) -> Drawing fails { Problem } {
+    let d = Drawing {}
+    let sections: Vec<str> = []
+    let all: Vec<(str, u64, Vec<str>)> = []
+    for l in lines {
+        let s = std.text.trim(l).clone()
+        let (word, rest) = split_word(s)
+        if word == "title" { d.title = plain(rest); continue }
+        if word == "section" { sections.push(plain(rest)); continue }
+        if word.starts_with("acc") && word.ends_with(":") { continue }
+        let parts: Vec<str> = [plain(q) for q in std.text.split(s, ":")]
+        if s.starts_with(":") && all.len() > 0 { let last = all.len() - 1; for k in 1..parts.len() { all[last].2.push(parts[k].clone()) }; continue }
+        let events: Vec<str> = [parts[k].clone() for k in 1..parts.len() if parts[k].len() > 0]
+        all.push((parts[0].clone(), if sections.len() > 0 { sections.len() - 1 } else { all.len() }, events))
+    }
+    if all.len() == 0 { fail Problem { why: "There is nothing in this diagram yet." } }
+    if all.len() > 150 { fail Problem { why: "This diagram is too large to draw." } }
+    let left: f32 = 30.0
+    let when: Vec<Fitted> = []
+    for x in all { let t = fit(x.0, PT, true, 130.0, measure); left = up(left, t.w); when.push(t) }
+    let rail = left + 22.0
+    let most = up(low(room - rail - 50.0, 460.0), 160.0)
+    let y: f32 = 0.0
+    let seen: Option<u64> = .None
+    let dots: Vec<(f32, u64)> = []
+    let front = Drawing {}
+    let wide: f32 = 0.0
+    for i in 0..all.len() {
+        let (_, part, events) = all[i]
+        if sections.len() > 0 && seen != .Some(part) {
+            if i > 0 { y += 14.0 }
+            front.say(sections[part], rail + 20.0, y + 9.0, SMALL, true, .Left, .Hue(part))
+            wide = up(wide, measure(sections[part], SMALL, true))
+            y += 26.0
+            seen = .Some(part)
+        }
+        let first: f32 = y + 15.0
+        front.tell(when[i], left, first + (when[i].h - PT * LEAD) / 2.0, .Right, .Plain, false)
+        dots.push((first, part))
+        let from = y
+        for e in events {
+            let t = fit(e, SMALL, false, most, measure)
+            front.block(rail + 20.0, y, t.w + 24.0, t.h + 13.0, 7.0, .Hue(part), 0.45)
+            front.tell(t, rail + 32.0, y + t.h / 2.0 + 6.5, .Left, .Plain, false)
+            wide = up(wide, t.w + 24.0)
+            y += t.h + 13.0 + 6.0
+        }
+        y = up(y, from + when[i].h + 12.0) + 10.0
+    }
+    d.w = rail + 20.0 + wide
+    d.h = y - 10.0
+    d.line(Pt { x: rail, y: dots[0].0 }, Pt { x: rail, y: dots[dots.len() - 1].0 }, .Quiet, 1.6, false, (.None, .None))
+    for (at, part) in dots { d.marks.push(.Block { x: rail - 5.0, y: at - 5.0, w: 10.0, h: 10.0, round: 5.0, tone: .Hue(part), depth: 9.0, edge: false, dashed: false }) }
+    for m in front.marks { d.marks.push(m.clone()) }
+    d
+}
+
+fn draw_journey(lines: Vec<str>, room: f32, measure: |view str, f32, bool| -> f32) -> Drawing fails { Problem } {
+    let d = Drawing {}
+    let sections: Vec<str> = []
+    let all: Vec<(str, u64, f32, str)> = []
+    for l in lines {
+        let s = std.text.trim(l).clone()
+        let (word, rest) = split_word(s)
+        if word == "title" { d.title = plain(rest); continue }
+        if word == "section" { sections.push(plain(rest)); continue }
+        let parts = std.text.split(s, ":")
+        if parts.len() < 2 || word.starts_with("acc") { continue }
+        let n = up(low((number(parts[1]) ?? 3.0).to_f32(), 5.0), 1.0)
+        all.push((plain(parts[0]), if sections.len() > 0 { sections.len() - 1 } else { 0 }, n, if parts.len() > 2 { plain(parts[2]) } else { "" }))
+    }
+    if all.len() == 0 { fail Problem { why: "There is nothing in this diagram yet." } }
+    if all.len() > 60 { fail Problem { why: "This diagram is too large to draw." } }
+    let step = up(low(room / all.len().to_f32(), 130.0), 84.0)
+    d.w = step * all.len().to_f32()
+    let top: f32 = if sections.len() > 0 { 36.0 } else { 0.0 }
+    let high: f32 = 118.0
+    // One band for each section.
+    let i: u64 = 0
+    while i < all.len() && sections.len() > 0 {
+        let end = i
+        while end < all.len() && all[end].1 == all[i].1 { end += 1 }
+        let (x, w) = (i.to_f32() * step + 3.0, (end - i).to_f32() * step - 6.0)
+        d.marks.push(.Block { x, y: 0.0, w, h: 24.0, round: 7.0, tone: .Hue(all[i].1), depth: 0.6, edge: false, dashed: false })
+        let t = fit(sections[all[i].1], SMALL, true, 4000.0, measure)
+        d.say(if t.w > w - 10.0 { shortened(sections[all[i].1], w - 10.0, measure) } else { sections[all[i].1].clone() }, x + w / 2.0, 12.0, SMALL, true, .Middle, .Plain)
+        i = end
+    }
+    for k in 0..5 { let y = top + 10.0 + k.to_f32() * (high - 20.0) / 4.0; d.line(Pt { x: 0.0, y }, Pt { x: d.w, y }, .Quiet, 0.8, false, (.None, .None)) }
+    let spots: Vec<Pt> = [Pt { x: (k.to_f32() + 0.5) * step, y: top + high - 10.0 - (all[k].2 - 1.0) * (high - 20.0) / 4.0 } for k in 0..all.len()]
+    let line: Vec<Pt> = [spots[0]]
+    for k in 1..spots.len() { let (a, b) = (spots[k - 1], spots[k]); line.push(Pt { x: a.x + step * 0.4, y: a.y }); line.push(Pt { x: b.x - step * 0.4, y: b.y }); line.push(b) }
+    d.marks.push(.Line { points: line, tone: .Plain, thick: 1.4, dashed: false, tips: (.None, .None) })
+    let foot: f32 = 0.0
+    for k in 0..all.len() {
+        let n = all[k].2
+        let tone = if n >= 4.0 { Tone.Good } else if n >= 3.0 { Tone.Wait } else { Tone.Bad }
+        d.marks.push(.Block { x: spots[k].x - 10.0, y: spots[k].y - 10.0, w: 20.0, h: 20.0, round: 10.0, tone, depth: 0.9, edge: true, dashed: false })
+        d.say(shown(n.to_f64(), 1), spots[k].x, spots[k].y, 11.0, true, .Middle, tone)
+        let t = fit(all[k].0, SMALL, false, step - 14.0, measure)
+        d.tell(t, spots[k].x, top + high + 8.0 + t.h / 2.0, .Middle, .Plain, false)
+        let w = fit(all[k].3, 11.0, false, step - 14.0, measure)
+        d.tell(w, spots[k].x, top + high + 12.0 + t.h + w.h / 2.0, .Middle, .Quiet, false)
+        foot = up(foot, t.h + w.h)
+    }
+    d.h = top + high + 14.0 + foot
+    d
+}
+/// As much of `s` as is at most `w` wide.
+fn shortened(s: str, w: f32, measure: |view str, f32, bool| -> f32) -> str {
+    let n = s.len()
+    while n > 1 && measure("${cut(s, n)}…", SMALL, true) > w { n -= 1 }
+    "${std.text.trim_end(cut(s, n))}…"
+}

@@ -36,7 +36,7 @@ def pieces(face):
 
 def files(want):
     """What the app has to have, by name, each as its pieces with what kind they are."""
-    out, faces = {}, set(p.name for p in (ASSETS / "fonts").glob("rakt-icons*.ttf"))
+    out, faces = {}, set(p.name for p in (ASSETS / "fonts").glob("rakt-*.ttf"))
     for look in want.look:
         for mode in [want.mode] if want.mode else ["light", "dark"]:
             for kind in ["themes", "roots"] if want.base else ["themes"]:

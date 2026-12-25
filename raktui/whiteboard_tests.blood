@@ -1,0 +1,220 @@
+/// The board, drawn on with a pointer and a keyboard in a window that is not there.
+namespace raktui.whiteboard_tests
+
+struct Desk { t: raktui.Theme, board: raktui.WhiteboardState, spec: raktui.WhiteboardSpec = raktui.WhiteboardSpec {} }
+
+fn on(mut s: Desk, move a: raktui.WhiteboardAct, move cmds: ui.Cmds<raktui.WhiteboardAct>) -> ui.Cmds<raktui.WhiteboardAct> {
+    s.board.take(mut s.t, move a)
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<raktui.WhiteboardAct>) {
+    v.col("page", ui.Box { w: .Fill, h: .Fill }) { v => raktui.whiteboard(mut v, s.t, "b", s.board, s.spec, { move a => move a }) { v => let _ = v } }
+}
+
+struct Stand { w: ui.Scene<raktui.WhiteboardAct>, sh: ui.Window }
+
+fn desk(lines: str) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let sheet = raktui.easel.Sheet {}
+    let _ = sheet.take(lines)
+    Desk { t: raktui.Theme.load("assets", "blood", "crimson", .Light)?, board: raktui.WhiteboardState.of(move sheet) }
+}
+
+fn stand(mut s: Desk, w: f32 = 1000.0, h: f32 = 640.0) -> Stand {
+    let scene = ui.Scene.open<raktui.WhiteboardAct>(2048u64, w, h)
+    scene.prefer(.Instant)
+    let a = Stand { w: move scene, sh: ui.Window.headless(.Light) }
+    settle(mut a, mut s)
+    a
+}
+
+fn settle(mut a: Stand, mut s: Desk) {
+    for _ in 0..4 {
+        a.w.invalidate()
+        let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = s.t.follow(a.w)
+        if s.t.refocus(a.w) is .Some(id) { a.w.input_with(mut s, .Focus { id }, draw, on) }
+    }
+}
+
+fn give(mut a: Stand, mut s: Desk, input: ui.Input) {
+    a.w.input_with(mut s, input, draw, on)
+    settle(mut a, mut s)
+}
+
+fn key(mut a: Stand, mut s: Desk, k: ui.KeyIn, main: bool = false, shift: bool = false) { give(mut a, mut s, .Key { key: k, mods: ui.Mods { cmd: main, shift } }) }
+fn letter(c: u8) -> ui.KeyIn { .Char { ch: c.to_u32() } }
+
+fn press(mut a: Stand, mut s: Desk, x: f32, y: f32) {
+    give(mut a, mut s, .Move { x, y })
+    give(mut a, mut s, .Down { x, y })
+    give(mut a, mut s, .Up { x, y })
+}
+
+fn pull(mut a: Stand, mut s: Desk, x: f32, y: f32, to_x: f32, to_y: f32) {
+    give(mut a, mut s, .Move { x, y })
+    give(mut a, mut s, .Down { x, y })
+    give(mut a, mut s, .Move { x: (x + to_x) / 2.0, y: (y + to_y) / 2.0 })
+    give(mut a, mut s, .Move { x: to_x, y: to_y })
+    give(mut a, mut s, .Up { x: to_x, y: to_y })
+}
+
+/// The middle of the control with this key.
+fn middle_of(a: Stand, key: str) -> (f32, f32) {
+    let d = a.w.slab.v.decl
+    for i in 0..d.len() {
+        if !raktui.keyed(d, i, key) { continue }
+        let r = raktui.plain_place(a.w, i)
+        return (r.x + r.w / 2.0, r.y + r.h / 2.0)
+    }
+    (0.0, 0.0)
+}
+
+test "a box is drawn, written on, copied, taken back and brought again" {
+    provide { std.sys.Host } {
+        let s = desk("")?
+        let a = stand(mut s)
+        press(mut a, mut s, 500.0, 300.0)
+        key(mut a, mut s, letter('r'))
+        assert s.board.easel.tool == .Box
+        pull(mut a, mut s, 200.0, 150.0, 400.0, 250.0)
+        assert s.board.easel.sheet.shapes.len() == 1 && s.board.easel.tool == .Pick
+        assert s.board.easel.sheet.shapes[0].w == 200.0 && s.board.easel.sheet.shapes[0].h == 100.0
+        key(mut a, mut s, .Enter)
+        assert s.board.easel.writing == 1
+        give(mut a, mut s, .Commit { text: "Tea" })
+        key(mut a, mut s, .Escape)
+        assert s.board.easel.writing == 0 && s.board.easel.sheet.shapes[0].text == "Tea"
+        // The keys are the board's again.
+        key(mut a, mut s, letter('d'), true)
+        assert s.board.easel.sheet.shapes.len() == 2
+        key(mut a, mut s, .Backspace)
+        assert s.board.easel.sheet.shapes.len() == 1
+        key(mut a, mut s, letter('z'), true)
+        assert s.board.easel.sheet.shapes.len() == 2
+        key(mut a, mut s, letter('z'), true)
+        assert s.board.easel.sheet.shapes.len() == 1
+        key(mut a, mut s, letter('z'), true, true)
+        assert s.board.easel.sheet.shapes.len() == 2
+    }
+}
+
+test "a press beside what is being written keeps the words" {
+    provide { std.sys.Host } {
+        let s = desk("box 1 at 0,0 size 200x120")?
+        let a = stand(mut s)
+        let mid = s.board.easel.on_screen(raktui.easel.Pt { x: 100.0, y: 60.0 })
+        press(mut a, mut s, mid.x + 400.0, mid.y)
+        let at = s.board.easel.on_screen(raktui.easel.Pt { x: 100.0, y: 60.0 })
+        press(mut a, mut s, at.x, at.y)
+        key(mut a, mut s, .Enter)
+        give(mut a, mut s, .Commit { text: "A long walk\nto the van" })
+        press(mut a, mut s, at.x + 300.0, at.y + 150.0)
+        assert s.board.easel.writing == 0 && s.board.easel.sheet.shapes[0].text == "A long walk\nto the van"
+        assert s.board.easel.picked.len() == 0
+    }
+}
+
+test "copied shapes are pasted, and so are a flowchart and plain words" {
+    provide { std.sys.Host } {
+        let s = desk("box 1 \"One\" at 0,0 size 160x90\nbox 2 \"Two\" at 300,0 size 160x90\narrow 3 1 -> 2")?
+        let a = stand(mut s)
+        press(mut a, mut s, 500.0, 60.0)
+        key(mut a, mut s, letter('a'), true)
+        key(mut a, mut s, letter('c'), true)
+        assert a.w.clipboard.contains("arrow 3 1 -> 2")
+        key(mut a, mut s, letter('v'), true)
+        assert s.board.easel.sheet.shapes.len() == 6
+        a.w.clipboard = "flowchart LR\n A[Start] --> B{Fine?}\n B -->|no| A"
+        key(mut a, mut s, letter('v'), true)
+        assert s.board.easel.sheet.shapes.len() == 10
+        let last = raktui.easel.copy(s.board.easel.sheet.shapes[9])
+        assert last.kind == .Arrow && last.text == "no" && last.from > 0 && last.to > 0 && last.bend == .Curve
+        a.w.clipboard = "Only words"
+        key(mut a, mut s, letter('v'), true)
+        assert s.board.easel.sheet.shapes.len() == 11 && s.board.easel.sheet.shapes[10].kind == .Words
+    }
+}
+
+test "the bars pick a tool, colour what is picked and lock it" {
+    provide { std.sys.Host } {
+        let s = desk("box 1 at 0,0 size 200x120")?
+        let a = stand(mut s)
+        let (x, y) = middle_of(a, "tool5")
+        press(mut a, mut s, x, y)
+        assert s.board.easel.tool == .Arrow && s.board.easel.sheet.shapes.len() == 1
+        key(mut a, mut s, letter('v'))
+        key(mut a, mut s, letter('a'), true)
+        let (hx, hy) = middle_of(a, "hue4")
+        press(mut a, mut s, hx, hy)
+        assert s.board.easel.sheet.shapes[0].hue == 4 && s.board.easel.picked == [1]
+        let (fx, fy) = middle_of(a, "fix")
+        press(mut a, mut s, fx, fy)
+        assert s.board.easel.sheet.shapes[0].fixed
+        key(mut a, mut s, .Backspace)
+        assert s.board.easel.sheet.shapes.len() == 1
+        let (lx, ly) = middle_of(a, "loose")
+        press(mut a, mut s, lx, ly)
+        assert !s.board.easel.sheet.shapes[0].fixed
+        key(mut a, mut s, .Backspace)
+        assert s.board.easel.sheet.shapes.len() == 0
+    }
+}
+
+test "the space bar and the wheel move the board, and one to read only is not drawn on" {
+    provide { std.sys.Host } {
+        let s = desk("box 1 at 0,0 size 200x120")?
+        s.spec.read_only = true
+        let a = stand(mut s)
+        press(mut a, mut s, 500.0, 200.0)
+        let was = s.board.easel.at
+        pull(mut a, mut s, 500.0, 200.0, 560.0, 230.0)
+        assert s.board.easel.at.x < was.x && s.board.easel.sheet.shapes.len() == 1
+        key(mut a, mut s, letter('a'), true)
+        key(mut a, mut s, .Backspace)
+        assert s.board.easel.sheet.shapes.len() == 1
+        s.spec.read_only = false
+        settle(mut a, mut s)
+        let now = s.board.easel.at
+        give(mut a, mut s, .Key { key: .Space })
+        assert s.board.held
+        pull(mut a, mut s, 700.0, 200.0, 640.0, 200.0)
+        assert s.board.easel.at.x > now.x && s.board.easel.sheet.shapes[0].x == 0.0
+        let down = s.board.easel.at.y
+        give(mut a, mut s, .Wheel { x: 500.0, y: 300.0, dy: 50.0 })
+        assert s.board.easel.at.y != down
+    }
+}
+
+test "in a phone's window every tool is in reach" {
+    provide { std.sys.Host } {
+        let s = desk("box 1 at 0,0 size 200x120")?
+        let a = stand(mut s, 360.0, 640.0)
+        for i in 0..11u64 {
+            let (x, y) = middle_of(a, "tool$i")
+            assert x > 14.0 && x < 346.0 && y > 560.0 && y < 640.0
+        }
+        let (x, y) = middle_of(a, "tool9")
+        press(mut a, mut s, x, y)
+        press(mut a, mut s, 180.0, 440.0)
+        assert s.board.easel.sheet.shapes.len() == 2 && s.board.easel.sheet.shapes[1].kind == .Note && s.board.easel.writing == 2
+    }
+}
+
+test "all of a board is kept as a drawing, without its bars" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = desk("box 1 \"One\" at 0,0 size 160x90 red filled\nbox 2 \"Two\" at 300,0 size 160x90\narrow 3 1 -> 2 \"then\"")?
+        s.board.easel.sheet.name = "How it goes"
+        s.t.cut_icons()?
+        let a = stand(mut s)
+        let (x, y) = middle_of(a, "save")
+        press(mut a, mut s, x, y)
+        assert s.t.drawings.len() == 1
+        s.t.draw_svgs(mut a.w, a.sh)
+        let all = s.t.kept()
+        assert all.len() == 1 && all[0].0 == "How it goes.svg"
+        let text = std.text.from_utf8_slice(all[0].1)?
+        for word in ["One", "Two", "then", "<path"] { assert text.contains(word) }
+        assert !text.contains("%</text>") && text.contains("@font-face")
+    }
+}

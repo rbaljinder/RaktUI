@@ -1,0 +1,178 @@
+/// The lines a shape is drawn with: by hand, a little off and twice, or with a ruler. The same shape always gets the same ones.
+namespace raktui.easel
+
+/// A line bent by one point, as thick as `thick`.
+@derive(Copy, Eq)
+pub struct Stroke { a: Pt, by: Pt, b: Pt, thick: f32, dashed: bool = false }
+
+/// What to draw for a shape, from back to front.
+pub struct Ink {
+    /// Its solid ground, without a dent, or nothing.
+    ground: Vec<Pt> = []
+    /// The lines that fill it.
+    hatch: Vec<Stroke> = []
+    lines: Vec<Stroke> = []
+}
+
+priv const THICK: f32 = 1.6
+priv const FINE: f32 = 0.9
+priv fn thick_of(x: Shape) -> f32 { match x.thick { 0 => 1.0, 1 => THICK, _ => 3.2 } }
+priv const ROUND: f32 = 10.0
+
+/// A direction, by its share of a full turn from the right, clockwise.
+fn turn_of(share: f32) -> (f32, f32) { let a = share * 6.2831853; (std.f32.cos(a), std.f32.sin(a)) }
+
+/// Chance that is always the same: for shape `seed` and its `k`th question, between -1 and 1.
+fn chance(seed: u64, k: u64) -> f32 {
+    let x = (seed * 7919 + k * 104729 + 12345) % 2147483647
+    x = (x * 48271) % 2147483647
+    x = (x * 48271) % 2147483647
+    (x % 20001).to_f32() / 10000.0 - 1.0
+}
+priv struct Hand { seed: u64, k: u64 = 0, neat: bool, thick: f32 = THICK, dashed: bool = false, out: Vec<Stroke> = [] }
+priv fn Hand.next(mut h: Hand) -> f32 { h.k += 1; chance(h.seed, h.k) }
+
+priv fn Hand.straight(mut h: Hand, a: Pt, b: Pt) {
+    let mid = Pt { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0 }
+    if h.neat { h.out.push(Stroke { a, by: mid, b, thick: h.thick, dashed: h.dashed }); return }
+    let long = far(a, b)
+    // Short lines are steadier, and a dashed one drawn twice would fill its own gaps.
+    let off = less(long * 0.02 + 0.3, 1.6)
+    let bend = less(long * 0.012, 3.0)
+    for _ in 0..(if h.dashed { 1u64 } else { 2u64 }) {
+        let from = Pt { x: a.x + h.next() * off, y: a.y + h.next() * off }
+        let to = Pt { x: b.x + h.next() * off, y: b.y + h.next() * off }
+        let by = Pt { x: mid.x + h.next() * bend, y: mid.y + h.next() * bend }
+        h.out.push(Stroke { a: from, by, b: to, thick: h.thick, dashed: h.dashed })
+    }
+}
+/// An arc, bent by `by`.
+priv fn Hand.bent(mut h: Hand, a: Pt, by: Pt, b: Pt) {
+    let off = if h.neat { 0.0 } else { less(far(a, b) * 0.012 + 0.3, 1.6) }
+    for _ in 0..(if h.neat || h.dashed { 1u64 } else { 2u64 }) {
+        let from = Pt { x: a.x + h.next() * off, y: a.y + h.next() * off }
+        let to = Pt { x: b.x + h.next() * off, y: b.y + h.next() * off }
+        h.out.push(Stroke { a: from, by: Pt { x: by.x + h.next() * off, y: by.y + h.next() * off }, b: to, thick: h.thick, dashed: h.dashed })
+    }
+}
+/// Through all of `points`, without corners.
+priv fn Hand.along(mut h: Hand, points: Vec<Pt>) {
+    if points.len() < 2 { return }
+    let from = points[0]
+    for i in 1..points.len() {
+        let to = if i + 1 < points.len() { Pt { x: (points[i].x + points[i + 1].x) / 2.0, y: (points[i].y + points[i + 1].y) / 2.0 } } else { points[i] }
+        h.out.push(Stroke { a: from, by: points[i], b: to, thick: h.thick, dashed: h.dashed })
+        from = to
+    }
+}
+priv fn Hand.oval(mut h: Hand, x: Shape) {
+    let (a, b) = (x.w / 2.0, x.h / 2.0)
+    let (mx, my) = (x.x + a, x.y + b)
+    let parts: u64 = 10
+    for pass in 0..(if h.neat || h.dashed { 1u64 } else { 2u64 }) {
+        // Each time round it starts somewhere else and is a little larger or smaller.
+        let start = if h.neat { 0.0 } else { h.next() * 0.03 + pass.to_f32() * 0.17 }
+        let size = if h.neat { 1.0 } else { 1.0 + h.next() * less(2.5 / more(less(a, b), 8.0), 0.06) }
+        let rim: Vec<Pt> = []
+        let pull: Vec<Pt> = []
+        // How far out the point that bends an arc has to be.
+        let (c, _) = turn_of(0.5 / parts.to_f32())
+        for k in 0..parts + 1 {
+            let wobble = if h.neat { 1.0 } else { size + h.next() * less(1.2 / more(less(a, b), 8.0), 0.03) }
+            let (cx, cy) = turn_of(start + k.to_f32() / parts.to_f32())
+            rim.push(Pt { x: mx + cx * a * wobble, y: my + cy * b * wobble })
+            let (dx, dy) = turn_of(start + (k.to_f32() + 0.5) / parts.to_f32())
+            pull.push(Pt { x: mx + dx * a * wobble / c, y: my + dy * b * wobble / c })
+        }
+        if h.neat { rim[parts] = rim[0] }
+        for k in 0..parts { h.out.push(Stroke { a: rim[k], by: pull[k], b: rim[k + 1], thick: h.thick, dashed: h.dashed }) }
+    }
+}
+/// A box with round corners.
+priv fn Hand.rounded(mut h: Hand, x: Shape) {
+    let r = less(ROUND, less(x.w, x.h) / 2.0)
+    let (l, t, e, b) = (x.x, x.y, x.x + x.w, x.y + x.h)
+    let all = [(Pt { x: l + r, y: t }, Pt { x: e - r, y: t }, Pt { x: e, y: t }), (Pt { x: e, y: t + r }, Pt { x: e, y: b - r }, Pt { x: e, y: b }), (Pt { x: e - r, y: b }, Pt { x: l + r, y: b }, Pt { x: l, y: b }), (Pt { x: l, y: b - r }, Pt { x: l, y: t + r }, Pt { x: l, y: t })]
+    for i in 0..4u64 {
+        h.straight(all[i].0, all[i].1)
+        h.out.push(Stroke { a: all[i].1, by: all[i].2, b: all[(i + 1) % 4].0, thick: h.thick, dashed: h.dashed })
+    }
+}
+
+/// The outline as points, for its ground and to cut its hatching at.
+priv fn rim_of(x: Shape, neat: bool) -> Vec<Pt> {
+    if x.kind == .Oval {
+        return [Pt { x: x.x + x.w / 2.0 * (1.0 + turn_of(k.to_f32() / 28.0).0), y: x.y + x.h / 2.0 * (1.0 + turn_of(k.to_f32() / 28.0).1) } for k in 0..28u64]
+    }
+    if x.kind != .Box || !neat { return corners(x) }
+    let r = less(ROUND, less(x.w, x.h) / 2.0)
+    let out: Vec<Pt> = []
+    let turns: Vec<(f32, f32, f32)> = [(x.x + x.w - r, x.y + x.h - r, 0.0), (x.x + r, x.y + x.h - r, 0.25), (x.x + r, x.y + r, 0.5), (x.x + x.w - r, x.y + r, 0.75)]
+    for (mx, my, from) in turns {
+        for k in 0..5u64 { let (c, s) = turn_of(from + k.to_f32() / 16.0); out.push(Pt { x: mx + c * r, y: my + s * r }) }
+    }
+    out
+}
+/// Slanted lines all over the inside of `rim`.
+priv fn Hand.hatch(mut h: Hand, rim: Vec<Pt>, gap: f32) {
+    // Along x + y, every line of the pattern has one number.
+    let (low, high): (f32, f32) = (1.0e9, -1.0e9)
+    for p in rim { low = less(low, p.x + p.y); high = more(high, p.x + p.y) }
+    let at = low + gap / 2.0
+    while at < high && h.out.len() < 160 {
+        let cuts: Vec<Pt> = []
+        for i in 0..rim.len() {
+            let (a, b) = (rim[i], rim[(i + 1) % rim.len()])
+            let (da, db) = (a.x + a.y - at, b.x + b.y - at)
+            if (da < 0.0) == (db < 0.0) { continue }
+            let t = da / (da - db)
+            cuts.push(Pt { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) })
+        }
+        if cuts.len() == 2 {
+            let off: f32 = if h.neat { 0.0 } else { 1.2 }
+            let (a, b) = (Pt { x: cuts[0].x + h.next() * off, y: cuts[0].y + h.next() * off }, Pt { x: cuts[1].x + h.next() * off, y: cuts[1].y + h.next() * off })
+            h.out.push(Stroke { a, by: Pt { x: (a.x + b.x) / 2.0 + h.next() * off, y: (a.y + b.y) / 2.0 + h.next() * off }, b, thick: h.thick })
+        }
+        at += gap
+    }
+}
+
+/// How to draw `x`, one of the shapes of `s`.
+pub fn Sheet.ink(s: Sheet, x: Shape) -> Ink {
+    let h = Hand { seed: x.id, neat: s.neat, dashed: x.dashed, thick: thick_of(x) }
+    let out = Ink {}
+    match x.kind {
+        .Words => {}
+        .Box => if s.neat { h.rounded(x) } else { let c = corners(x); for i in 0..4u64 { h.straight(c[i], c[(i + 1) % 4]) } }
+        .Diamond => { let c = corners(x); for i in 0..4u64 { h.straight(c[i], c[(i + 1) % 4]) } }
+        .Oval => h.oval(x)
+        .Note => {}
+        .Pen => {
+            if x.points.len() > 0 { let all = [Pt { x: x.x + q.x, y: x.y + q.y } for q in x.points]; h.thick = thick_of(x) * 1.4; h.along(all) }
+        }
+        .Arrow | .Line => {
+            let w = s.way(x)
+            let (last, b) = (w[w.len() - 2], w[w.len() - 1])
+            if x.bend == .Curve { h.bent(w[0], w[1], w[2]) } else { for i in 1..w.len() { h.straight(w[i - 1], w[i]) } }
+            if x.kind == .Arrow {
+                h.dashed = false
+                let long = far(last, b)
+                if long > 1.0 {
+                    let (dx, dy) = ((last.x - b.x) / long, (last.y - b.y) / long)
+                    let size = less(11.0 + 2.0 * h.thick, long * 0.5)
+                    // About 25 degrees to each side.
+                    for side in [1.0f32, -1.0] { let to = Pt { x: b.x + size * (dx * 0.906 - side * dy * 0.423), y: b.y + size * (dy * 0.906 + side * dx * 0.423) }; h.straight(b, to) }
+                }
+            }
+        }
+    }
+    out.lines = h.out.clone()
+    if x.kind == .Note || (x.fill == .Tint && (x.kind == .Box || x.kind == .Oval || x.kind == .Diamond)) { out.ground = rim_of(x, s.neat) }
+    else if x.fill == .Lines && (x.kind == .Box || x.kind == .Oval || x.kind == .Diamond) {
+        let g = Hand { seed: x.id + 500, neat: s.neat, thick: FINE }
+        // Very large ones get wider gaps.
+        g.hatch(rim_of(x, s.neat), more(11.0, (x.w + x.h) / 150.0))
+        out.hatch = g.out.clone()
+    }
+    out
+}

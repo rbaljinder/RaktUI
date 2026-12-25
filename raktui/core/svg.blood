@@ -6,8 +6,8 @@ namespace raktui
 struct SvgAsked { key: str, name: str }
 
 /// Has the reader keep a picture of what is keyed `key` as an SVG file called `name`, from inside an app's `on`: `t.save_svg("donations",
-/// "donations.svg")` for a chart drawn with that key. It is drawn as it is on show when the next frame is, with the ground it stands on. Words
-/// name their fonts and do not bring them along: where a font is missing, the nearest is taken. Of several things with that key it is the first, and
+/// "donations.svg")` for a chart drawn with that key. It is drawn as it is on show when the next frame is, with the ground it stands on and without
+/// what lies over it. Words name their fonts and, but for the handwriting of a whiteboard, do not bring them along: where a font is missing, the nearest is taken. Of several things with that key it is the first, and
 /// where there is none nothing is kept.
 pub fn Theme.save_svg(mut t: Theme, key: str, name: str) { t.drawings.push(SvgAsked { key: key.clone(), name: name.clone() }) }
 
@@ -22,18 +22,33 @@ pub fn Theme.cut_icons(mut t: Theme) needs { std.sys.Fs } fails { std.sys.IoErro
 /// A line for each icon: the face it is of, its number in it, and its outline, 256 units high and up from the line. tools/icons.py writes them.
 const ICON_CUTS: str = "icons/outlines.txt"
 
-/// Writes the drawings asked for, of those things that are there, for `Theme.reach` to keep.
-fn Theme.draw_svgs<Msg>(mut t: Theme, w: ui.Scene<Msg>, sh: ui.Window) needs { ui.WindowHost } {
+/// Writes the drawings asked for, of those things that are there, for `Theme.reach` to keep, or `Theme.kept` where an app sees to its files itself.
+pub fn Theme.draw_svgs<Msg>(mut t: Theme, mut w: ui.Scene<Msg>, sh: ui.Window) needs { ui.WindowHost } {
     if t.drawings.len() == 0 { return }
     if t.lacks_cuts() { return }
-    let d = w.slab.v.decl
+    let there = std.num.min<u64>(w.slab.v.decl.len(), w.slab.shown.presented.len())
     for ask in std.mem.take(mut t.drawings) {
-        for i in 0..std.num.min<u64>(d.len(), w.slab.shown.presented.len()) {
+        for i in 0..there {
+            let d = w.slab.v.decl
             if !keyed(d, i, ask.key) && !(d.parent[i] == ui.NO_NODE && d.id[i] == ui.Id.root().child(ask.key)) { continue }
+            let hidden = over_it(d, i, there)
+            // What lies over it is not of it: buttons at its edge, a tooltip.
+            let were = [std.mem.replace(mut w.slab.shown.alpha[j], 0.0) for j in hidden]
             t.saves.push((ask.name.clone(), std.bytes.of_str(raktui.svg(t, w, sh, w.slab.shown.presented[i], t.density.milli().to_f32() / 1000.0))))
+            for n in 0..hidden.len() { w.slab.shown.alpha[hidden[n]] = were[n] }
             break
         }
     }
+}
+
+/// What is drawn after row `at` and is not in it, of the first `there`.
+fn over_it(d: ui.engine.Decl, at: u64, there: u64) -> Vec<u64> {
+    let (inside, out): (Set<u64>, Vec<u64>) = (Set.new(), [])
+    inside.insert(at)
+    for i in at + 1..there {
+        if d.parent[i] != ui.NO_NODE && inside.contains(d.parent[i].to_u64()) { inside.insert(i) } else { out.push(i) }
+    }
+    out
 }
 
 /// Whether the outlines of the icons are still to come, as in a page they are for a moment. Asked once a frame.
@@ -79,6 +94,8 @@ fn svg_of<Msg>(t: Theme, w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect, zoom: f32
     p.let_go()
     let (wide, high) = (short(at.w), short(at.h))
     let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${short(at.w * zoom)}\" height=\"${short(at.h * zoom)}\" viewBox=\"0 0 $wide $high\">\n"
+    // Handwriting is what a board is, and few have the font.
+    if p.body.contains(HAND) && t.cut_line("hand ") is .Some(bytes) { out.push("<style>@font-face{font-family:\"$HAND\";src:url(data:font/woff2;base64,$bytes)}</style>\n") }
     if p.defs.len() > 0 { out.push("<defs>\n${p.defs}</defs>\n") }
     out.push(p.body)
     out.push("</svg>\n")
@@ -533,11 +550,16 @@ fn svg_words(said: str) -> str {
 }
 
 /// The outline of icon `c` of `face`.
-fn Theme.cut_of(t: Theme, face: u8, c: u32) -> Option<str> {
-    let start = "${face - raktui.FACE_ICONS} $c "
+fn Theme.cut_of(t: Theme, face: u8, c: u32) -> Option<str> { t.cut_line("${face - raktui.FACE_ICONS} $c ") }
+
+/// What follows `start` on its line of the outlines.
+fn Theme.cut_line(t: Theme, start: str) -> Option<str> {
     for line in t.cuts.split("\n") { if line.starts_with(start) { return .Some(line[start.len()..].clone()) } }
     .None
 }
+
+/// The font of the whiteboard. The last line of the outlines is its file, as a page takes it.
+const HAND: str = "Shantell Sans"
 
 /// What the families are called outside, and what comes near to each.
 const SVG_FAMILIES: [(str, str); 25] = [
@@ -571,6 +593,7 @@ const SVG_FAMILIES: [(str, str); 25] = [
 /// The font of a cut: `inter/600/tnum/-10/0/-` is its family, weight, features, how far its letters stand apart in thousandths, its line and its
 /// slant.
 fn svg_font(spec: str, face: u8) -> str {
+    if face == raktui.FACE_HAND { return " font-family=\"$HAND, Comic Neue, cursive\"" }
     let parts = spec.split("/")
     if parts.len() < 6 {
         let weight: u64 = match face { ui.FACE_MEDIUM => 500, ui.FACE_SEMIBOLD => 600, ui.FACE_BOLD => 700, ui.FACE_LIGHT => 300, _ => 400 }

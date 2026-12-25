@@ -1,0 +1,359 @@
+/// A whiteboard as text: the file it is kept in, and the lines that an assistant reads and writes.
+namespace raktui.easel
+
+priv const KINDS: [(Kind, str); 8] = [(.Box, "box"), (.Oval, "oval"), (.Diamond, "diamond"), (.Arrow, "arrow"), (.Line, "line"), (.Pen, "pen"), (.Words, "words"), (.Note, "note")]
+/// The names of the colors, in their order.
+pub const HUES: [str; 8] = ["black", "teal", "orange", "yellow", "red", "blue", "green", "violet"]
+
+pub fn Kind.word(k: Kind) -> str { for (x, w) in KINDS { if x == k { return w.clone() } }; "box" }
+fn kind_of(word: str) -> Option<Kind> { for (x, w) in KINDS { if w == word { return .Some(x) } }; .None }
+fn hue_of(word: str) -> Option<u64> { for i in 0..HUES.len() { if HUES[i] == word { return .Some(i) } }; .None }
+
+// The file
+
+priv fn real(n: f32) -> std.json.Value { .Number(std.json.Number { text: "${(std.f32.round(n * 10.0) / 10.0)}" }) }
+priv fn count(n: u64) -> std.json.Value { .Number(std.json.Number { text: "$n" }) }
+priv fn count_of(n: f32) -> std.json.Value { .Number(std.json.Number { text: "${std.f32.round(n * 1000.0) / 1000.0}" }) }
+priv fn number(v: std.json.Value, key: str) -> f32 { match v.get_view(key) { .Some(.Number(n)) => (std.num.parse_f64(n.text) catch { _ => 0.0 }).to_f32(), _ => 0.0 } }
+priv fn id_in(v: std.json.Value, key: str) -> u64 { let n = number(v, key); if n >= 1.0 && n < 1.0e7 { n.to_u64() } else { 0 } }
+
+pub fn Sheet.written(s: Sheet) -> str {
+    let rows: Vec<str> = []
+    for x in s.shapes {
+        let v = Fields {}
+        v.put("id", count(x.id))
+        v.put("kind", .Str(x.kind.word()))
+        for (key, n) in [("x", x.x), ("y", x.y), ("w", x.w), ("h", x.h)] { v.put(key, real(n)) }
+        if x.points.len() > 0 {
+            let all = std.buf.new<std.json.Value>()
+            for q in x.points { all.push(real(q.x)); all.push(real(q.y)) }
+            v.put("points", .List { items: move all })
+        }
+        if x.text.len() > 0 { v.put("text", .Str(x.text.clone())) }
+        if x.hue > 0 { v.put("hue", count(x.hue)) }
+        if x.fill != .None { v.put("fill", .Str(if x.fill == .Tint { "tint" } else { "lines" })) }
+        if x.dashed { v.put("dashed", .Bool(true)) }
+        if x.thick != 1 { v.put("thick", count(x.thick)) }
+        if x.shows < 100 { v.put("shows", count(x.shows)) }
+        if x.bend != .Straight { v.put("bend", .Str(if x.bend == .Curve { "curve" } else { "elbow" })) }
+        if x.bow != 0.0 { v.put("bow", count_of(x.bow)) }
+        if x.fixed { v.put("fixed", .Bool(true)) }
+        if x.from > 0 { v.put("from", count(x.from)) }
+        if x.to > 0 { v.put("to", count(x.to)) }
+        rows.push(v.written())
+    }
+    let name = std.json.Value.Str(s.name.clone()).encode()
+    "{\"board\":1,\"name\":$name,\"neat\":${s.neat},\"shapes\":[\n${std.text.join(rows, ",\n")}\n]}\n"
+}
+/// The board in a file, or nothing if it isn't one. What can't be right is left out.
+pub fn read(text: str) -> Option<Sheet> {
+    let v = std.json.Value.parse(text) catch { _ => return .None }
+    if !(v.get_view("shapes") is .Some(_)) { return .None }
+    let s = Sheet { name: text_in(v, "name"), neat: v.get_view("neat") is .Some(.Bool(true)) }
+    for y in list_in(v, "shapes") {
+        let .Some(kind) = kind_of(text_in(y, "kind")) else { continue }
+        let id = id_in(y, "id")
+        if id == 0 || s.find(id) is .Some(_) { continue }
+        let x = Shape { id, kind, x: number(y, "x"), y: number(y, "y"), w: number(y, "w"), h: number(y, "h"), text: text_in(y, "text"), hue: std.num.min(id_in(y, "hue"), HUES.len() - 1) }
+        if !kind.reaches() { x.w = std.f32.abs(x.w); x.h = std.f32.abs(x.h) }
+        x.fill = match text_in(y, "fill") { "tint" => .Tint, "lines" => .Lines, _ => .None }
+        x.dashed = y.get_view("dashed") is .Some(.Bool(true))
+        x.fixed = y.get_view("fixed") is .Some(.Bool(true))
+        if y.get_view("thick") is .Some(_) { x.thick = std.num.min(id_in(y, "thick"), 2) }
+        if y.get_view("shows") is .Some(_) { x.shows = std.num.max(std.num.min(id_in(y, "shows"), 100), 10) }
+        if kind.reaches() {
+            x.from = id_in(y, "from")
+            x.to = id_in(y, "to")
+            x.bend = match text_in(y, "bend") { "curve" => .Curve, "elbow" => .Elbow, _ => .Straight }
+            x.bow = less(more(number(y, "bow"), -1.5), 1.5)
+        }
+        let at: Vec<f32> = []
+        for n in list_in(y, "points") { if n is .Number(k) { at.push((std.num.parse_f64(k.text) catch { _ => 0.0 }).to_f32()) } }
+        for i in 0..at.len() / 2 { x.points.push(Pt { x: at[i * 2], y: at[i * 2 + 1] }) }
+        if kind == .Pen && x.points.len() < 2 { continue }
+        s.shapes.push(x)
+    }
+    for i in 0..s.shapes.len() {
+        if s.find(s.shapes[i].from) is .None { s.shapes[i].from = 0 }
+        if s.find(s.shapes[i].to) is .None { s.shapes[i].to = 0 }
+    }
+    .Some(s)
+}
+
+// For an assistant
+
+/// How a line of a board is written, for whoever is to read or write one.
+pub const GRAMMAR: str = "One shape on each line, back to front, as: kind id \"text\" at x,y size WxH color. The kinds are box, oval, diamond, note (a sticky note) and words (text alone). Colors are black, teal, orange, yellow, red, blue, green and violet. \"filled\" or \"hatched\" at the end fills a shape. An arrow is written as: arrow id a -> b \"text\", with the ids of the two shapes it holds on to, and \"line\" in place of \"arrow\" has no tip. \"dashed\", \"thin\" and \"thick\" go for all of them, and \"curved\" and \"elbow\" for arrows and lines. x grows to the right and y downwards. Where \"at\" is left out, the shape gets a free place, by what points at what. A box around other shapes is a group of them, and needs a place and a size."
+
+priv fn quoted(s: str) -> str { "\"${std.text.replace(std.text.replace(std.text.replace(s, "\\", "\\\\"), "\"", "\\\""), "\n", "\\n")}\"" }
+priv fn whole(n: f32) -> str { let k = std.f32.round(n); if k < 0.0 { "-${(-k).to_u64()}" } else { "${k.to_u64()}" } }
+
+/// The board in lines that an assistant understands. What was drawn with the pen is only named, since it can't be read.
+pub fn Sheet.told(s: Sheet) -> str {
+    let out: Vec<str> = []
+    for x in s.shapes {
+        let l = "${x.kind.word()} ${x.id}"
+        if x.kind.reaches() {
+            let (a, b) = s.ends(x)
+            let from = if x.from > 0 { "${x.from}" } else { "${whole(a.x)},${whole(a.y)}" }
+            let to = if x.to > 0 { "${x.to}" } else { "${whole(b.x)},${whole(b.y)}" }
+            l = "$l $from -> $to"
+        }
+        if x.text.len() > 0 { l = "$l ${quoted(x.text)}" }
+        if !x.kind.reaches() {
+            l = "$l at ${whole(x.x)},${whole(x.y)} size ${whole(x.w)}x${whole(x.h)}"
+            let f = s.frame_of(x)
+            if f > 0 { l = "$l in $f" }
+        }
+        if x.hue > 0 { l = "$l ${HUES[std.num.min(x.hue, HUES.len() - 1)]}" }
+        if x.fill == .Lines { l = "$l hatched" } else if x.fill == .Tint && x.kind != .Note { l = "$l filled" }
+        if x.dashed { l = "$l dashed" }
+        if x.thick != 1 { l = "$l ${if x.thick == 0 { "thin" } else { "thick" }}" }
+        if x.bend != .Straight { l = "$l ${if x.bend == .Curve { "curved" } else { "elbow" }}" }
+        out.push(l)
+    }
+    std.text.join(out, "\n")
+}
+
+/// The words of a line. What is in quotes is one word, with its quote in front.
+priv fn split(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let word = ""
+    let (inside, after) = (false, false)
+    for c in std.text.chars(line) {
+        if inside {
+            if after { after = false; if c == 'n' { word = "$word\n" } else { std.text.push_char(mut word, c) } }
+            else if c == '\\' { after = true }
+            else if c == '"' { inside = false; out.push(word.clone()); word = "" }
+            else { std.text.push_char(mut word, c) }
+            continue
+        }
+        if c == '"' { if word.len() > 0 { out.push(word.clone()) }; word = "\""; inside = true }
+        else if c == ' ' || c == '\t' || c == '\r' { if word.len() > 0 { out.push(word.clone()); word = "" } }
+        else { std.text.push_char(mut word, c) }
+    }
+    if word.len() > 0 { out.push(word) }
+    out
+}
+/// Two numbers with `mark` between them.
+priv fn pair(word: str, mark: str) -> Option<Pt> {
+    let all = std.text.split(word, mark)
+    if all.len() != 2 { return .None }
+    let x = std.num.parse_f64(all[0]) catch { _ => return .None }
+    let y = std.num.parse_f64(all[1]) catch { _ => return .None }
+    if std.f64.abs(x) > 1.0e6 || std.f64.abs(y) > 1.0e6 { return .None }
+    .Some(Pt { x: x.to_f32(), y: y.to_f32() })
+}
+/// About how large a shape has to be for `text`.
+priv fn room_for(kind: Kind, text: str) -> Pt {
+    let widest: u64 = 0
+    let rows: u64 = 0
+    for l in std.text.lines(text) { widest = std.num.max(widest, std.text.char_count(l)); rows += 1 }
+    if kind == .Words { return Pt { x: more(widest.to_f32() * WORDS_PT * 0.55, 20.0), y: more(rows.to_f32(), 1.0) * WORDS_PT * 1.4 } }
+    // Long lines are wrapped.
+    let per = less(widest.to_f32() * 9.0 + 36.0, 230.0)
+    let lines = std.f32.ceil(widest.to_f32() * 9.0 / (more(per, 100.0) - 32.0))
+    let size = Pt { x: more(per, 130.0), y: more(64.0, more(lines, rows.to_f32()) * 23.0 + 30.0) }
+    match kind { .Diamond | .Oval => Pt { x: size.x * 1.35, y: size.y * 1.4 }, .Note => Pt { x: more(size.x, 160.0), y: more(size.y, 110.0) }, _ => size }
+}
+
+/// Puts what an assistant wrote on the board: a line with an id that is there changes that shape, others add one, and
+/// "remove id" takes one away. Returns how many lines it understood.
+pub fn Sheet.take(mut s: Sheet, text: str) -> u64 {
+    let fresh = s.shapes.len() == 0
+    let names: Vec<(str, u64)> = [("${x.id}", x.id) for x in s.shapes]
+    let next = s.fresh()
+    // Words for shapes may come after the arrows between them.
+    let (nodes, ties): (Vec<Vec<str>>, Vec<Vec<str>>) = ([], [])
+    let took: u64 = 0
+    for l in std.text.lines(text) {
+        let w = split(l)
+        if w.len() < 2 { continue }
+        if w[0] == "remove" {
+            for (name, id) in names { if name == w[1] { s.shapes = [copy(x) for x in s.shapes if x.id != id && x.from != id && x.to != id]; took += 1 } }
+            continue
+        }
+        let .Some(kind) = kind_of(w[0]) else { continue }
+        if kind == .Pen { continue }
+        if kind.reaches() { ties.push(w) } else { nodes.push(w) }
+    }
+    let loose: Vec<u64> = []
+    let grown: Vec<u64> = []
+    for w in nodes {
+        let kind = kind_of(w[0]) ?? .Box
+        let id: u64 = 0
+        for (name, k) in names { if name == w[1] { id = k } }
+        let new = id == 0
+        if new { id = next; next += 1; names.push((w[1].clone(), id)); s.shapes.push(Shape { id, kind, fill: if kind == .Note { .Tint } else { .None }, hue: if kind == .Note { 3 } else { 0 } }) }
+        let .Some(i) = s.find(id) else { continue }
+        let (placed, sized) = (!new, !new)
+        s.shapes[i].kind = kind
+        for k in 2..w.len() {
+            if w[k].starts_with("\"") { s.shapes[i].text = w[k][1..w[k].len()].clone() }
+            else if w[k - 1] == "at" { if pair(w[k], ",") is .Some(p) { s.shapes[i].x = p.x; s.shapes[i].y = p.y; placed = true } }
+            else if w[k - 1] == "size" { if pair(w[k], "x") is .Some(p) { s.shapes[i].w = more(std.f32.abs(p.x), 10.0); s.shapes[i].h = more(std.f32.abs(p.y), 10.0); sized = true } }
+            else { dress_by(mut s.shapes[i], w[k]) }
+        }
+        if !sized || kind == .Words { let p = room_for(kind, s.shapes[i].text); s.shapes[i].w = p.x; s.shapes[i].h = p.y }
+        if !placed { loose.push(id) }
+        if placed && kind != .Words { grown.push(id) }
+        took += 1
+    }
+    // An assistant guesses how much room words take, and often too little.
+    let frames = s.frames()
+    for id in grown { if !frames.contains(id) { if s.find(id) is .Some(i) { fit(mut s.shapes[i]) } } }
+    for w in ties {
+        // The id may be left out.
+        let at: u64 = 0
+        for k in 0..w.len() { if w[k] == "->" { at = k } }
+        if at < 2 || at + 1 >= w.len() { continue }
+        let named = at > 2
+        let id: u64 = 0
+        if named { for (name, k) in names { if name == w[1] { id = k } } }
+        if id == 0 { id = next; next += 1; if named { names.push((w[1].clone(), id)) }; s.shapes.push(Shape { id, kind: kind_of(w[0]) ?? .Arrow }) }
+        let .Some(i) = s.find(id) else { continue }
+        for (word, last) in [(w[at - 1].clone(), false), (w[at + 1].clone(), true)] {
+            let to: u64 = 0
+            for (name, k) in names { if name == word && k != id { to = k } }
+            if last { s.shapes[i].to = to } else { s.shapes[i].from = to }
+            if to == 0 { if pair(word, ",") is .Some(p) { if last { s.shapes[i].w = p.x - s.shapes[i].x; s.shapes[i].h = p.y - s.shapes[i].y } else { s.shapes[i].x = p.x; s.shapes[i].y = p.y } } }
+        }
+        for k in at + 2..w.len() { if w[k].starts_with("\"") { s.shapes[i].text = w[k][1..w[k].len()].clone() } else { dress_by(mut s.shapes[i], w[k]) } }
+        took += 1
+    }
+    s.place(loose)
+    // Only where nothing is the user's own.
+    if fresh { s.spread() }
+    took
+}
+/// Moves shapes apart where an arrow between them is too short to be seen, or for its words. All that lies beyond moves
+/// along, so the drawing keeps its form.
+priv fn Sheet.spread(mut s: Sheet) {
+    let frames = s.frames()
+    for k in 0..s.shapes.len() {
+        if !s.shapes[k].kind.reaches() { continue }
+        let .Some(i) = s.find(s.shapes[k].from) else { continue }
+        let .Some(j) = s.find(s.shapes[k].to) else { continue }
+        if i == j || frames.contains(s.shapes[i].id) || frames.contains(s.shapes[j].id) { continue }
+        let (a, b) = (s.shapes[i].area(), s.shapes[j].area())
+        let (across, down) = (more(b.x - a.x - a.w, a.x - b.x - b.w), more(b.y - a.y - a.h, a.y - b.y - b.h))
+        let (widest, rows): (f32, f32) = (0.0, 0.0)
+        if s.shapes[k].text.len() > 0 { for l in std.text.lines(s.shapes[k].text) { widest = more(widest, std.text.char_count(l).to_f32() * LETTER); rows += 1.0 } }
+        let level = across >= down
+        let lacks = if level { less(widest, 220.0) + 64.0 - across } else { rows * LABEL_PT * 1.35 + 50.0 - down }
+        if lacks < 1.0 { continue }
+        let cut = if level { more(a.x, b.x) } else { more(a.y, b.y) }
+        for n in 0..s.shapes.len() {
+            let (at, long) = if level { (s.shapes[n].x, s.shapes[n].w) } else { (s.shapes[n].y, s.shapes[n].h) }
+            if at >= cut - 0.5 { if level { s.shapes[n].x += lacks } else { s.shapes[n].y += lacks } }
+            // A frame keeps around what moved in it.
+            else if frames.contains(s.shapes[n].id) && at + long > cut { if level { s.shapes[n].w += lacks } else { s.shapes[n].h += lacks } }
+        }
+    }
+}
+/// Makes a shape as large as its words need, about, and leaves its middle where it is.
+priv fn fit(mut x: Shape) {
+    if x.text.len() == 0 { return }
+    let (w, h) = (x.w, x.h)
+    if x.inside() >= 40.0 && x.room_for(x.rows() * LABEL_PT * 1.35) <= h { return }
+    let widest: f32 = 0.0
+    for l in std.text.lines(x.text) { widest = more(widest, std.text.char_count(l).to_f32() * LETTER) }
+    // As wide as the longest line, but no wider than makes sense. What still doesn't fit makes it taller.
+    let want = less(widest + 8.0, 300.0)
+    if x.inside() < want { x.w = match x.kind { .Oval => want / 0.72, .Diamond => want / 0.56, _ => want + 20.0 } }
+    x.h = more(x.h, x.room_for(x.rows() * LABEL_PT * 1.35))
+    x.x -= (x.w - w) / 2.0
+    x.y -= (x.h - h) / 2.0
+}
+/// How many rows its words take, about.
+priv fn Shape.rows(x: Shape) -> f32 {
+    let n: f32 = 0.0
+    for l in std.text.lines(x.text) { n += more(std.f32.ceil(std.text.char_count(l).to_f32() * LETTER / x.inside()), 1.0) }
+    n
+}
+/// How wide a letter of a label is, about.
+priv const LETTER: f32 = 8.3
+
+priv fn dress_by(mut x: Shape, word: str) {
+    if hue_of(word) is .Some(n) { x.hue = n }
+    match word { "filled" => { x.fill = .Tint }, "hatched" => { x.fill = .Lines }, "dashed" => { x.dashed = true }, "thin" => { x.thick = 0 }, "thick" => { x.thick = 2 }, "curved" => { x.bend = .Curve; x.bow = BOW }, "elbow" => { x.bend = .Elbow; x.bow = 0.0 }, _ => {} }
+}
+
+/// Finds places for the shapes `ids`: in columns by how far each is from where the arrows start, below what is there already.
+priv fn Sheet.place(mut s: Sheet, ids: Vec<u64>) {
+    if ids.len() == 0 { return }
+    let far_in: Vec<u64> = [0u64 for _ in ids]
+    // An arrow that leads back would go on for ever, so there are no more rounds than shapes.
+    for _ in 0..ids.len() {
+        let moved = false
+        for x in s.shapes {
+            if !x.kind.reaches() || x.from == x.to { continue }
+            let (a, b): (Option<u64>, Option<u64>) = (.None, .None)
+            for k in 0..ids.len() { if ids[k] == x.from { a = .Some(k) }; if ids[k] == x.to { b = .Some(k) } }
+            if a is .Some(i) { if b is .Some(j) { if far_in[j] < far_in[i] + 1 && far_in[i] + 1 < ids.len() { far_in[j] = far_in[i] + 1; moved = true } } }
+        }
+        if !moved { break }
+    }
+    let others = [x.id for x in s.shapes if !ids.contains(x.id) && x.kind.holds()]
+    let (left, top): (f32, f32) = (0.0, 0.0)
+    if others.len() > 0 { if s.around(others) is .Some(a) { left = a.x; top = a.y + a.h + 80.0 } }
+    let most: u64 = 0
+    for n in far_in { most = std.num.max(most, n) }
+    // How tall the tallest column is, to put the others in its middle.
+    let tall: Vec<f32> = []
+    for c in 0..most + 1 {
+        let h: f32 = -40.0
+        for k in 0..ids.len() { if far_in[k] == c { if s.find(ids[k]) is .Some(i) { h += s.shapes[i].h + 40.0 } } }
+        tall.push(more(h, 0.0))
+    }
+    let highest: f32 = 0.0
+    for h in tall { highest = more(highest, h) }
+    let x = left
+    for c in 0..most + 1 {
+        let wide: f32 = 0.0
+        for k in 0..ids.len() { if far_in[k] == c { if s.find(ids[k]) is .Some(i) { wide = more(wide, s.shapes[i].w) } } }
+        if wide == 0.0 { continue }
+        let y = top + (highest - tall[c]) / 2.0
+        for k in 0..ids.len() {
+            if far_in[k] != c { continue }
+            let .Some(i) = s.find(ids[k]) else { continue }
+            s.shapes[i].x = x + (wide - s.shapes[i].w) / 2.0
+            s.shapes[i].y = y
+            y += s.shapes[i].h + 40.0
+        }
+        x += wide + 110.0
+    }
+}
+
+/// What was pasted, as shapes with their middle at `mid`: a flowchart in Mermaid, lines in the board's own words, or else words that stand alone.
+pub fn pasted(text: str, mid: Pt) -> Vec<Shape> {
+    let s = Sheet { shapes: from_chart(text) }
+    if s.shapes.len() == 0 && s.take(text) == 0 {
+        let said = std.text.trim(text).clone()
+        if said.len() == 0 { return [] }
+        let size = room_for(.Words, said)
+        s.shapes.push(Shape { id: 1, kind: .Words, w: size.x, h: size.y, text: said })
+    }
+    let .Some(a) = s.around([]) else { return [] }
+    let at = a.middle()
+    // Pasting puts everything a little further down and to the right.
+    for i in 0..s.shapes.len() { s.shapes[i].x += mid.x - at.x - 16.0; s.shapes[i].y += mid.y - at.y - 16.0 }
+    [copy(x) for x in s.shapes]
+}
+
+/// A flowchart or a state diagram written in Mermaid, as shapes; nothing where `text` is something else.
+pub fn from_chart(text: str) -> Vec<Shape> {
+    let fenced = std.text.trim(text).starts_with("```mermaid")
+    let bare = std.text.trim(if fenced { std.text.replace(std.text.replace(text, "```mermaid", ""), "```", "") } else { text.clone() }).clone()
+    let known = false
+    for word in ["graph ", "flowchart ", "stateDiagram", "---", "%%"] { if bare.starts_with(word) { known = true } }
+    if !known { return [] }
+    raktui.diagrams.shapes(bare, { said, pt, strong => said.len().to_f32() * pt * (if strong { 0.6 } else { 0.55 }) }) catch { _ => [] }
+}
+
+/// `name` as a file can be called.
+pub fn file_name(name: str) -> str {
+    let out = ""
+    for c in std.text.chars(name) { if c == '/' || c == '\\' || c == ':' || c < 32 { out.push("-") } else { std.text.push_char(mut out, c) } }
+    out
+}

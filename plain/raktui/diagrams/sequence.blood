@@ -1,0 +1,322 @@
+/// Who tells whom what, one after the other.
+namespace raktui.diagrams
+
+struct Actor { id: str, name: str, person: bool = false, band: Option<u64> = .None, text: Fitted = Fitted {}, x: f32 = 0.0, w: f32 = 0.0, from: f32 = 0.0, until: Option<f32> = .None, busy: Vec<f32> = [] }
+enum Act {
+    Say { from: u64, to: u64, text: str, dashed: bool, tips: (Tip, Tip), number: u64 }
+    Note { from: u64, to: u64, side: Side, text: str }
+    Open { kind: str, text: str, tone: Option<Tone> }
+    Or(str)
+    Close
+    Busy(u64)
+    Idle(u64)
+    Born(u64)
+    Gone(u64)
+}
+struct Sequence { actors: Vec<Actor> = [], acts: Vec<Act> = [], bands: Vec<(str, Option<Tone>)> = [], title: str = "" }
+/// Something around a part of it, such as a loop. `lo` and `hi` are how far its content reaches.
+struct Hull { top: f32, kind: str, text: Fitted, tone: Option<Tone>, lo: f32 = 100000.0, hi: f32 = -100000.0, ors: Vec<(f32, Fitted)> = [] }
+
+priv const MOST_ACTS: u64 = 400
+
+priv fn Sequence.who(mut s: Sequence, name: str) -> u64 {
+    let id = plain(name)
+    for i in 0..s.actors.len() { if s.actors[i].id == id { return i } }
+    s.actors.push(Actor { id: id.clone(), name: id })
+    s.actors.len() - 1
+}
+
+fn read_sequence(lines: Vec<str>) -> Sequence {
+    let s = Sequence {}
+    let number: Option<(u64, u64)> = .None
+    // `true` for each open band of participants, `false` for everything else that needs an `end`.
+    let open: Vec<bool> = []
+    for l in statements(lines) {
+        let (word, rest) = split_word(l)
+        let band: Option<u64> = if open.contains(true) { .Some(s.bands.len() - 1) } else { .None }
+        match std.text.lower(word) {
+            "participant" | "actor" | "create" => {
+                let (kind, what, born) = (word.clone(), rest.clone(), false)
+                if word == "create" { let (a, b) = split_word(rest); kind = a; what = b; born = true }
+                // `participant API@{ "type": "database" }`
+                if split_at(what, "@{") is .Some((a, b)) { let tail = if split_at(b, "}") is .Some((_, t)) { t } else { "" }; what = "$a $tail" }
+                let name = ""
+                if split_at(what, " as ") is .Some((a, b)) { what = a; name = plain(b) }
+                let i = s.who(what)
+                if name.len() > 0 { s.actors[i].name = name }
+                s.actors[i].person = kind == "actor"
+                s.actors[i].band = band
+                if born { s.acts.push(.Born(i)) }
+                continue
+            }
+            "destroy" => { let i = s.who(rest); s.acts.push(.Gone(i)); continue }
+            "box" => {
+                let (first, more) = split_word(rest)
+                let tone = if colour(first) is .Some(t) { Option<Tone>.Some(t) } else { painted(rest) }
+                let name = if colour(first) is .Some(_) || first == "transparent" { more } else if painted(rest) is .Some(_) { if split_at(rest, ")") is .Some((_, t)) { t } else { "" } } else { rest.clone() }
+                s.bands.push((plain(name), tone))
+                open.push(true)
+                continue
+            }
+            "autonumber" => { let (a, b) = split_word(rest); number = if a == "off" { .None } else { .Some(((number_or(a, 1), number_or(b, 1)))) }; continue }
+            "activate" => { let i = s.who(rest); s.acts.push(.Busy(i)); continue }
+            "deactivate" => { let i = s.who(rest); s.acts.push(.Idle(i)); continue }
+            "loop" | "alt" | "opt" | "par" | "par_over" | "critical" | "break" => { s.acts.push(.Open { kind: if word == "par_over" { "par" } else { word.clone() }, text: plain(rest), tone: .None }); open.push(false); continue }
+            "rect" => { s.acts.push(.Open { kind: "", text: "", tone: .Some(painted(rest) ?? (colour(rest) ?? Tone.Lead)) }); open.push(false); continue }
+            "else" | "and" | "option" => { s.acts.push(.Or(plain(rest))); continue }
+            "end" => { let band_ends = open.pop() catch { _ => continue }; if !band_ends { s.acts.push(.Close) }; continue }
+            "title" | "title:" => { s.title = plain(rest); continue }
+            "links" | "link" | "properties" | "details" | "acctitle:" | "accdescr:" => continue
+            "note" => {
+                let .Some((whom, text)) = split_at(rest, ":") else { continue }
+                let (side, names) = (Side.Middle, whom.clone())
+                for (mark, k) in [("right of ", Side.Right), ("left of ", Side.Left), ("over ", Side.Middle)] { if std.text.lower(whom).starts_with(mark) { side = k; names = whom[mark.len()..whom.len()].clone() } }
+                let all: Vec<u64> = []
+                for n in std.text.split(names, ",") { let i = s.who(n); all.push(i) }
+                let (a, b) = (all[0], all[all.len() - 1])
+                s.acts.push(.Note { from: std.num.min(a, b), to: std.num.max(a, b), side, text: plain(text) })
+                continue
+            }
+            _ => {}
+        }
+        let .Some((at, mark)) = arrow_in(l) else { continue }
+        let left = std.text.trim(l[0..at]).clone()
+        let right = std.text.trim(l[at + mark.len()..l.len()]).clone()
+        let sign = if right.len() > 0 { right.byte(0) } else { ' ' }
+        if sign == '+' || sign == '-' { right = std.text.trim(right[1..right.len()]).clone() }
+        let text = ""
+        if split_at(right, ":") is .Some((a, b)) { right = a; text = plain(b) }
+        if left.len() == 0 || right.len() == 0 { continue }
+        let from = s.who(left)
+        let to = s.who(right)
+        let both = mark.starts_with("<<")
+        let tip = if mark.ends_with(">>") { Tip.Arrow } else if mark.ends_with("x") { Tip.Cross } else if mark.ends_with(")") { Tip.Open } else { Tip.None }
+        s.acts.push(.Say { from, to, text, dashed: mark.contains("--"), tips: (if both { .Arrow } else { .None }, tip), number: if number is .Some((n, _)) { n } else { 0 } })
+        if number is .Some((n, by)) { number = .Some((n + by, by)) }
+        if sign == '+' { s.acts.push(.Busy(to)) } else if sign == '-' { s.acts.push(.Idle(from)) }
+    }
+    s
+}
+priv fn number_or(s: str, other: u64) -> u64 { let n = number(s) ?? -1.0; if n < 0.0 || n > 100000.0 { other } else { n.to_u64() } }
+/// The first arrow before the words, and where it is.
+priv fn arrow_in(l: str) -> Option<(u64, str)> {
+    for i in 0..l.len() {
+        let b = l.byte(i)
+        if b == ':' { return .None }
+        if b != '-' && b != '<' { continue }
+        for m in ["<<-->>", "<<->>", "-->>", "->>", "-->", "--x", "--)", "->", "-x", "-)"] { if l[i..l.len()].starts_with(m) { return .Some((i, m.clone())) } }
+    }
+    .None
+}
+/// The colour in `rgb(191, 223, 255)`.
+priv fn painted(s: str) -> Option<Tone> {
+    let .Some((name, rest)) = split_at(s, "(") else { return .None }
+    if name != "rgb" && name != "rgba" { return .None }
+    let .Some((inside, _)) = split_at(rest, ")") else { return .None }
+    let n: u32 = 0
+    let parts = std.text.split(inside, ",")
+    if parts.len() < 3 { return .None }
+    for i in 0..3 { n = n * 256 + low((number(parts[i]) ?? 0.0).to_f32(), 255.0).to_u32() }
+    .Some(.Own(n))
+}
+
+fn Sequence.draw(mut s: Sequence, measure: |view str, f32, bool| -> f32) -> Drawing fails { Problem } {
+    let n = s.actors.len()
+    if n == 0 { fail Problem { why: "There is nothing in this diagram yet." } }
+    if n > 40 || s.acts.len() > MOST_ACTS { fail Problem { why: "This diagram is too large to draw." } }
+    let head = 34.0f32
+    for a in mut s.actors {
+        a.text = fit(a.name, PT, true, 150.0, measure)
+        a.w = up(a.text.w + 28.0, 76.0)
+        head = up(head, a.text.h + (if a.person { 40.0 } else { 16.0 }))
+    }
+    // How far apart the lines of two neighbours are: far enough for what is between them.
+    let gaps: Vec<f32> = [(s.actors[i].w + s.actors[i + 1].w) / 2.0 + 22.0 for i in 0..n - 1]
+    let texts: Vec<Fitted> = []
+    for x in s.acts {
+        let t = match x {
+            .Say { text, .. } => fit(text, SMALL, false, 230.0, measure)
+            .Note { text, from, to, .. } => fit(text, SMALL, false, if from == to { 190.0 } else { 320.0 }, measure)
+            .Open { text, .. } => fit(text, SMALL, false, 300.0, measure)
+            .Or(text) => fit(text, SMALL, false, 300.0, measure)
+            _ => Fitted {}
+        }
+        match x {
+            .Say { from, to, number, .. } => {
+                let more: f32 = if number > 0 { 20.0 } else { 0.0 }
+                if from == to { if from + 1 < n { gaps[from] = up(gaps[from], t.w + 62.0 + more) } }
+                else if std.num.max(from, to) - std.num.min(from, to) == 1 { gaps[std.num.min(from, to)] = up(gaps[std.num.min(from, to)], t.w + 34.0 + 2.0 * more) }
+            }
+            .Note { from, to, side, .. } => {
+                if side == .Right && to + 1 < n { gaps[to] = up(gaps[to], t.w + 52.0) }
+                if side == .Left && from > 0 { gaps[from - 1] = up(gaps[from - 1], t.w + 52.0) }
+                if side == .Middle && from == to { for k in [from, from + 1] { if k > 0 && k < n { gaps[k - 1] = up(gaps[k - 1], t.w / 2.0 + 34.0) } } }
+            }
+            _ => {}
+        }
+        texts.push(t)
+    }
+    // What reaches further spreads what it lacks.
+    for i in 0..s.acts.len() {
+        let (a, b) = match s.acts[i] { .Say { from, to, .. } => (std.num.min(from, to), std.num.max(from, to)), .Note { from, to, .. } => (from, to), _ => (0u64, 0u64) }
+        if b < a + 2 { continue }
+        let have: f32 = 0.0
+        for k in a..b { have += gaps[k] }
+        let lack = texts[i].w + 34.0 - have
+        if lack > 0.0 { for k in a..b { gaps[k] = gaps[k] + lack / (b - a).to_f32() } }
+    }
+    let top: f32 = if s.bands.len() > 0 { 26.0 } else { 0.0 }
+    let x = s.actors[0].w / 2.0
+    for i in 0..n { s.actors[i].x = x; s.actors[i].from = top + head; if i + 1 < n { x += gaps[i] } }
+    let whole = x + s.actors[n - 1].w / 2.0
+
+    let hulls: Vec<Mark> = []
+    let busy: Vec<Mark> = []
+    let front = Drawing {}
+    let heads: Vec<(u64, f32)> = [(i, top) for i in 0..n]
+    let open: Vec<Hull> = []
+    let y = top + head + 6.0
+    for i in 0..s.acts.len() {
+        let t: view Fitted = texts[i]
+        let reach: Option<(f32, f32)> = .None
+        match s.acts[i] {
+            .Say { from, to, dashed, tips, number, .. } => {
+                y += 14.0
+                let (a, b) = (s.actors[from].x, s.actors[to].x)
+                if from == to {
+                    let start = a + (if s.actors[from].busy.len() > 0 { 5.0 } else { 0.0 })
+                    let h = up(t.h, 24.0)
+                    front.marks.push(.Line { points: [Pt { x: start, y }, Pt { x: start + 44.0, y }, Pt { x: start + 44.0, y: y + h }, Pt { x: start, y: y + h }], tone: .Plain, thick: 1.3, dashed, tips })
+                    front.tell(t, a + 46.0, y + h / 2.0, .Left, .Plain, false)
+                    if number > 0 { count(mut front, number, start, y) }
+                    reach = .Some((a - 8.0, a + 50.0 + t.w))
+                    y += h + 6.0
+                } else {
+                    y += t.h + 5.0
+                    let right = b > a
+                    let side: f32 = if right { 1.0 } else { -1.0 }
+                    let start = a + (if s.actors[from].busy.len() > 0 { 5.0 * side } else { 0.0 })
+                    // Someone who starts with this is where it ends.
+                    let end = b - side * (if starts_here(s.acts, i, to) { s.actors[to].w / 2.0 } else if s.actors[to].busy.len() > 0 || i + 1 < s.acts.len() && busy_next(s.acts[i + 1], to) { 5.0 } else { 0.0 })
+                    let far = std.num.max(from, to) - std.num.min(from, to) > 1
+                    front.tell(t, (a + b) / 2.0, y - t.h / 2.0 - 4.0, .Middle, .Plain, far)
+                    front.marks.push(.Line { points: straight([Pt { x: start, y }, Pt { x: end, y }]), tone: .Plain, thick: 1.3, dashed, tips })
+                    if number > 0 { count(mut front, number, start, y) }
+                    reach = .Some((low(low(a, b), (a + b) / 2.0 - t.w / 2.0), up(up(a, b), (a + b) / 2.0 + t.w / 2.0)))
+                    y += 8.0
+                }
+            }
+            .Note { from, to, side, .. } => {
+                y += 12.0
+                let (a, b) = (s.actors[from].x, s.actors[to].x)
+                let w = t.w + 24.0
+                let left = match side { .Right => b + 14.0, .Left => a - 14.0 - w, .Middle => if from == to { a - w / 2.0 } else { low(a - 20.0, (a + b) / 2.0 - w / 2.0) } }
+                if side == .Middle && from != to { w = 2.0 * ((a + b) / 2.0 - left) }
+                front.block(left, y, w, t.h + 14.0, 7.0, .Wait, 0.5)
+                front.tell(t, left + w / 2.0, y + t.h / 2.0 + 7.0, .Middle, .Plain, false)
+                reach = .Some((left, left + w))
+                y += t.h + 14.0 + 4.0
+            }
+            .Open { kind, tone, .. } => {
+                y += 14.0
+                open.push(Hull { top: y, kind: kind.clone(), text: t.to_owned(), tone })
+                y += if kind.len() > 0 { up(t.h, 18.0) + 10.0 } else { 0.0 }
+            }
+            .Or(_) => {
+                if open.len() == 0 { continue }
+                y += 12.0
+                open[open.len() - 1].ors.push((y, t.to_owned()))
+                y += up(t.h, 8.0) + 8.0
+            }
+            .Close => {
+                let h = open.pop() catch { _ => continue }
+                y += 12.0
+                if h.lo > h.hi { h.lo = 20.0; h.hi = whole - 20.0 }
+                let kind_w: f32 = if h.kind.len() > 0 { measure(h.kind, SMALL, true) + 18.0 } else { 0.0 }
+                let (l, r) = (h.lo - 14.0, up(h.hi + 14.0, h.lo - 14.0 + kind_w + h.text.w + 24.0))
+                // From the inside out, so each new one goes below what is there.
+                let mine: Vec<Mark> = []
+                if h.tone is .Some(tone) { mine.push(.Block { x: l, y: h.top, w: r - l, h: y - h.top, round: 8.0, tone, depth: 0.4, edge: false, dashed: false }) } else {
+                    mine.push(.Block { x: l, y: h.top, w: r - l, h: y - h.top, round: 8.0, tone: .Plain, depth: 0.0, edge: true, dashed: false })
+                    mine.push(.Block { x: l, y: h.top, w: kind_w, h: 20.0, round: 8.0, tone: .Plain, depth: 0.9, edge: true, dashed: false })
+                    mine.push(.Words { x: l + kind_w / 2.0, y: h.top + 10.0, text: h.kind.clone(), pt: SMALL, strong: true, side: .Middle, tone: .Quiet, backed: false })
+                    front.tell(h.text, l + kind_w + 9.0, h.top + 10.0 + (h.text.h - SMALL * LEAD) / 2.0, .Left, .Quiet, true)
+                    for (at, words) in h.ors {
+                        mine.push(.Line { points: straight([Pt { x: l, y: at }, Pt { x: r, y: at }]), tone: .Quiet, thick: 1.0, dashed: true, tips: (.None, .None) })
+                        front.tell(words, l + 10.0, at + 6.0 + words.h / 2.0, .Left, .Quiet, true)
+                    }
+                }
+                for m in hulls { mine.push(m.clone()) }
+                hulls = mine
+                reach = .Some((l, r))
+                y += 4.0
+            }
+            .Busy(a) => s.actors[a].busy.push(y - 8.0)
+            .Idle(a) => { let from = s.actors[a].busy.pop() catch { _ => continue }; busy.push(bar(s.actors[a], from, y - 8.0)) }
+            // The box of someone who comes later is next to what brings them in.
+            .Born(a) => { s.actors[a].from = -1.0 }
+            .Gone(a) => {
+                // It ends with the next message to or from them.
+                s.actors[a].until = .Some(-1.0)
+            }
+        }
+        if s.acts[i] is .Say { from, to, .. } {
+            for a in [from, to] {
+                if s.actors[a].from < 0.0 {
+                    let tall = s.actors[a].text.h + 16.0
+                    let (line, high) = (y - 8.0, y - 8.0 - tall / 2.0)
+                    for h in mut heads { if h.0 == a { h.1 = high } }
+                    s.actors[a].from = line + tall / 2.0
+                    y = line + tall / 2.0 + 4.0
+                } else if s.actors[a].until is .Some(u) && u < 0.0 {
+                    let line = y - 8.0
+                    s.actors[a].until = .Some(line)
+                    let at = s.actors[a].x
+                    for d in [7.0f32, -7.0] { front.marks.push(.Line { points: straight([Pt { x: at - 7.0, y: line - d }, Pt { x: at + 7.0, y: line + d }]), tone: .Bad, thick: 1.6, dashed: false, tips: (.None, .None) }) }
+                    y += 6.0
+                }
+            }
+        }
+        if reach is .Some((l, r)) { let k = open.len(); if k > 0 { open[k - 1].lo = low(open[k - 1].lo, l); open[k - 1].hi = up(open[k - 1].hi, r) } }
+    }
+    y += 18.0
+    // What was never closed goes to the end.
+    for a in s.actors { for from in a.busy { busy.push(bar(a, from, y - 8.0)) } }
+    let again = y > 620.0
+    let d = Drawing { title: s.title.clone(), w: whole, h: y + (if again { head } else { 0.0 }) }
+    for b in 0..s.bands.len() {
+        let (l, r) = (100000.0f32, -100000.0f32)
+        for a in s.actors { if a.band == .Some(b) { l = low(l, a.x - a.w / 2.0 - 8.0); r = up(r, a.x + a.w / 2.0 + 8.0) } }
+        if l > r { continue }
+        d.marks.push(.Block { x: l, y: 0.0, w: r - l, h: d.h + 8.0, round: 10.0, tone: s.bands[b].1 ?? .Quiet, depth: 0.35, edge: true, dashed: false })
+        d.say(s.bands[b].0, (l + r) / 2.0, 13.0, SMALL, true, .Middle, .Quiet)
+    }
+    for a in s.actors { d.line(Pt { x: a.x, y: up(a.from, 0.0) }, Pt { x: a.x, y: if a.until is .Some(u) && u > 0.0 { u } else { y } }, .Quiet, 1.2, false, (.None, .None)) }
+    for m in hulls { d.marks.push(m.clone()) }
+    for m in busy { d.marks.push(m.clone()) }
+    for (a, at) in heads { face(mut d, s.actors[a], at, if at == top { head } else { s.actors[a].text.h + 16.0 }) }
+    if again { for a in s.actors { if a.until is .None { face(mut d, a, y, head) } } }
+    for m in front.marks { d.marks.push(m.clone()) }
+    d.grow()
+    d
+}
+priv fn busy_next(a: Act, who: u64) -> bool { match a { .Busy(i) => i == who, _ => false } }
+priv fn starts_here(acts: Vec<Act>, i: u64, who: u64) -> bool { if i == 0 { false } else { match acts[i - 1] { .Born(a) => a == who, _ => false } } }
+/// Shows that someone is at work. One within another stands out to the side.
+priv fn bar(a: Actor, from: f32, to: f32) -> Mark { .Block { x: a.x - 5.0 + 4.0 * a.busy.len().to_f32(), y: from, w: 10.0, h: up(to - from, 10.0), round: 3.0, tone: .Lead, depth: 0.9, edge: true, dashed: false } }
+priv fn count(mut d: Drawing, n: u64, x: f32, y: f32) {
+    let w: f32 = if n > 9 { 22.0 } else { 17.0 }
+    d.block(x - w / 2.0, y - 8.5, w, 17.0, 8.5, .Lead, 0.8)
+    d.say("$n", x, y, 11.0, true, .Middle, .Lead)
+}
+priv fn face(mut d: Drawing, a: Actor, top: f32, h: f32) {
+    if a.person {
+        let y = top + h - a.text.h - 36.0
+        d.marks.push(.Block { x: a.x - 6.0, y: y + 3.0, w: 12.0, h: 12.0, round: 6.0, tone: .Lead, depth: 0.5, edge: true, dashed: false })
+        d.marks.push(.Line { points: [Pt { x: a.x - 12.0, y: y + 31.0 }, Pt { x: a.x - 11.0, y: y + 14.0 }, Pt { x: a.x + 11.0, y: y + 14.0 }, Pt { x: a.x + 12.0, y: y + 31.0 }], tone: .Lead, thick: 1.2, dashed: false, tips: (.None, .None) })
+        d.tell(a.text, a.x, top + h - a.text.h / 2.0, .Middle, .Plain, false)
+        return
+    }
+    d.block(a.x - a.w / 2.0, top, a.w, h, 8.0, .Plain, 0.6)
+    d.tell(a.text, a.x, top + h / 2.0, .Middle, .Plain, false)
+}

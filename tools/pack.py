@@ -58,7 +58,7 @@ def main():
     ask.add_argument("look", nargs="+", choices=LOOKS)
     ask.add_argument("--mode", choices=["light", "dark"])
     want = ask.parse_args()
-    fonts = {name for name in os.listdir(f"{ASSETS}/fonts") if name.startswith("rakt-icons")}
+    fonts = {name for name in os.listdir(f"{ASSETS}/fonts") if name.startswith("rakt-")}
     for look in want.look:
         for mode in [want.mode] if want.mode else ["light", "dark"]:
             folder = f"{ASSETS}/themes/{look}-{mode}"

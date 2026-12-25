@@ -1,0 +1,269 @@
+/// Markdown shown in the look: words, lists, boxes that are ticked, tables, code, notes, folds and diagrams, finished or still being written.
+namespace raktui
+
+pub struct MarkdownSpec {
+    /// The size of its words; headings go up from it.
+    pub size: raktui.TextSize = .Md
+    /// A new line in the text is one on the screen, as in a chat.
+    pub breaks: bool = false
+    /// Still being written: marks that have no end yet are left out, and a caret blinks after the last word.
+    pub live: bool = false
+    /// What it stands on, for the ground behind a diagram's words; the look's own surface without.
+    pub ground: Option<ui.Color> = .None
+}
+
+/// What the reader opened: one for each text on show.
+pub struct MarkdownState {
+    /// The folds that are the other way from how they were written.
+    pub turned: Vec<u64> = []
+    pub diagram: DiagramState = DiagramState {}
+}
+
+@derive(Show)
+pub enum MarkdownAct {
+    /// A link was pressed.
+    Follow { to: str }
+    Fold { key: u64 }
+    Copy { text: str }
+    Diagram { act: DiagramAct }
+}
+
+/// Does what someone did, from inside an app's `on`. Links into the web open there; an app that has others looks at `.Follow` first.
+pub fn MarkdownState.take(mut s: MarkdownState, mut t: raktui.Theme, act: MarkdownAct) {
+    match act {
+        .Follow { to } => if raktui.is_address(to) { t.visit(to) }
+        .Fold { key } => {
+            if s.turned.contains(key) { s.turned = [k for k in s.turned if k != key] } else { s.turned.push(key) }
+        }
+        .Copy { text } => t.clip(text)
+        .Diagram { act: one } => s.diagram.take(mut t, one)
+    }
+}
+
+/// Shows `text`, which is Markdown as GitHub reads it, with diagrams in Mermaid's language.
+pub fn markdown<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, text: str, state: MarkdownState, spec: MarkdownSpec, on: |move MarkdownAct| -> Msg) {
+    let all = raktui.mark.parse(if spec.live { raktui.mark.closed(text) } else { text.clone() }, spec.breaks)
+    v.col(key, ui.Box { w: .Fill, h: .Hug }) { v => mark_blocks(mut v, t, all, state, spec, 0, spec.live, on) }
+    diagram_sheet(mut v, t, "$key-large", state.diagram) { move act => on(MarkdownAct.Diagram { act: move act }) }
+}
+
+/// The part of a paragraph, with more air between its lines than a control's words have.
+fn mark_part(t: raktui.Theme, size: raktui.TextSize, weight: raktui.TextWeight) -> raktui.Part {
+    let p = t.text(size, weight)
+    raktui.Part { lead: (p.size * 1.6).round(), ..p.to_owned() }
+}
+
+fn mark_heading(t: raktui.Theme, level: u64, spec: MarkdownSpec) -> raktui.Part {
+    let p = match level { 1 => t.role(.Title), 2 => t.role(.Heading), 3 => t.text(.Md, .Semibold), _ => t.text(spec.size, .Semibold) }
+    let least = t.text(spec.size).size + (match level { 1 => 7.0f32, 2 => 4.0, 3 => 1.0, _ => 0.0 })
+    let size = std.f32.max(p.size, least)
+    raktui.Part { size, lead: (size * 1.35).round(), fg: if level > 4 { t.ink_muted() } else { t.ink() }, track: p.track * size / p.size, center: false, right: false, ..p.to_owned() }
+}
+
+/// What stands between a block and the one before it.
+fn mark_gap(before: raktui.mark.Block, it: raktui.mark.Block, deep: u64) -> f32 {
+    if it is .Heading { level, .. } { return if level < 3 { 26.0 } else { 20.0 } }
+    if before is .Heading { .. } { return 8.0 }
+    if it is .Fold { .. } && before is .Fold { .. } { return 2.0 }
+    if deep > 0 && it is .List { .. } { return 5.0 }
+    let large = it is .Code { .. } || it is .Table { .. } || it is .Quote { .. } || before is .Code { .. } || before is .Table { .. } || before is .Quote { .. }
+    if large { 14.0 } else { 11.0 }
+}
+
+fn mark_blocks<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, all: Vec<raktui.mark.Block>, state: MarkdownState, spec: MarkdownSpec, deep: u64, live: bool, on: |move MarkdownAct| -> Msg) {
+    for i in 0..all.len() {
+        let last = live && i + 1 == all.len()
+        v.col_ix(i, ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, bottom: 0.0, top: if i == 0 { 0.0 } else { mark_gap(all[i - 1], all[i], deep) } } }) { v =>
+            match all[i] {
+                .Text { spans, .. } => mark_words(mut v, t, "words", spans, mark_part(t, spec.size, .Regular), last, on)
+                .Heading { level, spans, .. } => mark_words(mut v, t, "heading", spans, mark_heading(t, level, spec), last, on)
+                .List { first, loose, items } => mark_list(mut v, t, first, loose, items, state, spec, deep, last, on)
+                .Quote { kind, blocks } => mark_quote(mut v, t, kind, blocks, state, spec, last, on)
+                .Code { language, lines, open } => {
+                    let source = std.text.join(lines, "\n")
+                    if language == "mermaid" && !open { diagram_card(mut v, t, "diagram", source, DiagramFrameSpec {}) { move act => on(MarkdownAct.Diagram { act: move act }) } }
+                    else { mark_code(mut v, t, language, source, on) }
+                }
+                .Table { sides, rows } => mark_table(mut v, t, sides, rows, spec, on)
+                .Fold { key, title, open, blocks } => {
+                    let shown = open != state.turned.contains(key)
+                    let name = ""
+                    for s in title { name.push(s.text) }
+                    v.col("fold", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }) { v =>
+                        raktui.button(mut v, t, "head", name, raktui.ButtonSpec { variant: .Ghost, size: .Sm, leading: if shown { raktui.icons.CARET_DOWN } else { raktui.icons.CARET_RIGHT }, open: shown }, on(MarkdownAct.Fold { key }))
+                        if shown { v.col("inside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 22.0, right: 0.0, top: 0.0, bottom: 4.0 } }) { v => mark_blocks(mut v, t, blocks, state, spec, 0, last, on) } }
+                    }
+                }
+                .Rule => v.col("rule", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: 8.0, bottom: 8.0 } }) { v =>
+                    v.decorative()
+                    v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(t.line()) }), w: .Fill, h: .Fixed { pt: 1.0 } })
+                }
+            }
+        }
+    }
+}
+
+fn mark_runs(t: raktui.Theme, spans: Vec<raktui.mark.Span>, p: raktui.Part, live: bool) -> Vec<raktui.Run> {
+    let plain = raktui.parts.tokens.TEXT_BASE_400
+    let strong = t.text(.Base, .Semibold).face
+    let medium = t.text(.Base, .Medium).face
+    let out: Vec<raktui.Run> = []
+    for s in spans {
+        let link = s.to.len() > 0
+        let one = if s.code {
+            let code = t.role(.Code)
+            raktui.Part { size: std.f32.min(code.size, p.size * 0.94), face: code.face, grown: code.grown, track: 0.0, upper: false, cast: .None, fg: if link { t.link() } else { t.accent_ink() }, ..p.clone() }
+        } else {
+            raktui.Part { face: if s.bold { strong } else if s.italic { medium } else { p.face }, fg: if link { t.link() } else if s.struck { t.ink_muted() } else { p.fg }, ..p.clone() }
+        }
+        one.underline = link
+        one.strike = s.struck
+        out.push(raktui.Run { said: s.text.clone(), part: plain, own: [one], to: s.to.clone() })
+    }
+    if live { out.push(raktui.Run { said: "", part: raktui.parts.ai.THREAD_CURSOR, caret: true }) }
+    out
+}
+
+fn mark_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spans: Vec<raktui.mark.Span>, p: raktui.Part, live: bool, on: |move MarkdownAct| -> Msg) {
+    raktui.rich_links(mut v, t, key, p, mark_runs(t, spans, p, live)) { move to => on(MarkdownAct.Follow { to: move to }) }
+}
+
+/// How wide a tick box is, which some looks write in letters.
+fn mark_tick<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) -> f32 {
+    let p = t.part(raktui.parts.choices.BOX_XS_OFF)
+    if t.manner.check[0].len() > 0 { v.measure_text(t.manner.check[0], p.font()) } else { p.w }
+}
+
+fn mark_list<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, first: Option<u64>, loose: bool, items: Vec<raktui.mark.Item>, state: MarkdownState, spec: MarkdownSpec, deep: u64, live: bool, on: |move MarkdownAct| -> Msg,
+) {
+    let p = mark_part(t, spec.size, .Regular)
+    // Numbers stand on one right edge, however many digits they have.
+    let wide: f32 = 0.0
+    if first is .Some(n) { wide = v.measure_text("${n + items.len()}.", p.font()) }
+    let ticks = items.len() > 0 && items[0].done is .Some(_)
+    let lead = if wide > 0.0 { wide + 8.0 } else if ticks { mark_tick(mut v, t) + 9.0 } else { 22.0 }
+    v.col("list", ui.Box { w: .Fill, h: .Hug, gap: if loose { 10.0 } else { 5.0 } }) { v =>
+        for i in 0..items.len() {
+            let it = items[i]
+            v.row_ix(i, ui.Box { w: .Fill, h: .Hug }) { v =>
+                v.row("mark", ui.Box { w: .Fixed { pt: lead }, h: .Fixed { pt: p.line() }, align: .Center, justify: if wide > 0.0 { .End } else { .Start }, pad: ui.Insets { left: if wide > 0.0 || ticks { 0.0 } else { 5.0 }, right: if wide > 0.0 { 8.0 } else { 0.0 }, top: 0.0, bottom: 0.0 } }) { v =>
+                    if it.done is .Some(done) {
+                        v.describe(if done { ui.CHECKED } else { 0u8 }, if done { t.say("Done") } else { t.say("Not done") })
+                        v.row("box", ui.Box { w: .Hug, h: .Hug }) { v => check_face(mut v, t, "face", if done { .On } else { .Off }, CheckboxSpec { size: .Xs }, .Rest) }
+                    } else if first is .Some(n) { raktui.text_in(mut v, "n", p, "${n + i}.", .Hug, t.ink_muted()) }
+                    else {
+                        v.decorative()
+                        let round: Option<ui.CornerRadii> = .Some(ui.CornerRadii.new(3.0, 3.0, 3.0, 3.0))
+                        let st = if deep % 2 == 0 { v.style(ui.Style { bg: .Some(t.ink_muted()), radii: round }) } else { v.style(ui.Style { border_w: 1.0, border: .Some(t.ink_muted()), radii: round }) }
+                        v.rect("dot", ui.Box { style: st, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+                    }
+                }
+                v.col("item", ui.Box { w: .Fill, h: .Hug }) { v => mark_blocks(mut v, t, it.blocks, state, spec, deep + 1, live && i + 1 == items.len(), on) }
+            }
+        }
+    }
+}
+
+fn mark_quote<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, kind: str, blocks: Vec<raktui.mark.Block>, state: MarkdownState, spec: MarkdownSpec, live: bool, on: |move MarkdownAct| -> Msg) {
+    if kind.len() == 0 {
+        v.row("quote", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { v =>
+            v.rect("bar", ui.Box { style: v.style(ui.Style { bg: .Some(t.line_strong()) }), w: .Fixed { pt: 3.0 }, h: .Fill })
+            v.col("inside", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: 2.0, bottom: 2.0 } }) { v => mark_blocks(mut v, t, blocks, state, spec, 0, live, on) }
+        }
+        return
+    }
+    let (tone, name): (raktui.Tone, str) = match kind { "tip" => (.Good, t.say("Tip")), "important" => (.Accent, t.say("Important")), "warning" => (.Warning, t.say("Warning")), "caution" => (.Critical, t.say("Caution")), _ => (.Info, t.say("Note")) }
+    let look = CalloutSpec { tone, title: name.clone() }
+    let title = t.part(callout_skin(look, 2))
+    let icon = t.part(callout_skin(look, 1))
+    raktui.box(mut v, t, "note", t.part(callout_skin(look, 0)), .Row, ui.Box { w: .Fill, h: .Hug, align: .Start }) { v =>
+        v.describe(0u8, name)
+        v.row("icon", ui.Box { w: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, bottom: 0.0, top: icon.margin.top } }) { v => raktui.icon(mut v, "i", tone_icon(tone), icon.w, icon.fg, .Bold) }
+        v.col("copy", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { v =>
+            raktui.prose(mut v, "title", title, name)
+            mark_blocks(mut v, t, blocks, state, spec, 0, live, on)
+        }
+    }
+}
+
+fn mark_code<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, language: str, source: str, on: |move MarkdownAct| -> Msg) {
+    v.stack("code", ui.Box { w: .Fill, h: .Hug }) { v =>
+        raktui.code_block(mut v, t, "block", source, raktui.CodeBlockSpec { title: if language.len() > 0 { language.clone() } else { t.say("Code") } })
+        v.row("top", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { left: 0.0, right: 3.0, top: 2.0, bottom: 0.0 } }) { v =>
+            let done = t.clipped(source)
+            raktui.icon_button(mut v, t, "copy", if done { t.say("Copied") } else { t.say("Copy") }, if done { raktui.icons.CHECK } else { raktui.icons.COPY }, raktui.ButtonSpec { variant: .Ghost, size: .Xs }, on(MarkdownAct.Copy { text: source.clone() }))
+        }
+    }
+}
+
+const MARK_CELL: f32 = 12.0
+
+/// How wide what a cell says is on one line, and its longest word.
+fn mark_wide<Msg>(mut v: ui.View<Msg>, runs: Vec<raktui.Run>) -> (f32, f32) {
+    let (all, most) = (0.0f32, 0.0f32)
+    for r in runs {
+        if r.own.len() > 0 {
+            let p = r.own[0]
+            all += v.measure_text(r.said, p.font())
+            for w in r.said.split(" ") { most = std.f32.max(most, v.measure_text(w, p.font())) }
+        }
+    }
+    (all, most)
+}
+
+/// How wide each column gets of `room`. One that needs less than an equal share gets what it needs, and the others divide the rest; none gets less
+/// than its longest word needs while there is room for that.
+fn mark_shares(want: Vec<f32>, least: Vec<f32>, room: f32) -> Vec<f32> {
+    let out: Vec<f32> = [0.0 for _ in want]
+    let (left, count) = (room, want.len())
+    let more = true
+    while more && count > 0 {
+        more = false
+        let each = left / count.to_f32()
+        for k in 0..want.len() { if out[k] == 0.0 && want[k] <= each { out[k] = want[k]; left -= want[k]; count -= 1; more = true } }
+    }
+    if count == 0 { return out }
+    let low: f32 = 0.0
+    for k in 0..want.len() { if out[k] == 0.0 { low += least[k] } }
+    for k in 0..want.len() { if out[k] == 0.0 { out[k] = if low >= left { least[k] * left / low } else { least[k] + (left - low) / count.to_f32() } } }
+    out
+}
+
+/// Columns as wide as what is in them; where that is too much, the wide ones give way.
+fn mark_table<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, sides: Vec<raktui.mark.Side>, rows: Vec<Vec<Vec<raktui.mark.Span>>>, spec: MarkdownSpec, on: |move MarkdownAct| -> Msg) {
+    let room = (match t.size_of(v.scope_id().child("table")) { .Some(s) => s.0, .None => v.width() }) - 2.0
+    let (want, least): (Vec<f32>, Vec<f32>) = ([], [])
+    let part = mark_part(t, spec.size, .Regular)
+    let head = raktui.Part { fg: t.ink_muted(), ..mark_part(t, spec.size, .Semibold) }
+    for k in 0..sides.len() {
+        let (w, m) = (0.0f32, 0.0f32)
+        for i in 0..rows.len() {
+            let (a, b) = mark_wide(mut v, mark_runs(t, rows[i][k], if i == 0 { head } else { part }, false))
+            w = std.f32.max(w, a)
+            m = std.f32.max(m, b)
+        }
+        want.push(w + MARK_CELL * 2.0 + 2.0)
+        least.push(std.f32.min(m, 180.0) + MARK_CELL * 2.0 + 2.0)
+    }
+    let wide = mark_shares(want, least, room)
+    let sum: f32 = 0.0
+    for w in wide { sum += w }
+    let code = t.part(raktui.parts.editors.CODE)
+    let frame = raktui.Part { pad: ui.Insets.zero(), bg: .Some(t.surface()), ..code.to_owned() }
+    v.col("table", ui.Box { w: .Fill, h: .Hug, align: .Start }) { v =>
+        let wear = raktui.Wear { clip: true }
+        let d = raktui.open(mut v, t, "frame", frame, .Col, ui.Box { w: .Fixed { pt: sum + code.edge.left + code.edge.right }, h: .Hug, pad: code.edge }, wear)
+        for i in 0..rows.len() {
+            if i > 0 { v.rect("rule$i", ui.Box { style: v.style(ui.Style { bg: .Some(t.line()) }), w: .Fill, h: .Fixed { pt: 1.0 } }) }
+            let st = if i == 0 { v.style(ui.Style { bg: .Some(t.head_ground()) }) } else { ui.StyleId.none() }
+            v.row_ix(i, ui.Box { style: st, w: .Fill, h: .Hug }) { v =>
+                for k in 0..sides.len() {
+                    let p = raktui.Part { center: sides[k] == .Middle, right: sides[k] == .Right, ..(if i == 0 { head } else { part }).clone() }
+                    v.col_ix(k, ui.Box { w: .Fixed { pt: wide[k] }, h: .Hug, pad: ui.Insets { left: MARK_CELL, right: MARK_CELL, top: 7.0, bottom: 7.0 } }) { v => mark_words(mut v, t, "cell", rows[i][k], p, false, on) }
+                }
+            }
+        }
+        raktui.close(mut v, move d, frame, wear)
+    }
+}

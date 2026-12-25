@@ -1,0 +1,772 @@
+/// Lays out boxes in rows, with lines between them that cross as little as possible and with frames
+/// around groups. Works from the top down. The other directions turn the result.
+namespace raktui.diagrams
+
+@derive(Copy, Eq, Show)
+pub enum Way { Down, Up, Right, Left }
+
+/// The outline of a box, which its lines end at.
+@derive(Copy, Eq, Show)
+pub enum Outline { Straight, Slanted, Round }
+
+@derive(Copy, Eq)
+struct Size { w: f32 = 0.0, h: f32 = 0.0 }
+struct Box { w: f32, h: f32, group: Option<u64> = .None, outline: Outline = .Straight, x: f32 = 0.0, y: f32 = 0.0 }
+/// A frame around boxes and other frames. `title` is the size of the words at its top.
+struct Frame { group: Option<u64> = .None, title: Size = Size {}, x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0, used: bool = false }
+/// An end of a line: a box, or a whole frame.
+@derive(Copy, Eq)
+enum End { Box(u64), Frame(u64) }
+struct Join {
+    from: End
+    to: End
+    /// How many rows it goes at least.
+    least: u64 = 1
+    /// The size of the words on it, and where their middle ends up.
+    label: Size = Size {}
+    at: Pt = Pt { x: 0.0, y: 0.0 }
+    /// Whether it has an arrow at its start, and at its end.
+    starts: bool = false
+    stops: bool = true
+    /// Whether the signs at its ends need places of their own.
+    apart: bool = false
+    points: Vec<Pt> = []
+    /// The points that lead behind the words, which the line leaves out.
+    cut: Option<(u64, u64)> = .None
+}
+struct Plan { boxes: Vec<Box>, frames: Vec<Frame> = [], joins: Vec<Join> = [], way: Way = .Down, w: f32 = 0.0, h: f32 = 0.0, row_gap: f32 = 46.0, box_gap: f32 = 28.0 }
+
+const STUB: f32 = 17.0
+priv const FRAME_PAD: f32 = 14.0
+/// More than this isn't readable, and takes long to work out.
+const MOST_BOXES: u64 = 220
+const MOST_JOINS: u64 = 400
+
+/// A place in a row: a box, or where a line passes, or room that a frame keeps.
+struct Spot { row: u64, w: f32, h: f32, box: Option<u64>, join: Option<u64>, group: Option<u64>, order: f64 = 0.0, x: f32 = 0.0 }
+struct Pass { from: u64, to: u64, join: u64, back: bool }
+
+struct Work {
+    spots: Vec<Spot> = []
+    rows: Vec<Vec<u64>> = []
+    passes: Vec<Pass> = []
+    above: Vec<Vec<u64>> = []
+    below: Vec<Vec<u64>> = []
+    /// What each spot should be in the middle of. Lines that go back up don't count.
+    near: Vec<Vec<u64>> = []
+    /// The first and last row of each frame.
+    spans: Vec<(u64, u64)> = []
+    place: Vec<u64> = []
+}
+
+/// The frames around a box or frame, the outermost first.
+fn Plan.around(p: Plan, group: Option<u64>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = group
+    while at is .Some(g) {
+        if out.contains(g) { break }
+        out.insert(0, g) catch { _ => {} }
+        at = p.frames[g].group
+    }
+    out
+}
+priv fn Plan.inside(p: Plan, group: Option<u64>, g: u64) -> bool { p.around(group).contains(g) }
+
+/// Gives everything its place.
+fn Plan.lay(mut p: Plan) {
+    let sideways = p.way == .Right || p.way == .Left
+    if sideways { p.turn() }
+    for i in 0..p.boxes.len() { for g in p.around(p.boxes[i].group) { p.frames[g].used = true } }
+    // The box at each end, and lines that go up turned round.
+    let ends: Vec<Option<(u64, u64)>> = [p.ends(j, false) for j in p.joins]
+    let back = p.turned(ends)
+    // One that goes up leaves a frame at its top and reaches one from below.
+    for j in 0..back.len() { if back[j] { ends[j] = p.ends(p.joins[j], true) } }
+    let labels = false
+    let twins: Map<str, u64> = Map.new()
+    for i in 0..p.joins.len() {
+        if p.joins[i].label.h > 0.0 { labels = true }
+        if ends[i] is .Some((a, b)) { let n = twins.get(pair(a, b)) ?? 0; twins.insert(pair(a, b), n + 1) }
+    }
+    // With words on lines or lines side by side, every second row is for those.
+    let twin = false
+    for e in ends { if e is .Some((a, b)) && (twins.get(pair(a, b)) ?? 0) > 1 { twin = true } }
+    let step: u64 = if labels || twin { 2 } else { 1 }
+    let gap = if step == 2 { p.row_gap * (if labels { 0.46 } else { 0.5 }) } else { p.row_gap }
+    let ties: Vec<Tie> = []
+    for i in 0..p.joins.len() {
+        let .Some((a, b)) = ends[i] else { continue }
+        if a == b { continue }
+        let (from, to) = if back[i] { (b, a) } else { (a, b) }
+        ties.push(Tie { from, to, pull: 1, least: (std.num.max(p.joins[i].least, 1) * step).to_i64() })
+        p.apart(p.joins[i], back[i], step, mut ties)
+    }
+    let ties = without_circles(p.boxes.len(), ties)
+    let row = settle(p.boxes.len(), ties, false)
+    let w = Work {}
+    p.fill(mut w, row, ends, back)
+    w.sort(p)
+    p.across(mut w, ends)
+    p.down(mut w, gap)
+    p.draw(w, ends, back, gap)
+    if sideways { p.turn() }
+    if p.way == .Up || p.way == .Left { p.flip() }
+}
+priv fn pair(a: u64, b: u64) -> str { "${std.num.min(a, b)}-${std.num.max(a, b)}" }
+
+/// Swaps across and down.
+priv fn Plan.turn(mut p: Plan) {
+    for b in mut p.boxes {
+        let (w, h, x, y) = (b.w, b.h, b.x, b.y)
+        b.w = h
+        b.h = w
+        b.x = y
+        b.y = x
+    }
+    for f in mut p.frames {
+        let (w, h, x, y) = (f.w, f.h, f.x, f.y)
+        f.w = h
+        f.h = w
+        f.x = y
+        f.y = x
+    }
+    for j in mut p.joins {
+        j.label = Size { w: j.label.h, h: j.label.w }
+        j.at = Pt { x: j.at.y, y: j.at.x }
+        j.points = [Pt { x: q.y, y: q.x } for q in j.points]
+    }
+    let w = p.w
+    p.w = p.h
+    p.h = w
+}
+/// Turns the rows round, so the first is last.
+priv fn Plan.flip(mut p: Plan) {
+    let side = p.way == .Left
+    for b in mut p.boxes { if side { b.x = p.w - b.x } else { b.y = p.h - b.y } }
+    for f in mut p.frames { if side { f.x = p.w - f.x - f.w } else { f.y = p.h - f.y - f.h } }
+    for j in mut p.joins {
+        j.at = if side { Pt { x: p.w - j.at.x, y: j.at.y } } else { Pt { x: j.at.x, y: p.h - j.at.y } }
+        j.points = [if side { Pt { x: p.w - q.x, y: q.y } } else { Pt { x: q.x, y: p.h - q.y } } for q in j.points]
+    }
+}
+
+/// The boxes a line goes between. A frame is stood for by one of its boxes: one that nothing in the
+/// frame comes after, or before.
+priv fn Plan.ends(p: Plan, j: Join, back: bool) -> Option<(u64, u64)> {
+    let a: Option<u64> = match j.from { .Box(i) => .Some(i), .Frame(g) => p.edge_of(g, !back) }
+    let b: Option<u64> = match j.to { .Box(i) => .Some(i), .Frame(g) => p.edge_of(g, back) }
+    if a is .Some(x) && b is .Some(y) { .Some((x, y)) } else { .None }
+}
+priv fn Plan.edge_of(p: Plan, g: u64, last: bool) -> Option<u64> {
+    let all = p.edges_of(g, last)
+    if all.len() == 0 { .None } else { .Some(all[(all.len() - 1) / 2]) }
+}
+priv fn Plan.edges_of(p: Plan, g: u64, last: bool) -> Vec<u64> {
+    let mine: Vec<bool> = [p.inside(b.group, g) for b in p.boxes]
+    let free = mine.clone()
+    for j in p.joins {
+        if j.from is .Box(a) && j.to is .Box(b) && mine[a] && mine[b] && a != b { if last { free[a] = false } else { free[b] = false } }
+    }
+    let out: Vec<u64> = [i for i in 0..p.boxes.len() if free[i]]
+    if out.len() > 0 { out } else { [i for i in 0..p.boxes.len() if mine[i]] }
+}
+/// Keeps all of one frame before all of another when a line goes from one to the other.
+priv fn Plan.apart(p: Plan, j: Join, back: bool, step: u64, mut ties: Vec<Tie>) {
+    if j.from is .Box(_) && j.to is .Box(_) { return }
+    let from: Vec<u64> = match j.from { .Box(i) => [i], .Frame(g) => p.edges_of(g, !back) }
+    let to: Vec<u64> = match j.to { .Box(i) => [i], .Frame(g) => p.edges_of(g, back) }
+    for a in from { for b in to { if a != b { ties.push(if back { Tie { from: b, to: a, pull: 0, least: step.to_i64() } } else { Tie { from: a, to: b, pull: 0, least: step.to_i64() } }) } } }
+}
+
+/// Which lines go up because they close a circle.
+priv fn Plan.turned(p: Plan, ends: Vec<Option<(u64, u64)>>) -> Vec<bool> {
+    let back: Vec<bool> = [false for _ in ends]
+    let out: Vec<Vec<u64>> = [[] for _ in p.boxes]
+    let into: Vec<u64> = [0 for _ in p.boxes]
+    for i in 0..ends.len() { if ends[i] is .Some((a, b)) && a != b { out[a].push(i); into[b] += 1 } }
+    // 0 is new, 1 is on the way here, 2 is done.
+    let state: Vec<u64> = [0 for _ in p.boxes]
+    let starts: Vec<u64> = [i for i in 0..p.boxes.len() if into[i] == 0]
+    for i in 0..p.boxes.len() { if into[i] > 0 { starts.push(i) } }
+    for s in starts {
+        if state[s] != 0 { continue }
+        let path: Vec<(u64, u64)> = [(s, 0)]
+        state[s] = 1
+        while path.len() > 0 {
+            let top = path.len() - 1
+            let (here, k) = path[top]
+            if k == out[here].len() { state[here] = 2; let _ = path.pop() catch { _ => (0u64, 0u64) }; continue }
+            path[top] = (here, k + 1)
+            let i = out[here][k]
+            let .Some((_, next)) = ends[i] else { continue }
+            if state[next] == 1 { back[i] = true } else if state[next] == 0 { state[next] = 1; path.push((next, 0)) }
+        }
+    }
+    back
+}
+/// Leaves out ties that would run in a circle, which those between frames can.
+priv fn without_circles(count: u64, ties: Vec<Tie>) -> Vec<Tie> {
+    let out: Vec<Tie> = []
+    let next: Vec<Vec<u64>> = [[] for _ in 0..count]
+    for strong in [true, false] {
+        for t in ties {
+            if (t.pull > 0) != strong { continue }
+            if reaches(next, t.to, t.from) { continue }
+            next[t.from].push(t.to)
+            out.push(t)
+        }
+    }
+    out
+}
+priv fn reaches(next: Vec<Vec<u64>>, from: u64, to: u64) -> bool {
+    let seen: Vec<bool> = [false for _ in next]
+    let todo: Vec<u64> = [from]
+    seen[from] = true
+    let k: u64 = 0
+    while k < todo.len() {
+        if todo[k] == to { return true }
+        for n in next[todo[k]] { if !seen[n] { seen[n] = true; todo.push(n) } }
+        k += 1
+    }
+    false
+}
+
+/// Puts the boxes in their rows, and a spot in every row that a line passes.
+priv fn Plan.fill(p: Plan, mut w: Work, row: Vec<i64>, ends: Vec<Option<(u64, u64)>>, back: Vec<bool>) {
+    let last: u64 = 0
+    for i in 0..p.boxes.len() {
+        let r = row[i].to_u64()
+        last = std.num.max(last, r)
+        // A line back to its own box needs room beside it.
+        let loop_room: f32 = 0.0
+        for j in 0..ends.len() { if ends[j] is .Some((a, b)) && a == i && b == i { loop_room = up(loop_room, 26.0 + p.joins[j].label.w) } }
+        w.spots.push(Spot { row: r, w: p.boxes[i].w + loop_room * 2.0, h: p.boxes[i].h, box: .Some(i), join: .None, group: p.boxes[i].group })
+    }
+    for j in 0..p.joins.len() {
+        let .Some((a, b)) = ends[j] else { continue }
+        if a == b { continue }
+        let (from, to) = if back[j] { (b, a) } else { (a, b) }
+        let (r0, r1) = (row[from].to_u64(), row[to].to_u64())
+        let group = p.shared(p.boxes[from].group, p.boxes[to].group)
+        let was = from
+        for r in r0 + 1..r1 {
+            let words = p.joins[j].label.h > 0.0 && r == r0 + (r1 - r0) / 2
+            let (lw, lh) = if words { (p.joins[j].label.w, p.joins[j].label.h) } else { (1.0f32, 0.0f32) }
+            w.spots.push(Spot { row: r, w: lw, h: lh, box: .None, join: .Some(j), group })
+            w.passes.push(Pass { from: was, to: w.spots.len() - 1, join: j, back: back[j] })
+            was = w.spots.len() - 1
+        }
+        w.passes.push(Pass { from: was, to, join: j, back: back[j] })
+    }
+    for g in 0..p.frames.len() {
+        let (first, end) = (last + 1, 0u64)
+        for i in 0..p.boxes.len() { if p.inside(p.boxes[i].group, g) { first = std.num.min(first, row[i].to_u64()); end = std.num.max(end, row[i].to_u64()) } }
+        w.spans.push((first, end))
+        if !p.frames[g].used { continue }
+        for r in first..=end {
+            let there = false
+            for s in w.spots { if s.row == r && p.inside(s.group, g) { there = true } }
+            if !there { w.spots.push(Spot { row: r, w: 1.0, h: 0.0, box: .None, join: .None, group: .Some(g) }) }
+        }
+    }
+    w.rows = [[] for _ in 0..=last]
+    w.above = [[] for _ in w.spots]
+    w.below = [[] for _ in w.spots]
+    w.near = [[] for _ in w.spots]
+    for q in w.passes {
+        w.above[q.to].push(q.from)
+        w.below[q.from].push(q.to)
+        if !q.back { w.near[q.from].push(q.to); w.near[q.to].push(q.from) }
+    }
+    // Starts in the order things were written, each followed by what hangs on it.
+    let seen: Vec<bool> = [false for _ in w.spots]
+    for s in 0..w.spots.len() {
+        if seen[s] || w.above[s].len() > 0 { continue }
+        let todo: Vec<u64> = [s]
+        while todo.len() > 0 {
+            let here = todo.pop() catch { _ => 0u64 }
+            if seen[here] { continue }
+            seen[here] = true
+            w.rows[w.spots[here].row].push(here)
+            let k = w.below[here].len()
+            while k > 0 { k -= 1; todo.push(w.below[here][k]) }
+        }
+    }
+    w.place = [0 for _ in w.spots]
+    w.note()
+}
+/// The innermost frame around both.
+priv fn Plan.shared(p: Plan, a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let (x, y) = (p.around(a), p.around(b))
+    let out: Option<u64> = .None
+    for i in 0..std.num.min(x.len(), y.len()) { if x[i] == y[i] { out = .Some(x[i]) } else { break } }
+    out
+}
+priv fn Work.note(mut w: Work) { for r in w.rows { for k in 0..r.len() { w.place[r[k]] = k } } }
+
+/// Orders every row so that few lines cross.
+priv fn Work.sort(mut w: Work, p: Plan) {
+    let count = p.frames.len()
+    let frames: Vec<Vec<u64>> = [p.around(s.group) for s in w.spots]
+    w.arrange(p, frames, 0, false)
+    let best = w.rows.clone()
+    let least = w.crossings()
+    let still: u64 = 0
+    for turn in 1..=24 {
+        if least == 0 && turn > 1 && count == 0 { break }
+        w.arrange(p, frames, turn, true)
+        w.nudge()
+        let now = w.crossings()
+        if now < least { least = now; best = w.rows.clone(); still = 0 } else { still += 1 }
+        if still > 6 { break }
+    }
+    w.rows = best
+    w.note()
+}
+
+/// Goes through the rows, down or up, and puts each spot near what it is joined to. Frames stay whole.
+priv fn Work.arrange(mut w: Work, p: Plan, frames: Vec<Vec<u64>>, turn: u64, move_them: bool) {
+    let down = turn % 2 == 1 || !move_them
+    // Where each frame is over all of its rows, so that two of them never change sides.
+    let sum: Vec<f64> = [0.0 for _ in p.frames]
+    let n: Vec<f64> = [0.0 for _ in p.frames]
+    for r in w.rows { for k in 0..r.len() { for g in frames[r[k]] { sum[g] += (k.to_f64() + 0.5) / r.len().to_f64(); n[g] += 1.0 } } }
+    let mean: Vec<f64> = [if n[g] > 0.0 { sum[g] / n[g] } else { 0.0 } for g in 0..p.frames.len()]
+    for i in 0..w.rows.len() {
+        let r = if down { i } else { w.rows.len() - 1 - i }
+        let row = w.rows[r].clone()
+        for k in 0..row.len() {
+            let s = row[k]
+            let near = if down { w.above[s].clone() } else { w.below[s].clone() }
+            let at = k.to_f64()
+            if move_them && near.len() > 0 {
+                let total = 0.0f64
+                for x in near { total += w.place[x].to_f64() / std.num.max(w.rows[w.spots[x].row].len(), 1).to_f64() }
+                at = total / near.len().to_f64() * row.len().to_f64()
+            }
+            w.spots[s].order = at
+        }
+        let next: Vec<u64> = []
+        w.group(row, frames, 0, mean, mut next)
+        w.rows[r] = next
+        for k in 0..w.rows[r].len() { w.place[w.rows[r][k]] = k }
+    }
+}
+/// Orders `all`, which are in the same frames up to `deep`, and what is in a frame together.
+priv fn Work.group(w: Work, all: Vec<u64>, frames: Vec<Vec<u64>>, deep: u64, mean: Vec<f64>, mut out: Vec<u64>) {
+    // Each unit is one spot, or a frame with its spots.
+    let units: Vec<(f64, Option<u64>, Vec<u64>)> = []
+    for s in all {
+        if frames[s].len() > deep {
+            let g = frames[s][deep]
+            let found = false
+            for u in mut units { if u.1 == .Some(g) { u.2.push(s); found = true } }
+            if !found { units.push((0.0, .Some(g), [s])) }
+        } else { units.push((w.spots[s].order, .None, [s])) }
+    }
+    for u in mut units { if u.1 is .Some(_) {
+        let total = 0.0f64
+        for s in u.2 { total += w.spots[s].order }
+        u.0 = total / u.2.len().to_f64()
+    } }
+    let order: Vec<u64> = [i for i in 0..units.len()]
+    settle_by(mut order, [u.0 for u in units])
+    // The frames among them go in the order they have everywhere.
+    let slots: Vec<u64> = [k for k in 0..order.len() if units[order[k]].1 is .Some(_)]
+    let held: Vec<u64> = [order[k] for k in slots]
+    let keys: Vec<f64> = [match u.1 { .Some(g) => mean[g] + g.to_f64() * 0.000001, .None => 0.0 } for u in units]
+    settle_by(mut held, keys)
+    for k in 0..slots.len() { order[slots[k]] = held[k] }
+    for i in order {
+        if units[i].1 is .Some(_) { w.group(units[i].2, frames, deep + 1, mean, mut out) } else { out.push(units[i].2[0]) }
+    }
+}
+/// Sorts `order` by the key of each, and keeps equals as they are.
+priv fn settle_by(mut order: Vec<u64>, keys: Vec<f64>) {
+    for i in 1..order.len() {
+        let x = order[i]
+        let k = i
+        while k > 0 && keys[order[k - 1]] > keys[x] + 0.000000001 { order[k] = order[k - 1]; k -= 1 }
+        order[k] = x
+    }
+}
+/// Swaps neighbours in the same frame when that saves a crossing.
+priv fn Work.nudge(mut w: Work) {
+    for _ in 0..4 {
+        let better = false
+        for r in 0..w.rows.len() {
+            for k in 1..w.rows[r].len() {
+                let (a, b) = (w.rows[r][k - 1], w.rows[r][k])
+                if w.spots[a].group != w.spots[b].group { continue }
+                if w.cross(a, b) > w.cross(b, a) {
+                    w.rows[r][k - 1] = b
+                    w.rows[r][k] = a
+                    w.place[a] = k
+                    w.place[b] = k - 1
+                    better = true
+                }
+            }
+        }
+        if !better { break }
+    }
+}
+/// Crossings between the lines of `a` and `b` when `a` is on the left.
+priv fn Work.cross(w: Work, a: u64, b: u64) -> u64 {
+    let n: u64 = 0
+    for x in w.above[a] { for y in w.above[b] { if w.place[x] > w.place[y] { n += 1 } } }
+    for x in w.below[a] { for y in w.below[b] { if w.place[x] > w.place[y] { n += 1 } } }
+    n
+}
+priv fn Work.crossings(w: Work) -> u64 {
+    let n: u64 = 0
+    for i in 0..w.passes.len() {
+        let a = w.passes[i]
+        for k in i + 1..w.passes.len() {
+            let b = w.passes[k]
+            if w.spots[a.from].row != w.spots[b.from].row { continue }
+            let (x, y) = (w.place[a.from], w.place[b.from])
+            let (z, q) = (w.place[a.to], w.place[b.to])
+            if x < y && z > q || x > y && z < q { n += 1 }
+        }
+    }
+    n
+}
+
+/// Finds the place of everything in its row.
+priv fn Plan.across(mut p: Plan, mut w: Work, ends: Vec<Option<(u64, u64)>>) {
+    let base = w.spots.len()
+    let count = base + 2 * p.frames.len()
+    let sideways = p.way == .Right || p.way == .Left
+    let ties: Vec<Tie> = []
+    for s in 0..base {
+        if w.spots[s].group is .Some(g) {
+            let half = whole(w.spots[s].w / 2.0 + FRAME_PAD)
+            ties.push(Tie { from: at_left(base, g), to: s, pull: 0, least: half + (if sideways { whole(p.frames[g].title.w) } else { 0 }) })
+            ties.push(Tie { from: s, to: at_left(base, g) + 1, pull: 0, least: half })
+        }
+    }
+    for g in 0..p.frames.len() {
+        if !p.frames[g].used { continue }
+        let title = if sideways { 0.0 } else { p.frames[g].title.w + 2.0 * FRAME_PAD }
+        ties.push(Tie { from: at_left(base, g), to: at_left(base, g) + 1, pull: 2, least: whole(title) })
+        if p.frames[g].group is .Some(o) {
+            ties.push(Tie { from: at_left(base, o), to: at_left(base, g), pull: 0, least: whole(FRAME_PAD) + (if sideways { whole(p.frames[o].title.w) } else { 0 }) })
+            ties.push(Tie { from: at_left(base, g) + 1, to: at_left(base, o) + 1, pull: 0, least: whole(FRAME_PAD) })
+        }
+    }
+    for r in w.rows {
+        for k in 1..r.len() {
+            let (a, b) = (r[k - 1], r[k])
+            let (x, y) = (p.around(w.spots[a].group), p.around(w.spots[b].group))
+            let same: u64 = 0
+            while same < x.len() && same < y.len() && x[same] == y[same] { same += 1 }
+            let (from, half_a) = if x.len() > same { (at_left(base, x[same]) + 1, 0.0f32) } else { (a, w.spots[a].w / 2.0) }
+            let (to, half_b) = if y.len() > same { (at_left(base, y[same]), 0.0f32) } else { (b, w.spots[b].w / 2.0) }
+            let thin = w.spots[a].box is .None && w.spots[b].box is .None
+            let gap = if thin { 16.0 } else if w.spots[a].box is .None || w.spots[b].box is .None { 20.0 } else { p.box_gap }
+            ties.push(Tie { from, to, pull: 0, least: whole(half_a + half_b + gap) })
+        }
+    }
+    // Long lines pull harder, so they end up straight.
+    let next = count
+    for q in w.passes {
+        let (a, b) = (w.spots[q.from].box is .None, w.spots[q.to].box is .None)
+        let pull: i64 = if a && b { 32 } else if q.back { 0 } else if a || b { 8 } else { 4 }
+        ties.push(Tie { from: next, to: q.from, pull, least: 0 })
+        ties.push(Tie { from: next, to: q.to, pull, least: 0 })
+        next += 1
+    }
+    let at = settle(next, ties, true)
+    let least = at[0]
+    for s in 0..base { least = std.num.min(least, at[s]) }
+    for s in 0..base { w.spots[s].x = at[s].to_f32() }
+    for g in 0..p.frames.len() {
+        p.frames[g].x = at[at_left(base, g)].to_f32()
+        p.frames[g].w = at[at_left(base, g) + 1].to_f32() - p.frames[g].x
+    }
+    w.even(p)
+    w.even_all(p)
+    w.pull_back(p)
+    let (from, to) = (1000000.0f32, 0.0f32)
+    for s in w.spots { from = low(from, s.x - s.w / 2.0); to = up(to, s.x + s.w / 2.0) }
+    for f in p.frames { if f.used { from = low(from, f.x); to = up(to, f.x + f.w) } }
+    for s in mut w.spots { s.x -= from }
+    for f in mut p.frames { f.x -= from }
+    p.w = to - from
+}
+/// The numbers of a frame's left and right side come after those of the spots.
+priv fn at_left(base: u64, g: u64) -> u64 { base + 2 * g }
+priv fn whole(x: f32) -> i64 { std.f32.ceil(x).to_i64() }
+
+/// Moves each box to the middle of the places that suit its lines as well.
+priv fn Work.even(mut w: Work, p: Plan) {
+    for turn in 0..6 {
+        for i in 0..w.rows.len() {
+            let r = if turn % 2 == 0 { i } else { w.rows.len() - 1 - i }
+            let row = w.rows[r].clone()
+            for k in 0..row.len() {
+                let s = row[k]
+                if w.spots[s].box is .None { continue }
+                let near: Vec<f64> = [w.spots[x].x.to_f64() for x in w.near[s]]
+                if near.len() == 0 || near.len() % 2 == 1 { continue }
+                // Between one above and one below, one bend is better than two.
+                if near.len() == 2 && (w.spots[w.near[s][0]].row < w.spots[s].row) != (w.spots[w.near[s][1]].row < w.spots[s].row) { continue }
+                let order: Vec<u64> = [j for j in 0..near.len()]
+                settle_by(mut order, near)
+                let (a, b) = (near[order[near.len() / 2 - 1]].to_f32(), near[order[near.len() / 2]].to_f32())
+                let want = (a + b) / 2.0
+                // As far as the neighbours and the frame allow.
+                let half = w.spots[s].w / 2.0
+                if k > 0 { want = up(want, w.edge(p, row[k - 1], s, true) + half) }
+                if k + 1 < row.len() { want = low(want, w.edge(p, row[k + 1], s, false) - half) }
+                if w.spots[s].group is .Some(g) {
+                    want = up(want, p.frames[g].x + FRAME_PAD + half)
+                    want = low(want, p.frames[g].x + p.frames[g].w - FRAME_PAD - half)
+                }
+                if want >= low(a, w.spots[s].x) - 0.5 && want <= up(b, w.spots[s].x) + 0.5 { w.spots[s].x = want }
+            }
+        }
+    }
+}
+/// The same for a box with everything that hangs straight on its other side, all moved together.
+priv fn Work.even_all(mut w: Work, p: Plan) {
+    for up_side in [true, false] {
+        for i in 0..w.rows.len() {
+            let row = w.rows[if up_side { i } else { w.rows.len() - 1 - i }].clone()
+            for s in row {
+                if w.spots[s].box is .None { continue }
+                let here = w.spots[s].row
+                let ends: Vec<u64> = [x for x in w.near[s] if (w.spots[x].row < here) == up_side]
+                if ends.len() < 2 || ends.len() % 2 == 1 || ends.len() == w.near[s].len() { continue }
+                let block: Vec<u64> = [s]
+                let free = true
+                let k: u64 = 0
+                while k < block.len() && free {
+                    for x in w.near[block[k]] {
+                        if k == 0 && ends.contains(x) || block.contains(x) { continue }
+                        if ends.contains(x) || std.f32.abs(w.spots[x].x - w.spots[s].x) > 0.5 { free = false; break }
+                        block.push(x)
+                    }
+                    k += 1
+                }
+                if !free { continue }
+                let near: Vec<f64> = [w.spots[x].x.to_f64() for x in ends]
+                let order: Vec<u64> = [j for j in 0..near.len()]
+                settle_by(mut order, near)
+                let by = (near[order[near.len() / 2 - 1]] + near[order[near.len() / 2]]).to_f32() / 2.0 - w.spots[s].x
+                for x in block {
+                    let (all, at, half, was) = (w.rows[w.spots[x].row].clone(), w.place[x], w.spots[x].w / 2.0, w.spots[x].x)
+                    if at > 0 { by = up(by, w.edge(p, all[at - 1], x, true) + half - was) }
+                    if at + 1 < all.len() { by = low(by, w.edge(p, all[at + 1], x, false) - half - was) }
+                    if w.spots[x].group is .Some(g) {
+                        by = up(by, p.frames[g].x + FRAME_PAD + half - was)
+                        by = low(by, p.frames[g].x + p.frames[g].w - FRAME_PAD - half - was)
+                    }
+                }
+                for x in block { w.spots[x].x += by }
+            }
+        }
+    }
+}
+/// Lines that go back up pull at nothing, so they come last: as near to their ends as there is room.
+priv fn Work.pull_back(mut w: Work, p: Plan) {
+    for j in 0..p.joins.len() {
+        let all: Vec<u64> = [q.to for q in w.passes if q.join == j && q.back && w.spots[q.to].box is .None]
+        if all.len() == 0 { continue }
+        let (least, most, ends) = (-1000000.0f32, 1000000.0f32, 0.0f32)
+        for q in w.passes { if q.join == j { if w.spots[q.from].box is .Some(_) { ends += w.spots[q.from].x / 2.0 }; if w.spots[q.to].box is .Some(_) { ends += w.spots[q.to].x / 2.0 } } }
+        for s in all {
+            let (row, k, half) = (w.rows[w.spots[s].row].clone(), w.place[s], w.spots[s].w / 2.0)
+            if k > 0 { least = up(least, w.edge(p, row[k - 1], s, true) + half) }
+            if k + 1 < row.len() { most = low(most, w.edge(p, row[k + 1], s, false) - half) }
+            if w.spots[s].group is .Some(g) {
+                least = up(least, p.frames[g].x + FRAME_PAD + half)
+                most = low(most, p.frames[g].x + p.frames[g].w - FRAME_PAD - half)
+            }
+        }
+        if least > most { continue }
+        for s in all { w.spots[s].x = low(up(ends, least), most) }
+    }
+}
+/// How far `s` may go towards its neighbour `other`.
+priv fn Work.edge(w: Work, p: Plan, other: u64, s: u64, left: bool) -> f32 {
+    let (x, y) = (p.around(w.spots[other].group), p.around(w.spots[s].group))
+    let same: u64 = 0
+    while same < x.len() && same < y.len() && x[same] == y[same] { same += 1 }
+    let gap = if w.spots[other].box is .None { 20.0 } else { p.box_gap }
+    if x.len() > same { let f: view Frame = p.frames[x[same]]; return if left { f.x + f.w + gap } else { f.x - gap } }
+    if left { w.spots[other].x + w.spots[other].w / 2.0 + gap } else { w.spots[other].x - w.spots[other].w / 2.0 - gap }
+}
+
+/// Finds the height of every row. `rows` in `Work` stays, and the boxes get their places.
+priv fn Plan.down(mut p: Plan, mut w: Work, gap: f32) {
+    let sideways = p.way == .Right || p.way == .Left
+    let tops: Vec<f32> = []
+    let ends: Vec<f32> = []
+    let y: f32 = 0.0
+    for r in 0..w.rows.len() {
+        let (title, foot) = (0.0f32, 0.0f32)
+        for g in 0..p.frames.len() {
+            if !p.frames[g].used { continue }
+            // The frames that start in this row, one inside the other.
+            if w.spans[g].0 == r { let n: f32 = 0.0; for o in p.around(.Some(g)) { if w.spans[o].0 == r { n += FRAME_PAD + (if sideways { 0.0 } else { p.frames[o].title.h }) } }; title = up(title, n) }
+            if r > 0 && w.spans[g].1 == r - 1 { let n: f32 = 0.0; for o in p.around(.Some(g)) { if w.spans[o].1 == r - 1 { n += FRAME_PAD } }; foot = up(foot, n) }
+        }
+        let tall: f32 = 0.0
+        for s in w.rows[r] { tall = up(tall, w.spots[s].h) }
+        y += title + foot + (if r > 0 { gap } else { 0.0 })
+        tops.push(y)
+        y += tall
+        ends.push(y)
+    }
+    let foot: f32 = 0.0
+    for g in 0..p.frames.len() { if p.frames[g].used && w.spans[g].1 + 1 == w.rows.len() { let n: f32 = 0.0; for o in p.around(.Some(g)) { if w.spans[o].1 + 1 == w.rows.len() { n += FRAME_PAD } }; foot = up(foot, n) } }
+    p.h = y + foot
+    for s in w.spots { if s.box is .Some(i) { p.boxes[i].x = s.x; p.boxes[i].y = (tops[s.row] + ends[s.row]) / 2.0 } }
+    // From the innermost frame out, since a frame starts above those in it.
+    let order: Vec<u64> = [g for g in 0..p.frames.len() if p.frames[g].used]
+    settle_by(mut order, [-(p.around(.Some(g)).len().to_f64()) for g in 0..p.frames.len()])
+    let high: Vec<f32> = [1000000.0 for _ in p.frames]
+    let deep: Vec<f32> = [0.0 for _ in p.frames]
+    for g in order {
+        let (r0, r1) = w.spans[g]
+        let a = low(high[g], tops[r0]) - FRAME_PAD - (if sideways { 0.0 } else { p.frames[g].title.h })
+        let b = up(deep[g], ends[r1]) + FRAME_PAD
+        p.frames[g].y = a
+        p.frames[g].h = b - a
+        if p.frames[g].group is .Some(o) { high[o] = low(high[o], a); deep[o] = up(deep[o], b) }
+    }
+    for s in 0..w.spots.len() { w.spots[s].order = tops[w.spots[s].row].to_f64(); w.spots[s].h = ends[w.spots[s].row] - tops[w.spots[s].row] }
+}
+
+/// Draws the lines through their spots.
+priv fn Plan.draw(mut p: Plan, w: Work, ends: Vec<Option<(u64, u64)>>, back: Vec<bool>, gap: f32) {
+    let ports = p.ports(w, ends, back)
+    for j in 0..p.joins.len() {
+        let .Some((a, b)) = ends[j] else { continue }
+        if a == b {
+            let (x, y, hw, hh) = (p.boxes[a].x, p.boxes[a].y, p.boxes[a].w / 2.0, p.boxes[a].h / 2.0)
+            let (y0, y1) = (y - hh * 0.4, y + hh * 0.4)
+            let round = p.boxes[a].outline != .Straight
+            let x0 = x + (if round { hw * 0.6 } else { hw })
+            p.joins[j].points = [Pt { x: x0, y: y0 }, Pt { x: x + hw + 30.0, y: y0 - 8.0 }, Pt { x: x + hw + 30.0, y: y1 + 8.0 }, Pt { x: x0, y: y1 }]
+            p.joins[j].at = Pt { x: x + hw + 26.0 + p.joins[j].label.w / 2.0, y }
+            continue
+        }
+        let (from, to) = if back[j] { (b, a) } else { (a, b) }
+        let (end_a, end_b) = if back[j] { (p.joins[j].to, p.joins[j].from) } else { (p.joins[j].from, p.joins[j].to) }
+        let spots: Vec<u64> = [q.to for q in w.passes if q.join == j && q.to != to]
+        let start = Pt { x: p.boxes[from].x + ports[j].0, y: match end_a { .Box(_) => p.boxes[from].y + p.boxes[from].reach(ports[j].0), .Frame(g) => p.frames[g].y + p.frames[g].h } }
+        let end = Pt { x: p.boxes[to].x + ports[j].1, y: match end_b { .Box(_) => p.boxes[to].y - p.boxes[to].reach(ports[j].1), .Frame(g) => p.frames[g].y } }
+        // A small step to the side looks like a mistake, so such a line goes straight down.
+        let direct = true
+        for s in spots { if p.joins[j].label.h > 0.0 || spots.len() > 1 || w.crowded(s, low(start.x, end.x), up(start.x, end.x)) { direct = false } }
+        let limit = low(p.boxes[from].w, p.boxes[to].w) * 0.3
+        if direct && std.f32.abs(start.x - end.x) < low(limit, 14.0) {
+            if end_a is .Frame(_) || p.boxes[from].outline == .Straight { start.x = end.x } else if end_b is .Frame(_) || p.boxes[to].outline == .Straight { end.x = start.x }
+        }
+        let line: Vec<Pt> = [start]
+        let row = w.spots[from]
+        // Past taller boxes of the same row it goes straight on.
+        // Signs and small words at its ends need a straight piece.
+        let stub: f32 = if p.joins[j].apart { STUB } else { 0.0 }
+        if end_a is .Box(_) { run(mut line, Pt { x: start.x, y: up(row.order.to_f32() + row.h, start.y + stub) }) }
+        for s in spots {
+            let spot: view Spot = w.spots[s]
+            let labelled = p.joins[j].label.h > 0.0 && spot.w > 1.5
+            if labelled { p.joins[j].at = Pt { x: spot.x, y: spot.order.to_f32() + spot.h / 2.0 } }
+            else if spots.len() == 1 && !w.crowded(s, low(start.x, end.x), up(start.x, end.x)) { continue }
+            bend(mut line, Pt { x: spot.x, y: spot.order.to_f32() })
+            if labelled {
+                let half = p.joins[j].label.h / 2.0
+                run(mut line, Pt { x: spot.x, y: p.joins[j].at.y - half })
+                let k = line.len() - 1
+                run(mut line, Pt { x: spot.x, y: p.joins[j].at.y + half })
+                p.joins[j].cut = .Some((k, line.len() - 1))
+            }
+            run(mut line, Pt { x: spot.x, y: spot.order.to_f32() + spot.h })
+        }
+        let row = w.spots[to]
+        if end_b is .Box(_) { bend(mut line, Pt { x: end.x, y: low(row.order.to_f32(), end.y - stub) }) }
+        if end_b is .Box(_) { run(mut line, end) } else { bend(mut line, end) }
+        if back[j] {
+            line = [line[line.len() - 1 - i] for i in 0..line.len()]
+            if p.joins[j].cut is .Some((a, b)) { p.joins[j].cut = .Some((line.len() - 1 - b, line.len() - 1 - a)) }
+        }
+        p.joins[j].points = line
+    }
+}
+/// Whether anything but `s` is in its row between two places.
+priv fn Work.crowded(w: Work, s: u64, from: f32, to: f32) -> bool {
+    for o in w.rows[w.spots[s].row] {
+        let x: view Spot = w.spots[o]
+        if o != s && x.w > 1.5 && x.x + x.w / 2.0 > from - 6.0 && x.x - x.w / 2.0 < to + 6.0 { return true }
+        // Two lines between the same boxes keep apart.
+        if o != s && x.join is .Some(_) && w.above[o].len() == 1 && w.above[s].len() == 1 && w.above[o][0] == w.above[s][0] && w.below[o].len() == 1 && w.below[s].len() == 1 && w.below[o][0] == w.below[s][0] { return true }
+    }
+    false
+}
+priv fn bend(mut line: Vec<Pt>, to: Pt) {
+    let from = line[line.len() - 1]
+    if std.f32.abs(from.x - to.x) < 0.5 { run(mut line, Pt { x: to.x, y: to.y }); return }
+    let middle = (from.y + to.y) / 2.0
+    line.push(Pt { x: from.x, y: middle })
+    line.push(Pt { x: to.x, y: middle })
+    line.push(to)
+}
+priv fn run(mut line: Vec<Pt>, to: Pt) {
+    let from = line[line.len() - 1]
+    if std.f32.abs(from.y - to.y) < 0.5 && std.f32.abs(from.x - to.x) < 0.5 { return }
+    line.push(from)
+    line.push(to)
+    line.push(to)
+}
+/// How far its outline is from its middle, `dx` to the side.
+priv fn Box.reach(b: Box, dx: f32) -> f32 {
+    let (hw, hh) = (up(b.w / 2.0, 1.0), b.h / 2.0)
+    let share = low(std.f32.abs(dx) / hw, 1.0)
+    match b.outline { .Straight => hh, .Slanted => hh * (1.0 - share), .Round => hh * std.f32.sqrt(1.0 - share * share) }
+}
+
+/// Where each line leaves its first box and reaches its last, from their middles. Lines share the
+/// middle, unless some have an arrow there and others don't, which would be hard to tell apart.
+priv fn Plan.ports(p: Plan, w: Work, ends: Vec<Option<(u64, u64)>>, back: Vec<bool>) -> Vec<(f32, f32)> {
+    let out: Vec<(f32, f32)> = [(0.0, 0.0) for _ in p.joins]
+    // First those that end at a box, and then those at a frame.
+    for i in 0..p.boxes.len() + p.frames.len() {
+        let wide = if i < p.boxes.len() { p.boxes[i].w } else { p.frames[i - p.boxes.len()].w }
+        for top in [true, false] {
+            // The line, whether it has an arrow here, and where it comes from.
+            let all: Vec<(u64, bool)> = []
+            let xs: Vec<f64> = []
+            for j in 0..p.joins.len() {
+                let .Some((a, b)) = ends[j] else { continue }
+                if a == b { continue }
+                let (from, to) = if back[j] { (b, a) } else { (a, b) }
+                let end = if top == back[j] { p.joins[j].from } else { p.joins[j].to }
+                if (match end { .Box(k) => k, .Frame(g) => p.boxes.len() + g }) != i { continue }
+                let first = top == back[j]
+                all.push((j, if first { p.joins[j].starts } else { p.joins[j].stops }))
+                let x = 0.0f32
+                for q in w.passes { if q.join == j { if top && q.to == to { x = w.spots[q.from].x } else if !top && q.from == from { x = w.spots[q.to].x } } }
+                xs.push(x.to_f64())
+            }
+            let same = true
+            let apart = false
+            for x in all { if x.1 != all[0].1 { same = false }; if p.joins[x.0].apart { apart = true; same = false } }
+            if same { continue }
+            let order: Vec<u64> = [k for k in 0..all.len()]
+            settle_by(mut order, xs)
+            let step = low(if apart { 26.0 } else { 16.0 }, wide * 0.6 / all.len().to_f32())
+            // The middle is for the lines that go on, so that those are straight.
+            let on: Vec<u64> = [k for k in 0..order.len() if !back[all[order[k]].0]]
+            let middle = if on.len() == 0 { (order.len() - 1).to_f32() / 2.0 } else { (on[0] + on[on.len() - 1]).to_f32() / 2.0 }
+            for k in 0..order.len() {
+                let dx = (k.to_f32() - middle) * step
+                let j = all[order[k]].0
+                if top { out[j].1 = dx } else { out[j].0 = dx }
+            }
+        }
+    }
+    out
+}

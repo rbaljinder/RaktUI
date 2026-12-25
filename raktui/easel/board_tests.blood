@@ -1,0 +1,283 @@
+namespace raktui.easel.board_tests
+
+priv fn pt(x: f32, y: f32) -> raktui.easel.Pt { raktui.easel.Pt { x, y } }
+priv fn drag(mut e: raktui.easel.Easel, a: raktui.easel.Pt, b: raktui.easel.Pt) {
+    e.act(.Down { at: a, clicks: 1, shift: false, opt: false, hand: false })
+    e.act(.Move { at: pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0), shift: false, opt: false })
+    e.act(.Move { at: b, shift: false, opt: false })
+    e.act(.Up)
+}
+priv fn two() -> raktui.easel.Easel {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    e.act(.Use(.Box))
+    drag(mut e, pt(0.0, 0.0), pt(100.0, 60.0))
+    e.act(.Use(.Oval))
+    drag(mut e, pt(300.0, 0.0), pt(400.0, 60.0))
+    e.act(.Use(.Arrow))
+    drag(mut e, pt(50.0, 30.0), pt(350.0, 30.0))
+    e
+}
+
+test "shapes are drawn, and an arrow holds on to what it connects" {
+    let e = two()
+    assert e.sheet.shapes.len() == 3 && e.tool == .Pick && e.picked == [3]
+    let x = raktui.easel.copy(e.sheet.shapes[2])
+    assert x.from == 1 && x.to == 2
+    let (a, b) = e.sheet.ends(x)
+    assert a == pt(106.0, 30.0) && b == pt(294.0, 30.0)
+    // It follows.
+    drag(mut e, pt(2.0, 20.0), pt(2.0, 220.0))
+    assert e.sheet.shapes[0].y == 200.0
+    let (c, _) = e.sheet.ends(raktui.easel.copy(e.sheet.shapes[2]))
+    assert c.x > 60.0 && c.y < 200.0
+    // Without the box, it stays where it was drawn.
+    e.act(.Drop)
+    assert e.sheet.shapes.len() == 2 && e.sheet.shapes[1].from == 0 && e.sheet.ends(raktui.easel.copy(e.sheet.shapes[1])).0 == c
+    e.act(.Undo)
+    assert e.sheet.shapes.len() == 3 && e.sheet.shapes[2].from == 1
+    e.act(.Undo)
+    assert e.sheet.shapes[0].y == 0.0
+    e.act(.Redo)
+    assert e.sheet.shapes[0].y == 200.0
+}
+
+test "a click makes a usual box, a double click writes, and nothing written leaves nothing" {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    e.act(.Use(.Box))
+    e.act(.Down { at: pt(200.0, 200.0), clicks: 1, shift: false, opt: false, hand: false })
+    e.act(.Up)
+    assert e.sheet.shapes[0].w == 160.0 && e.sheet.shapes[0].x == 120.0
+    e.act(.Down { at: pt(200.0, 200.0), clicks: 2, shift: false, opt: false, hand: false })
+    assert e.writing == 1
+    e.wrote("Shop ", 40.0, 20.0)
+    assert e.writing == 0 && e.sheet.shapes[0].text == "Shop" && e.sheet.shapes[0].w == 160.0
+    e.act(.Down { at: pt(600.0, 200.0), clicks: 2, shift: false, opt: false, hand: false })
+    assert e.writing == 2 && e.sheet.shapes[1].kind == .Words
+    e.wrote("  ", 0.0, 0.0)
+    assert e.sheet.shapes.len() == 1
+    e.act(.Undo)
+    assert e.sheet.shapes.len() == 1 && e.sheet.shapes[0].text == ""
+}
+
+test "picking, moving and lining up" {
+    let e = two()
+    e.act(.Leave)
+    assert e.picked.len() == 0
+    // A frame around both.
+    drag(mut e, pt(-20.0, -20.0), pt(420.0, 80.0))
+    assert e.picked.len() == 3
+    e.act(.Leave)
+    drag(mut e, pt(302.0, 30.0), pt(303.0, 154.0))
+    assert e.sheet.shapes[1].x == 301.0 && e.sheet.shapes[1].y == 124.0
+    // Close to the height of the other one, it goes there.
+    drag(mut e, pt(302.0, 154.0), pt(302.0, 34.0))
+    assert e.sheet.shapes[1].y == 0.0 && e.guides.len() == 0
+    // Something without a ground is picked on the inside as well, but what is in it comes first.
+    e.act(.Use(.Box))
+    drag(mut e, pt(-50.0, -50.0), pt(500.0, 400.0))
+    e.act(.Leave)
+    assert e.sheet.under(pt(50.0, 30.0), 6.0) == .Some(1) && e.sheet.under(pt(450.0, 300.0), 6.0) == .Some(4)
+    e.act(.All)
+    e.act(.Double)
+    assert e.sheet.shapes.len() == 8 && e.sheet.shapes[6].from == 5 && e.sheet.shapes[6].to == 6
+}
+
+test "zooming keeps what is under the pointer" {
+    let e = two()
+    let p = pt(120.0, 40.0)
+    let was = e.on_sheet(p)
+    e.act(.Wheel { dx: 0.0, dy: -40.0, zoom: true, at: p })
+    let now = e.on_sheet(p)
+    assert e.zoom > 1.2 && std.f32.abs(now.x - was.x) < 0.01 && std.f32.abs(now.y - was.y) < 0.01
+    e.act(.Whole)
+    let a = e.on_screen(pt(0.0, 0.0))
+    let b = e.on_screen(pt(400.0, 60.0))
+    assert a.x > 0.0 && b.x < e.room.x && std.f32.abs(a.x - (e.room.x - b.x)) < 0.5
+}
+
+test "a pen keeps its way with fewer points" {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    e.act(.Use(.Pen))
+    e.act(.Down { at: pt(100.0, 100.0), clicks: 1, shift: false, opt: false, hand: false })
+    for i in 1..50u64 { e.act(.Move { at: pt(100.0 + i.to_f32() * 4.0, 100.0), shift: false, opt: false }) }
+    for i in 1..50u64 { e.act(.Move { at: pt(296.0, 100.0 - i.to_f32() * 2.0), shift: false, opt: false }) }
+    e.act(.Up)
+    let x = raktui.easel.copy(e.sheet.shapes[0])
+    assert e.tool == .Pen && x.points.len() == 3 && x.y < 5.0 && x.points[0].y > 90.0
+    assert e.sheet.under(pt(200.0, 101.0), 4.0) == .Some(1) && e.sheet.under(pt(200.0, 60.0), 4.0) is .None
+}
+
+test "a board comes back from its file as it was" {
+    let e = two()
+    e.sheet.name = "How it \"works\""
+    e.sheet.shapes[0].text = "One\ntwo"
+    e.sheet.shapes[1].fill = .Lines
+    e.sheet.shapes[1].hue = 4
+    let text = e.sheet.written()
+    let .Some(s) = raktui.easel.read(text) else { assert false; return }
+    std.test.assert_eq_str("same", s.written(), text)
+    assert s.shapes == e.sheet.shapes && s.name == e.sheet.name
+    assert raktui.easel.read("{}") is .None && raktui.easel.read("nonsense") is .None
+    let .Some(odd) = raktui.easel.read("{\"shapes\":[{\"id\":1,\"kind\":\"box\",\"w\":-5},{\"id\":1,\"kind\":\"box\"},{\"id\":2,\"kind\":\"ghost\"},{\"id\":3,\"kind\":\"arrow\",\"from\":9,\"to\":1}]}") else { assert false; return }
+    assert odd.shapes.len() == 2 && odd.shapes[0].w == 5.0 && odd.shapes[1].from == 0 && odd.shapes[1].to == 1
+}
+
+test "an assistant reads a board and adds to it" {
+    let e = two()
+    e.sheet.shapes[0].text = "Shop"
+    e.sheet.shapes[2].text = "asks"
+    std.test.assert_eq_str("told", e.sheet.told(), "box 1 \"Shop\" at 0,0 size 100x60\noval 2 at 300,0 size 100x60\narrow 3 1 -> 2 \"asks\"")
+    let took = e.sheet.take("box db \"Orders\\nand carts\" blue filled\narrow 2 -> db \"keeps\" dashed\nbox 1 \"Storefront\"\nremove 99\nwhatever")
+    assert took == 3 && e.sheet.shapes.len() == 5
+    std.test.assert_eq_str("changed", e.sheet.shapes[0].text, "Storefront")
+    let x = raktui.easel.copy(e.sheet.shapes[3])
+    assert x.text == "Orders\nand carts" && x.hue == 5 && x.fill == .Tint && x.y >= 140.0 && x.w >= 130.0
+    let y = raktui.easel.copy(e.sheet.shapes[4])
+    assert y.from == 2 && y.to == x.id && y.dashed && y.text == "keeps"
+    assert e.sheet.take("remove 1") == 1 && e.sheet.shapes.len() == 3
+}
+
+priv fn named(s: raktui.easel.Sheet, name: str) -> raktui.easel.Area { for x in s.shapes { if x.text == name { return x.area() } }; raktui.easel.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+test "shapes without a place are put in columns, by what leads to what" {
+    let s = raktui.easel.Sheet {}
+    assert s.take("arrow a -> b\narrow b -> c\narrow b -> d\narrow d -> a\nbox a \"A\"\nbox b \"B\"\nbox c \"C\"\nbox d \"D\"") == 8
+    let (b, c, d) = (named(s, "B"), named(s, "C"), named(s, "D"))
+    assert b.x < c.x && c.x == d.x && c.y != d.y
+    // None lies on another.
+    for x in s.shapes { for y in s.shapes { if x.id < y.id && x.kind == .Box && y.kind == .Box { let (p, q) = (x.area(), y.area()); assert p.x + p.w <= q.x || q.x + q.w <= p.x || p.y + p.h <= q.y || q.y + q.h <= p.y } } }
+}
+
+test "ink stays the same for the same shape, and close to it" {
+    let e = two()
+    for i in 0..3u64 {
+        let x = raktui.easel.copy(e.sheet.shapes[i])
+        x.fill = .Lines
+        let (a, b) = (e.sheet.ink(x), e.sheet.ink(x))
+        assert a.lines == b.lines && a.lines.len() > 0
+        let r = e.sheet.area(x)
+        for l in a.lines { assert l.a.x > r.x - 12.0 && l.a.x < r.x + r.w + 12.0 && l.b.y > r.y - 12.0 && l.b.y < r.y + r.h + 12.0 }
+        if x.kind != .Arrow { assert a.hatch.len() > 5 }
+        for l in a.hatch { assert l.a.x > r.x - 3.0 && l.b.x < r.x + r.w + 3.0 }
+    }
+}
+
+test "what is copied can be put in elsewhere, and what an assistant draws can be undone" {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    assert e.hear("box 1 \"A\" at 0,0 size 100x60\nbox 2 \"B\" at 300,0 size 100x60\narrow 3 1 -> 2") == 3
+    assert e.can_undo() && e.hear("nothing here") == 0
+    e.act(.All)
+    let all = e.taken()
+    let other = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    assert other.hear("box 1 \"C\" at 0,0 size 100x60") == 1
+    other.paste(all)
+    assert other.sheet.shapes.len() == 4 && other.picked.len() == 3
+    // The arrow holds on to the new ones.
+    let last: view raktui.easel.Shape = other.sheet.shapes[3]
+    assert last.kind == .Arrow && last.from == 2 && last.to == 3
+    // Alone, it stays where it was.
+    e.picked = [3]
+    let one = e.taken()
+    let empty = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    empty.paste(one)
+    assert empty.sheet.shapes[0].from == 0 && empty.sheet.shapes[0].w > 150.0
+    e.act(.Undo)
+    assert e.sheet.shapes.len() == 0
+    // A click makes a box that can be written in at once.
+    e.act(.Use(.Box))
+    e.act(.Down { at: raktui.easel.Pt { x: 100.0, y: 100.0 }, clicks: 1, shift: false, opt: false, hand: false })
+    e.act(.Up)
+    assert e.writing != 0
+}
+
+test "a shape grows with its words" {
+    let s = raktui.easel.Sheet {}
+    let _ = s.take("oval 1 \"Unreadable line or shift over 16 h\\nline number on stderr, exit 1\\nno totals\" at 440,375 size 280x110\nbox 2 \"Fits\" at 0,0 size 200x90\nbox 3 \"Group\" at 0,200 size 300x300\nbox 4 \"In it\" at 20,260 size 120x60")
+    let x: view raktui.easel.Shape = s.shapes[0]
+    assert x.w > 400.0 && x.h == 110.0 && std.f32.abs(x.x + x.w / 2.0 - 580.0) < 0.5 && std.f32.abs(x.y + x.h / 2.0 - 430.0) < 0.5
+    assert s.shapes[1].w == 200.0 && s.shapes[1].h == 90.0
+    assert s.frames() == [3u64] && s.shapes[2].h == 300.0
+    let e = raktui.easel.Easel.of(move s)
+    e.picked = [2]
+    e.act(.Write)
+    e.wrote("Many\nmore\nlines\nthan\nbefore", 0.0, 108.0)
+    if e.sheet.find(2) is .Some(i) { assert e.sheet.shapes[i].h == 126.0 && e.sheet.shapes[i].y == 0.0 }
+}
+
+priv fn spot(e: raktui.easel.Easel, id: u64) -> raktui.easel.Area { e.sheet.shapes[e.sheet.find(id) ?? 0].area() }
+
+test "arrows get the room that their words need, on a board that is new" {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    let lines = "box 1 \"All\" at -40,-40 size 460x400\nbox 2 \"Read\" at 0,0 size 160x80\nbox 3 \"Check\" at 180,0 size 160x80\nbox 4 \"Print\" at 0,100 size 160x80\nnote 5 \"Beyond\" at 600,0 size 160x110\narrow 2 -> 3 \"bad line\"\narrow 2 -> 4 \"text\""
+    assert e.hear(lines) > 0
+    assert spot(e, 2).x == 0.0 && spot(e, 2).y == 0.0 && spot(e, 3).y == 0.0 && spot(e, 4).x == 0.0
+    // Eight letters, and a tip that shows.
+    assert spot(e, 3).x > 260.0 && spot(e, 4).y > 140.0
+    assert std.f32.abs(spot(e, 5).x - spot(e, 3).x - 420.0) < 0.1
+    assert e.sheet.frame_of(e.sheet.shapes[e.sheet.find(3) ?? 0]) == e.sheet.shapes[0].id
+    // What is there already stays where it is.
+    let before = spot(e, 2)
+    assert e.hear("box 8 \"New\" at 170,20 size 80x60\narrow 2 -> 8 \"a long way\"") > 0
+    assert spot(e, 2) == before && spot(e, 5).x > 600.0
+}
+
+test "an arrow bends, by a button and by its middle, and stays where it is drawn" {
+    let e = two()
+    e.act(.Bend(.Elbow))
+    assert e.sheet.shapes[2].bend == .Elbow && e.sheet.pieces(raktui.easel.copy(e.sheet.shapes[2])).len() >= 1
+    e.act(.Bend(.Curve))
+    let x = raktui.easel.copy(e.sheet.shapes[2])
+    let half = e.sheet.half(x)
+    assert half.y < 25.0 || half.y > 35.0
+    // On the line, not on the straight way between its ends.
+    assert e.sheet.under(half, 3.0) == .Some(3)
+    drag(mut e, half, pt(half.x, 130.0))
+    assert e.sheet.shapes[2].bend == .Curve && std.f32.abs(e.sheet.half(raktui.easel.copy(e.sheet.shapes[2])).y - 130.0) < 12.0
+    e.act(.Undo)
+    assert e.sheet.half(raktui.easel.copy(e.sheet.shapes[2])) == half
+}
+
+test "what is locked is left alone until it is unlocked" {
+    let e = two()
+    e.picked = [1]
+    e.act(.Fix(true))
+    assert e.sheet.shapes[0].fixed
+    drag(mut e, pt(2.0, 20.0), pt(2.0, 220.0))
+    assert e.sheet.shapes[0].y == 0.0
+    e.picked = [1]
+    e.act(.Hue(4))
+    e.act(.Drop)
+    assert e.sheet.shapes.len() == 3 && e.sheet.shapes[0].hue == 0
+    e.picked = [1]
+    e.act(.Fix(false))
+    e.picked = [1]
+    e.act(.Drop)
+    assert e.sheet.shapes.len() == 2
+}
+
+test "thickness, opacity and bends are kept in the file and told to an assistant" {
+    let e = two()
+    e.picked = [3]
+    e.act(.Thick(2))
+    e.act(.Bend(.Elbow))
+    e.picked = [1]
+    e.act(.Shows(40))
+    let .Some(s) = raktui.easel.read(e.sheet.written()) else { assert false; return }
+    assert s.shapes == e.sheet.shapes && s.shapes[0].shows == 40 && s.shapes[2].thick == 2 && s.shapes[2].bend == .Elbow
+    assert std.text.contains(e.sheet.told(), "arrow 3 1 -> 2 thick elbow")
+    let other = raktui.easel.Sheet {}
+    assert other.take(e.sheet.told()) == 3 && other.shapes[2].thick == 2 && other.shapes[2].bend == .Elbow
+    let .Some(odd) = raktui.easel.read("{\"shapes\":[{\"id\":1,\"kind\":\"box\",\"thick\":900,\"shows\":0,\"hue\":77}]}") else { assert false; return }
+    assert odd.shapes[0].thick <= 2 && odd.shapes[0].shows > 0 && odd.shapes[0].hue < 8
+}
+
+test "a flowchart becomes shapes, whatever is round it, and nothing else does" {
+    let all = raktui.easel.from_chart("```mermaid\nflowchart TD\n A[One] --> B{Two}\n B -.->|or| C((Three))\n subgraph g [Group]\n C\n end\n```")
+    let (boxes, ways): (u64, u64) = (0, 0)
+    for x in all {
+        if !x.kind.reaches() { boxes += 1; continue }
+        ways += 1
+        assert x.from > 0 && x.to > 0 && x.dashed == (x.text == "or")
+    }
+    assert boxes == 4 && ways == 2
+    assert raktui.easel.from_chart("Just words").len() == 0 && raktui.easel.from_chart("").len() == 0
+}

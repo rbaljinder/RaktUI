@@ -1,0 +1,338 @@
+/// Boxes with lines between them: what flowcharts, states, classes and entities have in common.
+namespace raktui.diagrams
+
+@derive(Copy, Eq, Show)
+enum Look { Box, Rounded, Pill, Twice, Drum, Circle, Rings, Flag, Diamond, Hexagon, Right, Left, Roof, Bowl, Start, End, Bar, Paper, Bare }
+
+struct Item {
+    id: str
+    text: str = ""
+    look: Look = .Box
+    tone: Tone = .Plain
+    group: Option<u64> = .None
+    /// Written small above the text, like `interface`.
+    above: str = ""
+    /// Rows below the text, each with its columns. An empty one draws a line.
+    rows: Vec<Vec<str>> = []
+    /// A whole drawing in place of the text.
+    inner: Option<Drawing> = .None
+}
+struct Group { id: str, title: str = "", parent: Option<u64> = .None, way: Option<Way> = .None, tone: Tone = .Plain }
+struct Link {
+    from: End
+    to: End
+    text: str = ""
+    tips: Option<(Tip, Tip)> = .None
+    dashed: bool = false
+    thick: bool = false
+    hidden: bool = false
+    least: u64 = 1
+    tone: Tone = .Plain
+    /// Small words next to each end.
+    ends: Option<(str, str)> = .None
+}
+struct Chart { way: Way = .Down, items: Vec<Item> = [], groups: Vec<Group> = [], links: Vec<Link> = [], class_like: bool = false }
+
+fn Chart.item(mut c: Chart, id: str) -> u64 {
+    for i in 0..c.items.len() { if c.items[i].id == id { return i } }
+    c.items.push(Item { id: id.clone(), text: id.clone() })
+    c.items.len() - 1
+}
+/// Whether group `g` is `outer` or in it.
+priv fn Chart.within(c: Chart, g: Option<u64>, outer: u64) -> bool {
+    let at = g
+    let n: u64 = 0
+    while at is .Some(x) && n < 50 { if x == outer { return true }; at = c.groups[x].parent; n += 1 }
+    false
+}
+
+priv const LABEL_W: f32 = 190.0
+
+/// Where everything of a chart goes, and its words in lines.
+struct Planned { plan: Plan, sizes: Vec<Fitted>, titles: Vec<Fitted>, words: Vec<Fitted> }
+
+fn Chart.planned(mut c: Chart, measure: |view str, f32, bool| -> f32) -> Planned fails { Problem } {
+    if c.items.len() == 0 { fail Problem { why: "There is nothing in this diagram yet." } }
+    if c.items.len() > MOST_BOXES || c.links.len() > MOST_JOINS { fail Problem { why: "This diagram is too large to draw." } }
+    c.fold(measure)?
+    let sizes: Vec<Fitted> = []
+    let plan = Plan { boxes: [], way: c.way }
+    for i in 0..c.items.len() {
+        let x: view Item = c.items[i]
+        let t = fit(x.text, PT, c.class_like && x.look == .Box, LABEL_W, measure)
+        let (w, h, outline) = size_of(x, t, c.class_like, measure)
+        plan.boxes.push(Box { w, h, group: x.group, outline })
+        sizes.push(t)
+    }
+    let titles: Vec<Fitted> = []
+    for g in c.groups {
+        let t = fit(g.title, SMALL, true, 260.0, measure)
+        plan.frames.push(Frame { group: g.parent, title: Size { w: t.w, h: if t.h > 0.0 { t.h + 6.0 } else { 0.0 } } })
+        titles.push(t)
+    }
+    let words: Vec<Fitted> = []
+    for l in c.links {
+        let t = fit(l.text, SMALL, false, 170.0, measure)
+        let (a, b) = l.tips ?? (Tip.None, Tip.Arrow)
+        plan.joins.push(Join { from: l.from, to: l.to, least: l.least, label: if t.h > 0.0 { Size { w: t.w + 12.0, h: t.h + 4.0 } } else { Size {} }, starts: a != .None, stops: b != .None, apart: toed(a) || toed(b) || l.ends is .Some((one, two)) && one.len() + two.len() > 0 })
+        words.push(t)
+    }
+    if c.class_like {
+        plan.row_gap = 58.0
+        plan.box_gap = 36.0
+        for j in plan.joins { if j.apart { plan.row_gap = 58.0 + 2.0 * STUB } }
+    }
+    plan.lay()
+    Planned { plan: move plan, sizes: move sizes, titles: move titles, words: move words }
+}
+
+/// The chart with everything in its place.
+fn Chart.draw(mut c: Chart, measure: |view str, f32, bool| -> f32) -> Drawing fails { Problem } {
+    let Planned { plan, sizes, titles, words } = c.planned(measure)?
+    let d = Drawing { w: plan.w, h: plan.h }
+    // Outer frames first.
+    for deep in 0..12 {
+        for g in 0..c.groups.len() {
+            if !plan.frames[g].used || plan.around(c.groups[g].parent).len() != deep { continue }
+            let f: view Frame = plan.frames[g]
+            d.marks.push(.Block { x: f.x, y: f.y, w: f.w, h: f.h, round: 10.0, tone: if c.groups[g].tone == .Plain { .Quiet } else { c.groups[g].tone }, depth: 0.3, edge: true, dashed: false })
+            d.tell(titles[g], f.x + 12.0, f.y + 9.0 + titles[g].h / 2.0, .Left, .Quiet, false)
+        }
+    }
+    for i in 0..c.links.len() {
+        let l: view Link = c.links[i]
+        if l.hidden || plan.joins[i].points.len() < 4 { continue }
+        let all: view Vec<Pt> = plan.joins[i].points
+        let (thick, tips) = (if l.thick { 2.4f32 } else { 1.3f32 }, l.tips ?? (Tip.None, Tip.Arrow))
+        // Lines are drawn over boxes, so one with words on it stops before them and goes on after.
+        let (a, b) = plan.joins[i].cut ?? (0u64, 0u64)
+        if b > a {
+            d.marks.push(.Line { points: all[0..a + 1].to_vec(), tone: l.tone, thick, dashed: l.dashed, tips: (tips.0, .None) })
+            d.marks.push(.Line { points: all[b..all.len()].to_vec(), tone: l.tone, thick, dashed: l.dashed, tips: (.None, tips.1) })
+        } else { d.marks.push(.Line { points: all.to_owned(), tone: l.tone, thick, dashed: l.dashed, tips }) }
+    }
+    for i in 0..c.items.len() { draw_item(mut d, c.items[i], sizes[i], plan.boxes[i], c.class_like, measure) }
+    for i in 0..c.links.len() {
+        if c.links[i].hidden { continue }
+        let j: view Join = plan.joins[i]
+        if words[i].h > 0.0 { d.tell(words[i], j.at.x, j.at.y, .Middle, .Quiet, true) }
+        if c.links[i].ends is .Some((a, b)) && j.points.len() > 3 {
+            beside(mut d, a, j.points[0], if j.points[1] != j.points[0] { j.points[1] } else { j.points[2] }, j.points[j.points.len() - 1].x >= j.points[0].x)
+            let n = j.points.len()
+            beside(mut d, b, j.points[n - 1], if j.points[n - 2] != j.points[n - 1] { j.points[n - 2] } else { j.points[n - 3] }, j.points[0].x >= j.points[n - 1].x)
+        }
+    }
+    d.grow()
+    d
+}
+
+priv fn toed(t: Tip) -> bool { match t { .One | .MaybeOne | .Many | .MaybeMany => true, _ => false } }
+
+/// Small words next to the end of a line, on the side it bends to: between it and the box. `next` says that is the right.
+priv fn beside(mut d: Drawing, text: str, end: Pt, before: Pt, next: bool) {
+    if text.len() == 0 { return }
+    let upright = std.f32.abs(end.x - before.x) <= std.f32.abs(end.y - before.y)
+    if upright { d.say(text, end.x + (if next { 8.0 } else { -8.0 }), end.y + (if before.y > end.y { 9.0 } else { -9.0 }), 11.0, false, if next { .Left } else { .Right }, .Quiet) }
+    else { d.say(text, end.x + (if before.x > end.x { 16.0 } else { -16.0 }), end.y - 10.0, 11.0, false, if before.x > end.x { .Left } else { .Right }, .Quiet) }
+}
+
+/// Makes the drawing large enough for lines and words that reach over its edge.
+fn Drawing.grow(mut d: Drawing) {
+    let (x0, y0, x1, y1) = (0.0f32, 0.0f32, d.w, d.h)
+    for m in d.marks {
+        match m {
+            .Line { points, .. } => { for q in points { x0 = low(x0, q.x - 1.0); y0 = low(y0, q.y - 1.0); x1 = up(x1, q.x + 1.0); y1 = up(y1, q.y + 1.0) } }
+            .Words { x, y, text, pt, side, .. } => {
+                let w = text.len().to_f32() * pt * 0.52
+                let left = match side { .Left => x, .Middle => x - w / 2.0, .Right => x - w }
+                x0 = low(x0, left)
+                x1 = up(x1, left + w)
+                y0 = low(y0, y - pt * 0.7)
+                y1 = up(y1, y + pt * 0.7)
+            }
+            .Block { x, y, w, h, .. } => { x0 = low(x0, x); y0 = low(y0, y); x1 = up(x1, x + w); y1 = up(y1, y + h) }
+            _ => {}
+        }
+    }
+    // Text in boxes is measured already, so only what sticks out by much counts.
+    if x0 > -2.0 { x0 = 0.0 }
+    if x1 < d.w + 2.0 { x1 = d.w }
+    if x0 < 0.0 || y0 < 0.0 { d.marks = [shifted(m, -x0, -y0) for m in d.marks] }
+    d.w = x1 - x0
+    d.h = y1 - y0
+}
+
+/// Draws groups that go their own way by themselves, and puts each back as one item.
+priv fn Chart.fold(mut c: Chart, measure: |view str, f32, bool| -> f32) fails { Problem } {
+    let g: u64 = 0
+    while g < c.groups.len() {
+        let way = c.groups[g].way
+        let mine: Vec<bool> = [c.within(x.group, g) for x in c.items]
+        let own = way is .Some(w) && w != c.way
+        // The parent may be folded already, or a line may go in from outside.
+        let any = false
+        for m in mine { if m { any = true } }
+        for l in c.links { if c.side(l.from, g, mine) == 2 && c.side(l.to, g, mine) != 2 || c.side(l.to, g, mine) == 2 && c.side(l.from, g, mine) != 2 { own = false } }
+        if !own || !any { g += 1; continue }
+        let inner = Chart { way: way ?? .Down, class_like: c.class_like }
+        // Where each thing goes.
+        let item_at: Vec<u64> = [0 for _ in c.items]
+        let group_at: Vec<u64> = [0 for _ in c.groups]
+        for o in 0..c.groups.len() { if o != g && c.within(.Some(o), g) { group_at[o] = inner.groups.len(); inner.groups.push(c.groups[o].clone()) } }
+        for o in 0..c.groups.len() { if o != g && c.within(.Some(o), g) { inner.groups[group_at[o]].parent = if c.groups[o].parent == .Some(g) { .None } else if c.groups[o].parent is .Some(q) { .Some(group_at[q]) } else { .None } } }
+        for i in 0..c.items.len() {
+            if !mine[i] { continue }
+            item_at[i] = inner.items.len()
+            let x = c.items[i].clone()
+            x.group = if x.group == .Some(g) { .None } else if x.group is .Some(q) { .Some(group_at[q]) } else { .None }
+            inner.items.push(move x)
+        }
+        let rest: Vec<Link> = []
+        for l in c.links {
+            if c.side(l.from, g, mine) == 2 { let n = l.clone(); n.from = moved(l.from, item_at, group_at); n.to = moved(l.to, item_at, group_at); inner.links.push(move n) } else { rest.push(l.clone()) }
+        }
+        c.links = rest
+        let d = inner.draw(measure)?
+        let title = fit(c.groups[g].title, SMALL, true, 260.0, measure)
+        let top = if title.h > 0.0 { title.h + 14.0 } else { 12.0 }
+        let whole = Drawing { w: up(d.w, title.w) + 28.0, h: d.h + top + 14.0 }
+        let tone = if c.groups[g].tone == .Plain { Tone.Quiet } else { c.groups[g].tone }
+        whole.marks.push(.Block { x: 0.0, y: 0.0, w: whole.w, h: whole.h, round: 10.0, tone, depth: 0.3, edge: true, dashed: false })
+        whole.tell(title, 12.0, 8.0 + title.h / 2.0, .Left, .Quiet, false)
+        for m in d.marks { whole.marks.push(shifted(m, (whole.w - d.w) / 2.0, top)) }
+        // What is left of the group is one item, under a new name so that nothing else finds it.
+        let items: Vec<Item> = []
+        let at: Vec<u64> = [0 for _ in c.items]
+        for i in 0..c.items.len() { if !mine[i] { at[i] = items.len(); items.push(c.items[i].clone()) } }
+        let new = items.len()
+        items.push(Item { id: "", text: "", look: .Bare, group: c.groups[g].parent, inner: .Some(move whole) })
+        c.items = items
+        for l in mut c.links {
+            l.from = match l.from { .Box(i) => .Box(at[i]), .Frame(o) => if o == g { .Box(new) } else { .Frame(o) } }
+            l.to = match l.to { .Box(i) => .Box(at[i]), .Frame(o) => if o == g { .Box(new) } else { .Frame(o) } }
+        }
+        g += 1
+    }
+}
+/// 0 for something outside group `g`, 1 for the group itself and 2 for something in it.
+priv fn Chart.side(c: Chart, e: End, g: u64, mine: Vec<bool>) -> u64 {
+    match e { .Box(i) => if mine[i] { 2 } else { 0 }, .Frame(o) => if o == g { 1 } else if c.within(.Some(o), g) { 2 } else { 0 } }
+}
+priv fn moved(e: End, items: Vec<u64>, groups: Vec<u64>) -> End { match e { .Box(i) => .Box(items[i]), .Frame(g) => .Frame(groups[g]) } }
+
+priv const ROW: f32 = 19.0
+
+priv fn columns(x: Item, measure: |view str, f32, bool| -> f32) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for r in x.rows { for k in 0..r.len() {
+        if out.len() <= k { out.push(0.0) }
+        out[k] = up(out[k], measure(r[k], SMALL, false))
+    } }
+    out
+}
+priv fn size_of(x: Item, t: Fitted, class_like: bool, measure: |view str, f32, bool| -> f32) -> (f32, f32, Outline) {
+    if x.inner is .Some(d) { return (d.w, d.h, .Straight) }
+    if class_like && x.look == .Box {
+        let w: f32 = 0.0
+        for c in columns(x, measure) { w += c + 14.0 }
+        let head = t.h + 14.0 + (if x.above.len() > 0 { 15.0 } else { 0.0 })
+        let h = head
+        for r in x.rows { h += if r.len() == 0 { 9.0 } else { ROW } }
+        return (up(up(w + 10.0, t.w + 32.0), up(measure(x.above, 11.0, false) + 32.0, 90.0)), h + (if x.rows.len() > 0 { 5.0 } else { 0.0 }), .Straight)
+    }
+    let (w, h) = (t.w, up(t.h, PT * LEAD))
+    match x.look {
+        .Start | .End => (18.0, 18.0, .Round)
+        .Bar => (70.0, 6.0, .Straight)
+        .Circle => { let r = up(std.f32.sqrt(w * w + h * h) + 14.0, 40.0); (r, r, .Round) }
+        .Rings => { let r = up(std.f32.sqrt(w * w + h * h) + 24.0, 46.0); (r, r, .Round) }
+        // A line of text fits where the sides have come close enough.
+        .Diamond => (w * 1.3 + 42.0, h * 1.4 + 34.0, .Slanted)
+        .Hexagon => (w + 46.0, h + 18.0, .Straight)
+        .Right | .Left | .Roof | .Bowl => (w + 52.0, h + 18.0, .Straight)
+        .Drum => (up(w + 30.0, 60.0), h + 36.0, .Straight)
+        .Flag => (w + 40.0, h + 18.0, .Straight)
+        .Twice => (w + 44.0, h + 18.0, .Straight)
+        .Pill => (up(w + 34.0, 60.0), h + 16.0, .Straight)
+        _ => (up(w + 30.0, 52.0), h + 18.0, .Straight)
+    }
+}
+
+priv fn poly(all: Vec<(f32, f32)>) -> Vec<Pt> { [Pt { x: a.0, y: a.1 } for a in all] }
+
+priv fn draw_item(mut d: Drawing, x: Item, t: Fitted, b: Box, class_like: bool, measure: |view str, f32, bool| -> f32) {
+    let (l, r, top, foot) = (b.x - b.w / 2.0, b.x + b.w / 2.0, b.y - b.h / 2.0, b.y + b.h / 2.0)
+    if x.inner is .Some(inner) { for m in inner.marks { d.marks.push(shifted(m, l, top)) }; return }
+    let tone = x.tone
+    if class_like && x.look == .Box {
+        d.block(l, top, b.w, b.h, 8.0, tone, 0.45)
+        let head = t.h + 14.0 + (if x.above.len() > 0 { 15.0 } else { 0.0 })
+        let y = top + 7.0
+        if x.above.len() > 0 { d.say(x.above, b.x, y + 7.0, 11.0, false, .Middle, .Quiet); y += 15.0 }
+        d.tell(t, b.x, y + t.h / 2.0, .Middle, .Plain, false)
+        y = top + head
+        let wide = columns(x, measure)
+        for i in 0..x.rows.len() {
+            if x.rows[i].len() == 0 {
+                d.line(Pt { x: l, y: y + (if i == 0 { 0.0 } else { 4.0 }) }, Pt { x: r, y: y + (if i == 0 { 0.0 } else { 4.0 }) }, .Quiet, 1.0, false, (.None, .None))
+                y += 9.0
+                continue
+            }
+            let at = l + 12.0
+            for k in 0..x.rows[i].len() {
+                d.say(x.rows[i][k], at, y + ROW / 2.0 - 1.0, SMALL, false, .Left, if x.rows[i].len() > 1 && k != 1 { .Quiet } else { .Plain })
+                at += wide[k] + 14.0
+            }
+            y += ROW
+        }
+        return
+    }
+    let depth = 0.6f32
+    match x.look {
+        .Start => { d.marks.push(.Block { x: l, y: top, w: b.w, h: b.h, round: 9.0, tone: .Lead, depth: 9.0, edge: false, dashed: false }); return }
+        .End => {
+            d.marks.push(.Block { x: l, y: top, w: b.w, h: b.h, round: 9.0, tone: .Lead, depth: 0.0, edge: true, dashed: false })
+            d.marks.push(.Block { x: l + 4.5, y: top + 4.5, w: b.w - 9.0, h: b.h - 9.0, round: 4.5, tone: .Lead, depth: 9.0, edge: false, dashed: false })
+            return
+        }
+        .Bar => { d.marks.push(.Block { x: l, y: top, w: b.w, h: b.h, round: 3.0, tone: .Quiet, depth: 9.0, edge: false, dashed: false }); return }
+        .Bare => {}
+        .Rounded => d.block(l, top, b.w, b.h, 12.0, tone, depth)
+        .Pill => d.block(l, top, b.w, b.h, b.h / 2.0, tone, depth)
+        .Circle => d.block(l, top, b.w, b.h, b.w / 2.0, tone, depth)
+        .Rings => { d.block(l, top, b.w, b.h, b.w / 2.0, tone, 0.0); d.block(l + 4.0, top + 4.0, b.w - 8.0, b.h - 8.0, b.w / 2.0 - 4.0, tone, depth) }
+        .Twice => {
+            d.block(l, top, b.w, b.h, 4.0, tone, depth)
+            for q in [l + 8.0, r - 8.0] { d.line(Pt { x: q, y: top }, Pt { x: q, y: foot }, if tone == .Plain { .Quiet } else { tone }, 1.0, false, (.None, .None)) }
+        }
+        .Diamond => d.marks.push(.Shape { points: poly([(b.x, top), (r, b.y), (b.x, foot), (l, b.y)]), tone, depth, edge: true })
+        .Hexagon => { let k = low(16.0, b.h / 2.0); d.marks.push(.Shape { points: poly([(l + k, top), (r - k, top), (r, b.y), (r - k, foot), (l + k, foot), (l, b.y)]), tone, depth, edge: true }) }
+        .Right => d.marks.push(.Shape { points: poly([(l + 14.0, top), (r, top), (r - 14.0, foot), (l, foot)]), tone, depth, edge: true })
+        .Left => d.marks.push(.Shape { points: poly([(l, top), (r - 14.0, top), (r, foot), (l + 14.0, foot)]), tone, depth, edge: true })
+        .Roof => d.marks.push(.Shape { points: poly([(l + 14.0, top), (r - 14.0, top), (r, foot), (l, foot)]), tone, depth, edge: true })
+        .Bowl => d.marks.push(.Shape { points: poly([(l, top), (r, top), (r - 14.0, foot), (l + 14.0, foot)]), tone, depth, edge: true })
+        // The notch is on the left, so this is drawn in two halves without a line between them.
+        .Flag => {
+            d.marks.push(.Shape { points: poly([(l, top), (r, top), (r, b.y), (l + 12.0, b.y)]), tone, depth, edge: false })
+            d.marks.push(.Shape { points: poly([(l + 12.0, b.y), (r, b.y), (r, foot), (l, foot)]), tone, depth, edge: false })
+            d.marks.push(.Line { points: straight(poly([(l, top), (r, top), (r, foot), (l, foot), (l + 12.0, b.y), (l, top)])), tone: if tone == .Plain { .Quiet } else { tone }, thick: 1.0, dashed: false, tips: (.None, .None) })
+        }
+        .Drum => {
+            // The bend of the lid, as eight points on each side of it.
+            let rim: Vec<Pt> = []
+            let base: Vec<Pt> = []
+            for i in 0..=16 {
+                let a = 3.14159265f32 * (i.to_f32() / 16.0)
+                rim.push(Pt { x: b.x - b.w / 2.0 * std.f32.cos(a), y: top + 7.0 - 7.0 * std.f32.sin(a) })
+                base.push(Pt { x: b.x + b.w / 2.0 * std.f32.cos(a), y: foot - 7.0 + 7.0 * std.f32.sin(a) })
+            }
+            let all = rim.clone()
+            for q in base { all.push(q) }
+            d.marks.push(.Shape { points: all, tone, depth, edge: true })
+            d.marks.push(.Line { points: straight([Pt { x: q.x, y: 2.0 * (top + 7.0) - q.y } for q in rim]), tone: if tone == .Plain { .Quiet } else { tone }, thick: 1.0, dashed: false, tips: (.None, .None) })
+        }
+        .Paper => d.block(l, top, b.w, b.h, 4.0, if tone == .Plain { .Wait } else { tone }, 0.5)
+        .Box => d.block(l, top, b.w, b.h, 6.0, tone, depth)
+    }
+    d.tell(t, b.x, b.y + (if x.look == .Drum { 6.0 } else { 0.0 }), .Middle, .Plain, false)
+}

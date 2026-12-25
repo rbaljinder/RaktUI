@@ -1,0 +1,130 @@
+namespace raktui.diagrams.kinds_tests
+
+fn lines(text: str) -> Vec<str> { [l.clone() for l in std.text.lines(text)] }
+fn draw(text: str) -> Result<raktui.diagrams.Drawing, raktui.diagrams.Problem> { try raktui.diagrams.draw(text, 640.0, |t, pt, _| t.len().to_f32() * pt * 0.5) }
+fn words(d: raktui.diagrams.Drawing) -> str { let out: Vec<str> = []; for m in d.marks { if m is .Words { text, .. } { out.push(text.clone()) } }; std.text.join(out, "|") }
+/// Every mark is inside the drawing.
+fn inside(d: raktui.diagrams.Drawing) -> bool {
+    for m in d.marks {
+        let (x0, y0, x1, y1) = match m {
+            .Block { x, y, w, h, .. } => (x, y, x + w, y + h)
+            .Words { x, y, .. } => (x, y, x, y)
+            .Shape { points, .. } | .Line { points, .. } => { let r = (points[0].x, points[0].y, points[0].x, points[0].y); for q in points { r = (std.f32.min(r.0, q.x), std.f32.min(r.1, q.y), std.f32.max(r.2, q.x), std.f32.max(r.3, q.y)) }; r }
+            .Slice { x, y, outer, .. } => (x - outer, y - outer, x + outer, y + outer)
+        }
+        if x0 < -3.0 || y0 < -3.0 || x1 > d.w + 3.0 || y1 > d.h + 3.0 { return false }
+    }
+    true
+}
+
+test "states with states in them, choices and notes" {
+    let c = raktui.diagrams.read_states(lines("direction LR\n[*] --> A\nstate \"Long name\" as A\nA --> B : go: now\nstate B {\n [*] --> C\n C --> [*]\n}\nstate pick <<choice>>\nB --> pick\nnote left of A\n two\n lines\nend note\nA : more"))
+    assert c.way == .Right && c.groups.len() == 1 && c.groups[0].id == "B"
+    assert c.links[1].to == .Frame(0) && c.links[1].text == "go: now"
+    assert c.items[1].text == "Long name\nmore"
+    let looks: Vec<raktui.diagrams.Look> = [x.look for x in c.items]
+    assert looks.contains(.Diamond) && looks.contains(.Paper) && looks.contains(.Start) && looks.contains(.End)
+}
+
+test "classes" {
+    let c = raktui.diagrams.read_classes(lines("class A {\n <<interface>>\n +run(x) int$$\n -List~int~ all\n}\nA <|.. B\nA \"1\" --> \"0..*\" C~T~ : has\nD : +name\nnote for D \"Hi\""))
+    assert c.items[0].above == "interface" && c.items[0].rows.len() == 4
+    assert c.items[0].rows[1][0] == "-List<int> all" && c.items[0].rows[3][0] == "+run(x) int"
+    assert c.links[0].tips == .Some((raktui.diagrams.Tip.Hollow, raktui.diagrams.Tip.None)) && c.links[0].dashed
+    let (a, b) = c.links[1].ends ?? ("", "")
+    assert a == "1" && b == "0..*" && c.links[1].text == "has"
+    assert c.items[2].id == "C" && c.items[2].text == "C<T>"
+}
+
+test "entities" {
+    let c = raktui.diagrams.read_entities(lines("A ||--o{ \"B b\" : has\nA {\n int id PK \"The key\"\n string name\n}\nA }|..o| C : \"may be\""))
+    assert c.items[1].id == "B b" && c.items[0].rows.len() == 3
+    std.test.assert_eq_str("row", std.text.join(c.items[0].rows[1], "|"), "int|id|PK|The key")
+    assert c.links[0].tips == .Some((raktui.diagrams.Tip.One, raktui.diagrams.Tip.MaybeMany))
+    assert c.links[1].tips == .Some((raktui.diagrams.Tip.Many, raktui.diagrams.Tip.MaybeOne)) && c.links[1].dashed && c.links[1].text == "may be"
+}
+
+test "who tells whom" {
+    let s = raktui.diagrams.read_sequence(lines("autonumber\nparticipant A as Ann\nactor B\nA->>+B: Hi; there\nB--xA: no\nloop often\n  A-)A: think\nend\nNote over A,B: both\ncreate participant C\nB->>C: new\ndestroy C\nC-->>-B: bye"))
+    assert s.actors.len() == 3 && s.actors[0].name == "Ann" && s.actors[1].person
+    let says: u64 = 0
+    for a in s.acts { if a is .Say { number, .. } { says += 1; assert number == says } }
+    assert says == 5
+}
+
+test "dates" {
+    for day in [0i64, 59, 60, 365, 11016, 11017, 20000, -1, -800] { let (y, m, d) = raktui.diagrams.day_parts(day); assert raktui.diagrams.day_number(y, m, d) == day }
+    assert raktui.diagrams.date_in("2024-02-29", "YYYY-MM-DD") == .Some(19782 * 86400)
+    assert raktui.diagrams.date_in("29.02.2024 06:30", "DD.MM.YYYY HH:mm") == .Some(19782 * 86400 + 23400)
+    assert raktui.diagrams.date_in("soon", "YYYY-MM-DD") is .None && raktui.diagrams.date_in("2024-13-01", "YYYY-MM-DD") is .None
+}
+
+test "steps of an axis" {
+    assert raktui.diagrams.round_step(100.0, 5.0) == 20.0 && raktui.diagrams.round_step(11.0, 5.0) == 2.5 && raktui.diagrams.round_step(0.9, 5.0) == 0.2
+}
+
+test "every kind draws inside its drawing, also when little of it is there" {
+    let all: Vec<str> = [
+        "sequenceDiagram\nA->>B: Hi\nNote left of A: far out to the left\nB->>B: self\nalt x\nA->>B: y\nelse z\nB-->>A: w\nend"
+        "sequenceDiagram\nend\nend\nloop\nA->>A: b"
+        "stateDiagram-v2\n[*] --> A\nA --> [*]\nstate A {\n B --> C\n}\nA --> D\nD --> A"
+        "classDiagram\nclass A\nA <|-- B\nA *-- C"
+        "erDiagram\nA ||--|{ B : c"
+        "gantt\ndateFormat YYYY-MM-DD\nA :a, 2024-01-01, 3d\nB :after a, 5d\nsection S\nC :milestone, 2024-02-01, 0d"
+        "gantt\nA :1d"
+        "gantt\ndateFormat HH:mm\naxisFormat %H:%M\nA :17:49, 2m\nB :18:09, 40m"
+        "timeline\n2024 : a : b\n : c\nsection X\n2025"
+        "journey\nsection S\nA: 5: me\nB: 1"
+        "pie\n\"a\" : 1"
+        "pie showData title T\n\"a:b\" : 1.5\n\"c\" : 0"
+        "quadrantChart\nx-axis a --> b\nA: [0, 0]\nB: [1, 1]\nC: [2, x]"
+        "xychart-beta\nbar [1, -2, 3]\nline [5]"
+        "xychart-beta\nx-axis \"n\" 1 --> 5\ny-axis 10 --> 20\nbar [5, 25]"
+        "mindmap\n r((x))\n  a\n   b\n    c\n  d\n  e\n  f"
+        "gitGraph\ncommit\nbranch b\ncommit\ncheckout main\nmerge b tag: \"v1\"\ncherry-pick id: \"q\"\nmerge nowhere"
+    ]
+    for text in all {
+        match draw(text) { .Ok(d) => { std.test.assert_eq_str(text, if d.w > 0.0 && d.h > 0.0 && inside(d) { "ok" } else { "outside ${d.w} ${d.h}" }, "ok") }, .Err(e) => std.test.assert_eq_str(text, e.why, "") }
+    }
+    for kind in ["sequenceDiagram", "stateDiagram", "classDiagram", "erDiagram", "gantt", "timeline", "journey", "pie", "xychart-beta", "mindmap", "gitGraph"] {
+        for rest in ["", "\n:", "\n[", "\n: : :", "\n\"", "\nA ->", "\n漢: 字", "\nx {", "\n[é, ü]"] { match draw("$kind$rest") { .Ok(d) => { assert d.w >= 0.0 }, .Err(e) => { assert e.why.len() > 0 } } }
+    }
+    let git = draw("gitGraph\ncommit id: \"one\"\ncommit tag: \"v1\"") catch { _ => return }
+    std.test.assert_eq_str("git", words(git), "main|one|v1")
+}
+
+test "a diagram over the window grows round what is pointed at, and goes back when it is let go off course" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let s = raktui.DiagramState {}
+        s.take(mut t, .Open { source: "flowchart LR\nA --> B" })
+        assert s.open is .Some(_) && s.zoom == 1.0
+        s.take(mut t, .Zoom { by: 2.0, x: 100.0, y: 50.0 })
+        assert s.zoom == 2.0 && s.x == -100.0 && s.y == -50.0
+        s.take(mut t, .Drag { dx: 30.0, dy: 10.0 })
+        s.take(mut t, .Drag { dx: 60.0, dy: 20.0 })
+        assert s.x == -40.0 && s.y == -30.0
+        s.take(mut t, .Drop { kept: false })
+        assert s.x == -100.0 && s.y == -50.0
+        for _ in 0..40 { s.take(mut t, .Zoom { by: 2.0, x: 0.0, y: 0.0 }) }
+        assert s.zoom == 12.0
+        s.take(mut t, .Fit)
+        assert s.zoom == 1.0 && s.x == 0.0
+        s.take(mut t, .Close)
+        assert s.open is .None
+        // Markdown keeps one of its own, and what is folded.
+        let m = raktui.MarkdownState {}
+        m.take(mut t, .Diagram { act: .Open { source: "pie\n\"a\": 1" } })
+        m.take(mut t, .Fold { key: 7 })
+        assert m.diagram.open is .Some(_) && m.turned == [7u64]
+        m.take(mut t, .Fold { key: 7 })
+        assert m.turned.len() == 0
+    }
+}
+
+test "what would be too small to read is turned on its side" {
+    let long = "flowchart LR\n A[Donor arrives] --> B[Quick check]\n B --> C[Donate]\n C --> D[Rest and a biscuit]\n D --> E[Home again]"
+    let wide = raktui.diagrams.draw(long, 900.0, |t, pt, _| t.len().to_f32() * pt * 0.5)?
+    let small = raktui.diagrams.draw(long, 320.0, |t, pt, _| t.len().to_f32() * pt * 0.5)?
+    assert wide.w > wide.h && small.w < 320.0 && small.h > small.w
+}

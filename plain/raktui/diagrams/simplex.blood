@@ -1,0 +1,178 @@
+/// Places things in a row so that the lines between them are as short as they can be. This is the
+/// network simplex method that Graphviz uses, for the rows of a diagram and for the places in them.
+namespace raktui.diagrams
+
+/// `to` must be at least `least` after `from`. Every step beyond costs `pull`.
+@derive(Copy)
+struct Tie { from: u64, to: u64, pull: i64, least: i64 }
+
+struct Tree { ties: Vec<Tie>, at: Vec<i64>, held: Vec<bool>, up: Vec<u64>, by: Vec<u64>, turn: Vec<u64> }
+
+/// The best place for each of `count` things. The ties must not run in a circle. With `even`,
+/// what could move without a cost goes to the middle of its room.
+fn settle(count: u64, ties: Vec<Tie>, even: bool) -> Vec<i64> {
+    if count == 0 { return [] }
+    let all = [t for t in ties]
+    // Something before everything else holds the parts together.
+    for i in 0..count { all.push(Tie { from: count, to: i, pull: 0, least: 0 }) }
+    let t = Tree { at: first_places(count + 1, all), held: [false for _ in all], ties: all, up: [], by: [], turn: [] }
+    t.grow(count)
+    let rounds: u64 = 0
+    let most = 200 + 8 * count
+    let from: u64 = 0
+    while rounds < most {
+        rounds += 1
+        let cuts = t.cuts()
+        // Looks on from the last one, which goes round sooner than starting over.
+        let worst: Option<u64> = .None
+        for k in 0..cuts.len() {
+            let i = (from + k) % cuts.len()
+            if t.held[t.by[i]] && t.up[i] != i && cuts[i] < 0 { worst = .Some(i); from = i; break }
+        }
+        let .Some(i) = worst else { break }
+        if !t.swap(i) { break }
+    }
+    if even {
+        for _ in 0..2 {
+            let cuts = t.cuts()
+            for i in 0..=count {
+                if t.up[i] == i || cuts[i] != 0 { continue }
+                let (head, enter, room) = t.across(i)
+                if enter is .Some(_) && room > 1 { for j in 0..=count { if head[j] { t.at[j] += room / 2 } } }
+            }
+        }
+    }
+    let least = t.at[0]
+    for i in 0..count { least = std.num.min(least, t.at[i]) }
+    [t.at[i] - least for i in 0..count]
+}
+
+/// Everything as early as its ties allow.
+priv fn first_places(count: u64, ties: Vec<Tie>) -> Vec<i64> {
+    let left: Vec<u64> = [0 for _ in 0..count]
+    let out: Vec<Vec<u64>> = [[] for _ in 0..count]
+    for i in 0..ties.len() { left[ties[i].to] += 1; out[ties[i].from].push(i) }
+    let at: Vec<i64> = [0 for _ in 0..count]
+    let todo: Vec<u64> = [i for i in 0..count if left[i] == 0]
+    let k: u64 = 0
+    while k < todo.len() {
+        for i in out[todo[k]] {
+            let t = ties[i]
+            at[t.to] = std.num.max(at[t.to], at[t.from] + t.least)
+            left[t.to] -= 1
+            if left[t.to] == 0 { todo.push(t.to) }
+        }
+        k += 1
+    }
+    at
+}
+
+priv fn Tree.slack(t: Tree, i: u64) -> i64 { t.at[t.ties[i].to] - t.at[t.ties[i].from] - t.ties[i].least }
+
+/// Holds things together with ties that have no room left, moving them where needed.
+priv fn Tree.grow(mut t: Tree, root: u64) {
+    let count = t.at.len()
+    let near: Vec<Vec<u64>> = [[] for _ in 0..count]
+    for i in 0..t.ties.len() { near[t.ties[i].from].push(i); near[t.ties[i].to].push(i) }
+    let inside: Vec<bool> = [false for _ in 0..count]
+    inside[root] = true
+    let held: Vec<u64> = [root]
+    let k: u64 = 0
+    while held.len() < count {
+        while k < held.len() {
+            for i in near[held[k]] {
+                if t.slack(i) != 0 { continue }
+                let e = t.ties[i]
+                let other = if e.from == held[k] { e.to } else { e.from }
+                if inside[other] { continue }
+                inside[other] = true
+                t.held[i] = true
+                held.push(other)
+            }
+            k += 1
+        }
+        if held.len() == count { break }
+        let best: Option<u64> = .None
+        let room: i64 = 0
+        for i in 0..t.ties.len() {
+            if inside[t.ties[i].from] == inside[t.ties[i].to] { continue }
+            let s = t.slack(i)
+            if best is .None || s < room { best = .Some(i); room = s }
+        }
+        let .Some(i) = best else { break }
+        let by = if inside[t.ties[i].from] { room } else { -room }
+        for j in held { t.at[j] += by }
+        // The end inside gets to look around again.
+        k = 0
+    }
+    t.hang(root)
+}
+
+/// Notes what hangs on what, from `root`.
+priv fn Tree.hang(mut t: Tree, root: u64) {
+    let count = t.at.len()
+    let near: Vec<Vec<u64>> = [[] for _ in 0..count]
+    for i in 0..t.ties.len() { if t.held[i] { near[t.ties[i].from].push(i); near[t.ties[i].to].push(i) } }
+    t.up = [i for i in 0..count]
+    t.by = [0 for _ in 0..count]
+    t.turn = [root]
+    let seen: Vec<bool> = [false for _ in 0..count]
+    seen[root] = true
+    let k: u64 = 0
+    while k < t.turn.len() {
+        let here = t.turn[k]
+        for i in near[here] {
+            let e = t.ties[i]
+            let other = if e.from == here { e.to } else { e.from }
+            if seen[other] { continue }
+            seen[other] = true
+            t.up[other] = here
+            t.by[other] = i
+            t.turn.push(other)
+        }
+        k += 1
+    }
+}
+
+/// What it costs to stretch the tie that each thing hangs on.
+priv fn Tree.cuts(t: Tree) -> Vec<i64> {
+    let sum: Vec<i64> = [0 for _ in t.at]
+    for e in t.ties { sum[e.from] += e.pull; sum[e.to] -= e.pull }
+    let k = t.turn.len()
+    while k > 1 {
+        k -= 1
+        let i = t.turn[k]
+        let s = sum[i]
+        sum[t.up[i]] += s
+        if t.ties[t.by[i]].to == i { sum[i] = -s }
+    }
+    sum
+}
+
+/// The side after the tie of `i`, the tie back with the least room, and that room.
+priv fn Tree.across(t: Tree, i: u64) -> (Vec<bool>, Option<u64>, i64) {
+    let below: Vec<bool> = [false for _ in t.at]
+    below[i] = true
+    for j in t.turn { if j != t.up[j] && below[t.up[j]] { below[j] = true } }
+    let head = if t.ties[t.by[i]].to == i { below } else { [!x for x in below] }
+    let best: Option<u64> = .None
+    let room: i64 = 0
+    for k in 0..t.ties.len() {
+        let e = t.ties[k]
+        if t.held[k] || !head[e.from] || head[e.to] { continue }
+        let s = t.slack(k)
+        if best is .None || s < room { best = .Some(k); room = s }
+    }
+    (head, best, room)
+}
+
+priv fn Tree.swap(mut t: Tree, i: u64) -> bool {
+    let (head, enter, room) = t.across(i)
+    let .Some(k) = enter else { return false }
+    for j in 0..t.at.len() { if head[j] { t.at[j] += room } }
+    t.held[t.by[i]] = false
+    t.held[k] = true
+    let root = t.turn[0]
+    t.hang(root)
+    true
+}
