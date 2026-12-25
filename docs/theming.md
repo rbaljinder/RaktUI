@@ -161,14 +161,16 @@ A fire is worked out from its place and the time, twelve times a second and only
 
 ### Looks that play
 
-Five looks are playful and can still be worked in: `floppy` (`desktop`), `riso` (`bubblegum`, `citrus`), `blueprint` (`cyanotype`),
-`arcade` (`neon`) and `gumdrop` (`strawberry`, `blueberry`). What they are made of is there for any look:
+Six looks are playful and can still be worked in: `floppy` (`desktop`), `riso` (`bubblegum`, `citrus`), `blueprint` (`cyanotype`),
+`arcade` (`neon`), `gumdrop` (`strawberry`, `blueberry`) and `blood`, which is after blood-lang.org and has the palette of its name. What they are made of is there for any look:
 
 | | |
 |---|---|
 | `p.rule = .Bevel` | the edge of a key: a hard step outside, a softer one within. `p.ink` gives the light and the dark sides; swapped, it is let in |
 | `p.rule = .Ticks` | a hairline whose corners are crossed, on boxes large enough |
 | `p.rule = .Glaze` | a light over the upper part of a box |
+| `p.rule = .Torn` | the fill reaches unevenly past the box by up to a point and a half, as ink does under a rubber stamp; a thin line is torn along its length, as a brush leaves it |
+| `plot: "braille"` | bars, lines, dials and trends are rows of dots, also where there is no grid of characters |
 | `p.cast` with `p.shift_x` | letters printed twice, the first time so far to the right and `p.shift_y` down |
 | `p.halo` on a box | its soft shadows are lights in their own colours |
 | `band` | titles of cards and dialogs stand in a band from edge to edge, filled as `CARD_HEAD` and `DIALOG_HEAD` say |

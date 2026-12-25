@@ -1,6 +1,6 @@
 # RaktUI
 
-A UI library for [Blood](https://github.com/anomalyco/blood). Over two hundred components, 23 looks and 15 palettes, light and
+A UI library for [Blood](https://github.com/anomalyco/blood). Over two hundred components, 24 looks and 15 palettes, light and
 dark, drawn by the GPU: in a native window, or on a canvas in the browser from the same source. Try it at
 [raktui.dev](https://raktui.dev).
 

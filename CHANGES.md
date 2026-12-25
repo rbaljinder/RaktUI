@@ -4,7 +4,26 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `4c8cadf3`
+## Next, after `95f7a295`
+
+**New**
+
+- `blood`, a look after blood-lang.org: one typewriter face, one red with torn edges, and charts in dots. There are 24 looks now.
+- `raktui.Rule` has `Torn`, which a `match` over it has to name: `p.rule = .Torn` tears the edge of whatever a part is filled with, and a look may plot in dots (`plot: "braille"`) without a grid of characters.
+
+**Looks different**
+
+- The head of a column that cannot be sorted stands on the same line as the others on a screen with ordinary dots; in some looks it was one off.
+- Names beside bars that run across have the room they want, up to a third of the chart, and are cut only after that.
+- In the palette `blood`, the looks written in Blood have the red they ask for. It was measured a little off, and up to a fifth of the way
+  to another colour in words and edges.
+- An axis over more than four days of hours is ruled at round figures: 300 h, 600 h, 900 h.
+
+**Works again**
+
+- On a slow phone a quick drag that arrives as one movement scrolls as far as the finger went. All of it but the first steps used to be lost.
+
+## `95f7a295`, 25 December 2026, after `4c8cadf3`
 
 **New**
 

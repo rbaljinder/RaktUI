@@ -326,13 +326,16 @@ async function phone(device) {
     await flick(await where('Thing'), [0, -60])
     await expect(note('a flick glides on'), true, async () => await stands('Card') - head < -220)
     // To the top, however far the flick went.
-    const heads = [head]
-    for (let was = null; (was !== head || head === GONE) && heads.length < 25;) {
-      was = head
+    const top = head, heads = [head = await stands('Card')]
+    while (head !== top && heads.length < 25) {
       await drag([30, 60], [0, 400], { linger: 150 })
       heads.push(head = await stands('Card'))
     }
-    await expect(note('drags bring it back to the top'), true, async () => heads.length < 25 || heads.join(' '))
+    await expect(note('drags bring it back to the top'), top, () => head === top ? top : heads.join(' '))
+    await drag([30, 300], [0, -100], { steps: 1, linger: 150 })
+    await expect(note('one move behind a slow frame is a whole drag'), '-95 to -85', between(-95, -85, async () => await stands('Card') - top))
+    await drag([30, 200], [0, 300], { linger: 150 })
+    await expect(note('and back from it'), top, () => stands('Card'))
 
     const row = await stands('Row 1')
     await drag(await where('Row 2'), [0, -100], { linger: 150 })

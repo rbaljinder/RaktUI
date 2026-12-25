@@ -82,7 +82,9 @@ export function touches(canvas, on, left, { press, drop, under, flick, past, tur
         g.does = 'scroll'
         // A drag that is clearly the one way stays so.
         g.ways = Math.min(...far.map(Math.abs)) * 2 > Math.max(...far.map(Math.abs)) ? [1, 1] : aside ? [1, 0] : [0, 1]
-        g.was = [x, y]
+        // All but what it took to tell: behind a slow frame one move may be the whole of the drag.
+        const told = SLOP / Math.hypot(...far)
+        g.was = [g.x + far[0] * told, g.y + far[1] * told]
       }
     }
     if (g.does === 'drag' || g.does === 'hold') press('move', g.on.x + far[0], g.on.y + far[1])
