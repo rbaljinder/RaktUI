@@ -179,8 +179,16 @@ await expect(mac ? 'Meta+K' : 'Ctrl+K and Meta+K', 'Name Mira日本; notes one\n
 await click('Name Mira')
 await expect('timers, with nothing else going on', 'Name Mira日本; notes one\ntwo; ticks 3; found 2', label)
 const frames = () => page.evaluate(() => app.view.stats.frames)
-await page.waitForFunction(() => !app.busy)
-const before = await frames()
+// Between two timers of what still moves nothing is asked for either: it has settled once nothing was drawn for a while.
+const settled = async () => {
+  let was = -1, since = Date.now()
+  for (const until = Date.now() + 5000; Date.now() < until; await page.waitForTimeout(50)) {
+    const now = await frames()
+    if (now !== was) { was = now; since = Date.now() } else if (Date.now() - since > 500) break
+  }
+  return was
+}
+const before = await settled()
 await page.waitForTimeout(700)
 const still = failed
 await expect('no frames while nothing moves', before, frames)

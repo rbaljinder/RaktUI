@@ -8,6 +8,8 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **New**
 
+- `examples/ask` has a second talk, Transfusion, a clinic for developers: `--talk transfusion`, or the button in its head. It shows how one window holds two
+  assistants, each with its own system prompt and only one of them with anything to do.
 - `raktui.markdown`: a text in Markdown in the look, finished or still being written, with tables, notes, ticked boxes, folds and diagrams.
 - `raktui.diagram_frame`: diagrams written in Mermaid's language, 13 kinds, in the look's colours; a press opens one over the window to zoom and keep.
 - `raktui.whiteboard`: shapes, arrows that hold on to them, a pen, words, sticky notes and pictures, by hand or with a ruler, with undo, copying, groups, locking,
@@ -19,6 +21,11 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **Looks different**
 
+- A box with a dashed edge, or one drawn along its corners, gets smaller again when there is less in it. It kept the largest size it ever had: rows of a list
+  were of uneven height, buttons too wide and empty boxes too tall, most of all in `blueprint`.
+- In a narrow lane of a board the sum goes first and then the end of the lane's name, with an ellipsis. Both the name and the count were cut off.
+- A name in a quadrant chart stays inside its field where there is room.
+- An answer that is still being written shows no stars, lines or backticks for a moment: words in bold, slanted or in code look so from their first letter.
 - The head of a column that cannot be sorted stands on the same line as the others on a screen with ordinary dots; in some looks it was one off.
 - Names beside bars that run across have the room they want, up to a third of the chart, and are cut only after that.
 - In the palette `blood`, the looks written in Blood have the red they ask for. It was measured a little off, and up to a fifth of the way

@@ -12,7 +12,8 @@ RaktUI draws it with its own components, in whatever look the app wears.
 Each line is drawn as soon as it is whole, so the screen grows while the answer comes. A line with an id that is there already
 takes the other's place.
 
-`examples/ask` is an assistant made this way. In Bloodpanel, `ai/drawn` shows an answer beside its lines, to change them and watch.
+`examples/ask` is an assistant made this way, for a blood donation centre. A button in its head goes to a second one, Transfusion, a clinic
+for developers who have seen things: the same window with another system prompt, other questions and no actions of its own. In Bloodpanel, `ai/drawn` shows an answer beside its lines, to change them and watch.
 
 ## What a model can make, and what not
 
@@ -89,6 +90,7 @@ provide { Model.Mine(address, model, key) } { ask.with_model(1180.0, 820.0, move
 ```sh
 ant auth login   # or set ANTHROPIC_API_KEY, ant CLI: https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart
 blood run ask.main -- --claude
+blood run ask.main -- --claude --talk transfusion --dark                 # the clinic, in the look Blood
 blood run ask.main -- --claude --say "How was the week?" > answer.jsonl   # what it writes, without a window
 blood run ask.main -- --answer answer.jsonl                               # and that, drawn
 ```
