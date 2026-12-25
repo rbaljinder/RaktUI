@@ -1469,7 +1469,7 @@ bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4])
         long long rounded = llround((double)size_pt * 64.0);
         sm = (uint16_t)(rounded < 1 ? 1 : rounded);
     }
-    float pt = (float)sm / 16.0f;
+    float pt = (float)sm / 64.0f;
     if (pt < 6.0f) pt = 6.0f;
     face = ui_win_sanitize_caller_face(face);
     uint32_t fslot = (face < UI_FACE_SLOTS && t->slots[face].set) ? face : 0u;
