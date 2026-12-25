@@ -508,6 +508,11 @@ fn easel_marks<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel,
             let at = e.on_screen(raktui.easel.Pt { x: a.x, y: a.y })
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y, a.w * e.zoom, a.h * e.zoom), fill: ui.Color.clear(), radius: 6.0, border_w: 1.0, border_color: ink.with_alpha(0.6) })
         }
+        for (_, p) in e.dots() {
+            let q = e.on_screen(p)
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(q.x - 7.0, q.y - 7.0, 14.0, 14.0), fill: ground, radius: 7.0, border_w: 1.0, border_color: ink.with_alpha(0.55) })
+            for (w, h) in [(7.0f32, 1.5f32), (1.5, 7.0)] { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(q.x - w / 2.0, q.y - h / 2.0, w, h), fill: ink }) }
+        }
         let all = e.handles()
         for i in 0..all.len() {
             let q = e.on_screen(all[i])
@@ -620,6 +625,7 @@ fn easel_key(e: raktui.easel.Easel, key: ui.KeyIn, m: ui.Mods, read_only: bool) 
         .Enter => if !main && e.picked.len() == 1 { .Some(.Write) } else { .None }
         .Backspace | .Delete => if main || e.picked.len() == 0 { .None } else { .Some(.Drop) }
         .Left | .Right | .Up | .Down => {
+            if main && !m.opt && !read_only && e.only() is .Some(_) { return .Some(.Next(match key { .Left => .Left, .Right => .Right, .Up => .Above, _ => .Below })) }
             if main || m.opt { return .None }
             let by: f32 = if m.shift { 10.0 } else { 1.0 }
             let (dx, dy): (f32, f32) = match key { .Left => (0.0 - by, 0.0), .Right => (by, 0.0), .Up => (0.0, 0.0 - by), _ => (0.0, by) }
@@ -636,7 +642,7 @@ fn easel_key(e: raktui.easel.Easel, key: ui.KeyIn, m: ui.Mods, read_only: bool) 
             if ch == '0' { return .Some(.Zoom(0)) }
             if main {
                 if ch == 'a' { .Some(.All) } else if ch == 'd' { .Some(.Double) } else if ch == 'g' || ch == 'G' { .Some(.Group(!m.shift)) } else if ch == 'z' || ch == 'Z' { .Some(if m.shift { .Redo } else { .Undo }) } else if ch == 'y' { .Some(.Redo) } else { .None }
-            } else if ch == '[' { .Some(.Back) } else if ch == ']' { .Some(.Front) } else {
+            } else if ch == '[' { .Some(.Back) } else if ch == ']' { .Some(.Front) } else if ch == 'y' { if e.can_tidy() { .Some(.Tidy) } else { .None } } else {
                 let found: Option<raktui.easel.Act> = .None
                 for x in EASEL_TOOLS { if x.2 == ch { found = .Some(.Use(x.0)) } }
                 found
@@ -886,11 +892,11 @@ fn easel_looks<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel,
     if drawn is .None && e.picked.len() == 0 { return }
     let one: Option<u64> = if e.picked.len() > 0 { e.sheet.find(e.picked[0]) } else { .None }
     let next = raktui.easel.Shape { id: 0, kind: drawn ?? .Box, hue: e.hue, fill: e.fill, dashed: e.dashed, thick: e.thick, shows: e.shows, bend: e.bend }
-    if one is .Some(i) { easel_styling(mut v, t, e.sheet.shapes[i], true, if e.picked.len() > 1 { .Some(e.grouped()) } else { .None }, at, on) } else { easel_styling(mut v, t, next, false, .None, at, on) }
+    if one is .Some(i) { easel_styling(mut v, t, e.sheet.shapes[i], true, if e.picked.len() > 1 { .Some((e.grouped(), e.can_tidy())) } else { .None }, at, on) } else { easel_styling(mut v, t, next, false, .None, at, on) }
 }
 
-/// The bar for shape `x`, or for what is drawn next unless it is `picked`. `one` says whether several that are picked are a group. In a small window there are two, one above the other.
-fn easel_styling<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shape, picked: bool, one: Option<bool>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+/// The bar for shape `x`, or for what is drawn next unless it is `picked`. `one` says whether several that are picked are a group, and whether they can be put in rows. In a small window there are two, one above the other.
+fn easel_styling<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shape, picked: bool, one: Option<(bool, bool)>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     let wide = at.room.x > EASEL_NARROW
     let raised = t.part(raktui.parts.choices.BULK_FLOAT).bg ?? t.raised()
     let held = picked && x.fixed
@@ -941,12 +947,14 @@ fn easel_shows<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shape,
     easel_button(mut v, t, "shows", t.say_of("{n}% opaque", [("n", "${x.shows}")]), "", raktui.icons.DROP, x.shows < 100, 30.0, on(WhiteboardAct.Do { what: .Shows(if x.shows > 75 { 70 } else if x.shows > 50 { 40 } else { 100 }), at }))
 }
 
-/// Makes a group of what is picked, or takes it apart.
-fn easel_group<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, one: Option<bool>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
-    if one is .Some(on_now) { easel_button(mut v, t, "group", if on_now { t.say("Ungroup") } else { t.say("Group") }, t.chord(if on_now { "mod+shift+g" } else { "mod+g" }), raktui.icons.BOUNDING_BOX, on_now, 30.0, on(WhiteboardAct.Do { what: .Group(!on_now), at })) }
+/// Puts what is picked in rows, and makes a group of it or takes it apart.
+fn easel_group<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, one: Option<(bool, bool)>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    let .Some((on_now, tidies)) = one else { return }
+    if tidies { easel_button(mut v, t, "tidy", t.say("Tidy up"), "Y", raktui.icons.SQUARES_FOUR, false, 30.0, on(WhiteboardAct.Do { what: .Tidy, at })) }
+    easel_button(mut v, t, "group", if on_now { t.say("Ungroup") } else { t.say("Group") }, t.chord(if on_now { "mod+shift+g" } else { "mod+g" }), raktui.icons.BOUNDING_BOX, on_now, 30.0, on(WhiteboardAct.Do { what: .Group(!on_now), at }))
 }
 
-fn easel_acts<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, held: bool, one: Option<bool>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+fn easel_acts<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, held: bool, one: Option<(bool, bool)>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     if held { return easel_button(mut v, t, "loose", t.say("Unlock"), "", raktui.icons.LOCK_SIMPLE, true, 30.0, on(WhiteboardAct.Do { what: .Fix(false), at })) }
     easel_group(mut v, t, one, at, on)
     easel_button(mut v, t, "front", t.say("To the front"), "]", raktui.icons.ARROW_LINE_UP, false, 30.0, on(WhiteboardAct.Do { what: .Front, at }))

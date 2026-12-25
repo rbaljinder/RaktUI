@@ -43,6 +43,8 @@ controls at the top left. The board takes the room it is given.
 | --- | --- |
 | Draw | boxes, ovals, diamonds, arrows, lines, a pen, words, sticky notes; <kbd>R</kbd> <kbd>O</kbd> <kbd>D</kbd> <kbd>A</kbd> <kbd>L</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>N</kbd>, <kbd>E</kbd> to rub out |
 | Connect | an arrow let go on a shape holds on to it and follows; pull its middle to bend it |
+| Go on | the dots beside a shape that is picked put the next one there, with an arrow to it, or pulled at, draw one; <kbd>⌘</kbd> and an arrow key does the same |
+| Tidy up | <kbd>Y</kbd> puts what is picked in even rows and columns, as it lies already |
 | Dress | colour, fill, thickness, dashes, opacity, in front or behind, locked, in a group |
 | Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel, <kbd>+</kbd> and <kbd>-</kbd> to zoom, <kbd>0</kbd> for full size, <kbd>Shift</kbd> <kbd>1</kbd> for all of it; a small map shows while part of the board is out of sight |
 | Present | every box with something in it is a slide, from left to right and row by row; the screen button at the top, then the arrow keys |

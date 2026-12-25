@@ -1,0 +1,193 @@
+/// Growing a board: the next box beside one, with an arrow to it, and putting what lies about in rows.
+namespace raktui.easel
+
+@derive(Copy, Eq, Show)
+pub enum Side { Right, Below, Left, Above }
+
+/// How far the dots beside a shape are from it, on the screen.
+priv const DOT_OFF: f32 = 24.0
+/// What stays free between a shape and the next.
+priv const APART: f32 = 90.0
+
+/// The dots beside the one shape that is picked, for the next one: pressed they put it there, pulled at they draw an arrow. None where they would
+/// be in the way.
+pub fn Easel.dots(e: Easel) -> Vec<(Side, Pt)> {
+    if e.tool != .Pick || e.writing != 0 || !(e.doing is .Nothing) { return [] }
+    let .Some(i) = e.only() else { return [] }
+    let x: view Shape = e.sheet.shapes[i]
+    if x.fixed || !x.kind.holds() || x.w * e.zoom < 40.0 || x.h * e.zoom < 30.0 { return [] }
+    let (off, m) = (DOT_OFF / e.zoom, x.area().middle())
+    let all: Vec<(Side, Pt)> = []
+    for (side, p) in [(Side.Right, Pt { x: x.x + x.w + off, y: m.y }), (Side.Below, Pt { x: m.x, y: x.y + x.h + off }), (Side.Left, Pt { x: x.x - off, y: m.y }), (Side.Above, Pt { x: m.x, y: x.y - off })] {
+        // A press on what stands close by is one on that.
+        let free = true
+        for o in e.sheet.shapes {
+            // Where an arrow comes in, nothing goes on.
+            if o.to == x.id && far(e.sheet.ends(o).1, p) < DOT_OFF * 1.2 / e.zoom { free = false }
+        }
+        for o in e.sheet.shapes { if o.id != x.id && o.kind.holds() && o.area().holds(p) && !x.area().within(o.area()) { free = false } }
+        if free { all.push((side, p)) }
+    }
+    all
+}
+
+/// Puts another one like the picked shape beside it, where there is room, with an arrow to it, and starts writing on it.
+fn Easel.next(mut e: Easel, side: Side) {
+    let .Some(i) = e.only() else { return }
+    if !e.sheet.shapes[i].kind.holds() { return }
+    let one = copy(e.sheet.shapes[i])
+    if one.kind == .Words || one.kind == .Picture { one.kind = .Box; one.picture = ""; one.w = more(one.w, 160.0); one.h = 80.0 }
+    let level = side == .Right || side == .Left
+    let was = e.sheet.shapes[i].area()
+    let at = match side {
+        .Right => Pt { x: was.x + was.w + APART, y: was.y + (was.h - one.h) / 2.0 }
+        .Left => Pt { x: was.x - APART - one.w, y: was.y + (was.h - one.h) / 2.0 }
+        .Below => Pt { x: was.x + (was.w - one.w) / 2.0, y: was.y + was.h + APART }
+        .Above => Pt { x: was.x + (was.w - one.w) / 2.0, y: was.y - APART - one.h }
+    }
+    // Where something stands already it goes beside that: first to one side, then to the other, then further.
+    let step = (if level { one.h } else { one.w }) + 40.0
+    let place = at
+    for n in 0..40u64 {
+        let far = step * ((n + 1) / 2).to_f32() * (if n % 2 == 1 { 1.0 } else { -1.0 })
+        place = if level { Pt { x: at.x, y: at.y + far } } else { Pt { x: at.x + far, y: at.y } }
+        if !e.stands_on(Area { x: place.x - 12.0, y: place.y - 12.0, w: one.w + 24.0, h: one.h + 24.0 }) { break }
+    }
+    e.keep()
+    let from = one.id
+    let id = e.sheet.fresh()
+    one.id = id
+    one.text = ""
+    one.group = 0
+    one.x = place.x
+    one.y = place.y
+    let size = Area { x: place.x, y: place.y, w: one.w, h: one.h }
+    e.sheet.shapes.push(one)
+    e.sheet.shapes.push(Shape { id: id + 1, kind: .Arrow, x: was.middle().x, y: was.middle().y, w: 1.0, h: 1.0, from, to: id, thick: e.thick, bend: if place == at { .Straight } else { .Elbow } })
+    e.tool = .Pick
+    e.picked = [id]
+    e.writing = id
+    e.see(size)
+}
+
+/// Whether something lies in `a` that is not around all of it.
+priv fn Easel.stands_on(e: Easel, a: Area) -> bool {
+    for x in e.sheet.shapes {
+        if x.kind.reaches() { continue }
+        let o = e.sheet.area(x)
+        if !a.within(o) && o.x < a.x + a.w && a.x < o.x + o.w && o.y < a.y + a.h && a.y < o.y + o.h { return true }
+    }
+    false
+}
+/// Moves the window as little as it takes to have `a` in it.
+priv fn Easel.see(mut e: Easel, a: Area) {
+    let rim = 40.0 / e.zoom
+    let foot = 110.0 / e.zoom
+    let (w, h) = (e.room.x / e.zoom, e.room.y / e.zoom)
+    if a.x + a.w + rim > e.at.x + w { e.at.x = a.x + a.w + rim - w }
+    if a.x - rim < e.at.x { e.at.x = a.x - rim }
+    if a.y + a.h + foot > e.at.y + h { e.at.y = a.y + a.h + foot - h }
+    if a.y - rim < e.at.y { e.at.y = a.y - rim }
+}
+
+/// Something that is moved as a whole: a shape or a group.
+priv struct Lot { ids: Vec<u64>, area: Area }
+
+/// Puts what is picked in even rows and columns, as it lies already: its rows stay rows, and what is left of something stays left of it.
+fn Easel.tidied(mut e: Easel) {
+    let lots = e.lots()
+    if lots.len() < 2 { return }
+    // From the top: what begins above the middle of a row is in it.
+    let left = [i for i in 0..lots.len()]
+    let rows: Vec<Vec<u64>> = []
+    while left.len() > 0 {
+        let top = left[0]
+        for i in left { if lots[i].area.y < lots[top].area.y { top = i } }
+        let mid = lots[top].area.y + lots[top].area.h / 2.0
+        let row: Vec<u64> = []
+        for i in left { if lots[i].area.y < mid { row.push(i.clone()) } }
+        left = [i.clone() for i in left if !row.contains(i)]
+        let sorted: Vec<u64> = []
+        while row.len() > 0 {
+            let first = row[0]
+            for i in row { if lots[i].area.x < lots[first].area.x { first = i } }
+            sorted.push(first)
+            row = [i.clone() for i in row if i != first]
+        }
+        rows.push(sorted)
+    }
+    let across: u64 = 0
+    let most: u64 = 0
+    for i in 0..rows.len() { if rows[i].len() > across { across = rows[i].len(); most = i } }
+    // The longest row says where the columns are. In a shorter one each goes to the nearest that leaves room for the rest.
+    let mids = [lots[i].area.middle().x for i in rows[most]]
+    let cols: Vec<Vec<u64>> = []
+    for r in rows {
+        let mine: Vec<u64> = []
+        let first: u64 = 0
+        for k in 0..r.len() {
+            let x = lots[r[k]].area.middle().x
+            let best = first
+            for c in first..across - (r.len() - 1 - k) { if std.f32.abs(mids[c] - x) < std.f32.abs(mids[best] - x) { best = c } }
+            mine.push(best)
+            first = best + 1
+        }
+        cols.push(mine)
+    }
+    let wide: Vec<f32> = [0.0f32 for _ in 0..across]
+    let (gaps, gap_n, lows, low_n): (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0)
+    let (x0, y0) = (lots[rows[0][0]].area.x, lots[rows[0][0]].area.y)
+    let foot: f32 = 0.0
+    for r in 0..rows.len() {
+        let (top, low): (f32, f32) = (1.0e9, -1.0e9)
+        for c in 0..rows[r].len() {
+            let a = lots[rows[r][c]].area
+            wide[cols[r][c]] = more(wide[cols[r][c]], a.w)
+            x0 = less(x0, a.x)
+            y0 = less(y0, a.y)
+            top = less(top, a.y)
+            low = more(low, a.y + a.h)
+            if r == most && c > 0 { let b = lots[rows[r][c - 1]].area; gaps += less(more(a.x - b.x - b.w, 24.0), 200.0); gap_n += 1.0 }
+        }
+        if r > 0 { lows += less(more(top - foot, 24.0), 200.0); low_n += 1.0 }
+        foot = low
+    }
+    let (gap, below) = (if gap_n > 0.0 { gaps / gap_n } else { 0.0 }, if low_n > 0.0 { lows / low_n } else { 0.0 })
+    e.keep()
+    let y = y0
+    let lefts: Vec<f32> = []
+    let x = x0
+    for w in wide { lefts.push(x); x += w + gap }
+    for n in 0..rows.len() {
+        let r = rows[n].clone()
+        let tall: f32 = 0.0
+        for i in r { tall = more(tall, lots[i].area.h) }
+        for k in 0..r.len() {
+            let a = lots[r[k]].area
+            let c = cols[n][k]
+            e.shift(lots[r[k]].ids, lefts[c] + (wide[c] - a.w) / 2.0 - a.x, y + (tall - a.h) / 2.0 - a.y)
+        }
+        y += tall + below
+    }
+}
+
+/// What can be put in rows: every shape that is picked, or its group, but for arrows, which follow.
+priv fn Easel.lots(e: Easel) -> Vec<Lot> {
+    let mine = e.loose()
+    let whole = e.grouped()
+    let lots: Vec<Lot> = []
+    let seen: Vec<u64> = []
+    for x in e.sheet.shapes {
+        if !mine.contains(x.id) || seen.contains(x.id) || x.kind.reaches() { continue }
+        let ids = [y.id for y in e.sheet.shapes if y.id == x.id || (!whole && x.group > 0 && y.group == x.group && mine.contains(y.id))]
+        for id in ids { seen.push(id.clone()) }
+        if e.sheet.around(ids) is .Some(area) { lots.push(Lot { ids: ids.clone(), area }) }
+    }
+    lots
+}
+/// Whether there is something for `Act.Tidy` to do.
+pub fn Easel.can_tidy(e: Easel) -> bool { e.picked.len() > 1 && e.lots().len() > 1 }
+
+priv fn Easel.shift(mut e: Easel, ids: Vec<u64>, dx: f32, dy: f32) {
+    for i in 0..e.sheet.shapes.len() { if ids.contains(e.sheet.shapes[i].id) { e.sheet.shapes[i].x += dx; e.sheet.shapes[i].y += dy } }
+}
