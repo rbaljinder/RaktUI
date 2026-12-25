@@ -4,7 +4,56 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `64a34a93`
+## Next, after `6ed918d0`
+
+**New**
+
+- `MeterSpec.stacked` puts a meter's figure under its label, for meters side by side; one alone does so where both do not fit in a line.
+- `@weekdays narrow` in a language's words, and `Tongue.weekday_narrow`: a calendar says those where its short names are wider than its days, as in Arabic.
+- `index.html?app=showcase` goes on to `showcase.html`.
+- `bloodpanel.run_drawing` also sees what the pointer and the keys do in the story's window beside its controls. `Panel.ready` and `Panel.heard` are the
+  halves of `Panel.show` for it.
+- Words that are only read are taken with a finger as well: one that rests on a word takes it, two handles go further, and a small bar copies. A pull
+  past the edge of a page that scrolls takes the page along, with a finger and with the pointer. Both work in the stories of Bloodpanel too. In a
+  window loop of your own that calls `Theme.marked` by itself, `Theme.pull` goes before it; `Theme.after` does both. After either,
+  what `Theme.owed` answers goes to `Scene.input`: a pull turns a `raktui.scroll_area` by it, and a submenu opens after its moment.
+- Bloodpanel's window is turned over with its stories where `Library.leftward` says that their language is read from the right.
+- `ButtonSpec.also` names what else a button comes to say, such as "Copied": it is as wide as the widest, and nothing beside it moves.
+- The arrow keys, Home and End go along a `raktui.navigation_group` and the entries of a `raktui.navigation_menu`.
+- `raktui.navigation_menu` opens a panel as the pointer rests on its entry and closes it once the pointer has left both, and stands `upright` at a
+  page's side, one entry under the other. An app changes nothing for the first.
+
+**Write instead**
+
+- `raktui.DeckEvent`: `Drag` also has `x`, `y` and `w`, the place of the slide's picture under the pointer. Only an app that makes this event itself has to give it.
+
+**Works now**
+
+- Enter in a combobox or another field with an open list takes what is lit; in a `raktui.form` it sent the form instead. A form leaves Enter alone where a
+  field has one of its own.
+- The list of a `split_view` is one stop for Tab and the focus goes along with the choice, so Enter opens the ringed item and not the first.
+- `t.show("page")` brings a new page to its top in an app whose own page is keyed `page`, as the frame's scrolling box is.
+- Jobs of a `schedule_board` at the same time stand side by side; one covered the other.
+- The day the arrows are on is ringed in the calendar of `date_field`.
+- The panel of a `filter_bar` stays where it opened as the first option is ticked, and its list is seen to go on.
+
+**Looks different**
+
+- On a phone a small button is 36 points high at the least, and segments that break into rows are as many in each.
+- A `data_table` with more columns than it has room for has a shade at the side they are on.
+- Cards of a `kanban_board`: the date, the figure and what the app adds go to a line of their own where they do not fit; no date is cut. The cards of every lane
+  begin at one height.
+- `schedule_board`: no line runs through the hours of a free time, and two jobs that follow each other have a gap between them.
+- Riso's bars beside those of another series have a second print in a paler tone of their own; it was in the other series' colour.
+- The words of a framed combobox begin where a select's do. `columns` on a phone has as much room between its fields as the form around them.
+- Brimstone by day: the words of the navigation are darker, for its warm ground.
+- A `block` button that is too narrow for its words draws in its sides, and then breaks them over two lines; they were cut.
+- Buttons that say "Copied", "Saved" or "Saving…" for a moment are always as wide as with the longest of their words.
+- In a paragraph of `raktui.rich` that has words read from the left and from the right in one line, each run stands where a browser puts it. One
+  that begins from the right and has mostly such words is read from there, also on an English page.
+- A slide that is dragged to another place in a deck's strip goes along with the pointer.
+
+## `6ed918d0`, 24 December 2026, after `64a34a93`
 
 **New**
 

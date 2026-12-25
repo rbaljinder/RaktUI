@@ -16,12 +16,14 @@ pub struct Room {
 /// since. It returns whether the story has to be drawn again. Returns the program's exit code.
 @inline
 pub fn run<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, move book: Book, move lib: S, prepare: |mut S, mut ui.Window, move Room| -> bool) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
-    run_drawing(args, move book, move lib, { mut lib, mut window, move room => prepare(mut lib, mut window, move room) }, { _, _, _ => "" })
+    run_drawing(args, move book, move lib, { mut p => p.show { mut lib, mut window, move room => prepare(mut lib, mut window, move room) } }, { _, _, _ => "" })
 }
 
-/// `run` for a library that can also write what a story shows as an SVG file: `sketch` gives its text, for `--shot` with a name ending in `.svg`.
+/// `run` for a library that does more with a story's window. `show` draws what has changed: with `Panel.ready`, then `Panel.heard` twice. Between
+/// them the library finds in `screen.stage` the story's scene and what the host told that since the last time, for what is no control's, such as
+/// words that are taken with the pointer. `sketch` gives the text of an SVG file of what a story shows, for `--shot` with a name ending in `.svg`.
 @inline
-pub fn run_drawing<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, move book: Book, move lib: S, prepare: |mut S, mut ui.Window, move Room| -> bool, sketch: |S, ui.Scene<Msg>, ui.Window| -> str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+pub fn run_drawing<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, move book: Book, move lib: S, show: |mut Panel<S, Msg>| -> (), sketch: |S, ui.Scene<Msg>, ui.Window| -> str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     if book.sections.find_index({ s => s.stories.len() > 0 }).is_none() {
         std.sys.Stdio.eprintln("${book.title} has no stories to show")
         return 1u8
@@ -50,12 +52,7 @@ pub fn run_drawing<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, m
     p.screen.alone = inside && !files.window
     loop {
         if if inside { !files.next(mut p.reader.desk) } else { !p.take(200) } { break }
-        p.follow()
-        for _ in 0..4 {
-            if !prepare(mut p.reader.lib, mut p.screen.stage.win, p.screen.stage.room()) && !p.screen.stage.fresh { break }
-            p.screen.stage.again()
-        }
-        p.screen.draw(mut p.reader)
+        show(mut p)
         let drawn = if files.file.ends_with(".svg") { sketch(p.reader.lib, p.screen.stage.scene, p.screen.stage.win) } else { "" }
         if inside && !(if drawn.len() > 0 { written(files.file, drawn) } else { files.save(p.screen) }) {
             std.sys.Stdio.eprintln("${p.reader.desk.title}: cannot write ${files.file}")
@@ -67,7 +64,7 @@ pub fn run_drawing<S: Library<Msg>, Msg: std.Clone + std.Show>(args: Vec<str>, m
 
 /// Bloodpanel open in a window. `run` is its loop; a host whose loop is its own, as a browser's is, calls `take` and `show`
 /// itself.
-pub struct Panel<S, Msg> { reader: Reader<S>, screen: Screen<Msg> }
+pub struct Panel<S, Msg> { pub reader: Reader<S>, pub screen: Screen<Msg> }
 
 /// Opens `book` at the story `link` names, dressed as it says; `Panel.link` writes one.
 pub fn Panel.open<S: Library<Msg>, Msg: std.Clone + std.Show>(move book: Book, move lib: S, link: str = "", direct: bool = false) -> Panel<S, Msg> needs { ui.WindowHost } {
@@ -95,15 +92,34 @@ fn Panel.follow<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>
     for want in Library.wants(mut p.reader.lib) { p.screen.grant(want) }
 }
 
-/// Draws what has changed, the story first. `prepare` is as for `run`.
+/// Brings the story in step with the window, before it is drawn. `prepare` is as for `run`.
 @inline
-pub fn Panel.show<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, prepare: |mut S, mut ui.Window, move Room| -> bool) needs { ui.WindowHost, std.sys.Fs } {
+pub fn Panel.ready<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, prepare: |mut S, mut ui.Window, move Room| -> bool) needs { ui.WindowHost, std.sys.Fs } {
     p.follow()
     for _ in 0..4 {
         if !prepare(mut p.reader.lib, mut p.screen.stage.win, p.screen.stage.room()) && !p.screen.stage.fresh { break }
         p.screen.stage.again()
     }
-    p.screen.draw(mut p.reader)
+}
+
+/// Draws after `ready`, for a library that has seen what the story was told: `anew` has the story drawn though nothing else changed. Then once more
+/// with `drawn`, after the library has seen the frame: only where that is to be drawn `anew`.
+pub fn Panel.heard<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, anew: bool, drawn: bool) needs { ui.WindowHost } {
+    p.screen.stage.told.clear()
+    if anew { p.screen.stage.scene.invalidate() }
+    if !drawn {
+        p.screen.minded = anew
+        // Within the press that asks for it: a browser lets a page copy only then.
+        for want in Library.wants(mut p.reader.lib) { p.screen.grant(want) }
+    }
+    if anew || !drawn { p.screen.draw(mut p.reader) }
+}
+
+/// Draws what has changed, the story first. `prepare` is as for `run`.
+@inline
+pub fn Panel.show<S: Library<Msg>, Msg: std.Clone + std.Show>(mut p: Panel<S, Msg>, prepare: |mut S, mut ui.Window, move Room| -> bool) needs { ui.WindowHost, std.sys.Fs } {
+    p.ready { mut lib, mut window, move room => prepare(mut lib, mut window, move room) }
+    p.heard(false, false)
 }
 
 fn Screen.grant<Msg>(mut s: Screen<Msg>, want: Want) needs { ui.WindowHost } {
@@ -120,7 +136,7 @@ const WAITS_NS: u64 = 50_000_000
 
 /// When something is to be drawn though nothing happens, on the host's clock.
 pub fn Panel.due<S: Library<Msg>, Msg: std.Clone + std.Show>(p: Panel<S, Msg>) -> Option<u64> {
-    if p.screen.scene.wants_frame_now() || p.screen.stage.scene.wants_frame_now() { return .Some(0) }
+    if p.screen.minded || p.screen.scene.wants_frame_now() || p.screen.stage.scene.wants_frame_now() { return .Some(0) }
     let window = p.screen.scene.next_deadline_ns()
     let story = p.screen.stage.scene.next_deadline_ns()
     let look = if Library.waits(p.reader.lib) { Option<u64>.Some(p.screen.stage.scene.now_ns + WAITS_NS) } else { Option<u64>.None }
@@ -160,12 +176,12 @@ pub fn Panel.go<S: Library<Msg>, Msg>(mut p: Panel<S, Msg>, link: str) -> bool {
 }
 
 /// What a finger at `x`, `y` is on, in the story or around it, for a host of touch.
-pub fn Panel.finger<S, Msg>(p: Panel<S, Msg>, x: f32, y: f32) -> ui.Finger {
+pub fn Panel.finger<S: Library<Msg>, Msg>(p: Panel<S, Msg>, x: f32, y: f32) -> ui.Finger {
     if !p.screen.on_story(p.reader.desk, x, y) { return p.screen.scene.finger(x, y) }
     let f = p.screen.framed
     let (sx, sy) = f.point(x, y)
     let on = p.screen.stage.scene.finger(sx, sy)
-    ui.Finger { x: x + (on.x - sx) * f.zoom, y: y + (on.y - sy) * f.zoom, ..on }
+    ui.Finger { x: x + (on.x - sx) * f.zoom, y: y + (on.y - sy) * f.zoom, taken: on.taken || Library.holds(p.reader.lib), ..on }
 }
 
 /// Scrolls what is under a finger: in the story, then the story on its canvas. False where nothing goes further that way.
@@ -253,10 +269,12 @@ fn Pictures.save<Msg>(p: Pictures, screen: Screen<Msg>) -> bool needs { ui.Windo
 }
 
 /// Both windows: Bloodpanel's, and the story's within it.
-struct Screen<Msg> {
+pub struct Screen<Msg> {
     main: ui.Window
     scene: ui.Scene<Act>
-    stage: Stage<Msg>
+    pub stage: Stage<Msg>
+    /// Whether the library had the story drawn, and may have more of it to do.
+    minded: bool = false
     /// Whether nothing of it is on a screen.
     inside: bool
     /// Whether only the story is wanted, and not the window around it.
@@ -377,6 +395,7 @@ fn Screen.play<S: Library<Msg>, Msg: std.Clone + std.Show>(mut s: Screen<Msg>, m
         s.stage.scene.invalidate()
     }
     let _ = s.main.route_event(ev, mut s.stage.scene, mut r)
+    s.stage.told.push(ev)
 }
 
 /// Sends the story what the pointer does over it, and what it does elsewhere while a press on the story lasts.

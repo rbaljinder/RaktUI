@@ -250,7 +250,7 @@ and as far as the door of the real one, not with an account yet: how well a mode
 taken as lines of `NAME=` only. Lines break at spaces and hyphens. A text of 5,000 lines in an editor without a height of its own takes
 145 ms a key; with one, 2.5 ms.
 
-**workspace**: no cells drawn by the app in the range grid; no picture of the slide being dragged; the app uses the
+**workspace**: no cells drawn by the app in the range grid; the app uses the
 clipboard and passes the focus on (`deck_focus`, `range_grid_focus`). Under the pointer and pressed it was compared in Workshop light only.
 
 **fields**: holding a drag still outside the text area does not go on scrolling; every move does. Input methods work in tests but have
@@ -271,8 +271,11 @@ wizard, the account page and the sign-in card check what is typed in their own w
 is out of sight in the toolkit's `v.scroll`, not in `raktui.scroll_area`. A text of 5,000 lines that all wrap takes some 35 ms a
 key, one whose lines fit 2 to 3 ms.
 
-**navigation**: tabs have no `listInset`, `hideIconsOnNarrow` or narrow-window rules;
-navigation groups no arrow keys; the navigation menu neither opens on hover nor stands upright; the floating bulk bar does not blur what is behind it.
+**navigation**: tabs have no `listInset`, `hideIconsOnNarrow` or narrow-window rules; the panel of a navigation menu does not slide from one
+entry to the next; the floating bulk bar does not blur what is behind it.
+
+**text that is read**: copied without its formatting; a pull goes along down and up a page and not sideways, and ends where rows begin that are
+only drawn in sight.
 
 **menus**: a context menu opens by Shift and F10, and by the key for it only in the browser build.
 
@@ -314,5 +317,5 @@ mistri's do not.
 (`TableState.renumber`). A carried head scrolls the columns only while the pointer moves. A cell that is too long is not shown in full
 anywhere. The pointer's shape over a column's edge is set on macOS and Windows; the toolkit has none on Linux.
 
-**everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high. The cells of a table are
+**everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high, small buttons 36. The cells of a table are
 not, on purpose. The editors have not been looked at in a window 360 wide.

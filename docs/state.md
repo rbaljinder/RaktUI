@@ -252,7 +252,8 @@ the page's own: the file is in the page's memory, up to 256 MB in all, and nothi
   made as an SVG is, so pictures and emoji are left out of them too. `raktui.paper` writes that file without a window. On Blood's own toolkit
   `t.print` does nothing.
 - What is only read can be taken with the pointer and copied, without a line of the app's: two presses take a word, three all that stands
-  in one piece, and Shift goes on from where one began. A press on a button, a link or a field is theirs as ever. What stands side by side
+  in one piece, and Shift goes on from where one began; a pull past the edge of a page that scrolls takes the page along. A finger that rests
+  on a word takes it: two handles then go further, and a small bar copies. A press on a button, a link or a field is theirs as ever. What stands side by side
   is copied with a tab between, so that it falls into the cells of a sheet.
 - `t.clip(text)` copies. The button of a component that shows that text says "Copied" for a moment by itself; for a button of your own,
   `t.clipped(text)` is true for as long.

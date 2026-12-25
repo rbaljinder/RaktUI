@@ -38,41 +38,59 @@ pub enum MenuAsk {
 const MENU_CARD_LEAST: f32 = 192.0
 
 /// The menu, with the panel of the `open`th entry under it. Entries that do not fit in the bar go behind one more at its
-/// end, which opens as the one after the last.
-pub fn navigation_menu<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, entries: Vec<MenuEntry>, open: Option<u64>, ask: |MenuAsk| -> Msg) {
+/// end, which opens as the one after the last. `upright` they stand under each other, each with its panel beside it. A panel opens with a press
+/// or as the pointer rests on its entry, and closes once the pointer has left both; the arrow keys go from entry to entry.
+pub fn navigation_menu<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, entries: Vec<MenuEntry>, open: Option<u64>, upright: bool = false, ask: |MenuAsk| -> Msg,
+) {
     let list = t.part(raktui.parts.navigation.MENU_LIST)
     let n = entries.len()
     let room = (t.size_of(v.scope_id().child(key)) ?? (v.width(), 0.0)).0
-    let bar = menu_fit(mut v, t, entries, room, list.gap)
+    let bar = if upright { n } else { menu_fit(mut v, t, entries, room, list.gap) }
     let here = false
     for i in bar..n { if entries[i].current { here = true } }
     // A stack, whose width is known when it is drawn again.
     let whole = v.open_stack(key, ui.Box { h: .Hug })
     v.describe(0u8, name)
-    v.row("bar", ui.Box { h: .Hug, gap: list.gap, align: .Center }) { v =>
-        for i in 0..bar {
-            v.stack_ix(i, ui.Box { w: .Hug, h: .Hug }) { v =>
-                let shown = open == .Some(i) && !entries[i].disabled
-                if entries[i].links.len() > 0 {
-                    menu_trigger(mut v, t, entries[i], shown, ask(if shown { .Close } else { .Open { entry: i } }))
-                    if shown { menu_panel(mut v, t, entries, i, bar, ask) }
-                } else {
-                    menu_link(mut v, t, entries[i], ask(.Go { entry: i }))
-                }
-            }
-        }
-        if bar < n {
-            v.stack_ix(n, ui.Box { w: .Hug, h: .Hug }) { v =>
-                let shown = open is .Some(at) && at >= bar
-                menu_trigger(mut v, t, MenuEntry { label: if bar > 0 { t.say(MENU_MORE) } else { name.clone() }, current: here }, shown, ask(if shown { .Close } else { .Open { entry: n } }))
-                if shown { menu_panel(mut v, t, entries, n, bar, ask) }
+    let row = if upright { v.open_col(WALK_DOWN, ui.Box { h: .Hug, gap: list.gap }) } else { v.open_row(WALK_ACROSS, ui.Box { h: .Hug, gap: list.gap, align: .Center }) }
+    let from = v.scope_id()
+    // The entries with a panel that can be opened, by the pointer that is on the way from one to another too.
+    let opens = [i for i in 0..bar if entries[i].links.len() > 0 && !entries[i].disabled]
+    if bar < n { opens.push(n) }
+    for i in 0..bar {
+        v.stack_ix(i, ui.Box { w: if upright { .Fill } else { .Hug }, h: .Hug }) { v =>
+            let shown = open == .Some(i) && !entries[i].disabled
+            if entries[i].links.len() > 0 {
+                let rested = open.is_none() && !entries[i].disabled && menu_rested(mut v, t)
+                menu_trigger(mut v, t, entries[i], shown, upright, ask(if shown { .Close } else { .Open { entry: i } }))
+                if rested { menu_opens(mut v, ask(.Open { entry: i })) }
+                if shown { menu_panel(mut v, t, entries, i, bar, from, opens, upright, ask) }
+            } else {
+                menu_link(mut v, t, entries[i], upright, ask(.Go { entry: i }))
             }
         }
     }
+    if bar < n {
+        v.stack_ix(n, ui.Box { w: .Hug, h: .Hug }) { v =>
+            let shown = open is .Some(at) && at >= bar
+            let rested = open.is_none() && menu_rested(mut v, t)
+            menu_trigger(mut v, t, MenuEntry { label: if bar > 0 { t.say(MENU_MORE) } else { name.clone() }, current: here }, shown, false, ask(if shown { .Close } else { .Open { entry: n } }))
+            if rested { menu_opens(mut v, ask(.Open { entry: n })) }
+            if shown { menu_panel(mut v, t, entries, n, bar, from, opens, false, ask) }
+        }
+    }
+    v.end(move row)
     v.end(move whole)
 }
 
 const MENU_MORE: str = "More"
+
+/// Whether the pointer has rested on the entry that is drawn next: what `rests` leaves in the frame may not come between it and `menu_opens`.
+/// A finger never does.
+fn menu_rested<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) -> bool { v.hovered() == v.scope_id().child("entry") && rests(mut v, t, "over", OVER_MS) }
+
+/// Sends `msg` as the entry just drawn hears of the pointer.
+fn menu_opens<Msg: std.Clone>(mut v: ui.View<Msg>, msg: Msg) { v.on_input { move e => if e.kind is .Move { .Send(msg.clone()) } else { .Pass } } }
 
 /// How many entries stand in the bar: all of them, or as many as leave room for the button to the others.
 fn menu_fit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, entries: [MenuEntry], room: f32, gap: f32) -> u64 {
@@ -108,33 +126,37 @@ fn menu_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, e: Menu
     raktui.text(mut v, "label", p, e.label)
 }
 
-fn menu_trigger<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: MenuEntry, shown: bool, move msg: Msg) {
+fn menu_trigger<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: MenuEntry, shown: bool, upright: bool, move msg: Msg) {
     let skin = if e.disabled { raktui.parts.navigation.MENU_TRIGGER_HELD } else if shown { raktui.parts.navigation.MENU_OPEN_TRIGGER }
         // The button to the entries that did not fit is marked as the open page's own would be.
         else if e.current && e.links.len() == 0 { raktui.parts.navigation.MENU_LINK_ON } else { raktui.parts.navigation.MENU_TRIGGER }
-    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    let b = ui.Box { w: if upright { .Fill } else { .Hug }, h: .Fixed { pt: t.part(skin).h }, align: .Center }
     if e.disabled {
         let _ = move msg
         raktui.hold(mut v, t, "entry", skin, b, e.label, raktui.Wear {}) { v, p =>
             menu_words(mut v, t, p, e)
-            menu_caret(mut v, t.part(raktui.parts.navigation.MENU_CARET), false)
+            menu_caret(mut v, t.part(raktui.parts.navigation.MENU_CARET), false, upright)
         }
     } else {
         raktui.press(mut v, t, "entry", skin, b, e.label, if shown { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, move msg) { v, p, state =>
             menu_words(mut v, t, p, e)
-            menu_caret(mut v, t.part_in(if shown { raktui.parts.navigation.MENU_OPEN_CARET } else { raktui.parts.navigation.MENU_CARET }, state), shown)
+            menu_caret(mut v, t.part_in(if shown { raktui.parts.navigation.MENU_OPEN_CARET } else { raktui.parts.navigation.MENU_CARET }, state), shown, upright)
         }
     }
 }
 
-fn menu_caret<Msg>(mut v: ui.View<Msg>, p: raktui.Part, up: bool) {
-    flip_caret(mut v, "caret", up, p.w, p.fg)
+fn menu_caret<Msg>(mut v: ui.View<Msg>, p: raktui.Part, up: bool, upright: bool) {
+    if upright {
+        // At the far end, and towards the panel.
+        v.space()
+        raktui.icon(mut v, "caret", raktui.icons.CARET_RIGHT, p.w, p.fg)
+    } else { flip_caret(mut v, "caret", up, p.w, p.fg) }
     v.decorative()
 }
 
-fn menu_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: MenuEntry, move msg: Msg) {
+fn menu_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: MenuEntry, upright: bool, move msg: Msg) {
     let skin = if e.current { raktui.parts.navigation.MENU_LINK_ON } else { raktui.parts.navigation.MENU_LINK }
-    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    let b = ui.Box { w: if upright { .Fill } else { .Hug }, h: .Fixed { pt: t.part(skin).h }, align: .Center }
     if e.disabled {
         let _ = move msg
         raktui.hold(mut v, t, "entry", skin, b, e.label, raktui.Wear {}) { v, p => menu_words(mut v, t, p, e) }
@@ -144,15 +166,32 @@ fn menu_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: MenuEntry, move msg: 
     }
 }
 
-/// The panel of an entry, or after the last that of the entries from the `bar`th on.
-fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, entries: [MenuEntry], entry: u64, bar: u64, ask: |MenuAsk| -> Msg) {
+/// The panel of an entry, or after the last that of the entries from the `bar`th on. The layer it stands in keeps the pointer from the bar, whose
+/// entries `opens` have a stand-in there: the pointer goes from one to the next with the panel, and stays on its own.
+fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, entries: [MenuEntry], entry: u64, bar: u64, from: ui.Id, opens: Vec<u64>, upright: bool, ask: |MenuAsk| -> Msg) {
     let p = t.part(raktui.parts.navigation.MENU_PANEL)
     let anchor = v.scope_id().child("entry")
-    raktui.anchored(mut v, t, "panel", anchor, raktui.AnchorSpec { gap: 6.0 }, ask(.Close)) { v, move room =>
-        let d = raktui.open(mut v, t, "box", p, .Scroll, ui.Box { w: .Hug, h: .Hug, max_h: room.max_h }, raktui.Wear {})
-        if entry < entries.len() { menu_grid(mut v, t, entries, entry, ask) } else { menu_rest(mut v, t, entries, bar, ask) }
-        raktui.close(mut v, move d, p, raktui.Wear {})
+    let layer = raktui.open_layer(mut v, t, "panel", true)
+    let away = v.hovered() == v.scope_id().child("outside") && rests(mut v, t, "away", AWAY_MS)
+    dismiss(mut v, ask(.Close))
+    v.on_input { move e => if e.kind is .Move && away { .Send(ask(.Close)) } else { .Pass } }
+    let clear = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    for i in opens {
+        let .Some(r) = t.place_of(from.index(i).child("entry")) else { continue }
+        v.col("over$i", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) { v =>
+            v.rect("zone", ui.Box { style: clear, w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h } })
+            v.on_click(ask(if i == entry { .Close } else { .Open { entry: i } }))
+            raktui.tab_skip(mut v)
+            v.decorative()
+            if i != entry { v.on_input { move e => if e.kind is .Move { .Send(ask(.Open { entry: i })) } else { .Pass } } }
+        }
     }
+    let held = open_spot(mut v, t, anchor, raktui.AnchorSpec { side: if upright { .Right } else { .Bottom }, gap: 6.0 })
+    let d = raktui.open(mut v, t, "box", p, .Scroll, ui.Box { w: .Hug, h: .Hug, max_h: held.room.max_h }, raktui.Wear {})
+    if entry < entries.len() { menu_grid(mut v, t, entries, entry, ask) } else { menu_rest(mut v, t, entries, bar, ask) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    close_spot(mut v, move held)
+    raktui.close_layer(mut v, move layer)
 }
 
 fn menu_grid<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, entries: [MenuEntry], entry: u64, ask: |MenuAsk| -> Msg) {

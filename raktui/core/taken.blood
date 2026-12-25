@@ -1,7 +1,8 @@
 /// Words that are only read can be taken with the pointer and copied, as on a web page: a press begins, a second one takes the word and a
 /// third all that stands in one piece, and Shift goes on from where one began. What answers a press itself, a button or a field, does so as
-/// before. A window of `raktui.run` and a page do this by themselves, a loop of an app's own with `Theme.hear` and `Theme.finish`. No component
-/// does anything for it.
+/// before. A pull past the edge of a page that scrolls takes the page along. A finger that rests on a word takes it, or two taps do; its ends then
+/// have handles to pull and a bar beside it copies it. A window of `raktui.run` and a page do this by themselves, a loop of an app's own with
+/// `Theme.hear` and `Theme.finish`. No component does anything for it.
 namespace raktui
 
 /// A place in the words on the page: the text drawn as `id`, and how many bytes into it.
@@ -20,6 +21,27 @@ pub struct Taken {
     at_ns: u64 = 0
     /// What of each text to lay a colour under, measured from the corner of its box.
     marks: Vec<TakenMark> = []
+    /// Where the pointer is, and how far from it stands the line whose handle it pulls.
+    px: f32 = 0.0
+    py: f32 = 0.0
+    off_x: f32 = 0.0
+    off_y: f32 = 0.0
+    /// When a pull past the edge last moved the page, on the host's clock; nought where none does.
+    pulled_ns: u64 = 0
+    /// What the wheel is to do instead, and where, for a page that the app itself moves.
+    wheel: Option<(f32, f32, f32)> = .None
+    /// Fingers took it, and it has handles and a bar.
+    fingers: bool = false
+    /// Where it begins and ends, as high as the line there, and all of it that shows: from where the page is laid out from the left. Nothing is
+    /// there for what is out of sight.
+    head: Option<ui.Rect> = .None
+    tail: Option<ui.Rect> = .None
+    round: Option<ui.Rect> = .None
+    /// The bar is pressed; it was, and may go.
+    asks: bool = false
+    served: bool = false
+    /// These and `held` as they were last drawn.
+    posed: u8 = 0
 }
 
 @derive(Eq)
@@ -32,6 +54,19 @@ struct TakenLine { from: u64, to: u64, y: f32, h: f32 }
 /// The next press within this counts on, if it is this near.
 const TAKEN_AGAIN_NS: u64 = 500_000_000
 const TAKEN_AGAIN: f32 = 4.0
+/// A finger does not come down twice in one place.
+const TAKEN_TAP: f32 = 24.0
+
+/// What web/js/host.js adds to a press of a finger, and to that of one that has rested where it is.
+const PRESS_FINGER: u32 = 0x40000u32
+const PRESS_RESTS: u32 = 0x80000u32
+
+/// How near to the edge of a page a pull begins to take it along: a pointer cannot leave a window that fills the screen, and a finger hides what
+/// is under it.
+const PULL_EDGE: f32 = 8.0
+const PULL_FINGER: f32 = 44.0
+/// How far that way it has gone from where it began.
+const PULL_FROM: f32 = 8.0
 
 /// What stands in the nodes `from..to` of the frame shown and is there to be read, in the order it is read in: no icons, nothing that only
 /// decorates, and nothing in a button or in a field, which has a selection of its own.
@@ -45,7 +80,8 @@ fn taken_texts<Msg>(w: ui.Scene<Msg>, from: u64, to: u64) -> Vec<u64> {
     // Nor a button's own words. A link among others is read with them.
     for i in 0..n { if d.msg[i] is .Some(_) && !shut[i] && taken_lines_of(d, i) is .None { for at in i..std.num.min<u64>(d.end[i].to_u64(), n) { shut[at] = true } } }
     for i in w.routing.displayed.inputs {
-        if d.find(ui.Id { bits: i.key }) is .Some(node) { for at in node.to_u64()..std.num.min<u64>(d.end[node.to_u64()].to_u64(), n) { shut[at] = true } }
+        // A scroll area hears the wheel and the keys, and what is in it is there to be read.
+        if d.find(ui.Id { bits: i.key }) is .Some(node) && raktui.scroll_boxes(d, node.to_u64()) is .None { for at in node.to_u64()..std.num.min<u64>(d.end[node.to_u64()].to_u64(), n) { shut[at] = true } }
     }
     [i for i in from..n if !shut[i] && d.kind[i] is ui.engine.Kind.Text && d.text_len[i] > 0u32 && !taken_sign(d.font[i].face) && shown.alpha[i] > 0.0]
 }
@@ -78,7 +114,7 @@ fn taken_reach<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> (u64, u64) {
         }
     }
     let (from, to) = out
-    for i in from..to { if d.kind[i] is ui.engine.Kind.Scroll && inside(shown.presented[i], x, y) && inside(shown.clip[i], x, y) { out = (i, std.num.min<u64>(d.end[i].to_u64(), n)) } }
+    for i in from..to { if (d.kind[i] is ui.engine.Kind.Scroll || raktui.scroll_boxes(d, i) is .Some(_)) && inside(shown.presented[i], x, y) && inside(shown.clip[i], x, y) { out = (i, std.num.min<u64>(d.end[i].to_u64(), n)) } }
     out
 }
 
@@ -190,8 +226,8 @@ fn TakenText.stand(x: TakenText, l: TakenLine, at: Vec<u64>) -> Vec<f32> needs {
     [o + off for o in out]
 }
 
-/// The place in the text nearest to `px`, `py`, both measured from the corner of its box.
-fn TakenText.place(x: TakenText, px: f32, py: f32) -> u64 needs { ui.WindowHost } {
+/// The place in the text nearest to `px`, `py`, both measured from the corner of its box; or the beginning of the letter there, `on` which one is.
+fn TakenText.place(x: TakenText, px: f32, py: f32, on: bool) -> u64 needs { ui.WindowHost } {
     let line = x.lines[0]
     for l in x.lines { if py >= l.y { line = l } }
     let owned = std.bytes.of_str(x.said)
@@ -199,6 +235,7 @@ fn TakenText.place(x: TakenText, px: f32, py: f32) -> u64 needs { ui.WindowHost 
     while stops[stops.len() - 1] < line.to { stops.push(ui.next_utf8_cluster(owned.view_of(), stops[stops.len() - 1], line.to)) }
     let at = x.stand(line, stops)
     let best: u64 = 0
+    if on { for i in 1..stops.len() { if (px >= at[i - 1] && px < at[i]) || (px < at[i - 1] && px >= at[i]) { return stops[i - 1] } } }
     for i in 0..stops.len() { if (at[i] - px).abs() < (at[best] - px).abs() { best = i } }
     stops[best]
 }
@@ -221,6 +258,13 @@ fn TakenText.cover(x: TakenText, from: u64, to: u64) -> Vec<ui.Rect> needs { ui.
         out.push(ui.Rect.new(left, l.y, std.num.min<f32>(right, x.room) - left, l.h))
     }
     out
+}
+
+/// The place `at` as it stands in the box, as high as its line. What ends where a line is broken ends in that line, and what begins there in the next.
+fn TakenText.edge(x: TakenText, at: u64, ends: bool) -> ui.Rect needs { ui.WindowHost } {
+    let line = x.lines[0]
+    for l in x.lines { if l.from < at || (l.from == at && !ends) { line = l } }
+    ui.Rect.new(x.stand(line, [std.num.min<u64>(at, line.to)])[0], line.y, 0.0, line.h)
 }
 
 /// What is taken, in the order it is read: the nodes it begins and ends in, and the bytes there. None where nothing is, or what it was in is gone.
@@ -265,7 +309,7 @@ fn taken_round<Msg>(w: ui.Scene<Msg>, i: u64) -> (u64, u64) {
     let at = d.parent[i]
     while at != ui.NO_NODE {
         let up = at.to_u64()
-        if d.kind[up] is ui.engine.Kind.Scroll || d.styles[d.style[up].to_u64()].overlay { return (up, d.end[up].to_u64()) }
+        if d.kind[up] is ui.engine.Kind.Scroll || d.styles[d.style[up].to_u64()].overlay || raktui.scroll_boxes(d, up) is .Some(_) { return (up, d.end[up].to_u64()) }
         at = d.parent[up]
     }
     (0, d.len())
@@ -288,7 +332,9 @@ fn Taken.words<Msg>(k: Taken, w: ui.Scene<Msg>, wide: |move str, ui.Font| -> f32
             let level = (a.y + a.h / 2.0 - b.y - b.h / 2.0).abs() < std.num.max<f32>(a.h, b.h) / 2.0
             let gap = if b.x >= a.x { b.x - a.x - a.w } else { a.x - b.x - b.w }
             let ends = out.ends_with(" ") || out.ends_with("\n") || some.starts_with(" ")
-            if level { if gap > d.font[i].effective_pt() * 1.5 { out.push("\t") } else if gap > 0.5 && !ends { out.push(" ") } }
+            // The runs of a line that was broken here have their own spaces, and stand in another order where they run both ways.
+            if taken_lines_of(d, i) is .Some(column) && taken_lines_of(d, p) == .Some(column) && level {}
+            else if level { if gap > d.font[i].effective_pt() * 1.5 { out.push("\t") } else if gap > 0.5 && !ends { out.push(" ") } }
             else if taken_on(d, w.slab.shown.presented, p, i) && wide("${taken_words(w, p)} ${said.split(" ")[0]}", d.font[p]) > taken_room(d, w.slab.shown.presented, p) { if !ends && !out.ends_with("-") { out.push(" ") } }
             else { out.push("\n") }
         }
@@ -316,7 +362,7 @@ fn taken_room(d: ui.engine.Decl, at: Vec<ui.Rect>, p: u64) -> f32 {
 /// The column of lines `raktui.rich` broke, if `i` stands in one.
 fn taken_lines_of(d: ui.engine.Decl, i: u64) -> Option<u32> {
     let at = d.parent[i]
-    for _ in 0..6 {
+    for _ in 0..8 {
         if at == ui.NO_NODE { return .None }
         if keyed(d, at.to_u64(), RICH_LINES) { return .Some(at) }
         at = d.parent[at.to_u64()]
@@ -325,20 +371,44 @@ fn taken_lines_of(d: ui.engine.Decl, i: u64) -> Option<u32> {
 }
 
 /// For an app with a window loop of its own that sees the host's events: to be called with each, after the scene has had it. Words that are
-/// only read can then be taken with the pointer and copied, as in a window of `raktui.run`; `Theme.finish` draws what is taken.
+/// only read can then be taken with the pointer and copied, as in a window of `raktui.run`; `Theme.finish` draws what is taken. The arrow keys
+/// go along a `navigation_group` by it too.
 pub fn Theme.hear<Msg>(mut t: raktui.Theme, ev: ui.engine.HostEvent, w: ui.Scene<Msg>, sh: ui.Window) needs { ui.WindowHost } {
     if t.live.taken.hear(ev, w, sh) is .Some(said) { t.clip(said) }
+    if ev.input(w.eph.pointer_x, w.eph.pointer_y) is .Some(.Key { key, mods }) && mods == (ui.Mods {}) && raktui.walk_to(w, key) is .Some(id) {
+        t.live.aim(id)
+        t.live.walks = true
+    }
 }
 
 /// Measures what is taken in the frame just laid out, as `Theme.after` does by itself. True where a frame is to be drawn for it.
 pub fn Theme.marked<Msg>(mut t: raktui.Theme, w: ui.Scene<Msg>, sh: ui.Window) -> bool needs { ui.WindowHost } { t.live.taken.mark(w, sh) }
 
+/// Takes the page along under a pull past its edge: once a frame, before `marked`, as `Theme.after` does by itself. True where it did, or where
+/// what was heard has the frame drawn anew for another reason.
+pub fn Theme.pull<Msg>(mut t: raktui.Theme, mut w: ui.Scene<Msg>) -> bool needs { ui.WindowHost } {
+    let walks = std.mem.replace(mut t.live.walks, false)
+    t.live.taken.pull(mut w) || walks
+}
+
+/// What the scene is still to hear, for an app with a window loop of its own: once a frame, after `pull` or `after`, it hands this to
+/// `Scene.input`. A pull past the edge of a `raktui.scroll_area` turns its wheel, and a pointer that has rested is asked anew what it is on,
+/// which opens a submenu and closes what opens by itself.
+pub fn Theme.owed<Msg>(mut t: raktui.Theme, w: ui.Scene<Msg>) -> Option<ui.Input> {
+    if std.mem.replace(mut t.live.taken.wheel, .None) is .Some((x, y, dy)) { return .Some(.Wheel { x, y, dy, precise: true }) }
+    if std.mem.replace(mut t.live.rests.stopped, false) { .Some(.Move { x: w.eph.pointer_x, y: w.eph.pointer_y }) } else { .None }
+}
+
+/// Whether the last press took hold of words, for a host of touch: the finger then takes more of them and does not scroll.
+pub fn Theme.holds(t: raktui.Theme) -> bool { t.live.taken.held && t.live.taken.fingers }
+
 /// Belongs after the last control of a frame, as `ready` does before the first.
 pub fn Theme.finish<Msg>(t: raktui.Theme, mut v: ui.View<Msg>) {
     t.live.taken.draw(mut v, t.accent_ink().with_alpha(if t.mode == .Dark { 0.16 } else { 0.25 }))
+    if t.live.taken.fingers && t.live.taken.round is .Some(round) { taken_tools(mut v, t, round) }
 }
 
-/// Follows the pointer over what is there to be read. The words to be copied, where the keys ask for that.
+/// Follows the pointer over what is there to be read. The words to be copied, where the keys or the bar ask for that.
 fn Taken.hear<Msg>(mut k: Taken, ev: ui.engine.HostEvent, w: ui.Scene<Msg>, sh: ui.Window) -> Option<str> needs { ui.WindowHost } {
     // Whoever types goes on in a field, which copies what is marked there.
     if ev.kind == ui.engine.EV_TEXT || ev.kind == ui.engine.EV_PREEDIT || ev.kind == ui.engine.EV_COMMIT { k.by = 0 }
@@ -346,34 +416,52 @@ fn Taken.hear<Msg>(mut k: Taken, ev: ui.engine.HostEvent, w: ui.Scene<Msg>, sh: 
     match what {
         .Down { x, y } => {
             if ui.engine.button_from_mods(ev.mods) != .Left { return .None }
-            let on = k.by > 0 && ui.engine.mac_mods(ev.mods).shift
-            let again = !on && k.at_ns > 0 && ev.t_ns >= k.at_ns && ev.t_ns - k.at_ns < TAKEN_AGAIN_NS && (x - k.x).abs() < TAKEN_AGAIN && (y - k.y).abs() < TAKEN_AGAIN
-            let by = if on { k.by } else if again && k.by < 3 { k.by + 1 } else { 1 }
+            let finger = ev.mods & PRESS_FINGER != 0u32
+            let rests = ev.mods & PRESS_RESTS != 0u32
+            let on = w.pick(.Control, x, y)
+            if k.fingers && on is .Some(p) && k.grip(w, p.target.owner.key, x, y) { return .None }
+            let more = k.by > 0 && ui.engine.mac_mods(ev.mods).shift
+            let near = if finger { TAKEN_TAP } else { TAKEN_AGAIN }
+            let again = !more && k.at_ns > 0 && ev.t_ns >= k.at_ns && ev.t_ns - k.at_ns < TAKEN_AGAIN_NS && (x - k.x).abs() < near && (y - k.y).abs() < near
+            let by = if more { k.by } else if rests { 2 } else if again && k.by < 3 { k.by + 1 } else { 1 }
             k.x = x
             k.y = y
             k.at_ns = ev.t_ns
             k.held = false
-            if w.pick(.Control, x, y) is .Some(_) {
-                k.by = 0
-                return .None
-            }
+            k.by = 0
+            if on is .Some(p) && !(w.slab.v.decl.find(ui.Id { bits: p.target.owner.key }) is .Some(node) && raktui.scroll_boxes(w.slab.v.decl, node.to_u64()) is .Some(_)) { return .None }
             let (from, to) = taken_reach(w, x, y)
-            let .Some(i) = taken_near(w, taken_texts(w, from, to), x, y) else {
-                k.by = 0
-                return .None
-            }
-            let spot = taken_spot(w, sh, i, x, y)
-            if !on { k.from = spot }
+            let .Some(i) = taken_near(w, taken_texts(w, from, to), x, y) else { return .None }
+            // A finger that rests beside the words means something else.
+            if rests && !inside(w.slab.shown.presented[i].inset(-6.0), x, y) { return .None }
+            let spot = taken_spot(w, sh, i, x, y, by > 1)
+            if !more { k.from = spot }
             k.to = spot
             k.by = by
             k.held = true
+            k.fingers = finger
+            k.served = false
+            k.off_x = 0.0
+            k.off_y = 0.0
+            k.px = x
+            k.py = y
         }
         .Move { x, y } if k.held => {
-            let .Some(node) = w.slab.v.decl.find(k.from.id) else { return .None }
-            let (from, to) = taken_round(w, node.to_u64())
-            if taken_near(w, taken_texts(w, from, to), x, y) is .Some(i) { k.to = taken_spot(w, sh, i, x, y) }
+            k.px = x + k.off_x
+            k.py = y + k.off_y
+            k.reach(w, sh)
         }
-        .Up { .. } | .Cancel => { k.held = false }
+        .Up { x, y, .. } => {
+            k.held = false
+            if std.mem.replace(mut k.asks, false) && on_bar(w, x, y) {
+                k.served = true
+                return .Some(k.words(w) { move some, font => taken_wide(sh.host_handle(), font, some) })
+            }
+        }
+        .Cancel => {
+            k.held = false
+            k.asks = false
+        }
         .Key { key, mods } if mods.cmd && !mods.shift && !mods.opt && key == .Char { ch: 99u32 } => {
             let said = k.words(w) { move some, font => taken_wide(sh.host_handle(), font, some) }
             if said.len() > 0 { return .Some(said) }
@@ -385,27 +473,214 @@ fn Taken.hear<Msg>(mut k: Taken, ev: ui.engine.HostEvent, w: ui.Scene<Msg>, sh: 
     .None
 }
 
-fn taken_spot<Msg>(w: ui.Scene<Msg>, sh: ui.Window, i: u64, x: f32, y: f32) -> TakenAt needs { ui.WindowHost } {
-    let r = w.slab.shown.presented[i]
-    TakenAt { id: w.slab.v.decl.id[i], at: taken_text(w, sh, i).place(x - r.x, y - r.y) }
+/// Takes as far as where the pointer is.
+fn Taken.reach<Msg>(mut k: Taken, w: ui.Scene<Msg>, sh: ui.Window) needs { ui.WindowHost } {
+    let .Some(node) = w.slab.v.decl.find(k.from.id) else { return }
+    let (from, to) = taken_round(w, node.to_u64())
+    let .Some(i) = taken_near(w, taken_texts(w, from, to), k.px, k.py) else { return }
+    let spot = taken_spot(w, sh, i, k.px, k.py, k.by > 1)
+    // Between two handles there is always something.
+    if k.fingers && k.by == 1 && spot == k.from { return }
+    k.to = spot
 }
+
+/// The place at `x`, `y` in text `i`; `on` as for `TakenText.place`.
+fn taken_spot<Msg>(w: ui.Scene<Msg>, sh: ui.Window, i: u64, x: f32, y: f32, on: bool) -> TakenAt needs { ui.WindowHost } {
+    let r = w.slab.shown.presented[i]
+    TakenAt { id: w.slab.v.decl.id[i], at: taken_text(w, sh, i).place(x - r.x, y - r.y, on) }
+}
+
+/// The keys of the two handles and of the bar's button.
+const TAKEN_HEAD: str = "taken-head"
+const TAKEN_TAIL: str = "taken-tail"
+const TAKEN_COPY: str = "taken-copy"
+
+/// Whether the control `key` is a handle or the bar, and takes hold of it for a press at `x`, `y`.
+fn Taken.grip<Msg>(mut k: Taken, w: ui.Scene<Msg>, key: u64, x: f32, y: f32) -> bool {
+    let d = w.slab.v.decl
+    let .Some(node) = d.find(ui.Id { bits: key }) else { return false }
+    let i = node.to_u64()
+    if keyed(d, i, TAKEN_COPY) {
+        k.asks = true
+        return true
+    }
+    let first = keyed(d, i, TAKEN_HEAD)
+    if !first && !keyed(d, i, TAKEN_TAIL) { return false }
+    let .Some(((a, a_at), (b, b_at))) = k.span(w) else { return false }
+    let .Some(at) = (if first { k.head } else { k.tail }) else { return false }
+    let (start, end) = (TakenAt { id: d.id[a], at: a_at }, TakenAt { id: d.id[b], at: b_at })
+    k.from = if first { end } else { start }
+    k.to = if first { start } else { end }
+    k.by = 1
+    k.off_x = raktui.plain_x(w, at.x) - x
+    k.off_y = at.y + at.h / 2.0 - y
+    k.px = x + k.off_x
+    k.py = y + k.off_y
+    k.y = k.py
+    k.held = true
+    k.served = false
+    true
+}
+
+fn on_bar<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+    let .Some(p) = w.pick(.Control, x, y) else { return false }
+    w.slab.v.decl.find(ui.Id { bits: p.target.owner.key }) is .Some(node) && keyed(w.slab.v.decl, node.to_u64(), TAKEN_COPY)
+}
+
+/// Takes the page along while the pointer pulls past its edge, the farther the faster. True where it did, and is to be drawn.
+fn Taken.pull<Msg>(mut k: Taken, mut w: ui.Scene<Msg>) -> bool needs { ui.WindowHost } {
+    let was = std.mem.replace(mut k.pulled_ns, 0)
+    k.wheel = .None
+    if !k.held || k.by == 0 { return false }
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let .Some(node) = d.find(k.from.id) else { return false }
+    let at = node.to_u64()
+    let edge = if k.fingers { PULL_FINGER } else { PULL_EDGE }
+    while d.parent[at] != ui.NO_NODE {
+        at = d.parent[at].to_u64()
+        if at >= shown.presented.len() { return false }
+        let own = raktui.scroll_boxes(d, at)
+        if !(d.kind[at] is ui.engine.Kind.Scroll) && own is .None { continue }
+        let most = if own is .Some((view_, all)) { shown.presented[all].h - shown.presented[view_].h } else { ui.nonneg_f32(ui.engine.content_h_laid(d, at, w.slab.laid.target) - ui.engine.scroll_viewport_h(d, at, w.slab.laid.target[at])) }
+        if most < 1.0 { continue }
+        let r = shown.presented[at]
+        let (top, foot) = (std.num.max<f32>(r.y, 0.0) + edge, std.num.min<f32>(r.y + r.h, w.vp().h) - edge)
+        let far = beyond(k.py, top, foot)
+        // One that only rests near the edge goes nowhere.
+        if far <= 0.0 || (if k.py < top { k.y - k.py } else { k.py - k.y }) < PULL_FROM { return false }
+        let now = std.num.max<u64>(ui.WindowHost.now_ns(), 1)
+        let passed = if was == 0 || now < was { 0.016 } else { std.num.min<f32>((now - was).to_f32() / 1.0e9, 0.064) }
+        let by = std.num.min<f32>(PULL_SLOWEST + far * PULL_STEEP, PULL_FASTEST) * passed
+        let dy = if k.py < top { 0.0 - by } else { by }
+        if own is .Some((view_, all)) {
+            // How far a scroll area has gone is the app's to keep.
+            let (a, b) = (shown.presented[view_], shown.presented[all])
+            if (if dy < 0.0 { a.y - b.y } else { b.y + b.h - a.y - a.h }) < 0.5 { return false }
+            k.wheel = .Some((std.num.clamp<f32>(k.px, a.x + 1.0, a.x + a.w - 1.0), if dy < 0.0 { top } else { foot }, dy))
+            k.pulled_ns = now
+            return true
+        }
+        if !w.eph.scroll_by(d.id[at], dy, most, w.now_ns) { return false }
+        k.pulled_ns = now
+        w.invalidate()
+        return true
+    }
+    false
+}
+
+/// Points a second, at the edge and for every point past it.
+const PULL_SLOWEST: f32 = 60.0
+const PULL_STEEP: f32 = 12.0
+const PULL_FASTEST: f32 = 1800.0
+
+/// Whether it takes the page along, which goes on though nothing happens.
+pub fn Taken.pulls(k: Taken) -> bool { k.pulled_ns > 0 }
 
 /// Measures what is taken in the frame just laid out. True where it is to be drawn otherwise than it was.
 fn Taken.mark<Msg>(mut k: Taken, w: ui.Scene<Msg>, sh: ui.Window) -> bool needs { ui.WindowHost } {
+    if k.pulls() { k.reach(w, sh) }
     let next: Vec<TakenMark> = []
+    let (head, tail, round): (Option<ui.Rect>, Option<ui.Rect>, Option<ui.Rect>) = (.None, .None, .None)
     if k.span(w) is .Some((from, to)) {
         let (start, end) = taken_round(w, from.0)
         for i in taken_texts(w, std.num.max<u64>(start, from.0), std.num.min<u64>(end, to.0 + 1)) {
             let t = taken_text(w, sh, i)
             let rects = t.cover(if i == from.0 { from.1 } else { 0 }, if i == to.0 { to.1 } else { t.said.len() })
+            if k.fingers {
+                for r in rects { if taken_seen(w, i, r) is .Some(some) { round = .Some(if round is .Some(all) { around(all, some) } else { some }) } }
+                if i == from.0 { head = taken_seen(w, i, t.edge(from.1, false)) }
+                if i == to.0 { tail = taken_seen(w, i, t.edge(to.1, true)) }
+            }
             // What is drawn on a row that is turned over is turned with it.
             if raktui.turned_at(w, i) { rects = [ui.Rect.new(t.room - r.x - r.w, r.y, r.w, r.h) for r in rects] }
             next.push(TakenMark { id: w.slab.v.decl.id[i], rects })
         }
     }
-    if next == k.marks { return false }
+    // The bar comes as the finger lifts, and says what became of a tap on it.
+    let posed: u8 = (if k.held { 1 } else { 0 }) + (if k.asks { 2 } else { 0 }) + (if k.served { 4 } else { 0 })
+    let same = !k.fingers || posed == k.posed
+    k.posed = posed
+    if next == k.marks && head == k.head && tail == k.tail && round == k.round && same { return false }
     k.marks = move next
+    k.head = head
+    k.tail = tail
+    k.round = round
     true
+}
+
+/// What shows of `r` in text `i`, from where the page is laid out from the left.
+fn taken_seen<Msg>(w: ui.Scene<Msg>, i: u64, r: ui.Rect) -> Option<ui.Rect> {
+    let box = w.slab.shown.presented[i]
+    let clip = w.slab.shown.clip[i]
+    let vp = w.vp()
+    let open = clip.w <= 0.0 && clip.h <= 0.0
+    let (left, top) = (box.x + r.x, box.y + r.y)
+    let lo = std.num.max<f32>(top, if open { 0.0 } else { std.num.max<f32>(clip.y, 0.0) })
+    let hi = std.num.min<f32>(top + r.h, if open { vp.h } else { std.num.min<f32>(clip.y + clip.h, vp.h) })
+    // Of a line that is half hidden half is enough.
+    if hi - lo < r.h / 2.0 || left > (if open { vp.w } else { clip.x + clip.w }) + 0.5 || left + r.w < (if open { 0.0 } else { clip.x }) - 0.5 { return .None }
+    let (a, b) = (raktui.plain_x(w, left), raktui.plain_x(w, left + r.w))
+    .Some(ui.Rect.new(std.num.min<f32>(a, b), top, r.w, r.h))
+}
+
+fn around(a: ui.Rect, b: ui.Rect) -> ui.Rect {
+    let (x, y) = (std.num.min<f32>(a.x, b.x), std.num.min<f32>(a.y, b.y))
+    ui.Rect.new(x, y, std.num.max<f32>(a.x + a.w, b.x + b.w) - x, std.num.max<f32>(a.y + a.h, b.y + b.h) - y)
+}
+
+/// A handle's round end, and how wide the handle is; a finger may be off by more.
+const KNOB: f32 = 12.0
+const STEM: f32 = 2.0
+
+/// The handles at both ends of what fingers took, `round`, and a bar to copy it. They need no message of the app's: `Taken.hear` knows their keys.
+fn taken_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, round: ui.Rect) {
+    let k = t.live.taken
+    let layer = open_layer(mut v, t, "taken", false)
+    if k.head is .Some(at) { taken_handle(mut v, t, TAKEN_HEAD, at, true) }
+    if k.tail is .Some(at) { taken_handle(mut v, t, TAKEN_TAIL, at, false) }
+    let done = k.served && t.live.clipped.len() > 0
+    if !k.held && (!k.served || done) {
+        let a = ui.Rect.new(round.x, round.y - KNOB, round.w, round.h + KNOB * 2.0)
+        let held = open_spot_at(mut v, t, a, raktui.AnchorSpec { side: .Top, along: .Center, gap: 6.0, passive: true })
+        let p = t.part(raktui.parts.menus.PANEL)
+        raktui.box(mut v, t, "bar", p, .Row, ui.Box { w: .Hug, h: .Hug }) { v =>
+            let q = t.part(if k.asks { raktui.parts.menus.ITEM_LIT } else { raktui.parts.menus.ITEM })
+            let said = if done { t.say("Copied") } else { t.say("Copy") }
+            let pad = raktui.roomy(mut v, q, said, [t.say("Copied"), t.say("Copy")])
+            let b = ui.Box { w: .Hug, h: .Fixed { pt: raktui.finger(mut v, t, q.h, false) }, align: .Center, pad }
+            raktui.box(mut v, t, TAKEN_COPY, q, .Row, b) { v =>
+                let icon = t.part(if k.asks { raktui.parts.menus.ICON_LIT } else { raktui.parts.menus.ICON })
+                raktui.icon(mut v, "icon", if done { raktui.icons.CHECK } else { raktui.icons.COPY }, icon.w, icon.fg)
+                raktui.text(mut v, "said", q, said)
+            }
+            taken_press(mut v)
+        }
+        close_spot(mut v, move held)
+    }
+    close_layer(mut v, move layer)
+}
+
+fn taken_handle<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, at: ui.Rect, first: bool) {
+    let ink = v.style(ui.Style { bg: .Some(t.accent()), radius: STEM / 2.0 })
+    let round = v.style(ui.Style { bg: .Some(t.accent()), radius: KNOB / 2.0 })
+    let (left, top) = (ui.nonneg_f32(at.x - KNOB / 2.0), ui.nonneg_f32(if first { at.y - KNOB + STEM } else { at.y }))
+    let tall = at.h + KNOB - STEM
+    v.col("$key-at", ui.Box { w: .Fixed { pt: left + KNOB }, h: .Fixed { pt: top + tall }, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { v =>
+        v.stack(key, ui.Box { w: .Fixed { pt: KNOB }, h: .Fixed { pt: tall } }) { v =>
+            v.row("stem", ui.Box { h: .Fill, justify: .Center }) { v => v.rect("line", ui.Box { style: ink, w: .Fixed { pt: STEM }, h: .Fill }) }
+            v.col("knob", ui.Box { h: .Fill, justify: if first { .Start } else { .End } }) { v => v.rect("ball", ui.Box { style: round, w: .Fixed { pt: KNOB }, h: .Fixed { pt: KNOB } }) }
+        }
+        taken_press(mut v)
+        raktui.grab(mut v, .Any)
+        v.decorative()
+    }
+}
+
+/// Keeps a press from what is under the box just closed.
+fn taken_press<Msg>(mut v: ui.View<Msg>) {
+    v.on_input { move e => if e.kind is .Down { .. } { .Take } else { .Pass } }
+    raktui.tab_skip(mut v)
 }
 
 /// Lays `ink` under what is taken, in the frame `v` has declared.

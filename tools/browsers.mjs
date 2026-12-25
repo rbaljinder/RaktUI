@@ -377,6 +377,42 @@ async function phone(device) {
   await expect(note('the keyboard leaves the field in sight'), true, async () => { const y = await stands('Last'); return y > 0 && y < tall - lost })
   await over(0)
   await expect(note('and gives the page back'), tall, () => page.evaluate(() => Math.round(document.querySelector('canvas').getBoundingClientRect().height)))
+  // Words that are only read are taken by a finger that rests on them.
+  if (real && page.viewportSize().height > 500) {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const clip = () => page.evaluate(() => navigator.clipboard.readText())
+    // The boxes around it have its words too.
+    const copy = async () => { await still(); return page.evaluate(() => { const at = [...document.querySelectorAll('[data-id]')].filter(e => e.textContent === 'Copy').pop()?.getBoundingClientRect(); return at ? [at.x + at.width / 2, at.y + at.height / 2] : null }) }
+    const bar = async () => (await copy()) !== null
+    // Where the letters from..to of the words `name` stand.
+    const letters = (name, from, to) => page.evaluate(([name, from, to]) => {
+      const text = document.createTreeWalker([...document.querySelectorAll('[data-id]')].find(e => e.textContent === name), NodeFilter.SHOW_TEXT).nextNode()
+      const range = document.createRange()
+      range.setStart(text, from)
+      range.setEnd(text, to)
+      const at = range.getBoundingClientRect()
+      return [at.left, at.right, at.y + at.height / 2]
+    }, [name, from, to])
+    await show('After 5')
+    const [left, right, y] = await letters('After 3', 0, 5)
+    await drag([(left + right) / 2, y], [0, 0], { rest: 600 })
+    await expect(note('a finger that rests on a word takes it'), true, bar)
+    await tap(await copy())
+    await expect(note('and the bar copies it'), 'After', clip)
+    const [, end, below] = await letters('After 4', 0, 7)
+    await drag([right, y + 14], [end + 4 - right, below - y], { rest: 60, linger: 100 })
+    await expect(note('its end is taken further'), true, bar)
+    await page.waitForTimeout(1600)
+    await tap(await copy())
+    await expect(note('over more than one line'), 'After 3\nAfter 4', clip)
+    const before = await stands('After 4')
+    await drag([end + 2, below + 14], [0, page.viewportSize().height - below - 24], { rest: 60, linger: 700 })
+    await expect(note('past the edge the page goes along'), true, async () => await stands('After 4') < before - 40)
+    await drag([30, page.viewportSize().height * 0.6], [0, 60], { linger: 120 })
+    await expect(note('a drag elsewhere scrolls and leaves it taken'), true, bar)
+    await tap([right + 60, 40])
+    await expect(note('a tap beside it lets go'), false, bar)
+  }
   if (!device.includes('landscape')) await drag([30, 100], [0, 200], { linger: 150 })
   await expect(note('the page stays where it is'), '0 1', () => page.evaluate(() => `${scrollY} ${visualViewport.scale}`))
   const [w, h] = [page.viewportSize().width, page.viewportSize().height]

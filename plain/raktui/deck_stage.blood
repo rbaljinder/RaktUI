@@ -96,6 +96,8 @@ pub struct DeckState {
     /// The slide that is dragged, and the one it is over.
     drag: Option<u64> = .None
     over: Option<u64> = .None
+    /// Where the picture of that slide goes along with the pointer.
+    carried: ui.Rect = ui.Rect.zero()
     goal: Option<DeckGoal> = .None
 }
 
@@ -119,8 +121,8 @@ pub enum DeckEvent {
     Blackout
     /// Escape: from the dark slide to the slide, from there to the deck.
     Leave
-    /// Slide `ix` is dragged, and is over `over`, if over any.
-    Drag { ix: u64, over: Option<u64> }
+    /// Slide `ix` is dragged, and is over `over`, if over any; its picture, `w` wide, is at `x`, `y` of the window.
+    Drag { ix: u64, over: Option<u64>, x: f32, y: f32, w: f32 }
     Drop
     LetGo
     Notes(raktui.Draft)
@@ -188,8 +190,9 @@ pub fn DeckState.take(mut s: DeckState, slides: [DeckSlide], at: u64, spec: Deck
             s.presenting = false
             s.presenter = false
         }
-        .Drag { ix, over } => if edits && spec.reorders {
+        .Drag { ix, over, x, y, w } => if edits && spec.reorders {
             s.drag = .Some(ix)
+            s.carried = ui.Rect.new(x, y, w, 0.0)
             // Between two slides it is still over the last one.
             if over is .Some(to) { s.over = .Some(to) }
         }
@@ -312,6 +315,32 @@ fn deck_rail<Msg>(
     for i in 0..slides.len() { deck_thumb(mut v, t, from, slides, i, i == at, s, spec, send, own) }
     v.end(move strip)
     raktui.close(mut v, move box, p, raktui.Wear {})
+    if s.drag is .Some(ix) && ix < slides.len() && s.carried.w > 0.0 { deck_carried(mut v, t, slides, ix, ix == at, s, spec, own) }
+}
+
+/// The slide that is dragged, once more under the pointer, a little see-through as a browser has it.
+fn deck_carried<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, slides: [DeckSlide], ix: u64, on: bool, s: DeckState, spec: DeckSpec, own: |mut ui.View<Msg>, move DeckPiece| -> (),
+) {
+    let layer = raktui.open_layer(mut v, t, "carried", false)
+    let c = s.carried
+    let see = v.style(ui.Style { opacity: 0.8 })
+    let at = v.open_col("at", ui.Box { style: see, w: .Hug, h: .Hug, pad: ui.Insets { left: ui.nonneg_f32(c.x), top: ui.nonneg_f32(c.y), right: 0.0, bottom: 0.0 } })
+    v.decorative()
+    let one = v.open_stack("one", ui.Box { w: .Fixed { pt: c.w }, h: .Hug })
+    deck_thumb_box(mut v, t, t.part_in(if on { raktui.parts.workspace.THUMB_ON } else { raktui.parts.workspace.THUMB }, .Hover), slides[ix].title, ix, spec, own)
+    v.end(move one)
+    v.end(move at)
+    raktui.close_layer(mut v, move layer)
+}
+
+/// What a slide of the strip looks like, in part `p`.
+fn deck_thumb_box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, title: str, ix: u64, spec: DeckSpec, own: |mut ui.View<Msg>, move DeckPiece| -> ()) {
+    let box = raktui.open(mut v, t, "box", p, .Row, ui.Box { h: if spec.own_thumbs { .Hug } else { .Fixed { pt: p.h } }, align: .Center }, raktui.Wear {})
+    raktui.text(mut v, "number", t.part(raktui.parts.workspace.THUMB_NUMBER), "${ix + 1}")
+    if spec.own_thumbs { own(mut v, .Thumb { ix }) }
+    else { raktui.text_in(mut v, "words", t.part(raktui.parts.workspace.THUMB_WORDS), title, .Fill, p.fg) }
+    raktui.close(mut v, move box, p, raktui.Wear {})
 }
 
 fn deck_thumb_wide<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, ix: u64, title: str) -> f32 {
@@ -329,18 +358,13 @@ fn deck_thumb<Msg>(
     let count = slides.len()
     let title = slides[ix].title
     let place = v.open_stack_at("place", ix, ui.Box {})
-    let b = ui.Box { h: if spec.own_thumbs { .Hug } else { .Fixed { pt: t.part(skin).h } }, align: .Center }
     let id = v.scope_id().child("thumb")
     let p = t.part_in(skin, t.state(mut v, id))
-    let stop = v.open_stack("thumb", ui.Box { h: b.h })
+    let stop = v.open_stack("thumb", ui.Box { h: if spec.own_thumbs { .Hug } else { .Fixed { pt: t.part(skin).h } } })
     v.on_click(send(.Show { ix, keyed: false }))
     v.describe(if on { ui.SELECTED } else { ui.SELECTABLE }, "${ix + 1} $title")
     if spec.reorders && !spec.read_only { v.on_drag { ev => if deck_drag(ev, t, strip, count, ix, s) is .Some(e) { .Some(send(move e)) } else { .None } } }
-    let box = raktui.open(mut v, t, "box", p, .Row, b, raktui.Wear {})
-    raktui.text(mut v, "number", t.part(raktui.parts.workspace.THUMB_NUMBER), "${ix + 1}")
-    if spec.own_thumbs { own(mut v, .Thumb { ix }) }
-    else { raktui.text_in(mut v, "words", t.part(raktui.parts.workspace.THUMB_WORDS), title, .Fill, p.fg) }
-    raktui.close(mut v, move box, p, raktui.Wear {})
+    deck_thumb_box(mut v, t, p, title, ix, spec, own)
     v.end(move stop)
     v.on_input { move e => if deck_thumb_key(e, ix, count, spec) is .Some(ev) { .Send(send(move ev)) } else { .Pass } }
     if s.over == .Some(ix) && s.drag != .Some(ix) { deck_dashes(mut v, t, deck_thumb_id(strip, ix)) }
@@ -377,7 +401,7 @@ fn deck_drag(ev: ui.DragEvent, t: raktui.Theme, strip: ui.Id, count: u64, ix: u6
         if t.place_of(deck_thumb_id(strip, i)) is .Some(r) && ev.x >= r.x && ev.x < r.x + r.w && ev.y >= r.y && ev.y < r.y + r.h { over = .Some(i) }
     }
     // Let go of beside the slides, it stays where it was.
-    if ev.kind is .End { .Some(if over is .Some(_) { .Drop } else { .LetGo }) } else { .Some(.Drag { ix, over }) }
+    if ev.kind is .End { .Some(if over is .Some(_) { .Drop } else { .LetGo }) } else { .Some(.Drag { ix, over, x: ev.rect.x + ev.dx, y: ev.rect.y + ev.dy, w: ev.rect.w }) }
 }
 
 /// The dashes around the slide whose place the dragged one would take. They stand outside it and take no room.

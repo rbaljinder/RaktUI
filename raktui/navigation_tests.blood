@@ -27,6 +27,10 @@ fn draw(s: Desk, mut v: ui.View<Msg>) {
         "pages" => raktui.pagination(mut v, t, "c", "Pages", s.at, 3, raktui.PaginationSpec {}) { n => Msg.Go { n } }
         "slides" => raktui.carousel(mut v, t, "c", "Rooms", ["One", "Two", "Three"], s.at, { i => Msg.Go { n: i } }) { v, _i => v.spacer("slide", .Fill, .Fixed { pt: 20.0 }) }
         "menu" => raktui.navigation_menu(mut v, t, "c", "Site", entries(), s.open) { ask => Msg.Ask { ask } }
+        "upright" => v.stack("window", ui.Box { w: .Fill, h: .Fill }) { v => v.col("page", ui.Box { w: .Fixed { pt: 200.0 }, h: .Hug }) { v => raktui.navigation_menu(mut v, t, "c", "Site", entries(), s.open, true) { ask => Msg.Ask { ask } } } }
+        "group" => raktui.navigation_group(mut v, t, "c", "Job") { v =>
+            for i in 0..4 { raktui.button(mut v, t, "b$i", ["Work", "Crew", "Files", "Bill"][i], raktui.ButtonSpec { disabled: i == 1 }, Msg.Go { n: i }) }
+        }
         "links" => v.col("c", ui.Box {}) { v =>
             raktui.breadcrumbs(mut v, t, "way", [raktui.Crumb { label: "Jobs", address: "#jobs" }, raktui.Crumb { label: "Plain" }, raktui.Crumb { label: "Quote" }], "") { i => Msg.Go { n: i } }
             raktui.button_link(mut v, t, "out", "Terms", "https://example.com/terms", raktui.ButtonSpec {}) { _ => Msg.Go { n: 7 } }
@@ -45,7 +49,7 @@ struct Stand { w: ui.Scene<Msg>, sh: ui.Window }
 fn settle(mut a: Stand, mut s: Desk) {
     for _ in 0..4 {
         let _ = a.w.step_with(s, mut a.sh, ui.OutlineText {}, draw)
-        let _ = s.t.follow(a.w)
+        if s.t.follow(a.w) { a.w.invalidate() }
     }
 }
 
@@ -140,12 +144,70 @@ test "a menu entry opens its panel, whose links are followed, and Escape shuts i
     provide { std.sys.Host } {
         let s = desk("menu", 0)?
         let a = stand(mut s)
-        press(mut a, mut s, ui.key("c").child("bar").index(0).child("entry"))
+        press(mut a, mut s, ui.key("c").child(raktui.WALK_ACROSS).index(0).child("entry"))
         assert s.asked.len() == 1 && s.asked[0] == raktui.MenuAsk.Open { entry: 0 }
         key(mut a, mut s, .Escape)
         assert s.asked.len() == 2 && s.asked[1] == raktui.MenuAsk.Close
-        press(mut a, mut s, ui.key("c").child("bar").index(1).child("entry"))
+        press(mut a, mut s, ui.key("c").child(raktui.WALK_ACROSS).index(1).child("entry"))
         assert s.asked.len() == 3 && s.asked[2] == raktui.MenuAsk.Go { entry: 1 }
+    }
+}
+
+/// The pointer goes to `x`, `y` and stays there until `ms` on the scene's clock.
+fn rest(mut a: Stand, mut s: Desk, x: f32, y: f32, ms: u64) {
+    a.w.input_with(mut s, .Move { x, y }, draw, on)
+    settle(mut a, mut s)
+    a.w.input_with(mut s, .Tick { now_ns: ms * 1_000_000 }, draw, on)
+    settle(mut a, mut s)
+    if s.t.owed(a.w) is .Some(what) { a.w.input_with(mut s, what, draw, on) }
+    settle(mut a, mut s)
+}
+
+test "a menu's panel opens as the pointer rests on its entry, and closes once it has left both" {
+    provide { std.sys.Host } {
+        for kind in ["menu", "upright"] {
+            let s = desk(kind, 0)?
+            let a = stand(mut s)
+            let list = if kind == "menu" { ui.key("c").child(raktui.WALK_ACROSS) } else { ui.key("window").child("page").child("c").child(raktui.WALK_DOWN) }
+            let r = a.w.rect_of(list.index(0).child("entry")) ?? ui.Rect.zero()
+            rest(mut a, mut s, r.x + 5.0, r.y + 5.0, 20)
+            assert s.asked.len() == 0
+            rest(mut a, mut s, r.x + 5.0, r.y + 5.0, 200)
+            assert s.open == .Some(0) && s.asked.len() == 1
+            rest(mut a, mut s, 690.0, 290.0, 300)
+            assert s.open == .Some(0)
+            rest(mut a, mut s, 690.0, 290.0, 900)
+            assert s.open is .None && s.asked.len() == 2
+        }
+    }
+}
+
+test "the arrow keys go along a group of ways past what is disabled, and round" {
+    provide { std.sys.Host } {
+        let s = desk("group", 0)?
+        let a = stand(mut s)
+        key(mut a, mut s, .Tab)
+        let row = ui.key("c").child(raktui.WALK_ACROSS)
+        assert a.w.focused() == row.child("b0")
+        assert raktui.walk_to(a.w, .Right) == .Some(row.child("b2")) && raktui.walk_to(a.w, .Left) == .Some(row.child("b3"))
+        assert raktui.walk_to(a.w, .End) == .Some(row.child("b3")) && raktui.walk_to(a.w, .Home) == .Some(row.child("b0"))
+        assert raktui.walk_to(a.w, .Down) is .None && s.got.len() == 0
+    }
+}
+
+test "a menu that stands upright has its entries under each other and a panel beside them" {
+    provide { std.sys.Host } {
+        let s = desk("upright", 0)?
+        let a = stand(mut s)
+        let col = ui.key("window").child("page").child("c").child(raktui.WALK_DOWN)
+        let (one, two) = (a.w.rect_of(col.index(0).child("entry")) ?? ui.Rect.zero(), a.w.rect_of(col.index(1).child("entry")) ?? ui.Rect.zero())
+        assert one.w == 200.0 && two.w == 200.0 && two.y >= one.y + one.h && one.x == two.x
+        key(mut a, mut s, .Tab)
+        assert raktui.walk_to(a.w, .Down) == .Some(col.index(1).child("entry")) && raktui.walk_to(a.w, .Right) is .None
+        press(mut a, mut s, col.index(0).child("entry"))
+        assert s.open == .Some(0)
+        let panel = a.w.rect_of(col.index(0).child("panel").child("across").child("down").child("window").child("at").child("panel")) ?? ui.Rect.zero()
+        assert panel.w > 0.0 && panel.x >= one.x + one.w
     }
 }
 

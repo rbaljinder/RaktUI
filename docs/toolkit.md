@@ -64,7 +64,8 @@ out of what names them. A Mac has no such trouble.
    frame just drawn, such as how wide a chart is, moves the focus into a dialog and back out, and puts copied words on the clipboard. It
    answers how many milliseconds the loop may wait for something to happen: `0` where there is something to draw.
    Where the loop sees the host's events, `t.hear(ev, scene, window)` after each and `t.finish(mut v)` last in `draw` have words that are
-   only read taken with the pointer and copied. `ui.app.Runner` keeps the events to itself, so there it is not to be had.
+   only read taken with the pointer and copied, and the arrow keys go along a `navigation_group`. `ui.app.Runner` keeps the events to itself, so there it is not to be had.
+   With a loop of your own, hand what `t.owed(scene)` answers after `t.after` to `scene.input`: menus that open and close by themselves need it.
 4. **If a form checks a field as it is left**, ask `t.left()` after that and hand what it says to `Checks.left`.
 
 With `ui.app.Runner` it is this, where `draw` and `on` are the app's own:

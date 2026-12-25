@@ -21,6 +21,8 @@ const F10 = 0xf70d
 // and what its Enter says.
 const BOARDS = [['text', 1], ['text'], ['email'], ['url'], ['tel'], ['numeric'], ['decimal'], ['search', 0, 'search'], ['text']]
 const RIGHT = 1 << 16, MIDDLE = 2 << 16
+// A press of a finger, and of one that has rested where it is: raktui/core/taken.blood reads them.
+const FINGER = 1 << 18, RESTS = 1 << 19
 const CURSORS = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize']
 // Triangles, a scale of its own, accessibility and input methods.
 const CAPS = 1n | 128n | 8192n | 16384n
@@ -345,9 +347,9 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     const left = e => link(e) && (theirs(e) || (e.button === 2 && !app.finger?.(...inside(e).map(at => at / main.ui))?.menus))
     const inside = e => { const box = canvas.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top] }
     fingers = touches(canvas, on, left, {
-      press(kind, x, y, right) {
+      press(kind, x, y, how) {
         if (kind === 'down') pressed = [x, y]
-        push(EV[kind], right ? RIGHT : 0, ...place(x, y))
+        push(EV[kind], how === 'right' ? RIGHT : FINGER | (how === 'rests' ? RESTS : 0), ...place(x, y))
       },
       drop: () => push(EV.blur),
       under(x, y) {
