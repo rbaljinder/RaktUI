@@ -282,7 +282,7 @@ only drawn in sight.
 **overlays**: the page behind a dialog is blurred, but not on Blood's own toolkit; a dialog under
 another stays sharp. Touch sizes under 640 points only on the drawer's cross.
 
-**charts**: a chart kept as an SVG has neither pictures nor emoji; numbers in US English.
+**charts**: numbers in US English.
 
 **files**: tried in Chrome and on Linux with X11. The Mac's panels and drops are written and compiled, and nobody has used them; nor have
 drops under Wayland. On Windows the dialog to open and drops from another window were tried on GitHub's machine, saving and printing were not. Pictures and files cannot be pasted, and nothing can be dragged out of a window.

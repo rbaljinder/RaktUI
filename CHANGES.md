@@ -10,8 +10,9 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 - `raktui.markdown`: a text in Markdown in the look, finished or still being written, with tables, notes, ticked boxes, folds and diagrams.
 - `raktui.diagram_frame`: diagrams written in Mermaid's language, 13 kinds, in the look's colours; a press opens one over the window to zoom and keep.
-- `raktui.whiteboard`: shapes, arrows that hold on to them, a pen, words and sticky notes, by hand or with a ruler, with undo, copying, locking,
-  and a language for a model to draw in. `raktui.easel` is the board without a look. See [text, diagrams and a whiteboard](docs/writing-and-drawing.md).
+- `raktui.whiteboard`: shapes, arrows that hold on to them, a pen, words, sticky notes and pictures, by hand or with a ruler, with undo, copying, groups, locking,
+  a small map, boxes shown as slides, and a language for a model to draw in. `raktui.easel` is the board without a look. See [text, diagrams and a whiteboard](docs/writing-and-drawing.md).
+- `Theme.keeps_pictures`: drawings that are kept and pages that are printed have the app's pictures in them. `Pixels.png` writes a PNG file.
 - A `Rich` run can be a link, underlined or struck out, and a text area can stand without its box.
 - `blood`, a look after blood-lang.org: one typewriter face, one red with torn edges, and charts in dots. There are 24 looks now.
 - `raktui.Rule` has `Torn`, which a `match` over it has to name: `p.rule = .Torn` tears the edge of whatever a part is filled with, and a look may plot in dots (`plot: "braille"`) without a grid of characters.
@@ -23,12 +24,16 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 - In the palette `blood`, the looks written in Blood have the red they ask for. It was measured a little off, and up to a fifth of the way
   to another colour in words and edges.
 - The name of a slide that is too long for the deck editor's list ends in an ellipsis, and does not run under the slide.
+- An event of half an hour in the week or the day of a calendar has its name and its start on one line. The name was cut in half.
 - A donut drawn in dots has slices with straight ends, and no dot of one gets into the gap or onto the next.
 - An axis over more than four days of hours is ruled at round figures: 300 h, 600 h, 900 h.
 
 **Works again**
 
 - A drawing kept with `save_svg` leaves out what lies over it, such as a tooltip or an app's own buttons.
+- The count beside the open page in a sidebar is read in looks that fill that row with a strong colour.
+- Bloodpanel gives the keys for zooming to a story that fills its room, such as the whiteboard, while that has the keyboard.
+- Kept drawings and printed pages have their emoji, and the space after a word in another weight.
 - What a story keeps as a drawing is kept in Bloodpanel too, on the desktop and in the browser.
 - On a slow phone a quick drag that arrives as one movement scrolls as far as the finger went. All of it but the first steps used to be lost.
 

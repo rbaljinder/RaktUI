@@ -61,7 +61,8 @@ fn Theme.lacks_cuts(mut t: Theme) -> bool {
 /// This many frames the icons are waited for.
 const CUT_PATIENCE: u64 = 60
 
-/// What `w` shows in `at`, as the text of an SVG file. Pictures and what only the system draws, such as emoji, are left out. `zoom` is how much
+/// What `w` shows in `at`, as the text of an SVG file. Pictures are in it where the theme
+/// `keeps_pictures`. `zoom` is how much
 /// larger the file is than `at`.
 pub fn svg<Msg>(t: Theme, w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect, zoom: f32 = 1.0) -> str needs { ui.WindowHost } {
     let names = SvgNames {}
@@ -83,17 +84,19 @@ fn svg_of<Msg>(t: Theme, w: ui.Scene<Msg>, sh: ui.Window, at: ui.Rect, zoom: f32
     for q in fb.quads { svg_step(mut steps, q.flags) }
     for x in fb.tris { svg_step(mut steps, std.simd.u32x4.to_array(x.meta)[1]) }
     for s in fb.strokes { svg_step(mut steps, std.simd.u32x4.to_array(s.meta)[2]) }
+    for m in fb.images { svg_step(mut steps, m.flags) }
     for r in fb.runs { svg_step(mut steps, run_flags(r)) }
     steps.sort()
     for step in steps {
         for q in fb.quads { if svg_order(q.flags) == step { p.quad(fb, q) } }
+        for m in fb.images { if svg_order(m.flags) == step { p.image(fb, t, m) } }
         p.tris(fb, step)
         for s in fb.strokes { if svg_order(std.simd.u32x4.to_array(s.meta)[2]) == step { p.stroke(fb, s) } }
         for r in fb.runs { if svg_order(run_flags(r)) == step { p.run(fb, t, sh, bytes, r, mut names) } }
     }
     p.let_go()
     let (wide, high) = (short(at.w), short(at.h))
-    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"${short(at.w * zoom)}\" height=\"${short(at.h * zoom)}\" viewBox=\"0 0 $wide $high\">\n"
+    let out = "<svg xmlns=\"http://www.w3.org/2000/svg\" xml:space=\"preserve\" width=\"${short(at.w * zoom)}\" height=\"${short(at.h * zoom)}\" viewBox=\"0 0 $wide $high\">\n"
     // Handwriting is what a board is, and few have the font.
     if p.body.contains(HAND) && t.cut_line("hand ") is .Some(bytes) { out.push("<style>@font-face{font-family:\"$HAND\";src:url(data:font/woff2;base64,$bytes)}</style>\n") }
     if p.defs.len() > 0 { out.push("<defs>\n${p.defs}</defs>\n") }
@@ -118,7 +121,7 @@ fn run_flags(r: ui.engine.TextRun) -> u32 {
 ///
 /// The window mixes a see-through colour with the ground as light is mixed, and a file as numbers are, so a colour is written as one that comes out
 /// the same on what lies under it: `grounds` are the boxes drawn so far, with their colours in light.
-struct SvgPen { at: ui.Rect, mark: str, defs: str, body: str, held: str, marks: u64, clips: Vec<str>, grounds: Vec<(ui.Rect, [f32; 4])> }
+struct SvgPen { at: ui.Rect, mark: str, defs: str, body: str, held: str, marks: u64, clips: Vec<str>, grounds: Vec<(ui.Rect, [f32; 4])>, shown: Set<u32> = Set.new() }
 
 /// The colour under `x`, `y`.
 fn SvgPen.ground(p: SvgPen, x: f32, y: f32) -> [f32; 4] {
@@ -192,6 +195,36 @@ fn SvgPen.slot(mut p: SvgPen, fb: ui.engine.FrameBuffers, slot: u32, over: ui.Re
     let c = fb.clips[slot.to_u64()]
     p.within(std.simd.f32x4.to_array(c.rect), std.simd.f32x4.to_array(c.radii), over)
 }
+
+/// A picture, which is in the file once however often it is shown. An emoji is the letter it stands for, in whatever draws those where it is opened.
+fn SvgPen.image(mut p: SvgPen, fb: ui.engine.FrameBuffers, t: Theme, m: ui.engine.ImageInst) {
+    let (r, seen) = (std.simd.f32x4.to_array(m.rect), halves(m.tint)[3])
+    let at = ui.Rect.new(r[0], r[1], r[2], r[3])
+    if !(at.w > 0.0 && at.h > 0.0) || seen <= 0.0005 { return }
+    let inside = if (m.flags & ui.engine.IMAGE_CLIP_INDEX) != 0u32 { p.slot(fb, m.flags >> 16u32, at) } else { p.within(std.simd.f32x4.to_array(m.clip), [0.0, 0.0, 0.0, 0.0], at) }
+    if !inside { return }
+    let faint = if seen >= 0.998 { "" } else { " opacity=\"${thousandth(seen)}\"" }
+    for i in 0..t.emoji.len() {
+        if number_of(t.emoji[i]) != m.image { continue }
+        // As `raktui.emoji` has it: 1.248 ems wide, on a line 0.928 of one below its top.
+        let size = at.w / 1.248
+        p.body.push("<text x=\"${p.x(at.x)}\" y=\"${p.y(at.y + size * 0.928)}\" font-size=\"${short(size)}\" font-family=\"Apple Color Emoji, Segoe UI Emoji, Noto Color Emoji, sans-serif\"$faint>${raktui.emoji_at(i)}</text>\n")
+        return
+    }
+    for held in t.pictures {
+        if number_of(held.picture.id) != m.image || held.file.len() == 0 { continue }
+        let name = "${p.mark}p${m.image}"
+        if !p.shown.contains(m.image) {
+            p.shown.insert(m.image)
+            p.defs.push("<symbol id=\"$name\" viewBox=\"0 0 1 1\" preserveAspectRatio=\"none\"><image width=\"1\" height=\"1\" preserveAspectRatio=\"none\" href=\"data:image/png;base64,${std.enc.base64_str(held.file, .Standard)}\"/></symbol>\n")
+        }
+        p.body.push("<use href=\"#$name\" x=\"${p.x(at.x)}\" y=\"${p.y(at.y)}\" width=\"${short(at.w)}\" height=\"${short(at.h)}\"$faint/>\n")
+        return
+    }
+}
+
+/// The number the window's drawing knows a picture by.
+fn number_of(id: ui.ImageId) -> u32 { ui.engine.image_inst(ui.Rect.zero(), ui.Rect.zero(), id, 0u32, 1.0).image }
 
 /// A box with round corners: left top, right top, right bottom, left bottom.
 fn SvgPen.box_path(p: SvgPen, r: ui.Rect, corners: [f32; 4]) -> str {

@@ -43,13 +43,21 @@ controls at the top left. The board takes the room it is given.
 | --- | --- |
 | Draw | boxes, ovals, diamonds, arrows, lines, a pen, words, sticky notes; <kbd>R</kbd> <kbd>O</kbd> <kbd>D</kbd> <kbd>A</kbd> <kbd>L</kbd> <kbd>P</kbd> <kbd>T</kbd> <kbd>N</kbd>, <kbd>E</kbd> to rub out |
 | Connect | an arrow let go on a shape holds on to it and follows; pull its middle to bend it |
-| Dress | colour, fill, thickness, dashes, opacity, in front or behind, locked |
-| Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel to zoom |
+| Dress | colour, fill, thickness, dashes, opacity, in front or behind, locked, in a group |
+| Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel to zoom; a small map shows while part of the board is out of sight |
+| Present | every box with something in it is a slide, from left to right and row by row; the screen button at the top, then the arrow keys |
 | Take along | copy and paste between boards; words pasted become words, and a flowchart in Mermaid becomes shapes to move |
 | By hand or with a ruler | `sheet.neat` |
 
 **Keeping one.** `s.board.easel.sheet.written()` is JSON, and `raktui.easel.read(text)` is the sheet again, or `.None`. `s.board.easel.turn` goes
 up with every change, which tells an app when to save.
+
+**Pictures.** `t.keep_picture("hall", w, h, rgba)` gives the theme the pixels, `s.board.picture(t, "hall", "The hall from above")` puts them on the
+board. The sheet keeps only the name, so an app keeps the pixels and hands them over again before it shows a board it has read.
+`raktui.Pixels.read(bytes)` opens a PNG file. With `t.keeps_pictures` a board that is downloaded has them in it.
+
+**Presenting.** `s.board.slide = .Some(0)` starts with the first slide from the app's own button, `.None` ends it, and `sheet.slides()` are the boxes.
+The board moves from one to the next, or jumps where the reader wants less movement.
 
 **An assistant at the board.** `sheet.told()` says what is on it, a line a shape:
 
@@ -65,4 +73,4 @@ without a place are put where there is room, by what points at what. `hear` take
 **A board with controls of its own.** `raktui.easel` has no look and draws nothing: `Easel.act` answers a press, a drag or a key, and
 `Sheet.ink` says which strokes a shape is made of.
 
-What it does not do yet: pictures on the board, turning a shape, PNG, and several people at one board.
+What it does not do yet: turning a shape, PNG, and several people at one board.
