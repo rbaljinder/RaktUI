@@ -12,8 +12,95 @@ pub struct Picture {
     pub foot: ui.Color
 }
 
-/// `rgba` until the window has it, and `file` for drawings where the theme `keeps_pictures`.
-struct HeldPicture { name: str, picture: Picture, rgba: Vec<u8>, file: Vec<u8> = [] }
+/// `rgba` until the window has it, and `file` for drawings where the theme `keeps_pictures`. One that was `opened` always has its file, and is
+/// `folded` until its pixels are read.
+struct HeldPicture { name: str, picture: Picture, rgba: Vec<u8>, file: Vec<u8> = [], opened: bool = false, folded: bool = false }
+
+/// No more pixels than so many are kept across or down of a picture that is opened.
+const PICTURE_MOST: u64 = 2048
+
+/// Keeps the picture in `file`, a PNG or JPEG as it was read, under `name`: how large it is, or `.None` for another file. Its pixels are read one
+/// picture a frame, and `Theme.picture` finds it from then on. No more than 2048 of them are kept across or down, and a photo is turned upright.
+/// Boards, drawings and pages that are kept have it in them.
+pub fn Theme.open_picture(mut t: Theme, name: str, move file: Vec<u8>) -> Option<(f32, f32)> {
+    let .Some((w, h)) = Pixels.size_in(file) else { return .None }
+    let picture = Picture { id: ui.ImageId.none(), w: w.to_f32(), h: h.to_f32(), foot: ui.Color.clear() }
+    for i in 0..t.pictures.len() {
+        if t.pictures[i].name != name { continue }
+        picture.id = t.pictures[i].picture.id
+        t.pictures[i] = HeldPicture { name: name.clone(), picture, rgba: [], file: move file, opened: true, folded: true }
+        return .Some((w.to_f32(), h.to_f32()))
+    }
+    t.pictures.push(HeldPicture { name: name.clone(), picture, rgba: [], file: move file, opened: true, folded: true })
+    .Some((w.to_f32(), h.to_f32()))
+}
+
+/// What became of a file that a control wanted as a picture: its name in the theme and its size, which is nothing for one that is no picture.
+struct PictureFetched { at: str, name: str, w: f32, h: f32 }
+
+/// Has `files` read and opened as pictures, which an app's `on` cannot do by itself. The box `id` is then given them once more, and
+/// `Theme.taken_in` knows of each.
+fn Theme.fetch(mut t: Theme, id: ui.Id, files: Vec<raktui.FileRow>) { t.fetches.push((id, files.clone())) }
+
+/// What became of each of `files`, once. Nothing until they are read.
+fn Theme.taken_in(mut t: Theme, files: Vec<raktui.FileRow>) -> Vec<(str, PictureFetched)> {
+    let out: Vec<(str, PictureFetched)> = []
+    for f in files { for x in t.fetched { if x.at == f.at { out.push((f.name.clone(), x.clone())); break } } }
+    t.fetched = [x.clone() for x in t.fetched if !files.any({ f => x.at == f.at })]
+    out
+}
+
+/// Reads what `fetch` was asked for: `Theme.speaks` does it.
+fn Theme.read_files(mut t: Theme) needs { std.sys.Fs } {
+    for ask in std.mem.take(mut t.fetches) {
+        for f in ask.1 {
+            if t.fetched.any({ x => x.at == f.at }) { continue }
+            let file = std.sys.Fs.read(f.at) catch { _ => [] }
+            // One that is there already is not read again.
+            let name = "${std.hash.crc32(file)}-${f.name}"
+            let size = Pixels.size_in(file) ?? (0u64, 0u64)
+            if !t.pictures.any({ p => p.name == name && p.opened }) { let _ = t.open_picture(name, move file) }
+            t.fetched.push(PictureFetched { at: f.at.clone(), name, w: size.0.to_f32(), h: size.1.to_f32() })
+        }
+        t.heard.push((ask.0, ask.1.clone()))
+    }
+}
+
+/// The file of a picture that was opened, for an app that keeps it.
+pub fn Theme.picture_file(t: Theme, name: str) -> Option<Vec<u8>> {
+    for p in t.pictures { if p.name == name && p.opened { return .Some(p.file.clone()) } }
+    .None
+}
+
+/// Reads the pixels of the next picture that was opened. True where there was one.
+fn Theme.unfold(mut t: Theme) -> bool {
+    for i in 0..t.pictures.len() {
+        if !t.pictures[i].folded { continue }
+        t.pictures[i].folded = false
+        // One that is broken further on stays without its pixels.
+        let p = Pixels.open(t.pictures[i].file, PICTURE_MOST) catch { _ => return true }
+        let id = t.pictures[i].picture.id
+        t.pictures[i].picture = Picture { id, w: p.w.to_f32(), h: p.h.to_f32(), foot: foot_colour(p.w, p.h, p.rgba) }
+        t.pictures[i].rgba = p.rgba.clone()
+        return true
+    }
+    false
+}
+
+/// Whether pictures are still to be read.
+fn Theme.unfolds(t: Theme) -> bool { t.fetches.len() > 0 || t.heard.len() > 0 || t.pictures.any { p => p.folded } }
+
+/// The pictures that were opened, taken from the theme of a window that is gone for one of a new window.
+pub fn Theme.take_opened(mut t: Theme) -> Vec<HeldPicture> {
+    let out: Vec<HeldPicture> = []
+    for i in 0..t.pictures.len() {
+        if !t.pictures[i].opened { continue }
+        let p = t.pictures[i].picture
+        p.id = ui.ImageId.none()
+        out.push(HeldPicture { name: t.pictures[i].name.clone(), picture: p, rgba: [], file: std.mem.take(mut t.pictures[i].file), opened: true, folded: true })
+    }
+    out
+}
 
 /// Keeps `w` by `h` pixels under `name`, in place of what was there: four bytes each, red, green, blue and an alpha that is
 /// not multiplied in. From the next frame `Theme.picture` finds it.
@@ -23,6 +110,8 @@ pub fn Theme.keep_picture(mut t: Theme, name: str, w: u64, h: u64, move rgba: Ve
         if t.pictures[i].name != name { continue }
         t.pictures[i].picture = Picture { id: t.pictures[i].picture.id, w: w.to_f32(), h: h.to_f32(), foot }
         t.pictures[i].rgba = move rgba
+        t.pictures[i].opened = false
+        t.pictures[i].folded = false
         return
     }
     t.pictures.push(HeldPicture { name: name.clone(), picture: Picture { id: ui.ImageId.none(), w: w.to_f32(), h: h.to_f32(), foot }, rgba: move rgba })
@@ -44,12 +133,12 @@ pub fn Theme.picture(t: Theme, name: str) -> Option<Picture> {
 
 /// Hands the window every picture it has not had yet. True where there was one.
 pub fn Theme.upload(mut t: Theme, mut sh: ui.Window) -> bool needs { ui.WindowHost } {
-    let any = false
+    let any = t.unfold()
     for i in 0..t.pictures.len() {
         if t.pictures[i].rgba.len() == 0 { continue }
         let rgba = std.mem.replace(mut t.pictures[i].rgba, [])
         let p = t.pictures[i].picture
-        t.pictures[i].file = if t.keeps_pictures { raktui.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: rgba.clone() }.png() } else { [] }
+        if !t.pictures[i].opened { t.pictures[i].file = if t.keeps_pictures { raktui.Pixels { w: p.w.to_u64(), h: p.h.to_u64(), rgba: rgba.clone() }.png() } else { [] } }
         t.pictures[i].picture.id = sh.replace_image(p.id, rgba[..], p.w.to_u64(), p.h.to_u64())
         any = true
     }

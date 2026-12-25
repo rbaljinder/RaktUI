@@ -1,0 +1,521 @@
+/// JPEG files, read into their pixels: what cameras, phones and most web pages have.
+namespace raktui
+
+const ZIGZAG: [u8; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63
+]
+
+/// So many pixels at most are read from one file.
+const JPEG_MOST: u64 = 100000000
+
+/// One of the planes a picture is made of: how bright it is, or one of its two colours.
+struct JpegPlane {
+    id: u8
+    /// How many of its blocks a unit of the picture has across and down.
+    h: u64
+    v: u64
+    table: u64
+    /// Blocks in a row and in a column, whole units of them.
+    wide: u64
+    high: u64
+    /// Which of the codes it is written in.
+    dc: u64 = 0
+    ac: u64 = 0
+    was: i32 = 0
+    /// 64 numbers a block.
+    all: Vec<i16> = []
+    /// Its samples, once worked out, `side` across a block.
+    side: u64 = 8
+    seen: Vec<u8> = []
+}
+
+/// The file, a bit at a time.
+struct JpegBits { at: u64, hold: u64 = 0, n: u64 = 0, skip: u64 = 0 }
+
+/// So that there are 16 bits or more to look at. After the end of a part come zeros.
+@inline
+fn JpegBits.fill(mut b: JpegBits, file: [u8]) {
+    while b.n <= 48 {
+        let next: u64 = 0
+        if b.at < file.len() {
+            let one = file[b.at]
+            if one != 255u8 { next = one.to_u64(); b.at += 1 }
+            else if b.at + 1 < file.len() && file[b.at + 1] == 0u8 { next = 255; b.at += 2 }
+        }
+        b.hold = (b.hold << 8) | next
+        b.n += 8
+    }
+}
+
+@inline
+fn JpegBits.bits(mut b: JpegBits, file: [u8], many: u64) -> i32 {
+    if many == 0 { return 0 }
+    if b.n < many { b.fill(file) }
+    b.n -= many
+    ((b.hold >> b.n) & ((1u64 << many) - 1)).to_i32()
+}
+
+/// A number of so many bits, whose first says whether it is above 0.
+@inline
+fn JpegBits.number(mut b: JpegBits, file: [u8], many: u64) -> i32 {
+    if many == 0 { return 0 }
+    let x = b.bits(file, many)
+    if x < (1i32 << (many - 1).to_i32()) { x - (1i32 << many.to_i32()) + 1 } else { x }
+}
+
+/// The next sign of a code, whose table has for every 16 bits the sign they begin with, and how long it is.
+@inline
+fn JpegBits.sign(mut b: JpegBits, file: [u8], code: Vec<u16>) -> u64 {
+    if b.n < 16 { b.fill(file) }
+    let found = code[(b.hold >> (b.n - 16)) & 65535].to_u64()
+    b.n -= found >> 8
+    found & 255
+}
+
+fn two(b: [u8], at: u64) -> u64 { (b[at].to_u64() << 8) | b[at + 1].to_u64() }
+
+fn is_jpeg(file: [u8]) -> bool { file.len() > 4 && file[0] == 255u8 && file[1] == 216u8 && file[2] == 255u8 }
+
+/// What stands at the head of a file: how large the picture is as it is stored, and which way up it is held, from 1 to 8.
+fn jpeg_head(file: [u8]) -> Option<(u64, u64, u64)> {
+    if !is_jpeg(file) { return .None }
+    let at: u64 = 2
+    let way: u64 = 1
+    while at + 9 < file.len() {
+        if file[at] != 255u8 { return .None }
+        let kind = file[at + 1].to_u64()
+        if kind == 255 { at += 1; continue }
+        let long = two(file, at + 2)
+        if long < 2 || at + 2 + long > file.len() { return .None }
+        if kind == 225 { way = way_up(file[at + 4..at + 2 + long]) ?? way }
+        if kind >= 192 && kind <= 207 && kind != 196 && kind != 200 && kind != 204 { return .Some((two(file, at + 7), two(file, at + 5), way)) }
+        if kind == 218 { return .None }
+        at += 2 + long
+    }
+    .None
+}
+
+/// Two bytes, the smaller one first if `small`; 0 past the end.
+fn tiff_two(t: [u8], i: u64, small: bool) -> u64 { if i + 1 >= t.len() { 0 } else if small { two(t, i) >> 8 | (two(t, i) & 255) << 8 } else { two(t, i) } }
+
+/// How a camera was held, from what it wrote beside the picture.
+fn way_up(b: [u8]) -> Option<u64> {
+    if b.len() < 14 || std.text.from_utf8_lossy(b[0..4]) != "Exif" { return .None }
+    let t = b[6..b.len()]
+    let small = t[0] == 'I'
+    let from = if small { tiff_two(t, 4, small) | (tiff_two(t, 6, small) << 16) } else { (tiff_two(t, 4, small) << 16) | tiff_two(t, 6, small) }
+    if from + 2 > t.len() { return .None }
+    for k in 0..tiff_two(t, from, small) {
+        let i = from + 2 + k * 12
+        if i + 12 > t.len() { break }
+        if tiff_two(t, i, small) == 274 { let way = tiff_two(t, i + 8, small); return if way >= 1 && way <= 8 { .Some(way) } else { .None } }
+    }
+    .None
+}
+
+/// The pixels of a JPEG file, upright. One that is larger than `most` across or down is read at half, a quarter or an eighth of its size, near to
+/// `most`; 0 for all of it.
+fn read_jpeg(file: [u8], most: u64) -> Pixels fails { std.Malformed } {
+    let .Some((w, h, way)) = jpeg_head(file) else { fail std.Malformed { at: 0 } }
+    if w == 0 || h == 0 || w * h > JPEG_MOST { fail std.Malformed { at: 0 } }
+    let tables: Vec<Vec<i32>> = [[], [], [], []]
+    let codes: Vec<Vec<u16>> = [[], [], [], [], [], [], [], []]
+    let planes: Vec<JpegPlane> = []
+    let (hm, vm): (u64, u64) = (1, 1)
+    let every: u64 = 0
+    let grows = false
+    let mixed: Option<u64> = .None
+    let any = false
+    let at: u64 = 2
+    while at + 3 < file.len() {
+        if file[at] != 255u8 { at += 1; continue }
+        let kind = file[at + 1].to_u64()
+        if kind == 217 { break }
+        if kind == 0 || kind == 255 || kind >= 208 && kind <= 216 || kind == 1 { at += if kind == 255 { 1 } else { 2 }; continue }
+        let long = two(file, at + 2)
+        if long < 2 || at + 2 + long > file.len() { if any { break }; fail std.Malformed { at } }
+        let b = file[at + 4..at + 2 + long]
+        let begins = at
+        at += 2 + long
+        match kind {
+            219 => {
+                let i: u64 = 0
+                while i < b.len() {
+                    let (deep, n) = (b[i].to_u64() >> 4, b[i].to_u64() & 15)
+                    if n > 3 || deep > 1 || i + 1 + 64 * (deep + 1) > b.len() { fail std.Malformed { at: begins } }
+                    let row: Vec<i32> = [0i32 for _ in 0u64..64u64]
+                    for k in 0u64..64u64 { row[ZIGZAG[k].to_u64()] = (if deep == 1 { two(b, i + 1 + k * 2) } else { b[i + 1 + k].to_u64() }).to_i32() }
+                    tables[n] = move row
+                    i += 1 + 64 * (deep + 1)
+                }
+            }
+            196 => {
+                let i: u64 = 0
+                while i + 17 <= b.len() {
+                    let n = (b[i].to_u64() >> 4) * 4 + (b[i].to_u64() & 15)
+                    if n > 7 { fail std.Malformed { at: begins } }
+                    let row: Vec<u16> = [0u16 for _ in 0u64..65536u64]
+                    let (next, sign): (u64, u64) = (0, i + 17)
+                    for deep in 1u64..17u64 {
+                        for _ in 0..b[i + deep].to_u64() {
+                            let span = 1u64 << (16 - deep)
+                            if sign >= b.len() || next + span > 65536 { fail std.Malformed { at: begins } }
+                            let one = ((deep << 8) | b[sign].to_u64()).to_u16()
+                            for k in next..next + span { row[k] = one }
+                            next += span
+                            sign += 1
+                        }
+                    }
+                    // What stands for nothing is passed over a bit at a time.
+                    for k in next..65536u64 { row[k] = 256u16 }
+                    codes[n] = move row
+                    i = sign
+                }
+            }
+            221 => if b.len() >= 2 { every = two(b, 0) }
+            238 => if b.len() >= 12 && std.text.from_utf8_lossy(b[0..5]) == "Adobe" { mixed = .Some(b[11].to_u64()) }
+            192 | 193 | 194 => {
+                if b.len() < 6 || b[0] != 8u8 || planes.len() > 0 { fail std.Malformed { at: begins } }
+                grows = kind == 194
+                let n = b[5].to_u64()
+                if !(n == 1 || n == 3 || n == 4) || b.len() < 6 + n * 3 { fail std.Malformed { at: begins } }
+                for k in 0..n {
+                    let (ph, pv) = (b[7 + k * 3].to_u64() >> 4, b[7 + k * 3].to_u64() & 15)
+                    if ph == 0 || pv == 0 || ph > 4 || pv > 4 || b[8 + k * 3] > 3u8 { fail std.Malformed { at: begins } }
+                    hm = std.num.max(hm, ph)
+                    vm = std.num.max(vm, pv)
+                    planes.push(JpegPlane { id: b[6 + k * 3], h: ph, v: pv, table: b[8 + k * 3].to_u64(), wide: 0, high: 0 })
+                }
+                let (across, down) = ((w + hm * 8 - 1) / (hm * 8), (h + vm * 8 - 1) / (vm * 8))
+                for k in 0..n {
+                    planes[k].wide = across * planes[k].h
+                    planes[k].high = down * planes[k].v
+                    planes[k].all = [0i16 for _ in 0..planes[k].wide * planes[k].high * 64]
+                }
+            }
+            // Written in a way that only few programs read.
+            k if k >= 195 && k <= 207 => fail std.Malformed { at: begins }
+            218 => {
+                let n = if b.len() > 0 { b[0].to_u64() } else { 0 }
+                if n == 0 || n > planes.len() || b.len() < 4 + n * 2 { fail std.Malformed { at: begins } }
+                let those: Vec<u64> = []
+                for k in 0..n {
+                    for p in 0..planes.len() {
+                        if planes[p].id != b[1 + k * 2] { continue }
+                        planes[p].dc = b[2 + k * 2].to_u64() >> 4 & 3
+                        planes[p].ac = 4 + (b[2 + k * 2].to_u64() & 3)
+                        those.push(p)
+                    }
+                }
+                if those.len() != n { fail std.Malformed { at: begins } }
+                let turn = JpegTurn { from: b[1 + n * 2].to_u64(), to: b[2 + n * 2].to_u64(), high: b[3 + n * 2].to_u64() >> 4, low: b[3 + n * 2].to_u64() & 15, grows }
+                if turn.from > turn.to || turn.to > 63 || turn.low > 13 { fail std.Malformed { at: begins } }
+                for p in those { if (turn.from == 0 && turn.high == 0 && codes[planes[p].dc].len() == 0) || (turn.to > 0 && codes[planes[p].ac].len() == 0) { fail std.Malformed { at: begins } } }
+                at = jpeg_scan(file, at, mut planes, those, codes, turn, every, (w, h, hm, vm))
+                any = true
+            }
+            _ => {}
+        }
+    }
+    if !any { fail std.Malformed { at } }
+    for p in planes { if tables[p.table].len() == 0 { fail std.Malformed { at } } }
+
+    // Read small, a block gives fewer pixels.
+    let side: u64 = 8
+    while most > 0 && side > 1 && std.num.max(w, h) * side / 16 * 4 >= most * 3 { side = side / 2 }
+    for i in 0..planes.len() {
+        let near = std.num.min(hm / planes[i].h, vm / planes[i].v)
+        planes[i].side = side
+        while planes[i].side < 8 && planes[i].side * 2 <= side * near { planes[i].side = planes[i].side * 2 }
+        planes[i].work(tables[planes[i].table])
+    }
+    let flat = jpeg_colours(planes, (w * side + 7) / 8, (h * side + 7) / 8, side, hm, vm, (w, h), mixed)
+    flat.upright(way)
+}
+
+/// What one part of the file tells of each block: these of its 64 numbers, in steps of `low` bits, and whether it adds to what came before.
+@derive(Copy)
+struct JpegTurn { from: u64, to: u64, high: u64, low: u64, grows: bool }
+
+/// Reads one part of the file into the blocks of `those` planes. Returns where it ends.
+fn jpeg_scan(file: [u8], from: u64, mut planes: Vec<JpegPlane>, those: Vec<u64>, codes: Vec<Vec<u16>>, turn: JpegTurn, every: u64, sizes: (u64, u64, u64, u64)) -> u64 {
+    let b = JpegBits { at: from }
+    let (w, h, hm, vm) = sizes
+    for p in those { planes[p].was = 0 }
+    let alone = those.len() == 1
+    // A plane by itself has only the blocks that are to be seen.
+    let first = those[0]
+    let (across, down) = if alone { (((w * planes[first].h + hm - 1) / hm + 7) / 8, ((h * planes[first].v + vm - 1) / vm + 7) / 8) } else { (planes[first].wide / planes[first].h, planes[first].high / planes[first].v) }
+    let left = every
+    for unit in 0..across * down {
+        if every > 0 && left == 0 {
+            // It starts anew after a mark.
+            let at = b.at
+            while at + 1 < file.len() && !(file[at] == 255u8 && file[at + 1] != 0u8 && file[at + 1] != 255u8) { at += 1 }
+            if at + 1 >= file.len() || file[at + 1] < 208u8 || file[at + 1] > 215u8 { return at }
+            b = JpegBits { at: at + 2 }
+            for p in those { planes[p].was = 0 }
+            left = every
+        }
+        left -= if every > 0 { 1 } else { 0 }
+        let (x, y) = (unit % across, unit / across)
+        for p in those {
+            if alone { jpeg_block(file, mut b, mut planes[p], (y * planes[p].wide + x) * 64, codes, turn); break }
+            for v in 0..planes[p].v { for k in 0..planes[p].h { jpeg_block(file, mut b, mut planes[p], ((y * planes[p].v + v) * planes[p].wide + x * planes[p].h + k) * 64, codes, turn) } }
+        }
+    }
+    // What was looked at ahead of its time may lie before the next mark.
+    let at = from
+    while at + 1 < file.len() && !(file[at] == 255u8 && file[at + 1] != 0u8 && file[at + 1] != 255u8 && !(file[at + 1] >= 208u8 && file[at + 1] <= 215u8)) { at += 1 }
+    at
+}
+
+fn jpeg_block(file: [u8], mut b: JpegBits, mut p: JpegPlane, to: u64, codes: Vec<Vec<u16>>, t: JpegTurn) {
+    let at = t.from
+    if at == 0 {
+        if t.high == 0 {
+            let many = b.sign(file, codes[p.dc])
+            p.was = p.was.wrapping_add(b.number(file, std.num.min(many, 16)))
+            p.all[to] = short_of(p.was << t.low.to_i32())
+        } else if b.bits(file, 1) == 1 { p.all[to] = short_of(p.all[to].to_i32() | (1i32 << t.low.to_i32())) }
+        at = 1
+        if t.grows { return }
+    }
+    if t.high > 0 { return jpeg_again(file, mut b, mut p, to, codes, t) }
+    if b.skip > 0 { b.skip -= 1; return }
+    while at <= t.to {
+        let sign = b.sign(file, codes[p.ac])
+        let (gap, many) = (sign >> 4, sign & 15)
+        if many == 0 {
+            if gap == 15 { at += 16; continue }
+            if t.grows && gap > 0 { b.skip = (1u64 << gap) - 1 + b.bits(file, gap).to_u64() }
+            return
+        }
+        at += gap
+        if at > 63 { return }
+        p.all[to + ZIGZAG[at].to_u64()] = short_of(b.number(file, many) << t.low.to_i32())
+        at += 1
+    }
+}
+
+/// One more bit for the numbers of a block that are there already, and those that this bit makes the first of.
+fn jpeg_again(file: [u8], mut b: JpegBits, mut p: JpegPlane, to: u64, codes: Vec<Vec<u16>>, t: JpegTurn) {
+    let one = 1i32 << t.low.to_i32()
+    let at = t.from
+    if b.skip == 0 {
+        while at <= t.to {
+            let sign = b.sign(file, codes[p.ac])
+            let (gap, many) = (sign >> 4, sign & 15)
+            let new: i32 = 0
+            if many == 0 {
+                if gap < 15 { b.skip = (1u64 << gap) + b.bits(file, gap).to_u64(); break }
+            } else { new = if b.bits(file, 1) == 1 { one } else { 0 - one } }
+            while at <= t.to {
+                let i = to + ZIGZAG[at].to_u64()
+                at += 1
+                if p.all[i] != 0i16 { p.sharpen(i, one, b.bits(file, 1)); continue }
+                if gap == 0 { if new != 0 { p.all[i] = short_of(new) }; break }
+                gap -= 1
+            }
+        }
+    }
+    if b.skip == 0 { return }
+    while at <= t.to {
+        let i = to + ZIGZAG[at].to_u64()
+        if p.all[i] != 0i16 { p.sharpen(i, one, b.bits(file, 1)) }
+        at += 1
+    }
+    b.skip -= 1
+}
+
+@inline
+fn JpegPlane.sharpen(mut p: JpegPlane, i: u64, one: i32, bit: i32) {
+    if bit == 0 { return }
+    let x = p.all[i].to_i32()
+    p.all[i] = short_of(if x > 0 { x + one } else { x - one })
+}
+
+@inline
+fn short_of(x: i32) -> i16 { (if x > 32767 { 32767i32 } else if x < -32768 { -32768i32 } else { x }).to_i16() }
+
+/// Works out the samples of every block, `side` by `side` of them, and lets go of the numbers they came from.
+fn JpegPlane.work(mut p: JpegPlane, table: Vec<i32>) {
+    let n = p.side
+    // How much of each wave there is at each sample.
+    let waves: Vec<f32> = []
+    for x in 0..n { for u in 0..n {
+        let turn = (2.0 * x.to_f32() + 1.0) * u.to_f32() * 3.14159265 / (2.0 * n.to_f32())
+        waves.push(std.f32.cos(turn) * (if u == 0 { 0.35355339f32 } else { 0.5 }))
+    } }
+    let row = p.wide * n
+    p.seen = Vec.zeroed_u8(row * p.high * n)
+    let half: Vec<f32> = [0.0f32 for _ in 0u64..64u64]
+    for by in 0..p.high { for bx in 0..p.wide {
+        let from = (by * p.wide + bx) * 64
+        let to = by * n * row + bx * n
+        let middle = (p.all[from].to_i32() * table[0]).to_f32() / 8.0 + 128.5
+        let flat = true
+        for k in 1u64..64u64 { if p.all[from + k] != 0i16 { flat = false; break } }
+        if flat || n == 1 {
+            let one = sample_of(middle)
+            for y in 0..n { for x in 0..n { p.seen[to + y * row + x] = one } }
+            continue
+        }
+        // Across each row of waves, then down.
+        for v in 0..n { for x in 0..n { half[v * n + x] = 0.0 } }
+        for v in 0..n { for u in 0..n {
+            let raw = p.all[from + v * 8 + u]
+            if raw == 0i16 { continue }
+            let much = (raw.to_i32() * table[v * 8 + u]).to_f32()
+            for x in 0..n { half[v * n + x] += much * waves[x * n + u] }
+        } }
+        for y in 0..n { for x in 0..n {
+            let sum: f32 = 128.5
+            for v in 0..n { sum += half[v * n + x] * waves[y * n + v] }
+            p.seen[to + y * row + x] = sample_of(sum)
+        } }
+    } }
+    p.all = []
+}
+
+@inline
+fn sample_of(x: f32) -> u8 { if x <= 0.0 { 0u8 } else if x >= 255.0 { 255u8 } else { x.to_u32().to_u8() } }
+
+/// Where a sample lies between two of a coarser plane: the first, the second, and how far it is from the first, in 256ths.
+fn jpeg_between(many: u64, share: f32, most: u64) -> Vec<(u32, u32, i32)> {
+    let out: Vec<(u32, u32, i32)> = []
+    for x in 0..many {
+        let at = std.f32.max((x.to_f32() + 0.5) * share - 0.5, 0.0)
+        let i = std.num.min(at.to_u64(), most - 1)
+        out.push((i.to_u32(), std.num.min(i + 1, most - 1).to_u32(), ((at - at.floor()) * 256.0).to_i32()))
+    }
+    out
+}
+
+fn jpeg_colours(planes: Vec<JpegPlane>, w: u64, h: u64, side: u64, hm: u64, vm: u64, whole: (u64, u64), mixed: Option<u64>) -> Pixels {
+    let rgba: Vec<u8> = Vec.zeroed_u8(w * h * 4)
+    let n = planes.len()
+    let xs: Vec<Vec<(u32, u32, i32)>> = []
+    let ys: Vec<Vec<(u32, u32, i32)>> = []
+    for p in planes {
+        let (sx, sy) = ((p.h * p.side).to_f32() / (hm * side).to_f32(), (p.v * p.side).to_f32() / (vm * side).to_f32())
+        // Beyond the picture's edge its blocks hold nothing that belongs to it.
+        let (mx, my) = ((whole.0 * p.h * p.side + hm * 8 - 1) / (hm * 8), (whole.1 * p.v * p.side + vm * 8 - 1) / (vm * 8))
+        xs.push(jpeg_between(w, sx, std.num.max(mx, 1)))
+        ys.push(jpeg_between(h, sy, std.num.max(my, 1)))
+    }
+    let plain = mixed is .Some(0) && n >= 3
+    let line: Vec<i32> = [0i32 for _ in 0..w * n]
+    for y in 0..h {
+        for k in 0..n {
+            let row = planes[k].wide * planes[k].side
+            let (y0, y1, fy) = ys[k][y]
+            let (a, b) = (y0.to_u64() * row, y1.to_u64() * row)
+            if row >= w && planes[k].h * planes[k].side == hm * side && fy == 0 {
+                for x in 0..w { line[x * n + k] = planes[k].seen[a + x].to_i32() }
+                continue
+            }
+            for x in 0..w {
+                let (x0, x1, fx) = xs[k][x]
+                let (i, j) = (x0.to_u64(), x1.to_u64())
+                let up = planes[k].seen[a + i].to_i32() * (256 - fx) + planes[k].seen[a + j].to_i32() * fx
+                let low = planes[k].seen[b + i].to_i32() * (256 - fx) + planes[k].seen[b + j].to_i32() * fx
+                line[x * n + k] = (up * (256 - fy) + low * fy + 32768) >> 16
+            }
+        }
+        for x in 0..w {
+            let to = (y * w + x) * 4
+            let one = line[x * n]
+            let (r, g, b) = if n == 1 { (one, one, one) } else if plain { (one, line[x * n + 1], line[x * n + 2]) } else {
+                let (cb, cr) = (line[x * n + 1] - 128, line[x * n + 2] - 128)
+                (one + ((91881 * cr + 32768) >> 16), one - ((22554 * cb + 46802 * cr + 32768) >> 16), one + ((116130 * cb + 32768) >> 16))
+            }
+            // Of four, the last is black, and all are written the wrong way round.
+            let black = if n == 4 { line[x * 4 + 3] } else { 255i32 }
+            rgba[to] = shade_of(r, black)
+            rgba[to + 1] = shade_of(g, black)
+            rgba[to + 2] = shade_of(b, black)
+            rgba[to + 3] = 255u8
+        }
+    }
+    Pixels { w, h, rgba }
+}
+
+@inline
+fn shade_of(x: i32, black: i32) -> u8 {
+    let c = if x < 0 { 0i32 } else if x > 255 { 255i32 } else { x }
+    (if black == 255 { c } else { c * black / 255 }).to_u8()
+}
+
+/// Turned to stand as the camera was held: 1 is upright already.
+fn Pixels.upright(move p: Pixels, way: u64) -> Pixels {
+    if way <= 1 || way > 8 { return move p }
+    let (w, h) = if way >= 5 { (p.h, p.w) } else { (p.w, p.h) }
+    let rgba: Vec<u8> = Vec.zeroed_u8(w * h * 4)
+    for y in 0..h { for x in 0..w {
+        let (fx, fy) = match way {
+            2 => (p.w - 1 - x, y)
+            3 => (p.w - 1 - x, p.h - 1 - y)
+            4 => (x, p.h - 1 - y)
+            5 => (y, x)
+            6 => (y, p.h - 1 - x)
+            7 => (p.w - 1 - y, p.h - 1 - x)
+            _ => (p.w - 1 - y, x)
+        }
+        let (from, to) = ((fy * p.w + fx) * 4, (y * w + x) * 4)
+        for k in 0u64..4u64 { rgba[to + k] = p.rgba[from + k] }
+    } }
+    Pixels { w, h, rgba }
+}
+
+/// The pixels of a PNG or JPEG file, upright. With a `most` above 0, no more than so many across or down.
+pub fn Pixels.open(file: [u8], most: u64 = 0) -> Pixels fails { std.Malformed } {
+    let p = if is_jpeg(file) { read_jpeg(file, most)? } else { Pixels.read(file)? }
+    if most > 0 && std.num.max(p.w, p.h) > most { p.smaller(most) } else { move p }
+}
+
+/// A picture's file as an address that holds it. Of a photo that lies on its side not every program knows, so it is turned first.
+fn picture_address(file: Vec<u8>) -> str {
+    let way = match jpeg_head(file) { .Some(x) => x.2, .None => 1 }
+    if way > 1 { let p = Pixels.open(file, PICTURE_MOST) catch { _ => return "" }; return "data:image/png;base64,${std.enc.base64_str(p.png(), .Standard)}" }
+    "data:image/${if is_jpeg(file) { "jpeg" } else { "png" }};base64,${std.enc.base64_str(file, .Standard)}"
+}
+
+/// How large the picture in a PNG or JPEG file is, upright, without reading the rest of it. `.None` for any other file.
+pub fn Pixels.size_in(file: [u8]) -> Option<(u64, u64)> {
+    if jpeg_head(file) is .Some((w, h, way)) { return if w == 0 || h == 0 { .None } else if way >= 5 { .Some((h, w)) } else { .Some((w, h)) } }
+    if file.len() < 33 || file[0] != 137u8 || file[1] != 'P' || file[2] != 'N' || file[3] != 'G' { return .None }
+    let (w, h) = (four(file, 16), four(file, 20))
+    if w == 0 || h == 0 { .None } else { .Some((w, h)) }
+}
+
+/// The same picture, its longer side `most` pixels: each is the mean of those it stands for.
+fn Pixels.smaller(p: Pixels, most: u64) -> Pixels {
+    let k = most.to_f64() / std.num.max(p.w, p.h).to_f64()
+    let (w, h) = (std.num.max((p.w.to_f64() * k + 0.5).to_u64(), 1), std.num.max((p.h.to_f64() * k + 0.5).to_u64(), 1))
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    // In 256ths of a pixel, so that those at the edge count for the part of them that is in.
+    for y in 0..h {
+        let (top, foot) = (y * p.h * 256 / h, (y + 1) * p.h * 256 / h)
+        for x in 0..w {
+            let (left, right) = (x * p.w * 256 / w, (x + 1) * p.w * 256 / w)
+            let sum: [u64; 4] = [0, 0, 0, 0]
+            let all: u64 = 0
+            for sy in top / 256..(foot + 255) / 256 {
+                let high = std.num.min(foot, sy * 256 + 256) - std.num.max(top, sy * 256)
+                for sx in left / 256..(right + 255) / 256 {
+                    let much = high * (std.num.min(right, sx * 256 + 256) - std.num.max(left, sx * 256))
+                    let i = (sy * p.w + sx) * 4
+                    let a = p.rgba[i + 3].to_u64()
+                    all += much
+                    sum[3] += much * a
+                    for c in 0u64..3u64 { sum[c] += much * a * p.rgba[i + c].to_u64() }
+                }
+            }
+            for c in 0u64..3u64 { rgba.push((if sum[3] > 0 { (sum[c] + sum[3] / 2) / sum[3] } else { 0 }).to_u8()) }
+            rgba.push(((sum[3] + all / 2) / std.num.max(all, 1)).to_u8())
+        }
+    }
+    Pixels { w, h, rgba }
+}

@@ -30,11 +30,11 @@ upstream.
 - **A control can say what it is, and a link where it leads** (`roles.blood`). `View.stands_as` makes it a tab, a menu's entry or the list
   of them, `View.leads_to` a link with its address, which goes to the host in the eight bytes of `A11yNode` that were spare
   (`lead_at`, `lead_len`). Each host names them in its own way; until now all of it was a button.
-- **Files come in, and go out.** A box marked with `View.takes_files` is handed what is dropped on it as `InputKind.Files`, and
+- **Files come in, and go out.** A box marked with `View.takes_files` is handed what is dropped on it as `InputKind.Files`, with the place, and
   `Scene.files_over` says while files are held over it; `Window.choose_files` opens the system's dialog and `Window.save_file` asks
   where to put one. The host brings an `EV_FILES`. On a Mac these are AppKit's panels and dragging; on Linux drops come by XDND or
   Wayland's data device and the dialog is the desktop's own `zenity` or `kdialog`; a browser has a chooser, its own drops, and a
-  download. On Windows they are the common item dialog and OLE drops (`win/files_win.c`).
+  download, and brings a picture that is pasted to the box with the keyboard. On Windows they are the common item dialog and OLE drops (`win/files_win.c`).
 - **A frame on Windows holds 16384 shapes of a kind.** It was 4096, which a page of charts passes, and what is over is silently not drawn. The
   others make room for more.
 - **Windows shapes text as the others do** (`win/text_win.c`). A line was four times as high as its font says, as the size came in 64ths and was read as

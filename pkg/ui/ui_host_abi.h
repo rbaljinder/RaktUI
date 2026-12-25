@@ -74,6 +74,7 @@
 #define UI_FILES_OUT      1u
 #define UI_FILES_DROPPED  2u
 #define UI_FILES_CHOSEN   3u
+#define UI_FILES_PASTED   4u
 // UI_EV_COMMIT mods bit: set when active marked/preedit text preceded the commit.
 // UI_MOD_REPEAT (16u, disjoint from UI_COMMIT_COMPOSED) is set instead when an uncomposed
 // commit came from OS key auto-repeat; the two flags are never combined.

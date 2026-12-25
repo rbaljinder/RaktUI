@@ -239,6 +239,7 @@ const RULES: raktui.FileRules = raktui.FileRules { accept: "image/*, .pdf", max_
 the page's own: the file is in the page's memory, up to 256 MB in all, and nothing is sent anywhere.
 
 - `raktui.takes_files(mut v) { move files => .Dropped(move files) }` makes the box just closed take files. `t.live.held` is its id while some are over it.
+- `t.open_picture("donor", bytes)` shows a PNG or JPEG file as the picture `donor`: `t.picture("donor")` has it from the next frame on.
 - `t.choose(id, ["csv"], false)` opens the dialog for that box. With `ui.Id.none()` the files come to `App.files`, as do those dropped
   where nothing takes them.
 - `t.save("donors.csv", bytes)` asks where to put a file, and in a browser downloads it.

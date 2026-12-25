@@ -411,3 +411,81 @@ test "stickers are in a tray, and one is put down from there or where the board 
         }
     }
 }
+
+const PHOTO: str = "examples/alike/browser.png"
+
+/// Lets `files` go over the board, or chooses them where `x` is below 0.
+fn let_go(mut a: Stand, mut s: Desk, x: f32, y: f32, files: Vec<str>) needs { std.sys.Fs } {
+    let (id, _) = board_of(a)
+    if x >= 0.0 { a.w.files_let_go(x, y) }
+    give(mut a, mut s, .Files { id, files: [ui.GivenFile { path: f.clone(), size: (std.sys.Fs.read(f) catch { _ => [] }).len() } for f in files] })
+    // The loop reads them, and says so.
+    let _ = s.t.speaks() catch { _ => false }
+    if s.t.owed(a.w) is .Some(turn) { give(mut a, mut s, turn) }
+}
+fn board_of(a: Stand) -> (ui.Id, u64) {
+    let d = a.w.slab.v.decl
+    for i in 0..d.len() { if raktui.keyed(d, i, "board") && d.id[i] != ui.Id.none() { return (d.id[i], i) } }
+    (ui.Id.none(), 0)
+}
+
+test "pictures dropped on the board lie where they were let go, and what is none is said" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let s = desk("box 1 \"One\" at 0,0 size 160x90")?
+        let a = stand(mut s)
+        s.board.easel.zoom = 1.0
+        s.board.fresh = false
+        settle(mut a, mut s)
+        let_go(mut a, mut s, 300.0, 200.0, [PHOTO.clone(), "README.md"])
+        assert s.board.easel.sheet.shapes.len() == 2 && s.board.why.contains("README.md") && s.board.easel.tool == .Pick
+        let x = raktui.easel.copy(s.board.easel.sheet.shapes[1])
+        let mid = s.board.easel.on_screen(x.area().middle())
+        assert x.kind == .Picture && std.f32.abs(mid.x - 300.0) < 1.0 && std.f32.abs(mid.y - 200.0) < 1.0 && s.board.easel.picked == [x.id]
+        let (w, h) = raktui.Pixels.size_in(std.sys.Fs.read(PHOTO)?) ?? (0u64, 1u64)
+        assert std.f32.abs(x.w / x.h - w.to_f32() / h.to_f32()) < 0.01
+        // Its file is for the app to keep.
+        assert s.board.brought == [x.picture.clone()] && s.t.picture_file(x.picture) == .Some(std.sys.Fs.read(PHOTO)?)
+        // It is read when the window is next drawn, and is then no longer waited for.
+        assert s.t.waits() && s.t.fetched.len() == 0 && s.t.unfold() && !s.t.unfold() && s.t.pictures[0].rgba.len() > 0
+        // At the edge it is moved in as far as it has to be.
+        let_go(mut a, mut s, 990.0, 4.0, [PHOTO.clone()])
+        let edge = s.board.easel.sheet.shapes[2].area()
+        let (low, high) = (s.board.easel.on_screen(raktui.easel.Pt { x: edge.x, y: edge.y }), s.board.easel.on_screen(raktui.easel.Pt { x: edge.x + edge.w, y: edge.y + edge.h }))
+        assert std.f32.abs(high.x - 976.0) < 1.0 && std.f32.abs(low.y - 24.0) < 1.0
+        key(mut a, mut s, letter('z'), true)
+        s.board.why = "still there"
+        // The next press takes away what was said, and a step back the picture.
+        key(mut a, mut s, letter('z'), true)
+        assert s.board.why == "" && s.board.easel.sheet.shapes.len() == 1
+        // Chosen, they are in the middle, beside each other and not over each other; the same file is kept once.
+        let_go(mut a, mut s, -1.0, 0.0, [PHOTO.clone(), PHOTO.clone(), PHOTO.clone()])
+        assert s.board.easel.sheet.shapes.len() == 4 && s.t.pictures.len() == 1 && s.board.easel.picked.len() == 3
+        // Pictures have their own colours, but may be made a group.
+        assert middle_of(a, "hue1").0 == 0.0 && middle_of(a, "group").0 > 0.0
+        let all = [y.area() for y in s.board.easel.sheet.shapes if y.kind == .Picture]
+        for i in 0..3 { for j in 0..i { assert all[i].x >= all[j].x + all[j].w || all[i].y >= all[j].y + all[j].h } }
+        let whole = s.board.easel.sheet.around(s.board.easel.picked) ?? raktui.easel.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        let there = s.board.easel.on_screen(whole.middle())
+        assert std.f32.abs(there.x - 500.0) < 40.0 && std.f32.abs(there.y - 320.0) < 40.0
+    }
+}
+
+test "pictures are asked for from the tray and with a key, but not by a board to read only" {
+    provide { std.sys.Host } {
+        let s = desk("box 1 \"One\" at 0,0 size 160x90")?
+        let a = stand(mut s, 390.0)
+        let (tx, ty) = middle_of(a, "tool10")
+        press(mut a, mut s, tx, ty)
+        let (x, y) = middle_of(a, "choose")
+        assert x > 0.0 && x < 380.0
+        press(mut a, mut s, x, y)
+        let .Some(ask) = s.t.chooses() else { assert false; return }
+        assert ask.many && ask.id == board_of(a).0 && ask.endings.contains("jpg")
+        key(mut a, mut s, letter('i'))
+        assert s.t.chooses() is .Some(_)
+        s.spec.read_only = true
+        settle(mut a, mut s)
+        let_go(mut a, mut s, 200.0, 200.0, [PHOTO.clone()])
+        assert s.board.easel.sheet.shapes.len() == 1 && s.t.pictures.len() == 0
+    }
+}

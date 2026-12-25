@@ -10,7 +10,7 @@ import { touches } from './touch.js'
 
 const decoder = new TextDecoder(), encoder = new TextEncoder()
 const EV = { tick: 1, resize: 2, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, blur: 12, focus: 13, preedit: 15, commit: 16, action: 17, files: 20 }
-const FILES = { over: 0, out: 1, dropped: 2, chosen: 3 }
+const FILES = { over: 0, out: 1, dropped: 2, chosen: 3, pasted: 4 }
 const MOD = { primary: 1, shift: 2, alt: 4, control: 8, repeat: 16 }
 const KEYS = {
   Tab: 9, Enter: 13, Escape: 27, ' ': 32, Backspace: 127, ArrowUp: 0xf700, ArrowDown: 0xf701, ArrowLeft: 0xf702, ArrowRight: 0xf703,
@@ -463,11 +463,16 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       welcome = false
       bring(FILES.dropped, e.dataTransfer.files, ours(e) ? point(e) : [-16, -16])
     })
-    field.addEventListener('paste', e => {
+    const paste = e => {
       e.preventDefault()
+      // A picture, such as one just taken of the screen, goes where one that is dropped would.
+      const shots = [...e.clipboardData.files].filter(f => f.type.startsWith('image/'))
+      if (shots.length && !e.clipboardData.getData('text/plain')) return void bring(FILES.pasted, shots)
       if (!storing) clipboard = e.clipboardData.getData('text/plain')
       if (clipboard) push(EV.key, MOD.primary, 'v'.codePointAt(0))
-    })
+    }
+    field.addEventListener('paste', paste)
+    if (!embedded) document.addEventListener('paste', e => { if (e.target === document.body) paste(e) })
     const commit = (t, composed) => { if (t) { commits.push(t); push(EV.commit, composed ? 1 : 0) } }
     field.addEventListener('compositionstart', () => { composing = !phone })
     field.addEventListener('compositionupdate', e => {

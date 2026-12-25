@@ -69,7 +69,23 @@ they are high. `tools/stickers.py` is where they are drawn: add one there, run i
 
 **Pictures.** `t.keep_picture("hall", w, h, rgba)` gives the theme the pixels, `s.board.picture(t, "hall", "The hall from above")` puts them on the
 board. The sheet keeps only the name, so an app keeps the pixels and hands them over again before it shows a board it has read.
-`raktui.Pixels.read(bytes)` opens a PNG file. With `t.keeps_pictures` a board that is kept as a PNG or an SVG has them in it.
+`raktui.Pixels.open(bytes)` opens a PNG or JPEG file. With `t.keeps_pictures` a board that is kept as a PNG or an SVG has them in it.
+
+**Pictures from the reader.** PNG and JPEG files dropped on the board lie where they were let go, several beside each other, as one step to take
+back. <kbd>I</kbd>, or the last button in the tray of stickers, asks for them, and in a browser a picture can be pasted. A photo stands upright
+whichever way the camera was held, and no more than 2048 dots of it across are kept in the window. The sheet has only the name of each, so that it
+stays small. To keep the pictures too, take them off `brought` after `take`, and hand them back before the board is next shown:
+
+```blood
+.Board(act) => {
+    s.board.take(mut t, act)
+    for name in std.mem.take(mut s.board.brought) {
+        if t.picture_file(name) is .Some(bytes) { wants.write("picture $name", .Keep { name, bytes }) }
+    }
+}
+// When the board is opened again, with what you kept:
+.Kept(name, bytes) => { let _ = t.open_picture(name, bytes) }
+```
 
 **Boards to begin with.** An empty board offers five: looking back, tasks, two by two, an idea map and steps, in the app's language. A press puts
 one on the board, and one undo takes it away. `WhiteboardSpec { begins: false }` leaves them out, and `raktui.easel.ready_boards()` lists them for a
@@ -94,4 +110,4 @@ without a place are put where there is room, by what points at what. `hear` take
 **A board with controls of its own.** `raktui.easel` has no look and draws nothing: `Easel.act` answers a press, a drag or a key, and
 `Sheet.ink` says which strokes a shape is made of.
 
-What it does not do yet: comments, pictures dropped on it from a folder, and several people at one board.
+What it does not do yet: comments, and several people at one board.

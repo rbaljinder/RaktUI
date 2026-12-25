@@ -17,6 +17,13 @@ pub struct WhiteboardState {
     fresh: bool = true
     /// Which of its slides is shown while it is presented, from 0.
     pub slide: Option<u64> = .None
+    /// The names of the pictures that were put on it from files since the app last looked, as its sheet has them. To keep one beside the sheet,
+    /// ask `Theme.picture_file` for it, and give it to `Theme.open_picture` under that name before the board is shown again.
+    pub brought: Vec<str> = []
+    /// Where the pictures belong that are still being read.
+    spot: Option<raktui.easel.Pt> = .None
+    /// Why a file was not put on it, until something else is done.
+    why: str = ""
 }
 
 /// A board with `sheet` on it, all of it in sight.
@@ -57,6 +64,10 @@ pub enum WhiteboardAct {
     Save { at: EaselPlace }
     /// The same as a picture, a PNG file.
     Snap { at: EaselPlace }
+    /// Files were dropped on it, or chosen.
+    Bring { files: Vec<raktui.FileRow>, spot: Option<raktui.easel.Pt>, at: EaselPlace }
+    /// Opens the system's dialog for pictures.
+    Choose { at: EaselPlace }
     /// Shows one of its slides, or ends that.
     Slide { ix: Option<u64>, at: EaselPlace }
     /// Begins with one of `raktui.easel.ready_boards()`.
@@ -70,6 +81,7 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             s.settle(at)
             let passing = what is .Move { .. } || what is .Wheel { .. } || what is .Up
             if s.easel.writing != 0 && !passing { s.easel.wrote(s.draft.text.clone(), at.said.x, at.said.y) }
+            if !passing { s.why = "" }
             let was = s.easel.writing
             s.easel.act(move what)
             if s.easel.writing != 0 && s.easel.writing != was {
@@ -96,6 +108,17 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             if s.taken.len() > 0 && text == s.told { let all = [raktui.easel.copy(x) for x in s.taken]; return s.easel.paste(all) }
             if raktui.easel.read(text) is .Some(other) { return s.easel.paste(other.shapes) }
             s.easel.paste(raktui.easel.pasted(text, s.easel.on_sheet(raktui.easel.Pt { x: at.room.x / 2.0, y: at.room.y / 2.0 })))
+        }
+        .Bring { files, spot, at } => {
+            s.settle(at)
+            s.bring(mut t, files, spot, at.root)
+            t.aim(at.root)
+        }
+        .Choose { at } => {
+            s.settle(at)
+            s.why = ""
+            t.choose(at.root, ["png", "jpg", "jpeg"], true)
+            t.aim(at.root)
         }
         .Slide { ix, at } => {
             s.settle(at)
@@ -126,6 +149,43 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             t.aim(at.root)
         }
     }
+}
+
+/// So many pictures are put on a board at once, and none from a larger file.
+const BRING_MOST: u64 = 24
+const BRING_BYTES: u64 = 64000000
+
+/// Puts the pictures in `files` on the board, once the theme has read them. It is told of them twice: when they come, and when they are read.
+fn WhiteboardState.bring(mut s: WhiteboardState, mut t: raktui.Theme, files: Vec<raktui.FileRow>, spot: Option<raktui.easel.Pt>, root: ui.Id) {
+    let read = t.taken_in(files)
+    if read.len() == 0 {
+        s.why = ""
+        s.spot = spot
+        let some: Vec<raktui.FileRow> = []
+        for f in files {
+            if some.len() >= BRING_MOST { s.why = t.say_of("No more than {n} files.", [("n", "$BRING_MOST")]); break }
+            if f.bytes > BRING_BYTES {
+                s.why = t.say_of("{name} is {size}, more than {most}.", [("name", f.name.clone()), ("size", t.tongue.say_size(raktui.file_size(f.bytes))), ("most", t.tongue.say_size(raktui.file_size(BRING_BYTES)))])
+            } else { some.push(f.clone()) }
+        }
+        if some.len() > 0 { t.fetch(root, some) }
+        return
+    }
+    let all: Vec<(str, str, f32, f32)> = []
+    for (name, one) in read {
+        let (kept, w, h) = (one.name.clone(), one.w, one.h)
+        if w < 1.0 { s.why = t.say_of("{name} cannot be used here, only {kinds}.", [("name", name.clone()), ("kinds", raktui.FileRules { accept: ".png, .jpg" }.words(t))]); continue }
+        if !s.brought.contains(kept) { s.brought.push(kept.clone()) }
+        all.push((kept, file_stem(name), w, h))
+    }
+    s.easel.pictures(all, std.mem.replace(mut s.spot, .None))
+}
+
+/// A file's name without its ending.
+fn file_stem(name: str) -> str {
+    let parts = name.split(".")
+    if parts.len() < 2 || parts[0].len() == 0 { return name.clone() }
+    name[0..name.len() - parts[parts.len() - 1].len() - 1].clone()
 }
 
 /// What a file of it is called.
@@ -218,13 +278,42 @@ fn easel_all<Msg: std.Clone>(
     if e.writing != 0 { easel_typing(mut v, t, state, at, ground, on) }
     v.end(move sheet)
     v.on_input { move ev => easel_heard(state, spec, at, ev, on) }
+    if !spec.read_only && shown is .None { raktui.files_here(mut v) }
     raktui.grab(mut v, .Any)
     if e.sheet.shapes.len() == 0 && e.writing == 0 && e.doing is .Nothing && !spec.read_only { easel_empty(mut v, t, spec, spec.begins && (e.tool == .Pick || e.tool == .Hand), at, on) }
     if shown is .Some((ix, _)) { easel_showing(mut v, t, ix, state.easel.sheet.slides().len(), at, on) } else {
         easel_head(mut v, t, e, spec, at, on, above)
-        easel_foot(mut v, t, e, spec, at, on)
+        if t.live.held == at.root { easel_welcome(mut v, t, at.room) }
+        easel_foot(mut v, t, state, e, spec, at, on)
     }
     v.end(move all)
+}
+
+/// While files are held over it: they may be let go.
+fn easel_welcome<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, room: raktui.easel.Pt) {
+    v.stack("welcome", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.decorative()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(6.0, 6.0, room.x - 12.0, room.y - 12.0), fill: t.accent().with_alpha(if t.mode == .Dark { 0.012 } else { 0.06 }), radius: 8.0, border_w: 2.0, border_color: t.accent() })
+        v.col("in", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+            let d = easel_bar_open(mut v, t, "said", "")
+            v.row("words", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.xy(10.0, 6.0) }) { v =>
+                raktui.icon(mut v, "glyph", raktui.icons.IMAGE, 18.0, t.accent())
+                raktui.text_in(mut v, "text", t.text(.Sm, .Medium), t.say("Drop pictures here"), .Hug, t.ink())
+            }
+            raktui.close(mut v, move d, easel_bar_part(t), raktui.Wear {})
+        }
+    }
+}
+
+/// Why a file was not taken, above the tools.
+fn easel_why<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, why: str) {
+    if why.len() == 0 { return }
+    let d = easel_bar_open(mut v, t, "why", why)
+    v.row("words", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 5.0) }) { v =>
+        raktui.icon(mut v, "glyph", raktui.icons.WARNING, 16.0, t.ink())
+        raktui.text_in(mut v, "text", t.text(.Sm, .Regular), why, .Hug, t.ink())
+    }
+    easel_bar_close(mut v, t, move d)
 }
 
 /// The slide that is shown, by its place among them and its shape.
@@ -726,9 +815,11 @@ fn easel_heard<Msg>(state: WhiteboardState, spec: WhiteboardSpec, place: EaselPl
                 let told = raktui.easel.Sheet { shapes: e.taken() }.told()
                 return raktui.copies(told, .Some(on(WhiteboardAct.Took { told: told.clone(), cut: does == .Cut && !spec.read_only })))
             }
+            if !m.cmd && !m.opt && !m.ctrl && key == (ui.KeyIn.Char { ch: 'i' }) && !spec.read_only { return .Send(on(WhiteboardAct.Choose { at: place })) }
             easel_key(e, key, m, spec.read_only)
         }
         .Text { text } => {
+            if text == "i" && !spec.read_only { return .Send(on(WhiteboardAct.Choose { at: place })) }
             let found: Option<raktui.easel.Act> = .None
             for ch in text.chars() { found = easel_key(e, .Char { ch }, ui.Mods {}, spec.read_only) }
             if found is .None { return .Take }
@@ -736,6 +827,8 @@ fn easel_heard<Msg>(state: WhiteboardState, spec: WhiteboardSpec, place: EaselPl
         }
         .Blur if state.held => { return .Send(on(WhiteboardAct.Held(false))) }
         _ => {
+            let files = raktui.dropped(ev.kind)
+            if files.len() > 0 { return if spec.read_only { .Take } else { .Send(on(WhiteboardAct.Bring { files: raktui.file_rows(files), spot: if raktui.let_go(ev) { .Some(at) } else { .None }, at: place })) } }
             if raktui.pasted(ev.kind) is .Some(text) { return if spec.read_only { .Take } else { .Send(on(WhiteboardAct.Paste { text, at: place })) } }
             .None
         }
@@ -788,7 +881,7 @@ fn easel_key(e: raktui.easel.Easel, key: ui.KeyIn, m: ui.Mods, read_only: bool) 
 const EASEL_TOOLS: [(raktui.easel.Tool, str, u32, str); 12] = [
     (.Pick, raktui.icons.CURSOR, 'v', "Select"), (.Hand, raktui.icons.HAND, 'h', "Move the board"), (.Box, raktui.icons.SQUARE, 'r', "Box"), (.Oval, raktui.icons.CIRCLE, 'o', "Oval")
     (.Diamond, raktui.icons.DIAMOND, 'd', "Diamond"), (.Arrow, raktui.icons.ARROW_UP_RIGHT, 'a', "Arrow"), (.Line, raktui.icons.LINE_SEGMENT, 'l', "Line"), (.Pen, raktui.icons.PENCIL_SIMPLE, 'p', "Pen")
-    (.Words, raktui.icons.TEXT_T, 't', "Words"), (.Note, raktui.icons.NOTE, 'n', "Sticky note"), (.Sticker, raktui.icons.SMILEY, 's', "Stickers")
+    (.Words, raktui.icons.TEXT_T, 't', "Words"), (.Note, raktui.icons.NOTE, 'n', "Sticky note"), (.Sticker, raktui.icons.SMILEY, 's', "Stickers and pictures")
     (.Rubber, raktui.icons.ERASER, 'e', "Eraser")
 ]
 
@@ -864,11 +957,12 @@ fn easel_steps<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel,
     easel_quiet(mut v, t, "redo", t.say("Redo"), t.chord("mod+shift+z"), raktui.icons.ARROW_CLOCKWISE, e.can_redo(), on(WhiteboardAct.Do { what: .Redo, at }))
 }
 
-fn easel_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, spec: WhiteboardSpec, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+fn easel_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: WhiteboardState, e: raktui.easel.Easel, spec: WhiteboardSpec, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     let wide = at.room.x > EASEL_NARROW
     let foot: f32 = if wide { 16.0 } else { 10.0 }
     if !spec.read_only {
         let col = v.open_col("below", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: foot } })
+        easel_why(mut v, t, state.why)
         easel_looks(mut v, t, e, at, on)
         easel_tools(mut v, t, e.tool, at, on)
         v.end(move col)
@@ -968,12 +1062,17 @@ fn easel_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, tool: raktui.easel.Too
 /// The stickers there are. A press puts one in the middle; the one put down last goes where the board is pressed.
 fn easel_stickers<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     let all = raktui.easel.STICKERS
-    let across: u64 = if at.room.x > EASEL_NARROW { all.len() } else { 8 }
+    // The last opens the reader's own pictures.
+    let n = all.len() + 1
+    let across: u64 = if at.room.x > EASEL_NARROW { n } else { 9 }
     let side = std.f32.min(42.0, std.f32.floor((at.room.x - 28.0) / across.to_f32()) - 2.0)
     let d = raktui.open(mut v, t, "stickers", easel_bar_part(t), .Col, ui.Box { w: .Hug, h: .Hug, gap: 2.0 }, raktui.Wear {})
-    v.describe(0u8, t.say("Stickers"))
-    for r in 0..(all.len() + across - 1) / across {
-        v.row_ix(r, ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { v => for i in r * across..std.num.min((r + 1) * across, all.len()) { easel_sticker_button(mut v, t, all[i].0, t.say(all[i].1), side, e.sticker == all[i].0, on(WhiteboardAct.Do { what: .Stick(all[i].0.clone()), at })) } }
+    v.describe(0u8, t.say("Stickers and pictures"))
+    for r in 0..(n + across - 1) / across {
+        v.row_ix(r, ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { v => 
+            for i in r * across..std.num.min((r + 1) * across, all.len()) { easel_sticker_button(mut v, t, all[i].0, t.say(all[i].1), side, e.sticker == all[i].0, on(WhiteboardAct.Do { what: .Stick(all[i].0.clone()), at })) }
+            if (r + 1) * across >= n { easel_picture_button(mut v, t, side, on(WhiteboardAct.Choose { at })) }
+        }
     }
     easel_bar_close(mut v, t, move d)
 }
@@ -985,6 +1084,15 @@ fn easel_sticker_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, nam
         v.stack("art", ui.Box.fixed(w, w)) { v => v.decorative(); let _ = sticker_in(mut v, t, key, w, raktui.easel.Pt { x: w / 2.0, y: w / 2.0 }, 0.0) }
     }
     raktui.tooltip(mut v, t, "$key-tip", id, name)
+}
+
+fn easel_picture_button<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, side: f32, move msg: Msg) {
+    let id = v.scope_id().child("choose")
+    let name = t.say("Add pictures")
+    raktui.press(mut v, t, "choose", easel_skin(false), ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, align: .Center, justify: .Center, pad: ui.Insets.zero() }, name, 0u8, raktui.Wear { gives: .Some(true) }, move msg) { v, _p, _ =>
+        raktui.icon(mut v, "glyph", raktui.icons.IMAGE, 22.0, t.ink())
+    }
+    raktui.tooltip(mut v, t, "choose-tip", id, "$name  I")
 }
 
 /// How large it shows, which goes to full size and from there to all of it.
@@ -1049,16 +1157,17 @@ fn easel_looks<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel,
     if drawn is .None && e.picked.len() == 0 { return }
     let one: Option<u64> = if e.picked.len() > 0 { e.sheet.find(e.picked[0]) } else { .None }
     let next = raktui.easel.Shape { id: 0, kind: drawn ?? .Box, hue: e.hue, fill: e.fill, dashed: e.dashed, thick: e.thick, shows: e.shows, bend: e.bend }
-    if one is .Some(i) { easel_styling(mut v, t, e.sheet.shapes[i], true, if e.picked.len() > 1 { .Some((e.grouped(), e.can_tidy())) } else { .None }, at, on) } else { easel_styling(mut v, t, next, false, .None, at, on) }
+    let bare = !e.sheet.shapes.any({ x => e.picked.contains(x.id) && !x.kind.shown() }) && e.picked.len() > 0
+    if one is .Some(i) { easel_styling(mut v, t, e.sheet.shapes[i], true, bare, if e.picked.len() > 1 { .Some((e.grouped(), e.can_tidy())) } else { .None }, at, on) } else { easel_styling(mut v, t, next, false, false, .None, at, on) }
 }
 
-/// The bar for shape `x`, or for what is drawn next unless it is `picked`. `one` says whether several that are picked are a group, and whether they can be put in rows. In a small window there are two, one above the other.
-fn easel_styling<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shape, picked: bool, one: Option<(bool, bool)>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+/// The bar for shape `x`, or for what is drawn next unless it is `picked`. `one` says whether several that are picked are a group, and whether they can be put in rows. All of them are `bare` where
+/// they are pictures and stickers, which have colours of their own. In a small window there are two, one above the other.
+fn easel_styling<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shape, picked: bool, bare: bool, one: Option<(bool, bool)>, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     let wide = at.room.x > EASEL_NARROW
     let raised = t.part(raktui.parts.choices.BULK_FLOAT).bg ?? t.raised()
     let held = picked && x.fixed
-    let plain = x.kind.shown()
-    if !held && !(plain && one is .None) {
+    if !held && !bare {
         let bar = easel_bar_open(mut v, t, "hues", t.say("Color"))
         for i in 0..EASEL_HUE_NAMES.len() { easel_dot(mut v, t, i, x.hue == i, easel_line(t, i, raised), on(WhiteboardAct.Do { what: .Hue(i), at })) }
         if wide { easel_rule(mut v, t, "after"); easel_styles(mut v, t, x, at, on) }
@@ -1069,11 +1178,11 @@ fn easel_styling<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: raktui.easel.Shap
         if wide { return }
     }
     let bar = easel_bar_open(mut v, t, "more", t.say("Style"))
-    if !held && !plain { easel_styles(mut v, t, x, at, on) }
-    if !held && x.kind == .Picture { easel_shows(mut v, t, x, at, on) }
+    if !held && !bare { easel_styles(mut v, t, x, at, on) }
+    if !held && bare && x.kind == .Picture { easel_shows(mut v, t, x, at, on) }
     if picked {
-        if !held && x.kind != .Sticker { easel_rule(mut v, t, "then") }
-        easel_acts(mut v, t, held, .None, at, on)
+        if !held && !(bare && x.kind == .Sticker) { easel_rule(mut v, t, "then") }
+        easel_acts(mut v, t, held, if bare { one } else { .None }, at, on)
     }
     easel_bar_close(mut v, t, move bar)
 }
