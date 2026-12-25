@@ -81,7 +81,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
 
   // What the toolkit asks for and a browser has. Everything else answers 0, as any host does that lacks a thing.
   const does = {
-    capabilities: () => CAPS,
+    // The last is RaktUI's own, for what is printed on the keys.
+    capabilities: () => MAC ? CAPS | 1n << 62n : CAPS,
     now_ns: now,
     open(w, h, _, n, kind) {
       if (!(kind & HIDDEN)) { resized(); return 1n }

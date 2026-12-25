@@ -4,7 +4,18 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `570cc4c3`
+## Next, after `6d937369`
+
+**New**
+
+- `t.chord("mod+k")` is a shortcut as it is printed on the keyboard of whoever reads it. In a browser that is known by the machine it runs on, so
+  menus, keycaps and Bloodpanel say "⌘K" there on a Mac and "Ctrl+K" elsewhere. `raktui.chord_text` knows only what the app was built for.
+
+**Looks different**
+
+- In a browser on a Mac, menus and keycaps say "⌘Z" and not "Ctrl+Z", and a sidebar's search field in a browser elsewhere "Ctrl+K".
+
+## `6d937369`, 25 December 2026, after `570cc4c3`
 
 **New**
 
