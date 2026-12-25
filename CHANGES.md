@@ -17,6 +17,8 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 - A search field in a sidebar says "Ctrl+K" on Windows and Linux. It said "⌘K" everywhere. `search_keys` is "mod+k" now unless you say otherwise.
 - In a window on Linux, boxes and lines stand on whole pixels, and Ichor's icons are made of whole squares. Pictures and browsers had that already; a
   window did not, as the toolkit did not say how many pixels it has.
+- On a Mac the page behind a dialog is a little out of focus, as it is elsewhere, and a name in another European language, Greek or Cyrillic is
+  written in the look's own letters.
 - On a Mac, Brimstone's fires and the fade under an area chart have no fine lines through them any more.
 
 ## `570cc4c3`, 25 December 2026, after `2a02cf60`

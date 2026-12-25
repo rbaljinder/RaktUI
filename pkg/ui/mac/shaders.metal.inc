@@ -1073,6 +1073,15 @@ fragment FrostedFOut fs_frosted(
         : clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
     float k = cov * clip_cov * clamp(f.alpha, 0.0f, 1.0f);
     if (k <= 0.0005f) discard_fragment();
+    if (f.pad.x > 0.5f) {
+        // RaktUI: a veil over all of the window is no pane of glass. The page is out of focus under it, and nothing else.
+        constexpr sampler soft(mag_filter::linear, min_filter::linear, address::clamp_to_edge);
+        float4 under = blurred.sample(soft, pt / max(f.viewport_pt, float2(1.0f)));
+        FrostedFOut veil;
+        veil.color = float4(under.rgb * k, k);
+        veil.source = float4(0.0f, 0.0f, 0.0f, under.a);
+        return veil;
+    }
     float edge = exp(-max(-d, 0.0f) / 5.0f);
     float2 across = p / max(half_sz, float2(1.0f));
     float2 bent = pt - across * (edge * 3.0f);

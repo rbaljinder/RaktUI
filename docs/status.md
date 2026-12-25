@@ -279,7 +279,7 @@ only drawn in sight.
 
 **menus**: a context menu opens by Shift and F10, and by the key for it only in the browser build.
 
-**overlays**: the page behind a dialog is blurred on Linux, on Windows and in a browser, not yet on a Mac, nor on Blood's own toolkit; a dialog under
+**overlays**: the page behind a dialog is blurred, but not on Blood's own toolkit; a dialog under
 another stays sharp. Touch sizes under 640 points only on the drawer's cross.
 
 **charts**: a chart kept as an SVG has neither pictures nor emoji; numbers in US English.

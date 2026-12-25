@@ -5728,7 +5728,15 @@ static bool encode_frame_passes(
         enc = nil;
         float sx = 1.0f / (float)m->blur_w;
         float sy = 1.0f / (float)m->blur_h;
-        bool blurred = encode_blur_pass(psos.state[PIPE_BLUR], cb, target_tex, m->blur_tex_a, 1.5f * sx, 0.0f)
+        // RaktUI: under veils alone it is CSS's `blur(4px)`, a sixth as wide as the blur of glass.
+        bool veils = true;
+        for (uint32_t i = 0; i < f->frost_n; i++) if (!(f->frost[i].pad[0] > 0.5f)) veils = false;
+        bool blurred = veils
+            ? encode_blur_pass(psos.state[PIPE_BLUR], cb, target_tex, m->blur_tex_a, 0.5f * sx, 0.0f)
+            && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_a, m->blur_tex_b, 0.0f, 0.5f * sy)
+            && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_b, m->blur_tex_a, 1.07f * sx, 0.0f)
+            && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_a, m->blur_tex_b, 0.0f, 1.07f * sy)
+            : encode_blur_pass(psos.state[PIPE_BLUR], cb, target_tex, m->blur_tex_a, 1.5f * sx, 0.0f)
             && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_a, m->blur_tex_b, 0.0f, 1.5f * sy)
             && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_b, m->blur_tex_a, 3.2f * sx, 0.0f)
             && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_a, m->blur_tex_b, 0.0f, 3.2f * sy)
@@ -6253,7 +6261,8 @@ uint64_t ui_metal_render_frame(
                 .alpha = fminf(fa, 1.0f),
                 .scale = m->scale,
                 .squircle = q->flags & 1u,
-                .pad = { 0.0f, 0.0f },
+                // RaktUI: 1 for a veil over all of the window.
+                .pad = { q->rect[0] <= 0.5f && q->rect[1] <= 0.5f && q->rect[0] + q->rect[2] >= (float)m->width_pt - 0.5f && q->rect[1] + q->rect[3] >= (float)m->height_pt - 0.5f ? 1.0f : 0.0f, 0.0f },
             };
         }
         // The blur or a custom post-pass may read the drawable back, so ensure a shader may read it. A
