@@ -40,12 +40,12 @@
 #define SWAPCHAIN_BUFFERS     3u
 #define SWAPCHAIN_MAX_LATENCY 1u
 #define FRAME_LATENCY_WAIT_MS 100u
-#define MAX_QUADS          4096u
-#define MAX_TRIS           4096u
+#define MAX_QUADS          16384u
+#define MAX_TRIS           16384u
 #define MAX_GLYPHS         32768u
 #define MAX_CLIPS          16384u
 _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
-#define MAX_STROKES        4096u
+#define MAX_STROKES        16384u
 #define MAX_IMAGE_INSTS    1024u
 #define MAX_IMAGES         256u
 #define MAX_IMAGE_DIM      16384u
@@ -61,9 +61,13 @@ _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLI
 #define SRV_SLOT_DUMMY     (SRV_SLOT_ATLAS + 1u)
 #define SRV_SLOT_IMAGES    (SRV_SLOT_DUMMY + 1u)
 #define SRV_SLOT_EXTERNALS (SRV_SLOT_IMAGES + MAX_IMAGES)
-#define SRV_HEAP_CAP       (SRV_SLOT_EXTERNALS + UI_MAX_EXTERNAL)
+// RaktUI: the page beside the window, and its blur at half the size, across and then down.
+#define UNDER_COUNT        3u
+#define SRV_SLOT_UNDER     (SRV_SLOT_EXTERNALS + UI_MAX_EXTERNAL)
+#define SRV_HEAP_CAP       (SRV_SLOT_UNDER + UNDER_COUNT)
 #define RTV_HEAP_CAP       8u
 #define RTV_SLOT_HEADLESS  3u
+#define RTV_SLOT_UNDER     4u
 
 // 1280 = lcm(256, 80, 64, 32, 16), so every CBV address and StructuredBuffer FirstElement is exact.
 #define RING_ALIGN         1280uLL
@@ -103,6 +107,7 @@ typedef struct UiWinShared {
     ID3D12PipelineState *glyph_pso;
     ID3D12PipelineState *stroke_pso;
     ID3D12PipelineState *image_pso;
+    ID3D12PipelineState *page_pso, *blur_pso[2], *frost_pso;
     bool                 is_warp;
     uint32_t             ref_count;  // Live UiGpu owners; guarded by g_dev_lock
     uint64_t             generation; // Monotonic generation ID (> 0)
@@ -116,6 +121,10 @@ static bool         g_debug_layer_on = false;
 
 static void shared_destroy(UiWinShared *s) {
     if (!s) return;
+    COM_RELEASE(s->frost_pso);
+    COM_RELEASE(s->blur_pso[1]);
+    COM_RELEASE(s->blur_pso[0]);
+    COM_RELEASE(s->page_pso);
     COM_RELEASE(s->image_pso);
     COM_RELEASE(s->stroke_pso);
     COM_RELEASE(s->glyph_pso);
@@ -129,11 +138,11 @@ static void shared_destroy(UiWinShared *s) {
     free(s);
 }
 
-static ID3D12PipelineState *make_pso(
+static ID3D12PipelineState *make_pso_into(
     ID3D12Device *dev, ID3D12RootSignature *rs,
     const uint8_t *vs, size_t vs_len,
     const uint8_t *ps, size_t ps_len,
-    bool vibrancy_blend
+    bool vibrancy_blend, DXGI_FORMAT into
 ) {
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
     memset(&d, 0, sizeof(d));
@@ -165,7 +174,7 @@ static ID3D12PipelineState *make_pso(
     d.DepthStencilState.StencilEnable = FALSE;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     d.NumRenderTargets = 1u;
-    d.RTVFormats[0] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    d.RTVFormats[0] = into;
     d.SampleDesc.Count = 1u;
     d.SampleDesc.Quality = 0u;
 
@@ -176,6 +185,15 @@ static ID3D12PipelineState *make_pso(
         return NULL;
     }
     return pso;
+}
+
+static ID3D12PipelineState *make_pso(
+    ID3D12Device *dev, ID3D12RootSignature *rs,
+    const uint8_t *vs, size_t vs_len,
+    const uint8_t *ps, size_t ps_len,
+    bool vibrancy_blend
+) {
+    return make_pso_into(dev, rs, vs, vs_len, ps, ps_len, vibrancy_blend, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
 }
 
 static bool shared_create_pipelines(UiWinShared *s) {
@@ -278,6 +296,11 @@ static bool shared_create_pipelines(UiWinShared *s) {
     s->glyph_pso    = make_pso(s->device, s->root_sig, ui_dxil_glyph_vs, sizeof(ui_dxil_glyph_vs), ui_dxil_glyph_fs, sizeof(ui_dxil_glyph_fs), false);
     s->stroke_pso   = make_pso(s->device, s->root_sig, ui_dxil_stroke_vs, sizeof(ui_dxil_stroke_vs), ui_dxil_stroke_fs, sizeof(ui_dxil_stroke_fs), false);
     s->image_pso    = make_pso(s->device, s->root_sig, ui_dxil_image_vs, sizeof(ui_dxil_image_vs), ui_dxil_image_fs, sizeof(ui_dxil_image_fs), false);
+    // Without one of these a frame goes without its blur (ensure_frost).
+    s->page_pso     = make_pso(s->device, s->root_sig, ui_dxil_whole_vs, sizeof(ui_dxil_whole_vs), ui_dxil_page_fs, sizeof(ui_dxil_page_fs), false);
+    s->blur_pso[0]  = make_pso_into(s->device, s->root_sig, ui_dxil_whole_vs, sizeof(ui_dxil_whole_vs), ui_dxil_blur_x_fs, sizeof(ui_dxil_blur_x_fs), false, DXGI_FORMAT_R8G8B8A8_UNORM);
+    s->blur_pso[1]  = make_pso_into(s->device, s->root_sig, ui_dxil_whole_vs, sizeof(ui_dxil_whole_vs), ui_dxil_blur_y_fs, sizeof(ui_dxil_blur_y_fs), false, DXGI_FORMAT_R8G8B8A8_UNORM);
+    s->frost_pso    = make_pso(s->device, s->root_sig, ui_dxil_quad_vs, sizeof(ui_dxil_quad_vs), ui_dxil_frost_fs, sizeof(ui_dxil_frost_fs), false);
     return s->quad_pso && s->vibrancy_pso && s->tri_pso && s->glyph_pso && s->stroke_pso && s->image_pso;
 }
 
@@ -504,6 +527,7 @@ struct UiGpu {
     ID3D12Resource             *atlas_upload;
     uint8_t                    *atlas_upload_ptr;
     ID3D12Resource             *dummy_tex;
+    ID3D12Resource             *under[UNDER_COUNT]; // Made at the first frosted quad: most windows have none.
 
     // Uploaded & external image slots.
     TexSlot                     images[MAX_IMAGES];
@@ -685,6 +709,7 @@ static void write_tex_srv(ID3D12Device *dev, ID3D12Resource *tex, DXGI_FORMAT fm
 
 static void drop_targets(UiGpu *g) {
     for (uint32_t i = 0u; i < SWAPCHAIN_BUFFERS; i++) COM_RELEASE(g->sc_bufs[i]);
+    for (uint32_t i = 0u; i < UNDER_COUNT; i++) COM_RELEASE(g->under[i]);
     COM_RELEASE(g->target_tex);
     COM_RELEASE(g->readback_buf);
     g->readback_cap = 0uLL;
@@ -1375,6 +1400,52 @@ static void draw_layer(
     }
 }
 
+// RaktUI: the overlay quads that want what is under them blurred.
+#define QUAD_FROST 16u
+
+// The page and blur textures at this frame's size. False, and the frame goes without, where there is no room for them.
+static bool ensure_frost(UiGpu *g) {
+    if (g->under[UNDER_COUNT - 1u]) return true;
+    UiWinShared *s = g->shared;
+    if (!s->page_pso || !s->blur_pso[0] || !s->blur_pso[1] || !s->frost_pso) return false;
+    for (uint32_t i = 0u; i < UNDER_COUNT; i++) {
+        COM_RELEASE(g->under[i]);
+        DXGI_FORMAT fmt = i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        D3D12_CLEAR_VALUE none;
+        memset(&none, 0, sizeof(none));
+        none.Format = fmt;
+        g->under[i] = create_tex2d(
+            s->device, i ? (g->px_w + 1u) / 2u : g->px_w, i ? (g->px_h + 1u) / 2u : g->px_h, fmt,
+            D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &none
+        );
+        if (!g->under[i]) {
+            for (uint32_t k = 0u; k < i; k++) COM_RELEASE(g->under[k]);
+            return false;
+        }
+        D3D12_RENDER_TARGET_VIEW_DESC rtvd;
+        memset(&rtvd, 0, sizeof(rtvd));
+        rtvd.Format = fmt;
+        rtvd.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE2D;
+        ID3D12Device_CreateRenderTargetView(s->device, g->under[i], &rtvd, rtv_cpu(g, RTV_SLOT_UNDER + i));
+        write_tex_srv(s->device, g->under[i], fmt, srv_cpu(g, SRV_SLOT_UNDER + i));
+    }
+    return true;
+}
+
+static void draw_into(UiGpu *g, D3D12_CPU_DESCRIPTOR_HANDLE rtv, uint32_t w, uint32_t h) {
+    D3D12_VIEWPORT vp = { 0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f };
+    D3D12_RECT scissor = { 0, 0, (LONG)w, (LONG)h };
+    ID3D12GraphicsCommandList_OMSetRenderTargets(g->cmd, 1u, &rtv, FALSE, NULL);
+    ID3D12GraphicsCommandList_RSSetViewports(g->cmd, 1u, &vp);
+    ID3D12GraphicsCommandList_RSSetScissorRects(g->cmd, 1u, &scissor);
+}
+
+static void draw_whole(UiGpu *g, ID3D12PipelineState *pso, uint32_t from) {
+    ID3D12GraphicsCommandList_SetPipelineState(g->cmd, pso);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(g->cmd, 4u, srv_gpu(g, SRV_SLOT_UNDER + from));
+    ID3D12GraphicsCommandList_DrawInstanced(g->cmd, 3u, 1u, 0u, 0u);
+}
+
 void ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count) {
     if (g) g->icon_run_prefix = count;
 }
@@ -1656,13 +1727,12 @@ uint64_t ui_gpu_render(
         clear_rgba[2] = ui_win_srgb_to_lin(24u);
         clear_rgba[3] = 1.0f;
     }
-    ID3D12GraphicsCommandList_OMSetRenderTargets(g->cmd, 1u, &rtv, FALSE, NULL);
-    ID3D12GraphicsCommandList_ClearRenderTargetView(g->cmd, rtv, clear_rgba, 0u, NULL);
-
-    D3D12_VIEWPORT vp = { 0.0f, 0.0f, (float)g->px_w, (float)g->px_h, 0.0f, 1.0f };
-    D3D12_RECT scissor = { 0, 0, (LONG)g->px_w, (LONG)g->px_h };
-    ID3D12GraphicsCommandList_RSSetViewports(g->cmd, 1u, &vp);
-    ID3D12GraphicsCommandList_RSSetScissorRects(g->cmd, 1u, &scissor);
+    bool frost = false;
+    for (uint32_t i = base_q; i < base_q + ov_q; i++) if (g->quads[i].flags & QUAD_FROST) { frost = ensure_frost(g); break; }
+    D3D12_CPU_DESCRIPTOR_HANDLE first = frost ? rtv_cpu(g, RTV_SLOT_UNDER) : rtv;
+    if (frost) barrier_transition(g->cmd, g->under[0], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    draw_into(g, first, g->px_w, g->px_h);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(g->cmd, first, clear_rgba, 0u, NULL);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(g->cmd, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     ID3D12DescriptorHeap *heaps[1] = { g->srv_heap };
@@ -1680,6 +1750,24 @@ uint64_t ui_gpu_render(
         base_g + ov_g, base_ig, base_ig_bands, base_ig_band_n,
         0u, base_g, base_g_bands, base_g_band_n, cn
     );
+    if (frost) {
+        barrier_transition(g->cmd, g->under[0], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        for (uint32_t i = 0u; i < 2u; i++) {
+            barrier_transition(g->cmd, g->under[i + 1u], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+            draw_into(g, rtv_cpu(g, RTV_SLOT_UNDER + i + 1u), (g->px_w + 1u) / 2u, (g->px_h + 1u) / 2u);
+            draw_whole(g, g->shared->blur_pso[i], i);
+            barrier_transition(g->cmd, g->under[i + 1u], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        }
+        draw_into(g, rtv, g->px_w, g->px_h);
+        float nothing[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+        ID3D12GraphicsCommandList_ClearRenderTargetView(g->cmd, rtv, nothing, 0u, NULL);
+        draw_whole(g, g->shared->page_pso, 0u);
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(g->cmd, 4u, srv_gpu(g, SRV_SLOT_UNDER + 2u));
+        for (uint32_t i = base_q; i < base_q + ov_q; i++) {
+            if (g->quads[i].flags & QUAD_FROST) draw_simple(g->cmd, g->shared->frost_pso, i, 1u, cn);
+        }
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(g->cmd, 4u, srv_gpu(g, SRV_SLOT_DUMMY));
+    }
     draw_layer(
         g, g->cmd, ov_max_band, ov_mask,
         base_q, ov_q, base_t, ov_t, base_i, ov_i, s_src, base_s, ov_s,

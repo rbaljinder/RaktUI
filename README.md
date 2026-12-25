@@ -17,7 +17,9 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 ## Try it
 
 You need [Blood 0.0.22](https://github.com/anomalyco/blood#install) and clang 16 or newer: on a Mac Apple's own will do; on
-Linux `tools/linux.sh` installs all of it on Ubuntu 24.04. An older Blood gets that version by itself in this folder. Fetch what the
+Linux `tools/linux.sh` installs all of it on Ubuntu 24.04; on Windows it takes LLVM and Visual Studio's Build Tools, as
+[Blood's guide](https://github.com/anomalyco/blood/blob/main/docs/windows-bootstrap.md) says, and the commands below are the same but for `.exe` after
+the name of what they build. Windows is new here, and was only tried on GitHub's machines so far. An older Blood gets that version by itself in this folder. Fetch what the
 library depends on, once:
 
     blood pkg fetch

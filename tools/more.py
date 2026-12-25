@@ -83,8 +83,8 @@ def nearest(weights, want):
 
 
 def key_of(spec):
-    """The file for a face of the theme tables. The hosts find it by the same rule: `part_more` in pkg/ui/linux/parts_linux.h
-    and `wider` in web/build.py."""
+    """The file for a face of the theme tables. The hosts find it by the same rule: `part_more` in pkg/ui/linux/parts_linux.h,
+    `with_more` in pkg/ui/mac/metal_mac.m and `wider` in web/build.py."""
     family, weight, features, _, _, italic = spec.split("/")
     if family not in FROM:
         return None

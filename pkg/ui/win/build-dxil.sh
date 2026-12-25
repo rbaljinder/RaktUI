@@ -212,7 +212,12 @@ for spec in \
     stroke_vs:vs_6_0 \
     stroke_fs:ps_6_0 \
     image_vs:vs_6_0 \
-    image_fs:ps_6_0
+    image_fs:ps_6_0 \
+    whole_vs:vs_6_0 \
+    page_fs:ps_6_0 \
+    blur_x_fs:ps_6_0 \
+    blur_y_fs:ps_6_0 \
+    frost_fs:ps_6_0
 do
     entry=${spec%%:*}
     profile=${spec##*:}
