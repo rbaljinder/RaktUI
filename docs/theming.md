@@ -47,7 +47,7 @@ t.put_on(move worn)
 
 `raktui.dress` takes about 12 ms, so it can follow a slider. Words stay readable whatever the colour: `raktui.words_on` picks what is
 written on it, and `raktui.ink_on` darkens or lights it until it reads beside the paper. Letters are set in the nearest font files
-there are (`t.settle_for`) until `tools/fonts.py` has cut those of the look itself. `look.source("assets")` writes the file, and
+there are (`t.settle_for`, and then `t.cut_faces()`, which makes them) until `tools/fonts.py` has cut those of the look itself. `look.source("assets")` writes the file, and
 `look.words()` the few words for a link, which `raktui.Sketch.read` takes back.
 
 ## A look written in Blood
@@ -270,7 +270,11 @@ edge, on an even ground and in letters. With `phone: true` a control is as high 
 
 ## What an app ships
 
-A look is a folder of tables and letters, and there are two ways to give an app one.
+A look is a folder of tables and letters, and there are two ways to give an app one. Neither writes anything beside the program.
+
+RaktUI's own `assets` is another matter. It holds letters once and not once for each spacing and height of a line, so an app that is told
+`"assets"` in RaktUI's folder makes the font files of a look there, 6 to 9 MB, the first time it wears it. Where that folder cannot be written to,
+make them beforehand, all of them or those named: `python3 tools/cuts.py`.
 
 **Beside the program.** `python3 tools/pack.py ../app/assets workshop` gathers the look into a folder, about 9 MB, and `Theme.load` is told
 where that is. Several looks can lie in it, to choose from while the app runs.

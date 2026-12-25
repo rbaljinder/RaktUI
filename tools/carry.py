@@ -47,7 +47,7 @@ def files(want):
                     out[f"{kind}/{folder.name}/{file.name}"] = [(kind.encode(), file.read_bytes())]
             faces |= pack.faces(ASSETS / "themes" / f"{look}-{mode}")
     for name in sorted(faces | (pack.more(faces) if want.more else set())):
-        out[f"fonts/{name}"] = pieces((ASSETS / "fonts" / name).read_bytes())
+        out[f"fonts/{name}"] = pieces(pack.read(name))
     for code in want.words.split(",") if want.words else []:
         file = ASSETS / "words" / f"{code}.json"
         if not file.exists():

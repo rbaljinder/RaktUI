@@ -3,14 +3,16 @@
 
 The R is ours, with a drop for its eye. The letters after it are Barlow Semi Condensed Bold (SIL Open Font License),
 kept as outlines, so the files need no font. Needs fontTools."""
-import math, pathlib
+import io, math, pathlib, sys
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
 
 here = pathlib.Path(__file__).resolve().parent
 RED = '#dc1f3a'  # blood-lang.org's
-font = TTFont(here.parent.parent / 'assets/fonts/barlowsc_700_-_0_0_-.ttf')
+sys.path.insert(0, str(here.parent.parent / 'tools'))
+import cuts
+font = TTFont(io.BytesIO(cuts.Cuts().read('barlowsc_700_-_0_0_-')))
 SOFT = 2.2       # how round Barlow cuts a corner, at this size
 STEM = 20.5      # and how thick it draws an upright
 

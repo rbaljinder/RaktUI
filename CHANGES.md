@@ -4,7 +4,26 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `6ed918d0`
+## Next, after `a36a2813`
+
+**Write instead**
+
+- A checkout is 20 MB of fonts and no longer 110: `assets/fonts` holds each set of letters once, and the font files of a look are made there out of them
+  the first time it is worn, the same as before to the byte. An app whose look came from `tools/pack.py` or `tools/carry.py` has nothing to do. One that
+  opens a file of `assets/fonts` itself, without wearing a look that names it, makes it first: `python3 tools/cuts.py barlow_500_-_0_0_-`, or all of them
+  where the folder cannot be written to later. After `t.settle_for` say `t.cut_faces()?`.
+
+**Works now**
+
+- The lists of looks, palettes and languages in Bloodpanel go by the arrows, Home, End and letters, and Enter takes what is lit. In a low window they go on in
+  a column beside the first.
+- The arrows and other icons that Ichor draws in squares point the right way on a page read from the right.
+
+**Looks different**
+
+- Bloodpanel's full view names its pickers only where all of them fit beside the search; they were cut in a window 1200 to 1500 wide.
+
+## `a36a2813`, 25 December 2026, after `6ed918d0`
 
 **New**
 

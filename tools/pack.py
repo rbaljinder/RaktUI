@@ -5,10 +5,12 @@
     python3 tools/pack.py ../app/assets workshop parlor
     python3 tools/pack.py ../app/assets workshop --mode light
 
-All the looks together are 160 MB; one is a few. To have one inside the program instead: tools/carry.py. The folder is what the app hands to `raktui.Theme.load`. Files already in it
+All the looks together are 70 MB, and 100 more once every cut of a letter is made (tools/cuts.py); one is a few. To have one inside the program instead: tools/carry.py. The folder is what the app hands to `raktui.Theme.load`. Files already in it
 stay, so a second look can be added later.
 """
 import argparse, os, shutil, sys
+
+import cuts
 
 ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 LOOKS = sorted({name.rsplit("-", 1)[0] for name in os.listdir(f"{ASSETS}/themes")})
@@ -35,7 +37,19 @@ def more(faces):
 
 
 def face(spec):
-    return spec.replace("/", "_").replace("sys.", "sys-").replace("+", "") + ".ttf"
+    return cuts.file_name(spec) + ".ttf"
+
+
+HAVE = cuts.Cuts(f"{ASSETS}/fonts")
+
+
+def there(name):
+    return HAVE.has(name[:-4])
+
+
+def read(name):
+    """The bytes of a font file, which may have to be made first."""
+    return HAVE.read(name[:-4])
 
 
 def main():
@@ -52,11 +66,12 @@ def main():
             fonts |= faces(folder)
     fonts |= more(fonts)
     os.makedirs(f"{want.to}/fonts/more", exist_ok=True)
-    missing = [name for name in sorted(fonts) if not os.path.exists(f"{ASSETS}/fonts/{name}")]
+    missing = [name for name in sorted(fonts) if not there(name)]
     if missing:
         sys.exit(f"not cut yet, run tools/fonts.py: {', '.join(missing[:5])}")
     for name in fonts:
-        shutil.copyfile(f"{ASSETS}/fonts/{name}", f"{want.to}/fonts/{name}")
+        with open(f"{want.to}/fonts/{name}", "wb") as f:
+            f.write(read(name))
     shutil.copytree(f"{ASSETS}/fonts/licenses", f"{want.to}/fonts/licenses", dirs_exist_ok=True)
     shutil.copyfile(f"{ASSETS}/emoji.rgba", f"{want.to}/emoji.rgba")
     size = sum(os.path.getsize(os.path.join(root, name)) for root, _, names in os.walk(want.to) for name in names)

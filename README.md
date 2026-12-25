@@ -118,9 +118,9 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `bloodpanel/` | a showcase window for any library built on Blood's `ui`; knows nothing of RaktUI |
 | `showcase/` | RaktUI in Bloodpanel: a story to play with for every component, and the specimens behind them |
 | `looks/` | looks written in Blood, `vein` to `delta`: [theming](docs/theming.md), [Vein](docs/vein.md) |
-| `assets/` | theme tables, fonts and icons, all generated |
+| `assets/` | theme tables, fonts and icons, all generated. The font files a look wants are made in `assets/fonts` the first time it is worn, out of the letters in `assets/fonts/outlines` |
 | `reference/` | the same specimens made with mistri's own components, for the browser |
-| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `page` (that app in a browser), `pack` (an app's assets), `vendor` |
+| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `cuts` (the font files, out of the letters they share), `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `page` (that app in a browser), `pack` (an app's assets), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
 | `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |

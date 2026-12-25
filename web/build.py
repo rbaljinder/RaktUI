@@ -8,7 +8,7 @@ scripts, the looks as one table file for each mode, the words of each language, 
 With --names every module and asset is there once more under a name that says what is in it, `centre.1a2b3c4d5e.wasm`, which a
 server may let browsers keep for good; `names.json` has that name for every path, for `where` in js/page.js.
 
-Many of `assets/fonts` differ in nothing but how high their lines are. Here each distinct one is there once, and
+Many cuts of a letter differ in nothing but how high their lines are. Here each distinct one is there once, and
 `fonts/index.json` says for every name which it is and how high it stands. With fontTools and brotli installed they are WOFF2
 and in two files each: the letters most text is made of, and the rest. The letters a family has beyond those (tools/more.py) are
 one file for all the cuts of a weight, which the page spaces out as the cut is.
@@ -28,6 +28,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
+sys.path.insert(0, str(ROOT / "tools"))
+import cuts
+
 # Where the looks and fonts are: RaktUI's, or the few an app of one's own has gathered with tools/pack.py.
 ASSETS = ROOT / "assets"
 
@@ -144,8 +147,9 @@ def fonts(out, kept):
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
     index, made, more, far = {}, {}, [], []
-    for file in sorted((ASSETS / "fonts").glob("*.ttf")):
-        data = file.read_bytes()
+    every = cuts.Cuts(ASSETS / "fonts")
+    for name in every.names():
+        data = every.read(name)
         t = tables_of(data)
         key = hashlib.sha256(CUT.encode())
         for tag in sorted(t):
@@ -160,12 +164,12 @@ def fonts(out, kept):
                     (kept / (key + end)).write_bytes(part)
                 note.write_text(json.dumps([[key + end for end in files], rest]))
             files, rest = json.loads(note.read_text())
-            for name in files:
-                shutil.copy(kept / name, out)
+            for part in files:
+                shutil.copy(kept / part, out)
             if rest and rest not in more:
                 more.append(rest)
             made[key] = [files[0], more.index(rest) if rest else -1]
-        index[file.stem] = [*made[key], *heights(t, file.name), wider(out, file.stem, far, more)]
+        index[name] = [*made[key], *heights(t, f"{name}.ttf"), wider(out, name, far, more)]
     (out / "index.json").write_text(json.dumps({"core": ranges(CORE), "more": more, "far": far, "fonts": index}, separators=(",", ":")))
     shutil.copytree(ASSETS / "fonts/licenses", out / "licenses")
 
