@@ -1,0 +1,268 @@
+/// Where the assistant stands in a window: at its side, in a corner over it, over all of it, or as a page of its own.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum SurfaceCorner { BottomRight, BottomLeft, TopRight, TopLeft }
+
+pub struct SurfaceSpec {
+    pub name: str = "Assistant"
+    pub place: raktui.AssistantPlace = .Sidebar
+    pub side: raktui.DrawerSide = .Right
+    pub corner: SurfaceCorner = .BottomRight
+    /// A list of conversations beside the thread, on a page and in full screen.
+    pub railed: bool = false
+    /// Full screen leaves this much of the window's left uncovered and usable, for the rail of the app itself.
+    pub left: f32 = 0.0
+}
+
+/// What the caller draws: the assistant, and its list of conversations.
+@derive(Copy, Eq, Show)
+pub enum SurfacePart { Rail, Main }
+
+@derive(Copy, Eq, Show)
+pub enum SurfaceEvent {
+    /// The edge or the corner was pulled this far since it was taken hold of, away from the assistant's middle.
+    Pull { dx: f32, dy: f32, w: f32, h: f32 }
+    Drop { kept: bool }
+    /// A key moved it, or set it to a size.
+    Step { w: f32, h: f32 }
+    /// Back to the size it came with.
+    Reset
+    Split(raktui.PaneAct)
+    /// Escape was pressed.
+    Leave
+    Rail(bool)
+}
+
+@derive(Eq)
+pub enum SurfaceAsk { Close, Place(raktui.AssistantPlace) }
+
+/// The sizes somebody gave it, and the place full screen goes back to.
+pub struct SurfaceState {
+    wide: f32 = 0.0
+    float: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    was: ui.Size = ui.Size { w: 0.0, h: 0.0 }
+    held: bool = false
+    split: raktui.Panes = raktui.Panes { shares: [0.22, 0.78], from: [] }
+    /// The conversations are shown over the page of a narrow window.
+    pub rail: bool = false
+    compact: raktui.AssistantPlace = .Sidebar
+}
+
+const SURFACE_PHONE: f32 = 640.0
+
+/// Follows an event, and gives back what the app has to do about it. Call `SurfaceState.stands` when the place changes.
+pub fn SurfaceState.take(mut s: SurfaceState, spec: SurfaceSpec, ev: SurfaceEvent, window: f32) -> Option<SurfaceAsk> {
+    match ev {
+        .Pull { dx, dy, w, h } => {
+            if !s.held {
+                s.held = true
+                s.was = if spec.place == .Sidebar { ui.Size { w: s.wide, h: 0.0 } } else { s.float }
+            }
+            s.size(spec.place, w + dx, h + dy)
+        }
+        .Drop { kept } => {
+            if !kept && s.held { if spec.place == .Sidebar { s.wide = s.was.w } else { s.float = s.was } }
+            s.held = false
+        }
+        .Step { w, h } => s.size(spec.place, w, h)
+        .Reset => { if spec.place == .Sidebar { s.wide = 0.0 } else { s.float = ui.Size { w: 0.0, h: 0.0 } } }
+        .Split(act) => s.split.take(act, 0.15)
+        .Rail(open) => { s.rail = open }
+        .Leave => {
+            if spec.place == .Page || spec.place == .Inline {
+                s.rail = false
+                return .None
+            }
+            if spec.place == .Fullscreen && window > SURFACE_PHONE { return .Some(.Place(s.compact)) }
+            return .Some(.Close)
+        }
+    }
+    .None
+}
+
+/// Tells it where it stands now, so full screen knows the way back.
+pub fn SurfaceState.stands(mut s: SurfaceState, place: raktui.AssistantPlace) { if place == .Sidebar || place == .Floating { s.compact = place } }
+
+fn SurfaceState.size(mut s: SurfaceState, place: raktui.AssistantPlace, w: f32, h: f32) { if place == .Sidebar { s.wide = w } else { s.float = ui.Size { w, h } } }
+
+/// Between 384 and 832 points, and never more than three quarters of the window.
+fn surface_wide(w: f32, window: f32) -> f32 {
+    let share = (window * 0.75).floor()
+    let most = if share < 832.0 { share } else { 832.0 }
+    between(w, 384.0, if most > 384.0 { most } else { 384.0 }).round()
+}
+
+fn surface_float(size: ui.Size, win: (f32, f32)) -> (f32, f32) {
+    let w = if win.0 - 32.0 < 720.0 { win.0 - 32.0 } else { 720.0 }
+    let h = if win.1 - 64.0 < 840.0 { win.1 - 64.0 } else { 840.0 }
+    (between(size.w, 360.0, w).round(), between(size.h, 380.0, h).round())
+}
+
+/// Draws the assistant where `spec.place` says. In a place over the window draw it last, and only while it is open.
+pub fn assistant_surface<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: SurfaceSpec, state: SurfaceState, on: |SurfaceEvent| -> Msg, part: |mut ui.View<Msg>, SurfacePart| -> ()) {
+    if spec.place == .Page || spec.place == .Inline {
+        surface_page(mut v, t, key, spec, state, on, part)
+        return
+    }
+    let win = (v.width(), v.height())
+    let phone = win.0 <= SURFACE_PHONE
+    let modal = spec.place == .Fullscreen && (spec.left == 0.0 || phone)
+    let layer = raktui.open_layer(mut v, t, key, modal)
+    v.key(.Escape, ui.Mods {}, on(.Leave))
+    let right = if spec.place == .Sidebar { spec.side == .Right } else { spec.corner == .BottomRight || spec.corner == .TopRight }
+    let foot = spec.corner == .BottomRight || spec.corner == .BottomLeft
+    let skin = t.part(match spec.place { .Sidebar => raktui.parts.ai.DOCK, .Floating => raktui.parts.ai.FLOATING, _ => raktui.parts.ai.FULL }).to_owned()
+    let (w, h) = if phone { win } else {
+        match spec.place {
+            .Sidebar => (if state.wide > 0.0 { surface_wide(state.wide, win.0) } else if win.0 < 512.0 { win.0 } else { 512.0 }, win.1)
+            .Floating => if state.float.w > 0.0 { surface_float(state.float, win) } else { (between(448.0, 0.0, win.0 - 32.0), between(608.0, 0.0, win.1 - 80.0)) }
+            _ => (win.0 - spec.left, win.1)
+        }
+    }
+    if phone || spec.place == .Fullscreen {
+        // On a whole window there is no edge to see; beside the app's rail there is one towards it.
+        let line = if spec.left > 0.0 && !phone { 1.0 } else { 0.0 }
+        skin.edge = ui.Insets { left: line, top: 0.0, right: 0.0, bottom: 0.0 }
+        skin.radii = ui.CornerRadii.new(0.0, 0.0, 0.0, 0.0)
+    } else if spec.place == .Sidebar && !right {
+        skin.edge = ui.Insets { left: 0.0, top: 0.0, right: skin.edge.left, bottom: 0.0 }
+        skin.ink = [skin.ink[0], skin.ink[3], skin.ink[2], skin.ink[1]]
+    }
+    let off = if spec.place == .Floating && !phone { t.part(raktui.parts.ai.PANEL_STREAM).pad.top } else { 0.0 }
+    let down = v.open_col("down", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(off), justify: if foot { .End } else { .Start }, align: if right { .End } else { .Start } })
+    let st = v.style(ui.Style { overlay: true, blocks_input: true })
+    let frame = v.open_stack("frame", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    v.describe_dialog()
+    v.describe(0u8, t.say(spec.name))
+    let d = raktui.open(mut v, t, "box", skin, .Stack, ui.Box { w: .Fill, h: .Fill }, raktui.Wear { clip: true })
+    if spec.place == .Fullscreen && spec.railed && !phone { surface_split(mut v, t, state, on, part) } else { part(mut v, .Main) }
+    raktui.close(mut v, move d, skin, raktui.Wear { clip: true })
+    if !phone && spec.place == .Sidebar { surface_edge(mut v, t, right, w, surface_wide(832.0, win.0), on) }
+    if !phone && spec.place == .Floating { surface_corner(mut v, t, right, foot, w, h, on) }
+    v.end(move frame)
+    v.end(move down)
+    raktui.close_layer(mut v, move layer)
+}
+
+/// `raktui.resizable`'s two panes and its line. The line speaks its own events, for the compiler lets no handler keep a closure
+/// around a closure, and what stands in the panes speaks the app's.
+fn surface_split<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: SurfaceState, on: |SurfaceEvent| -> Msg, part: |mut ui.View<Msg>, SurfacePart| -> ()) {
+    let frame = t.part(raktui.parts.layout.PANES)
+    let line = t.part(raktui.parts.layout.PANES_BAR).w
+    let room = ui.nonneg_f32(head_size(t, v.scope_id().child("split"), v.width()) - frame.edge.left - frame.edge.right - line)
+    let side = room * state.split.shares[0]
+    let clip = v.style(ui.Style { clip_children: true })
+    let g = raktui.open(mut v, t, "split", frame, .Stack, ui.Box { h: .Fill }, raktui.Wear { clip: true })
+    let all = v.open_row("all", ui.Box { h: .Fill })
+    let one = v.open_stack("p0", ui.Box { style: clip, w: .Fixed { pt: side }, h: .Fill })
+    surface_rail(mut v, t, t.part(raktui.parts.ai.PAGE_RAIL), part)
+    v.end(move one)
+    v.rect("gap", ui.Box { w: .Fixed { pt: line }, h: .Fill })
+    let two = v.open_scroll("p1", ui.Box { h: .Fill })
+    part(mut v, .Main)
+    v.end(move two)
+    v.end(move all)
+    v.scope("line", |move act: raktui.PaneAct| -> Msg { on(.Split(act)) }) { v => pane_bar(mut v, t, 0, side, room, state.split, raktui.PanesSpec {}, { act => act }) }
+    raktui.close(mut v, move g, frame, raktui.Wear { clip: true })
+}
+
+fn surface_rail<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, part: |mut ui.View<Msg>, SurfacePart| -> ()) {
+    let d = raktui.open(mut v, t, "rail", p, .Scroll, ui.Box { h: .Fill }, raktui.Wear {})
+    v.describe(0u8, t.say("Conversations"))
+    part(mut v, .Rail)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn surface_page<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: SurfaceSpec, state: SurfaceState, on: |SurfaceEvent| -> Msg, part: |mut ui.View<Msg>, SurfacePart| -> ()) {
+    if spec.place == .Inline {
+        let g = v.open_stack(key, ui.Box { h: .Hug })
+        part(mut v, .Main)
+        v.end(move g)
+        return
+    }
+    let p = t.part(raktui.parts.ai.PAGE)
+    let phone = v.width() <= SURFACE_PHONE
+    let d = raktui.open(mut v, t, key, p, .Stack, ui.Box { h: .Fill }, raktui.Wear {})
+    v.describe(0u8, t.say(spec.name))
+    if spec.railed && !phone { surface_split(mut v, t, state, on, part) } else { part(mut v, .Main) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if spec.railed && phone && state.rail {
+        let layer = raktui.open_layer(mut v, t, "$key-rail", true)
+        raktui.scrim(mut v, t)
+        raktui.dismiss(mut v, on(.Rail(false)))
+        let sheet = t.part(raktui.parts.ai.PAGE_SHEET)
+        let most = v.width() * 0.85
+        let st = v.style(ui.Style { overlay: true, blocks_input: true, ..raktui.arriving(raktui.EASE_DRAWER, -20.0, 0.0) })
+        let frame = v.open_stack("sheet", ui.Box { style: st, w: .Fixed { pt: if most < 304.0 { most } else { 304.0 } }, h: .Fill })
+        v.describe_dialog()
+        v.describe(0u8, t.say("Conversations"))
+        surface_rail(mut v, t, sheet, part)
+        v.end(move frame)
+        raktui.close_layer(mut v, move layer)
+    }
+}
+
+/// The sidebar's edge towards the page: a strip to pull it wider by.
+fn surface_edge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, right: bool, w: f32, most: f32, on: |SurfaceEvent| -> Msg) {
+    let row = v.open_row("edge", ui.Box { h: .Fill, justify: if right { .Start } else { .End } })
+    let id = v.scope_id().child("strip")
+    let state = t.state(mut v, id)
+    let look = t.part_in(raktui.parts.ai.DOCK_LINE, state)
+    let hit = v.open_stack("strip", ui.Box { w: .Fixed { pt: 6.0 }, h: .Fill })
+    let sign: f32 = if right { -1.0 } else { 1.0 }
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .None
+            .Move => .Some(on(.Pull { dx: ev.dx * sign, dy: 0.0, w, h: 0.0 }))
+            .End => .Some(on(.Drop { kept: true }))
+            .Cancel => .Some(on(.Drop { kept: false }))
+        }
+    }
+    raktui.grab(mut v, .Across)
+    v.describe(0u8, t.say("Resize assistant"))
+    for i in 0..2 {
+        let step: f32 = if i == 0 { 24.0 } else { 64.0 }
+        let mods = ui.Mods { shift: i == 1 }
+        v.on_key(.Left, mods, on(.Step { w: surface_near(w - step * sign, most), h: 0.0 }))
+        v.on_key(.Right, mods, on(.Step { w: surface_near(w + step * sign, most), h: 0.0 }))
+    }
+    v.on_key(.Home, ui.Mods {}, on(.Step { w: 384.0, h: 0.0 }))
+    v.on_key(.End, ui.Mods {}, on(.Step { w: most, h: 0.0 }))
+    v.on_key(.Backspace, ui.Mods { opt: true }, on(.Reset))
+    let line = v.open_row("line", ui.Box { h: .Fill, justify: if right { .Start } else { .End } })
+    // At rest the edge is the panel's own border.
+    if look.present && state != .Rest { v.rect("r", ui.Box { style: v.style(ui.Style { bg: look.bg }), w: .Fixed { pt: 2.0 }, h: .Fill }) }
+    v.end(move line)
+    v.end(move hit)
+    v.end(move row)
+}
+
+fn surface_near(w: f32, most: f32) -> f32 { between(w, 384.0, most) }
+
+/// The floating assistant's inner corner, to pull it larger by.
+fn surface_corner<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, right: bool, foot: bool, w: f32, h: f32, on: |SurfaceEvent| -> Msg) {
+    let col = v.open_col("corner", ui.Box { h: .Fill, align: if right { .Start } else { .End }, justify: if foot { .Start } else { .End } })
+    v.rect("grip", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()) }), w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 } })
+    let (x, y): (f32, f32) = (if right { -1.0 } else { 1.0 }, if foot { -1.0 } else { 1.0 })
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .None
+            .Move => .Some(on(.Pull { dx: ev.dx * x, dy: ev.dy * y, w, h }))
+            .End => .Some(on(.Drop { kept: true }))
+            .Cancel => .Some(on(.Drop { kept: false }))
+        }
+    }
+    raktui.grab(mut v, .Any)
+    v.describe(0u8, t.say("Resize assistant"))
+    for i in 0..2 {
+        let step: f32 = if i == 0 { 24.0 } else { 48.0 }
+        let mods = ui.Mods { shift: i == 1 }
+        v.on_key(.Left, mods, on(.Step { w: w - step * x, h }))
+        v.on_key(.Right, mods, on(.Step { w: w + step * x, h }))
+        v.on_key(.Up, mods, on(.Step { w, h: h - step * y }))
+        v.on_key(.Down, mods, on(.Step { w, h: h + step * y }))
+    }
+    v.on_key(.Backspace, ui.Mods { opt: true }, on(.Reset))
+    v.end(move col)
+}

@@ -1,0 +1,631 @@
+/// What stands on a grid of characters: blocks, shades, lines and dots drawn as boxes of their own size, so that a piece meets
+/// the next one at every size and never leaves a seam, which letters of a font do. And what a terminal does with time: words
+/// that come in a character after another, a sign that something is at work, a caret that blinks.
+///
+/// All of it is asked for by `raktui.Manner`. A look that says nothing there is drawn without any of this.
+namespace raktui
+
+/// Words of a grid drawn in one row, `ink` on what lies under them. Box, block and braille characters are drawn as shapes, the
+/// others as letters in `p`'s face. It is a picture to assistive technology, which is told by whoever draws it.
+pub fn cells<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, words: str, ink: ui.Color) {
+    let w = t.manner.cell_w
+    let h = t.manner.cell_h
+    let n = letters(words)
+    v.stack(key, ui.Box.fixed(w * n.to_f32(), h)) { v =>
+        v.decorative()
+        let shades: Vec<ShadeRun> = []
+        // Letters that follow each other are one run, and so are blocks that make one bar.
+        let said = ""
+        let from: u64 = 0
+        let bar = ui.Rect.zero()
+        let like: u32 = 0
+        let i: u64 = 0
+        for c in words.chars() {
+            let code: u32 = c
+            let x = w * i.to_f32()
+            if !(code >= 0x2500 && code < 0x25A0) && !(code >= 0x2800 && code < 0x2900) {
+                if said.len() == 0 { from = i }
+                said.push(std.text.from_scalar(c))
+            } else if said.len() > 0 {
+                cell_words(mut v, p, said, ink, w * from.to_f32(), h)
+                said = ""
+            }
+            let at = block_of(code)
+            if at is .Some(b) {
+                let r = ui.Rect.new(x + b.x * w, b.y * h, b.w * w, b.h * h)
+                if like == code && b.w == 1.0 { bar.w += w }
+                else {
+                    if like != 0 { let _ = v.paint_rect(ui.PaintRect { at: bar, fill: ink }) }
+                    bar = r
+                    like = code
+                }
+            } else {
+                if like != 0 { let _ = v.paint_rect(ui.PaintRect { at: bar, fill: ink }) }
+                like = 0
+                if code >= 0x2591 && code <= 0x2593 { shades.push(ShadeRun { x, w, how: code - 0x2590 }) }
+                else if code >= 0x2596 && code <= 0x259F { quarters(mut v, x, w, h, code, ink) }
+                else if code >= 0x2800 && code < 0x2900 { braille(mut v, x, w, h, code - 0x2800, ink) }
+                else if code >= 0x2500 && code < 0x2580 { arms(mut v, x, w, h, code, ink) }
+            }
+            i += 1
+        }
+        if like != 0 { let _ = v.paint_rect(ui.PaintRect { at: bar, fill: ink }) }
+        if said.len() > 0 { cell_words(mut v, p, said, ink, w * from.to_f32(), h) }
+        for k in 0..shades.len() {
+            let s = shades[k]
+            if k > 0 && shades[k - 1].how == s.how && shades[k - 1].x + w > s.x - 0.01 { continue }
+            let e = k + 1
+            while e < shades.len() && shades[e].how == s.how && shades[e].x < shades[e - 1].x + w + 0.01 { e += 1 }
+            v.stack_ix(k, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: s.x, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => shade_field(mut v, "dots", w * (e - k).to_f32(), h, s.how, ink) }
+        }
+    }
+}
+
+@derive(Copy)
+struct ShadeRun { x: f32, w: f32, how: u32 }
+
+fn cell_words<Msg>(mut v: ui.View<Msg>, p: raktui.Part, said: str, ink: ui.Color, x: f32, h: f32) {
+    let _ = v.paint_text(said, ui.PaintText { at: ui.Rect.new(x, (h - p.line()) / 2.0, 4000.0, p.line()), color: ink, font: ui.Font.aligned(p.size, p.face, .Left) })
+}
+
+/// Where in its cell a block character that is one box stands, in shares of the cell.
+fn block_of(code: u32) -> Option<ui.Rect> {
+    if code == 0x2580 { return .Some(ui.Rect.new(0.0, 0.0, 1.0, 0.5)) }
+    // An eighth from below to all of it, then seven eighths from the left to one.
+    if code >= 0x2581 && code <= 0x2588 {
+        let k = (code - 0x2580).to_f32() / 8.0
+        return .Some(ui.Rect.new(0.0, 1.0 - k, 1.0, k))
+    }
+    if code >= 0x2589 && code <= 0x258F { return .Some(ui.Rect.new(0.0, 0.0, (0x2590 - code).to_f32() / 8.0, 1.0)) }
+    if code == 0x2590 { return .Some(ui.Rect.new(0.5, 0.0, 0.5, 1.0)) }
+    if code == 0x2594 { return .Some(ui.Rect.new(0.0, 0.0, 1.0, 0.125)) }
+    if code == 0x2595 { return .Some(ui.Rect.new(0.875, 0.0, 0.125, 1.0)) }
+    .None
+}
+
+/// The characters made of quarters of a cell: which of them are full, from the top left on.
+fn quarters<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, h: f32, code: u32, ink: ui.Color) {
+    let full: [u32; 10] = [4, 8, 1, 13, 9, 7, 11, 2, 6, 14]
+    let bits = full[(code - 0x2596).to_u64()]
+    for i in 0..4 {
+        if (bits >> i.to_u32()) & 1 == 0 { continue }
+        let at = ui.Rect.new(x + (if i % 2 == 0 { 0.0 } else { w / 2.0 }), if i < 2 { 0.0 } else { h / 2.0 }, w / 2.0, h / 2.0)
+        let _ = v.paint_rect(ui.PaintRect { at, fill: ink })
+    }
+}
+
+/// The dots of a braille character: bits as Unicode has them, three down the left, three down the right, then the lowest two.
+fn braille<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, h: f32, bits: u32, ink: ui.Color) {
+    for i in 0..8 {
+        if (bits >> i.to_u32()) & 1 == 0 { continue }
+        let (col, row): (u64, u64) = if i < 6 { (i / 3, i % 3) } else { (i - 6, 3) }
+        braille_dot(mut v, x + (col.to_f32() + 0.5) * w / 2.0, (row.to_f32() + 0.5) * h / 4.0, w, ink)
+    }
+}
+
+/// One dot, its middle at `x`, `y`: a little more than half of its place across.
+fn braille_dot<Msg>(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, ink: ui.Color) {
+    let d = w * 0.3
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - d / 2.0, y - d / 2.0, d, d), fill: ink, radius: d / 2.0 })
+}
+
+/// How the lines of a box-drawing character run from its middle: up, right, down and left, each 0 for none, 1 light, 2 heavy, 3
+/// double. Those a look draws with; another comes out empty.
+fn arms_of(code: u32) -> [u8; 4] {
+    match code {
+        0x2500 | 0x2504 | 0x2508 => [0, 1, 0, 1]
+        0x2501 | 0x2505 | 0x2509 => [0, 2, 0, 2]
+        0x2502 | 0x2506 | 0x250A => [1, 0, 1, 0]
+        0x2503 | 0x2507 | 0x250B => [2, 0, 2, 0]
+        0x250C | 0x256D => [0, 1, 1, 0]
+        0x250F => [0, 2, 2, 0]
+        0x2510 | 0x256E => [0, 0, 1, 1]
+        0x2513 => [0, 0, 2, 2]
+        0x2514 | 0x2570 => [1, 1, 0, 0]
+        0x2517 => [2, 2, 0, 0]
+        0x2518 | 0x256F => [1, 0, 0, 1]
+        0x251B => [2, 0, 0, 2]
+        0x251C => [1, 1, 1, 0]
+        0x2523 => [2, 2, 2, 0]
+        0x2524 => [1, 0, 1, 1]
+        0x252B => [2, 0, 2, 2]
+        0x252C => [0, 1, 1, 1]
+        0x2533 => [0, 2, 2, 2]
+        0x2534 => [1, 1, 0, 1]
+        0x253B => [2, 2, 0, 2]
+        0x253C => [1, 1, 1, 1]
+        0x254B => [2, 2, 2, 2]
+        0x2550 => [0, 3, 0, 3]
+        0x2551 => [3, 0, 3, 0]
+        0x2574 => [0, 0, 0, 1]
+        0x2575 => [1, 0, 0, 0]
+        0x2576 => [0, 1, 0, 0]
+        0x2577 => [0, 0, 1, 0]
+        0x2578 => [0, 0, 0, 2]
+        0x2579 => [2, 0, 0, 0]
+        0x257A => [0, 2, 0, 0]
+        0x257B => [0, 0, 2, 0]
+        _ => [0, 0, 0, 0]
+    }
+}
+
+fn arms<Msg>(mut v: ui.View<Msg>, x: f32, w: f32, h: f32, code: u32, ink: ui.Color) {
+    let all = arms_of(code)
+    for i in 0..4 {
+        let how = all[i]
+        if how == 0u8 { continue }
+        let wide: f32 = if how == 2u8 { 2.0 } else { 1.0 }
+        let lines: u64 = if how == 3u8 { 2 } else { 1 }
+        for k in 0..lines {
+            let off = if lines == 1 { 0.0 } else if k == 0 { -1.0 } else { 1.0 }
+            let across = on_dot(w / 2.0 - wide / 2.0 + off)
+            let down = on_dot(h / 2.0 - wide / 2.0 + off)
+            // Each runs over the middle by its own width, so that a corner has no notch.
+            let at = if i == 0 { ui.Rect.new(x + across, 0.0, wide, down + wide) } else if i == 1 { ui.Rect.new(x + across, down, w - across, wide) }
+                else if i == 2 { ui.Rect.new(x + across, down, wide, h - down) } else { ui.Rect.new(x, down, across + wide, wide) }
+            let _ = v.paint_rect(ui.PaintRect { at, fill: ink })
+        }
+    }
+}
+
+/// The most rows of dots one drawing holds: the toolkit's lines to a canvas.
+const DOT_ROWS: u64 = 240
+
+/// `w` by `h` of the shades ░, ▒ and ▓ (1 to 3): rows of square dots, every second one half a step along. A row is one dashed
+/// line, so a wide field costs no more than a narrow one.
+pub fn shade_field<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, how: u32, ink: ui.Color) {
+    if !(w > 0.0) || !(h > 0.0) { return }
+    let dot: f32 = 1.0
+    // One dot of four, two of four, and three: the last is the first with the ground's part full.
+    let step: f32 = if how == 1 { 4.0 } else { 2.0 }
+    let down: f32 = if how == 1 { 2.0 } else { 1.0 }
+    let rows = (h / down + 0.01).to_u64()
+    let parts = rows / DOT_ROWS + 1
+    v.stack(key, ui.Box.fixed(w, h)) { v =>
+        v.decorative()
+        for part in 0..parts {
+            v.stack_ix(part, ui.Box.fixed(w, h)) { v =>
+                v.canvas_static("rows", ui.Size { w, h }) { c =>
+                    for r in part * DOT_ROWS..(if rows < (part + 1) * DOT_ROWS { rows } else { (part + 1) * DOT_ROWS }) {
+                        let y = (r.to_f32() + 0.5) * down
+                        let late = if r % 2 == 1 { step / 2.0 } else { 0.0 }
+                        let wide = if how == 3 { dot * 1.5 } else { dot }
+                        c.line(ui.canvas.Pt.new(late, y), ui.canvas.Pt.new(w, y), ui.canvas.StrokeStyle { width: down.min(dot), ink, caps: ui.CAP_DASH, dash_period: step, dash_duty: wide / step })
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Bars
+
+/// A bar one row high that fills to an eighth of a character: `share` of `n` cells, the rest in `▏`-fine steps.
+pub fn eighths_of(share: f32, n: u64) -> str {
+    let eighths = (ui.clamp01(share) * n.to_f32() * 8.0 + 0.5).to_u64()
+    let out = repeat("█", eighths / 8)
+    let left = eighths % 8
+    if left > 0 { out.push(std.text.from_scalar(0x2590 - left.to_u32())) }
+    out
+}
+
+// Plots
+
+/// A field of braille dots, two across and four down to a character, to plot on.
+pub struct Dots { pub w: u64, pub h: u64, on: Vec<bool> }
+
+pub fn Dots.new(cols: u64, rows: u64) -> Dots { Dots { w: cols * 2, h: rows * 4, on: [false for _i in 0..cols * rows * 8] } }
+
+pub fn Dots.set(mut d: Dots, x: i64, y: i64) {
+    if x < 0 || y < 0 || x >= d.w.to_i64() || y >= d.h.to_i64() { return }
+    d.on[(y * d.w.to_i64() + x).to_u64()] = true
+}
+
+pub fn Dots.at(d: Dots, x: u64, y: u64) -> bool { x < d.w && y < d.h && d.on[y * d.w + x] }
+
+/// A line of dots from one to another, one in every column or row of the way.
+pub fn Dots.line(mut d: Dots, x0: f32, y0: f32, x1: f32, y1: f32) {
+    let long = std.f32.max((x1 - x0).abs(), (y1 - y0).abs())
+    let n = long.ceil().to_u64()
+    for i in 0..n + 1 {
+        let k = if n == 0 { 0.0 } else { i.to_f32() / n.to_f32() }
+        d.set(((x0 + (x1 - x0) * k) + 0.5).floor().to_i64(), ((y0 + (y1 - y0) * k) + 0.5).floor().to_i64())
+    }
+}
+
+/// `n` dots from (`x`, `y`) on, to the right or `down`, each `apart` from the last.
+@derive(Copy, Eq, Show)
+struct DotRun { x: u64, y: u64, down: bool, n: u64, apart: u64 }
+
+/// The field as rows and columns of dots, each dot in one of them, so that a drawing costs its lines and not its dots.
+fn Dots.runs(d: Dots) -> Vec<DotRun> {
+    let out: Vec<DotRun> = []
+    let left = Dots { w: d.w, h: d.h, on: d.on.clone() }
+    for y in 0..d.h { for x in 0..d.w {
+        if !left.at(x, y) { continue }
+        let (right, below) = (left.run(x, y, false), left.run(x, y, true))
+        let r = if below.n > right.n { below } else { right }
+        for i in 0..r.n { left.on[if r.down { (y + i * r.apart) * d.w + x } else { y * d.w + x + i * r.apart }] = false }
+        out.push(r)
+    } }
+    out
+}
+
+/// The dots after one that go on as the first two begin, which are four apart at the most.
+fn Dots.run(d: Dots, x: u64, y: u64, down: bool) -> DotRun {
+    let apart: u64 = 1
+    while apart < 5 && !(if down { d.at(x, y + apart) } else { d.at(x + apart, y) }) { apart += 1 }
+    if apart == 5 { return DotRun { x, y, down, n: 1, apart: 1 } }
+    let n: u64 = 2
+    while (if down { d.at(x, y + n * apart) } else { d.at(x + n * apart, y) }) { n += 1 }
+    DotRun { x, y, down, n, apart }
+}
+
+/// The field as text: `rows` lines of braille, for whoever wants the characters.
+pub fn Dots.words(d: Dots) -> str {
+    let out = ""
+    for r in 0..d.h / 4 {
+        if r > 0 { out.push("\n") }
+        for c in 0..d.w / 2 {
+            let bits: u32 = 0
+            for i in 0..8 {
+                let (col, row): (u64, u64) = if i < 6 { (i / 3, i % 3) } else { (i - 6, 3) }
+                if d.at(c * 2 + col, r * 4 + row) { bits = bits | (1u32 << i.to_u32()) }
+            }
+            out.push(std.text.from_scalar(0x2800 + bits))
+        }
+    }
+    out
+}
+
+/// Draws the field over a box of its size, each dot in the ink `of` its column.
+fn paint_dots<Msg>(mut v: ui.View<Msg>, d: Dots, w: f32, h: f32, of: |u64, u64| -> ui.Color) {
+    let dx = w / d.w.to_f32()
+    let dy = h / d.h.to_f32()
+    for y in 0..d.h { for x in 0..d.w { if d.at(x, y) { braille_dot(mut v, (x.to_f32() + 0.5) * dx, (y.to_f32() + 0.5) * dy, dx * 2.0, of(x, y)) } } }
+}
+
+// Icons
+
+/// The nine rows of an icon in squares, its left square the highest of nine bits; none for one that has not been drawn so.
+fn icon_squares(glyph: str, full: bool) -> Option<[u32; 9]> {
+    let all = if full { raktui.ICON_BLOCKS_FULL } else { raktui.ICON_BLOCKS }
+    for c in glyph.chars() {
+        let code: u32 = c
+        if code < 0xE000 || code >= 0xF000 { return .None }
+        let at = (code - 0xE000).to_u64() * 18
+        if at + 18 > all.len() || all.byte(at) == '-' { return .None }
+        let rows: [u32; 9] = [0; 9]
+        for r in 0..9 { rows[r] = base32(all.byte(at + r * 2)) * 32 + base32(all.byte(at + r * 2 + 1)) }
+        return .Some(rows)
+    }
+    .None
+}
+
+/// An icon in squares in the middle of a box of `px`, as large as whole dots of the screen let them be.
+fn icon_blocks<Msg>(mut v: ui.View<Msg>, key: str, rows: [u32; 9], px: f32, ink: ui.Color) {
+    let dot = raktui.dot_of(v)
+    let one = dot * std.f32.max((px * 1.04 / dot / 9.0).floor(), 1.0)
+    // Off the edge of a dot by a hair, so that no square's end is taken for the next dot's.
+    let at = dot * (((px - one * 9.0) / dot / 2.0).floor() + 0.02)
+    // Like a letter, it is not turned over with the page: `icon` has chosen the arrow that points the right way.
+    v.stack(key, ui.Box { style: raktui.upright(mut v), ..ui.Box.fixed(px, px) }) { v =>
+        v.decorative()
+        let left = rows
+        for y in 0..9 {
+            let x: u64 = 0
+            while x < 9 {
+                if (left[y] >> (8 - x).to_u32()) & 1 == 0 { x += 1; continue }
+                let w: u64 = 1
+                while x + w < 9 && (left[y] >> (8 - x - w).to_u32()) & 1 == 1 { w += 1 }
+                let run = ((1u32 << w.to_u32()) - 1) << (9 - x - w).to_u32()
+                // The rows below that have all of it are one box with it.
+                let h: u64 = 1
+                while y + h < 9 && left[y + h] & run == run {
+                    left[y + h] = left[y + h] ^ run
+                    h += 1
+                }
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at + one * x.to_f32(), at + one * y.to_f32(), one * w.to_f32(), one * h.to_f32()), fill: ink })
+                x += w
+            }
+        }
+    }
+}
+
+// Large letters
+
+/// Capitals, figures and the marks beside them on five by seven points, a digit of base 32 for each row from the top.
+const BIG: str = "A EHHVHHH B UHHUHHU C EHGGGHE D UHHHHHU E VGGUGGV F VGGUGGG G EHGNHHE H HHHVHHH I E44444E J 72222IC K HIKOKIH L GGGGGGV M HRLLHHH N HPLJHHH O EHHHHHE P UHHUGGG Q EHHHLID R UHHUKIH S FGGE11U T V444444 U HHHHHHE V HHHHHA4 W HHHLLLA X HHA4AHH Y HHA4444 Z V1248GV 0 EHJLPHE 1 4C4444E 2 EH1248V 3 V2421HE 4 26AIV22 5 VGU11HE 6 68GUHHE 7 V124888 8 EHHEHHE 9 EHHF12C . 00000OO , 0000OO8 : 0OO0OO0 - 000V000 + 044V440 / 0112488 % OP248J3 $ 4FKE5U4 ! OOOO0OO ? EH12404 ' OO80000 # AAVAVAA ( 48GGG84 ) G84448G = 00V0V00 < 248G842 > 8421248 * 04LEL40 _ 000000V € 78U8U87 £ 698S88V × 0HA4AH0 · 000O000"
+
+/// Marks two cells wide where the others are three: what is drawn of them stands at their left.
+const BIG_SLIM: str = ".,:!'()·"
+
+/// A space, or one no line breaks at, as between a number and its unit.
+fn big_blank(c: u32) -> bool { c == ' ' || c == 0xA0 }
+
+fn big_slim(c: u32) -> bool { big_blank(c) || BIG_SLIM.contains(std.text.from_scalar(c)) }
+
+/// How many cells `banner` makes of `words`.
+pub fn banner_cells(words: str) -> u64 {
+    let n: u64 = 0
+    for c in words.chars() { n += if big_slim(c) { 2 } else { 3 } }
+    n
+}
+
+/// How wide `banner` is with these words, `rows` high.
+fn banner_w(t: raktui.Theme, words: str, rows: u64) -> f32 { banner_cells(words).to_f32() * t.manner.cell_h * rows.to_f32() / 4.0 }
+
+fn big_rows(c: u32) -> Option<str> {
+    // A minus is drawn as a hyphen is.
+    let one = if c == 0x2212 { "-" } else { std.text.from_scalar(c).upper() }
+    let at: u64 = 0
+    let words = BIG.split(" ")
+    while at + 1 < words.len() {
+        if words[at] == one { return .Some(words[at + 1].clone()) }
+        at += 2
+    }
+    .None
+}
+
+fn base32(b: u8) -> u32 { if b >= '0' && b <= '9' { (b - '0').to_u32() } else { (b - 'A').to_u32() + 10 } }
+
+/// Words as large letters made of blocks, `rows` characters high (two, or four for a page's name): an eighth of a character is a
+/// point of them. Letters it does not have are left out, so `banner_fits` says beforehand.
+pub fn banner<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, words: str, rows: u64, ink: ui.Color, halo: f32 = 0.0) {
+    let px = t.manner.cell_h * rows.to_f32() / 8.0
+    v.stack(key, ui.Box.fixed(banner_w(t, words, rows), px * 8.0)) { v =>
+        v.decorative()
+        if halo > 0.0 { banner_light(mut v, words, px, ink, halo) }
+        // A box of their own, so that they stand over the light.
+        v.stack("letters", ui.Box { w: .Fill, h: .Fill }) { v => banner_rows(mut v, words, px, ink) }
+    }
+}
+
+pub fn banner_fits(words: str) -> bool {
+    for c in words.chars() { if !big_blank(c) && big_rows(c) is .None { return false } }
+    words.len() > 0
+}
+
+/// How strong the light is where it is strongest.
+const LIGHT_MOST: f32 = 0.4
+
+/// The light round large letters: their points spread as a blur of `halo` spreads them, on a mesh whose corners are a point
+/// apart, so that it falls off evenly and has no edge.
+fn banner_light<Msg>(mut v: ui.View<Msg>, words: str, px: f32, ink: ui.Color, halo: f32) {
+    let far = (halo * 2.0 / px).ceil().to_u64()
+    let across = banner_cells(words) * 2 + far * 2
+    let down = 8 + far * 2
+    let points: Vec<f32> = [0.0 for _i in 0..across * down]
+    let x = far
+    for c in words.chars() {
+        let slim = big_slim(c)
+        if big_rows(c) is .Some(rows) {
+            for r in 0..7 {
+                let bits = base32(rows.byte(r))
+                for k in 0..5 { if (bits >> (4 - k).to_u32()) & 1 == 1 && x + k < across { points[(r + far) * across + x + k] = 1.0 } }
+            }
+        }
+        x += if slim { 4 } else { 6 }
+    }
+    let sigma = halo / px
+    let share: Vec<f32> = [std.f32.pow(2.71828, 0.0 - (i.to_f32() * i.to_f32()) / (2.0 * sigma * sigma)) for i in 0..far + 1]
+    let all: f32 = share[0]
+    for i in 1..far + 1 { all += share[i] * 2.0 }
+    // Along the rows, then down the columns.
+    for pass in 0..2 {
+        let from = points.clone()
+        for r in 0..down {
+            for k in 0..across {
+                let sum: f32 = 0.0
+                for i in 0..far + 1 {
+                    let (a, b): (bool, bool) = if pass == 0 { (k >= i, k + i < across) } else { (r >= i, r + i < down) }
+                    let step = if pass == 0 { i } else { i * across }
+                    let at = r * across + k
+                    if a { sum += from[at - step] * share[i] }
+                    if b && i > 0 { sum += from[at + step] * share[i] }
+                }
+                points[r * across + k] = sum / all
+            }
+        }
+    }
+    let mesh: Vec<ui.engine.TriInst> = []
+    for r in 0..down - 1 {
+        for k in 0..across - 1 {
+            let at = r * across + k
+            let (a, b) = (lit(ink, points[at], k, r, across, down), lit(ink, points[at + 1], k + 1, r, across, down))
+            let (c, d) = (lit(ink, points[at + across], k, r + 1, across, down), lit(ink, points[at + across + 1], k + 1, r + 1, across, down))
+            if a.a + b.a + c.a + d.a < 0.004 { continue }
+            // A corner stands in the middle of its point; the letters begin half a point down.
+            let (x0, y0) = ((k.to_f32() - far.to_f32() + 0.5) * px, (r.to_f32() - far.to_f32() + 1.0) * px)
+            let (x1, y1) = (x0 + px, y0 + px)
+            mesh.push(ui.engine.tri_inst(x0, y0, x1, y0, x0, y1, a, b, c, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+            mesh.push(ui.engine.tri_inst(x1, y0, x1, y1, x0, y1, b, d, c, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+        }
+    }
+    v.stack("light", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.decorative()
+        v.tris(mesh.view_of())
+    }
+}
+
+/// The light at a corner of the mesh; the outermost are dark, whatever little is left there.
+fn lit(ink: ui.Color, share: f32, k: u64, r: u64, across: u64, down: u64) -> ui.Color {
+    ui.Color { a: if k == 0 || r == 0 || k + 1 == across || r + 1 == down { 0.0 } else { ink.a * LIGHT_MOST * share }, ..ink }
+}
+
+fn banner_rows<Msg>(mut v: ui.View<Msg>, words: str, px: f32, ink: ui.Color) {
+    let x: f32 = 0.0
+    for c in words.chars() {
+        let slim = big_slim(c)
+        if big_rows(c) is .Some(rows) {
+            for r in 0..7 {
+                let bits = base32(rows.byte(r))
+                // Points beside each other are one box.
+                let at: u64 = 0
+                while at < 5 {
+                    if (bits >> (4 - at).to_u32()) & 1 == 0 { at += 1; continue }
+                    let to = at + 1
+                    while to < 5 && (bits >> (4 - to).to_u32()) & 1 == 1 { to += 1 }
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + at.to_f32() * px, (r.to_f32() + 0.5) * px, (to - at).to_f32() * px, px), fill: ink })
+                    at = to
+                }
+            }
+        }
+        x += px * (if slim { 4.0 } else { 6.0 })
+    }
+}
+
+// Time
+
+/// How often what goes by the clock is drawn anew, in milliseconds: signs of work, the caret, and fire.
+const BEATS: [u64; 3] = [90, 530, 83]
+
+fn beat_key(ms: u64) -> str { "rakt-beat-$ms" }
+
+/// How many times `ms`, one of `BEATS`, have gone by; the window is drawn again when they next have. Nothing goes by while
+/// nothing is to move, and a box that asks is a stack: a mark is put into it.
+fn beat<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, ms: u64) -> u64 {
+    if t.motion == .Still { return 0 }
+    tip_mark(mut v, "beat", beat_key(ms))
+    v.now_ns / 1_000_000 / ms
+}
+
+/// When each of `BEATS` was last drawn.
+pub struct Pulse {
+    seen: [u64; 3] = [0, 0, 0]
+    waits: bool = false
+    /// How much larger than the look asks for the pixels of its fires are, and how many fires it was for which they went out.
+    pub grown: f32 = 1.0
+    pub out: u64 = 0
+}
+
+/// True when something in the last frame goes by the clock and it is time for another.
+fn Pulse.follow<Msg>(mut p: Pulse, w: ui.Scene<Msg>) -> bool {
+    p.waits = false
+    if w.slab.v.decl.shares.len() == 0 { return false }
+    let due = p.fit(w)
+    for i in 0..3 {
+        let tag = ui.key(beat_key(BEATS[i]))
+        let there = false
+        for s in w.slab.v.decl.shares { if s.tag == tag && in_sight(w, s.node.to_u64()) { there = true } }
+        if !there { continue }
+        p.waits = true
+        let now = w.now_ns / 1_000_000 / BEATS[i]
+        if now != p.seen[i] {
+            p.seen[i] = now
+            due = true
+        }
+    }
+    due
+}
+
+/// Whether some of the box that holds mark `at` is in the window, and not scrolled out of it.
+fn in_sight<Msg>(w: ui.Scene<Msg>, at: u64) -> bool {
+    let shown = w.slab.shown
+    if at >= shown.presented.len() || at >= w.slab.v.decl.parent.len() { return true }
+    let up = w.slab.v.decl.parent[at]
+    if up == ui.NO_NODE { return true }
+    let r = shown.presented[up.to_u64()]
+    let all = w.vp()
+    if !touches(r, ui.Rect.new(0.0, 0.0, all.w, all.h)) { return false }
+    let c = shown.clip[up.to_u64()]
+    ui.engine.is_no_clip(c) || touches(r, c)
+}
+
+/// Whether two boxes meet. One without a size counts where it stands.
+fn touches(a: ui.Rect, b: ui.Rect) -> bool { a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y }
+
+/// A block over the letter the caret stands before, there for one beat and gone for the next. It is there all the time while
+/// nothing is to move.
+fn block_caret<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: ui.Rect) {
+    let layer = raktui.open_layer(mut v, t, "rakt-caret", false)
+    let on = beat(mut v, t, BEATS[1]) % 2 == 0
+    let ink = t.accent_ink()
+    // In a box of its own: a box is painted before anything stands in it, and the beat's mark does.
+    v.stack("block", ui.Box { w: .Fill, h: .Fill }) { v =>
+        if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, at.y, t.manner.cell_w, at.h), fill: ui.Color { a: 0.5, ..ink } }) }
+    }
+    v.decorative()
+    raktui.close_layer(mut v, move layer)
+}
+
+/// The lines of a tube over the whole window, above everything and in nobody's way: one dashed stroke as wide as the window.
+fn tube<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) {
+    let w = v.width()
+    let h = v.height()
+    let layer = raktui.open_layer(mut v, t, "rakt-tube", false)
+    // Dark lines show twice as much on a light ground.
+    let scan = if t.mode == .Dark { t.manner.scan } else { t.manner.scan / 2.0 }
+    v.canvas_static("lines", ui.Size { w, h }) { c =>
+        c.line(ui.canvas.Pt.new(w / 2.0, 0.0), ui.canvas.Pt.new(w / 2.0, h), ui.canvas.StrokeStyle { width: w, ink: ui.Color.from_rgb(0x000000, scan), caps: ui.CAP_DASH, dash_period: 3.0, dash_duty: 0.3334 })
+    }
+    v.decorative()
+    raktui.close_layer(mut v, move layer)
+}
+
+/// How words come in where a look lets them: 0 as they are, 1 as if typed, 2 out of noise, settled from the first letter to
+/// the last.
+fn Manner.comes(m: Manner) -> u64 { if m.comes == "typed" { 1 } else if m.comes == "decoded" { 2 } else { 0 } }
+
+const NOISE: str = "▚▞▒░#%*+=/<>:;01"
+/// How many characters at the front of the words are still noise.
+const NOISE_LONG: f32 = 6.0
+
+/// `words` when `share` of the way in has gone, as wide at every moment as they will be.
+pub fn coming(words: str, share: f32, how: u64) -> str {
+    if how == 0 || share >= 1.0 { return words.clone() }
+    let n = letters(words).to_f32()
+    let head = ui.clamp01(share) * (n + NOISE_LONG)
+    let tick = (share * 40.0).to_u64()
+    let out = ""
+    let i: u64 = 0
+    for c in words.chars() {
+        let x = i.to_f32()
+        if x + NOISE_LONG <= head || c == ' ' || (how == 1 && x < head - 1.0) { out.push(std.text.from_scalar(c)) }
+        else if how == 1 { out.push(if x < head { "█" } else { " " }) }
+        else if x < head {
+            let k = (i * 7 + tick * 5) % letters(NOISE)
+            let at: u64 = 0
+            for z in NOISE.chars() {
+                if at == k { out.push(std.text.from_scalar(z)) }
+                at += 1
+            }
+        } else { out.push(" ") }
+        i += 1
+    }
+    out
+}
+
+/// How long words take to come in: a third of a second, whatever their length.
+const EASE_COMING: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.22, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.0624, bounce: 0.0 } }
+
+/// One line of text that comes in the way the look says when it is first drawn. The whole of it is told at once, takes its room
+/// at once, and holds nothing up.
+pub fn text_coming<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, words: str) {
+    let how = t.manner.comes()
+    if how == 0 { return raktui.text(mut v, key, p, words) }
+    let share = v.spring("coming-$key", if t.size_of(v.scope_id().child(key)) is .Some(_) { 1.0 } else { 0.0 }, EASE_COMING)
+    v.stack(key, ui.Box { w: .Hug, h: .Hug }) { v =>
+        if share >= 0.999 { raktui.text(mut v, "t", p, words) }
+        else {
+            raktui.text_in(mut v, "t", p, words, .Hug, ui.Color.clear())
+            let shown = if p.upper { words.upper() } else { words.clone() }
+            v.stack("in", ui.Box { w: .Fill, h: .Fill }) { v =>
+                v.decorative()
+                cells(mut v, t, "c", p, coming(shown, share, how), p.fg)
+            }
+        }
+    }
+}
+
+/// The sign that something is at work, in the characters `Manner.busy` has for it, one after another.
+fn busy_words(t: raktui.Theme, at: u64) -> str {
+    let n = letters(t.manner.busy)
+    if n == 0 { return "" }
+    let i: u64 = 0
+    for c in t.manner.busy.chars() {
+        if i == at % n { return std.text.from_scalar(c) }
+        i += 1
+    }
+    ""
+}

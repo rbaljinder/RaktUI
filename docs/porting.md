@@ -81,7 +81,9 @@ to message.
 
 - Private functions share one namespace with every other file: name them after the component (`modal_title`, not `title`).
 - Core moves on the feature branch. Before a core change, `git merge feature/mistri-ui-port` and look whether it is there already.
-- Merging fonts: keep either side, then `python3 tools/fonts.py --only-add` and `python3 tools/more.py`. A missing cut looks like a layout bug.
+- Merging fonts: keep either side of `assets/fonts/outlines/index.txt` and `faces.txt`, then `python3 tools/fonts.py --only-add` and
+  `python3 tools/more.py`. A missing cut looks like a layout bug. Font files another branch still has one by one in `assets/fonts` are taken in with
+  `python3 tools/fonts.py --files`, and then `git rm --cached` them. `python3 tools/cuts.py --check` says whether all is there.
 - Text that can wrap is extracted as `prose(...)`. Check `.present` before drawing an optional mark: some looks hide it.
 - `compare --state` forces mistri's elements that have a part and Blood's control under the pose, which may not be the same ones in
   a cell of many controls. Give a state its own cell with one control.

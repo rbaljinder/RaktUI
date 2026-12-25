@@ -1,0 +1,93 @@
+# Blood's own toolkit, and windows of your own
+
+RaktUI brings a copy of Blood's UI toolkit, `pkg/ui`, with changes it needs. An app that starts with RaktUI takes both from here and never
+thinks of it. This page is for an app that
+
+- draws itself with Blood's own `ui` already and wants RaktUI's components beside what it has, or
+- opens its windows with `ui.app.Runner`, or has another loop of its own, in place of `raktui.run`.
+
+A small app that does both is `plain/window`. This starts one of your own from it:
+
+```
+python3 tools/start.py ../my-app --from window
+```
+
+## RaktUI on Blood's own toolkit
+
+Take `raktui` from the folder `plain/raktui` in place of `raktui`, and `ui` from Blood:
+
+```blood
+deps: [
+    Dep {
+        name: "raktui"
+        source: .Git { url: "https://github.com/rbaljinder/RaktUI", rev: "a commit", path: "plain/raktui" }
+        caps: [.Fs]
+        allow_ffi: true
+    }
+    Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+    Dep { name: "ui.app", source: .Blood, allow_ffi: true },
+]
+```
+
+It is the same library, file for file, but for `core/toolkit.blood`: the one place where RaktUI asks something of the toolkit that Blood's
+does not have. `tools/plain.py` writes the folder, and CI checks that it is up to date. Everything compiles and draws alike, and these are
+different:
+
+| | on Blood's own toolkit |
+| --- | --- |
+| Copy, cut and paste | in fields of one line. Not in `text_area`, the grid editor, or as a block into the key and value editor |
+| Languages read from the right | the words are, the page is laid out from the left |
+| Files | none can be dropped or chosen, and `Theme.save` and `Theme.visit` do nothing: save files and open addresses your own way |
+| A screen reader | hears a button where RaktUI's toolkit says tab, menu or link |
+| Labels | a press on one does not go to its field |
+| Movement | takes the toolkit's own times, a button does not sink as it is pressed, and what comes in from the side fades in |
+| Smooth corners | the box and its border have them, a focus ring and a solid shadow round it do not |
+| Edges | are not put on whole dots of the screen, so a thin line can look softer |
+| Icons made of blocks, as in Ichor and Vein | are drawn as lines |
+| Fingers | press and scroll as the toolkit has it |
+
+`raktui.live` and `raktui.sql` are for RaktUI's own toolkit for now.
+
+**On Linux**, Blood 0.0.22 does not compile its own `ui` as a fetched package where the development files of Wayland or X11 are installed: it
+turns inline assembly off for fetched packages, and `ui` uses some there. Without those files it builds, and opens no window. To have
+windows on Linux, copy `pkg/abi` and `pkg/ui` from Blood's repository and `plain/raktui` from here into your workspace, and leave `source`
+out of what names them. A Mac has no such trouble.
+
+## A window of your own
+
+`raktui.run` does four things round the frames it draws. In a loop of your own you do them:
+
+1. **Before the first frame**, give the window the look's fonts. `t.fonts()` lists them, each with its face number and its file:
+   `for f in t.fonts() { r.font(f.face, f.file) }`. Do it again after the look has changed.
+2. **First thing in `draw`**, say `t.ready(mut v)`.
+3. **After each turn of the loop**, and for each window, say `t.after(mut window, mut scene)`. It tells the controls what they need of the
+   frame just drawn, such as how wide a chart is, moves the focus into a dialog and back out, and puts copied words on the clipboard. It
+   answers how many milliseconds the loop may wait for something to happen: `0` where there is something to draw.
+   Where the loop sees the host's events, `t.hear(ev, scene, window)` after each and `t.finish(mut v)` last in `draw` have words that are
+   only read taken with the pointer and copied, and the arrow keys go along a `navigation_group`. `ui.app.Runner` keeps the events to itself, so there it is not to be had.
+   With a loop of your own, hand what `t.owed(scene)` answers after `t.after` to `scene.input`: menus that open and close by themselves need it.
+4. **If a form checks a field as it is left**, ask `t.left()` after that and hand what it says to `Checks.left`.
+
+With `ui.app.Runner` it is this, where `draw` and `on` are the app's own:
+
+```blood
+let r = ui.app.Runner.open<ui.app.Main, Msg>()
+defer r.close()
+for f in s.t.fonts() { r.font(f.face, f.file) }
+r.wake_now()
+while r.next(mut s, { _s, sh => sh.window(ui.app.MAIN, "Drop Inn", 900.0, 820.0) }, { _w, s, v => draw(s, mut v) }, { s, move msg, cmds => on(mut s, move msg, mut cmds) }) {
+    // There is no window where it could not be opened.
+    let .Some(ix) = r.find_slot(ui.app.MAIN) else { return 2 }
+    let slot = r.take_slot(ix)
+    if move slot is .Some(win) {
+        let wait = s.t.after(mut win.sh, mut win.session.scene)
+        r.restore_slot(ix, move win)
+        r.set_idle_wait_ms(wait)
+    }
+}
+```
+
+With several windows, give each a `raktui.Theme` of its own, because a theme remembers what its window has just drawn, and let the loop wait
+for the shortest of the answers.
+
+An app that changes its look calls `t.change()` in the loop, before the next turn, as `raktui.run` does.

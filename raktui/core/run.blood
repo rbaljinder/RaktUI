@@ -3,10 +3,7 @@ namespace raktui
 
 /// Registers the faces the theme names on `sh`, and its pictures.
 pub fn Theme.register(mut t: raktui.Theme, mut sh: ui.Window) needs { ui.WindowHost } {
-    let _ = sh.font(raktui.FACE_ICONS, "${t.assets}/fonts/rakt-icons.ttf", 0u8)
-    let _ = sh.font(raktui.FACE_ICONS_BOLD, "${t.assets}/fonts/rakt-icons-bold.ttf", 0u8)
-    let _ = sh.font(raktui.FACE_ICONS_FILL, "${t.assets}/fonts/rakt-icons-fill.ttf", 0u8)
-    for i in 0..t.faces.len() { let _ = sh.font(raktui.FACE_FIRST + i.to_u8(), t.face_path(t.faces[i]), 0u8) }
+    for f in t.fonts() { let _ = sh.font(f.face, f.file, 0u8) }
     t.show_emoji(mut sh)
 }
 
@@ -19,8 +16,8 @@ pub fn Live.follow<Msg>(mut l: raktui.Live, w: ui.Scene<Msg>) -> bool {
     let focus = if w.focus_visible() { w.focused() } else { ui.Id.none() }
     let moved = l.press != press || l.focus != focus || l.typing != w.focused()
     if !w.focused().is_none() { l.quiet = w.eph.pointer_focus }
-    if l.held != w.files_over() {
-        l.held = w.files_over()
+    if l.held != raktui.files_over(w) {
+        l.held = raktui.files_over(w)
         moved = true
     }
     if l.clipped.len() > 0 {
@@ -64,7 +61,7 @@ pub fn Live.follow<Msg>(mut l: raktui.Live, w: ui.Scene<Msg>) -> bool {
         }
         if covers > l.homes.len() && field.is_none() { for f in w.slab.v.fields { if f.id == d.id[i] { field = f.id } } }
         if d.kind[i] is ui.engine.Kind.Stack | ui.engine.Kind.Scroll {
-            let r = if i < still.len() { still[i] } else { w.plain_place(i) }
+            let r = if i < still.len() { still[i] } else { raktui.plain_place(w, i) }
             if i < inside && r.y + r.h > foot.y + foot.h && keyed(d, i, "foot") { foot = r }
             let key = d.id[i].bits
             let same = match l.sizes.get_view(key) { .Some(s) => s.0 == r.w && s.1 == r.h, .None => false }
@@ -139,13 +136,13 @@ fn Live.lead<Msg>(mut l: raktui.Live, w: ui.Scene<Msg>) {
     let d = w.slab.v.decl
     let .Some(node) = d.find(id) else { return }
     let stop = false
-    for m in d.marks { if m.stop && m.node == node { stop = true } }
+    for m in d.marks { if raktui.is_stop(m) && m.node == node { stop = true } }
     if stop { l.led = id }
     if stop || was != id { return }
     let at = d.parent[node.to_u64()]
     while at != ui.NO_NODE {
         let end = d.end[at.to_u64()]
-        for m in d.marks { if m.stop && m.node > at && m.node < end { l.goal = d.id[m.node.to_u64()]; return } }
+        for m in d.marks { if raktui.is_stop(m) && m.node > at && m.node < end { l.goal = d.id[m.node.to_u64()]; return } }
         at = d.parent[at.to_u64()]
     }
 }
@@ -237,8 +234,9 @@ fn Live.keep_in_sight<Msg>(mut l: raktui.Live, mut w: ui.Scene<Msg>) -> bool {
 pub fn Theme.scroll<Msg>(mut t: raktui.Theme, mut w: ui.Scene<Msg>) -> bool {
     if t.live.keep_in_sight(mut w) { return true }
     if t.live.sight.len() == 0 { return false }
+    let sight = t.live.sight.clone()
     for i in 0..w.slab.shown.presented.len() {
-        if i >= w.slab.v.decl.len() || !keyed(w.slab.v.decl, i, t.live.sight) { continue }
+        if i >= w.slab.v.decl.len() || !keyed(w.slab.v.decl, i, sight) { continue }
         t.live.sight = ""
         let at = i
         while w.slab.v.decl.parent[at] != ui.NO_NODE {
@@ -250,7 +248,7 @@ pub fn Theme.scroll<Msg>(mut t: raktui.Theme, mut w: ui.Scene<Msg>) -> bool {
             let by = w.slab.shown.presented[i].y - w.slab.shown.presented[at].y - SIGHT_ROOM
             return w.eph.scroll_by(w.slab.v.decl.id[at], by, most, w.now_ns)
         }
-        return false
+        // It stands in nothing that scrolls. Another of that name may: the frame's own scroll is keyed `page`, as an app's page often is.
     }
     false
 }
@@ -288,7 +286,7 @@ pub const RESIZE_DOWN: str = "resize-down"
 /// The shape the pointer has where it is: over text that can be typed in, and over what is dragged to size.
 pub fn pointer_shape<Msg>(w: ui.Scene<Msg>) -> ui.PointerCursor {
     let id = w.hovered()
-    if id.is_none() { return .Default }
+    if id.is_none() { return if taken_under(w) { .Text } else { .Default } }
     for f in w.slab.v.fields { if f.id == id { return .Text } }
     let d = w.slab.v.decl
     for i in 0..d.len() {
@@ -309,13 +307,15 @@ pub trait App<Msg> {
     fn left(mut s: Self, from: Vec<ui.Id>) from {} {}
     /// Files dropped where nothing takes them, or chosen for no box: see `Theme.choose`.
     fn files(mut s: Self, mut t: raktui.Theme, files: Vec<raktui.FileRow>) from {} {}
+    /// Page `ix` of what `Theme.print` was asked for, which has a window of the page's size to itself.
+    fn page(s: Self, t: raktui.Theme, ix: u64, mut v: ui.View<Msg>) {}
 }
 
 /// Tells `v` what icons are drawn as and which side its language is read from. `Dressed` does it; whoever draws parts of a look
 /// without it does so first.
 pub fn Theme.ready<Msg>(t: raktui.Theme, mut v: ui.View<Msg>) {
-    v.dot = if t.manner.icons == "blocks" { 1.0 / t.live.dots } else { 0.0 }
-    v.read_from_right(t.tongue.leftward())
+    raktui.say_dot(mut v, if t.manner.icons == "blocks" { 1.0 / t.live.dots } else { 0.0 })
+    raktui.read_from_right(mut v, t.tongue.leftward())
 }
 
 /// An app and the look it wears, together one app of the toolkit's.
@@ -324,7 +324,12 @@ pub struct Dressed<S> { pub app: S, pub theme: raktui.Theme }
 impl<S: raktui.App<Msg>, Msg> ui.App<Msg> for Dressed<S> {
     fn draw(s: Dressed<S>, mut v: ui.View<Msg>) {
         s.theme.ready(mut v)
+        if s.theme.sheet is .Some(ix) {
+            raktui.App.page(s.app, s.theme, ix, mut v)
+            return
+        }
         raktui.App.draw(s.app, s.theme, mut v)
+        s.theme.finish(mut v)
         if s.theme.manner.block_caret && s.theme.live.caret is .Some(at) { block_caret(mut v, s.theme, at) }
         if s.theme.manner.scan > 0.0 { tube(mut v, s.theme) }
     }
@@ -334,7 +339,7 @@ impl<S: raktui.App<Msg>, Msg> ui.App<Msg> for Dressed<S> {
 /// Puts what `sh`, a window `width` points wide, shows on whole dots of its screen. True where a point has another number of them
 /// than it had, and the frame is to be declared anew.
 pub fn Theme.on_dots(mut t: raktui.Theme, mut sh: ui.Window, width: f32) -> bool needs { ui.WindowHost } {
-    sh.snap_boxes(width)
+    raktui.snap_boxes(mut sh, width)
     let (was, wide) = (t.live.dots, sh.pixel_size().w)
     if wide > 0u32 && width > 0.0 { t.live.dots = wide.to_f32() / width }
     t.live.dots != was
@@ -357,7 +362,8 @@ pub fn settle<S: raktui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut sh: 
             raktui.App.left(mut app.app, left)
             moved = true
         }
-        if w.pull_back() { moved = true }
+        if raktui.tidy(mut w) { moved = true }
+        if app.theme.live.taken.mark(w, sh) { moved = true }
         if app.theme.scroll(mut w) { moved = true }
         if app.theme.refocus(w) is .Some(id) {
             w.input(mut app, .Focus { id })
@@ -373,6 +379,8 @@ pub fn settle<S: raktui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut sh: 
 }
 
 fn tone(t: raktui.Theme) -> ui.tokens.Theme { if t.mode == .Dark { .Dark } else { .Light } }
+
+const NO_EVENT: ui.engine.HostEvent = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
 
 /// A window with an app in it. `run` is its loop; a page, whose loop is the browser's, calls `take` and `show` itself.
 pub struct Opened<S, Msg> {
@@ -394,14 +402,19 @@ pub fn Opened.new<S: raktui.App<Msg>, Msg: std.Clone>(title: str, width: f32, he
         both.theme.register(mut sh)
         let _ = sh.set_ui_scale(density.milli())
     }
-    let none = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
-    Opened { sh: move sh, scene: ui.Scene.new<Msg>(width, height), app: move both, events: std.buf.filled<ui.engine.HostEvent>(32, none), worn, density }
+    Opened { sh: move sh, scene: ui.Scene.new<Msg>(width, height), app: move both, events: std.buf.filled<ui.engine.HostEvent>(32, NO_EVENT), worn, density }
 }
 
 /// Hands the app what has happened, waiting up to `wait` milliseconds for something to. False once the window should close.
 pub fn Opened.take<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, wait: u64) -> bool needs { ui.WindowHost } {
     let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut o.events, 0u64, 32u64)
-    o.sh.poll_inputs(wait, mut into, mut o.scene, mut o.app, ui.OutlineText {})
+    for i in 0..32 { into[i] = NO_EVENT }
+    let on = o.sh.poll_inputs(wait, mut into, mut o.scene, mut o.app, ui.OutlineText {})
+    for ev in into {
+        if ev.kind == NO_EVENT.kind { break }
+        o.app.theme.hear(ev, o.scene, o.sh)
+    }
+    on
 }
 
 /// Wears what the app asked for since the last time: another look, another density.
@@ -423,7 +436,7 @@ fn Opened.dress<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) needs
 pub fn Opened.show<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) needs { ui.WindowHost } {
     o.dress()
     o.app.theme.reach(o.sh, mut o.scene)
-    let loose = o.scene.loose_files()
+    let loose = raktui.loose_files(mut o.scene)
     if loose.len() > 0 {
         raktui.App.files(mut o.app.app, mut o.app.theme, raktui.file_rows(loose))
         o.scene.invalidate()
@@ -431,21 +444,18 @@ pub fn Opened.show<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) ne
     o.scene.prefer(o.app.theme.motion.pref())
     if o.app.theme.upload(mut o.sh) { o.scene.invalidate() }
     if o.app.theme.follow(o.scene) { o.scene.invalidate() }
+    if o.app.theme.pull(mut o.scene) { o.scene.invalidate() }
+    if o.app.theme.owed(o.scene) is .Some(turn) { o.scene.input(mut o.app, turn) }
+    if o.app.theme.live.taken.mark(o.scene, o.sh) { o.scene.invalidate() }
     let kind = settle(mut o.scene, mut o.sh, mut o.app)
     let _ = o.sh.set_cursor(pointer_shape(o.scene))
     if !(kind is ui.engine.FrameKind.Idle) { let _ = o.sh.present(mut o.scene, kind, o.scene.wants_frame() || o.app.theme.waits()) }
 }
 
-/// What a finger is on, for a host of touch: see `ui.Finger`.
-pub fn Opened.finger<S, Msg>(o: Opened<S, Msg>, x: f32, y: f32) -> ui.Finger { o.scene.finger(x, y) }
-
-/// Scrolls what is under a finger. False where nothing goes further that way.
-pub fn Opened.flick<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, x: f32, y: f32, dx: f32, dy: f32) -> bool { o.scene.flick(mut o.app, x, y, dx, dy) }
-
 /// Brings what someone types in back into view, as when a keyboard has taken half the window.
 pub fn Opened.reveal<S, Msg>(mut o: Opened<S, Msg>) {
     let id = o.scene.focused()
-    if !id.is_none() { let _ = o.scene.bring(id) }
+    if !id.is_none() { let _ = raktui.bring(mut o.scene, id) }
 }
 
 /// Waits a moment for something to happen, answers it and draws. False once the window should close.
@@ -455,6 +465,7 @@ pub fn Opened.turn<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) ->
     o.app.theme.change() ?? ()
     if o.app.theme.speaks() ?? false { o.scene.invalidate() }
     o.show()
+    o.print()
     true
 }
 

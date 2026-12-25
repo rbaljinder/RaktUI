@@ -17,18 +17,61 @@ The files are static, but have to be served: opened from a folder a browser runs
 
 ## An app of your own
 
-An app is a package `web.<name>`: the exports in `web/centre/page.blood`, with your app's type in place of the centre's.
-`page_open`, `page_turn` and `page_dress` it cannot do without. Without `page_finger`, `page_flick` and `page_reveal` a finger only
-taps, and a phone's keyboard may cover the field.
+One command puts an app you began with `tools/start.py`, or any other that has RaktUI from GitHub, in a browser:
+
+    python3 tools/page.py ../my-app
+    python3 -m http.server 8765 -d ../my-app/site
+
+`site/` is all of it, with the looks and fonts in the app's own `assets` and no others: 3.3 MB for the smallest app, of which a page fetches
+what it draws with. In `web/` in the app's folder two files are yours, `app.blood` and `index.html`, the page round the app:
+
+```blood
+const TITLE: str = "Counter"
+
+fn opened(_t: raktui.Theme) -> my_app.Counter { my_app.Counter { count: 0 } }
+
+/// Optional, for an app of many places: where it stands, for the page's address, and the message that goes where an address says.
+fn place(s: my_app.Counter) -> str { … }
+fn go(link: str) -> my_app.Msg { … }
+
+/// Optional: the message for what the page says with `app.tell(what, said)`, such as news from a server.
+fn told(what: str, said: str) -> my_app.Msg { … }
+```
+
+An app that loads its data (`raktui.LiveApp`) has two more there: `first()`, the message it starts with, and `work(want)`, which does what it
+wants in a worker. A page has no files, so `work` begins by saying that it cannot do that yet; `web/records/app.blood` asks a server and a
+database. `page.blood` beside it, what the browser calls, is written anew by the command each time: `--write` does only that.
+
+A page of your own opens the app so:
 
     import { open } from './js/page.js'
     const app = await open(canvas, { wasm: 'centre.wasm', assets: 'assets', look: 'lumen', palette: 'teal', dark: true })
     app.dress({ palette: '#2d4fd6' })
 
 `js/embed.js` does it within a page of other things: it starts when the page is idle and the app near, leaves a picture standing
-until the first frame, and for good where the app cannot run. `js/page.js` says how an app of many places keeps the address: the
-showcase's is `showcase.html#button?look=lumen&palette=teal&mode=dark`. What reads files, a database or a server runs in a worker:
-see `docs/state.md`.
+until the first frame, and for good where the app cannot run. What reads files, a database or a server runs in a worker: see
+`docs/state.md`.
+
+An app of many places keeps the page's address, and the browser's Back and Forward walk through them. Its `page_link` says where it
+stands, `page_go` takes it where an address says, and `index.html` puts the two together: Drop Inn's donors are `?app=centre#donors`.
+
+    const app = await open(canvas, { …, link: 'donors', onlink: (link, moved) => { … } })
+    app.go('stock')
+
+## With a server of its own
+
+- `app.tell('order', JSON.stringify(order))` tells the app what nobody in it asked for, as when the server sends a change. Its export
+  `page_told` gets both and makes a message of them: `Page.tell`, or `LivePage.tell` for an app that loads its data.
+- A `SideItem`, a `Crumb`, a `MenuLink` and a `MenuEntry` take an `address`, such as `#donors`. In the browser each is then a real link: its
+  address shows under the pointer, the wheel or Ctrl opens it in a new tab, and the right button brings the browser's menu for it. A plain
+  press stays the app's. `v.leads_to(address)` does the same for the control you just drew yourself.
+- `open(canvas, { hands: answered => … })` has the page do what the app wants instead of a worker, with its own `fetch` and session. The
+  function returns what `hands` in `js/hands.js` does: `begin(no, want)`, and `stop(no)`. It answers with `answered({ no, answer })`.
+- `python3 web/build.py shop --names` puts every module and asset there once more under a name that says what is in it, such as
+  `shop.1a2b3c4d5e.wasm`, so that browsers may keep them for good. The page is told of the names:
+
+      const names = await (await fetch('names.json')).json()
+      const app = await open(canvas, { …, where: path => names[path] ?? path })
 
 Where a browser cannot run it, `open` fails with a sentence that says what is missing, and `index.html` and `showcase.html` show it.
 
@@ -48,8 +91,10 @@ In the middle of another page, one finger scrolls that page until the app has be
 ## What it leaves out
 
 - Glass, vibrancy and glow, which no component of RaktUI uses, and pointers of one's own.
-- The shortcuts a browser keeps to itself: Ctrl or Command with R, T, N, W, L, 0, plus and minus, and the F keys.
-- The browser's own find in page, translation, password managers and autofill: there are no elements for them to find.
+- The shortcuts a browser keeps to itself: Ctrl or Command with R, T, N, W, L, 0, plus and minus, the F keys, and Alt with an arrow to go
+  back. Find in page and print are the browser's too, unless the app asks for them: `open(canvas, { keys: 'fp', … })`.
+- Find in page marks the words that are drawn. Rows a list has not drawn yet are not found: give a long list a search of its own.
+- Translation, password managers and autofill: there are no elements for them to find.
 - On a phone: handles to select text by, and the bubble with copy and paste. Text is pasted from the keyboard, if it offers that.
 - Assistive technology is told of the app through hidden elements beside the canvas, as natively through the system's own tree. In
   the showcase it hears of Bloodpanel, not of the controls inside a story.
@@ -93,5 +138,5 @@ upright and on its side, and a Pixel 7. `.github/workflows/browsers.yml` runs it
 WebKit, which Safari is made of, on a Mac: all of it passes in all three. In the last two the fingers and the input method are
 made up from the page's own events. `tools/live.mjs` opens the site in the same three each time it is put online. A played phone
 is not the phone: its keyboard, its notch and the browser's moving bars are made up or missing. **Not tried: any real phone,
-Safari itself, Windows, a real screen reader.**
+Safari itself, a browser on Windows, a real screen reader.**
 `embed.html` has not been tried since the pages learnt to say why they cannot run.

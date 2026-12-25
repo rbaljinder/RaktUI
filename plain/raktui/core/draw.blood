@@ -1,0 +1,959 @@
+/// Drawing a themed part: its box with every CSS shadow, border and ring it computes to, and its text and icons.
+namespace raktui
+
+/// What a browser's shadow becomes on a renderer whose shadows are black and blended in linear light: the same grey over
+/// white. A look's shadow is often a dark blue or brown ink, which darkens less than black does.
+fn shade_alpha(c: ui.Color) -> f32 {
+    let grey = std.f32.pow(c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722, 1.0 / 2.2)
+    1.0 - std.f32.pow(1.0 - c.a * (1.0 - grey), 2.2)
+}
+
+fn soft(s: raktui.Shadow) -> bool { !s.inset && s.blur > 0.0 }
+
+/// How one use of a part departs from what the table says of it.
+@derive(Copy)
+pub struct Wear {
+    /// Corners other than the part's own, such as a pill's.
+    pub radii: Option<ui.CornerRadii> = .None
+    /// The ground a control holds while what it opened is open.
+    pub bg: Option<ui.Color> = .None
+    /// Cuts what is inside at the border, as CSS's hidden overflow does: the ring of a button that stands against it.
+    pub clip: bool = false
+    /// Its colours change at once: something else moves into its place.
+    pub still: bool = false
+    /// Out of the Tab order: a button in a field whose keys do the same.
+    pub skip: bool = false
+    /// A chip in a sentence: its words stand on the sentence's baseline, not in its own middle.
+    pub in_line: bool = false
+    /// Whether it gives under a press, as a button does. Without it, where mistri's does.
+    pub gives: Option<bool> = .None
+    /// Fades in where it is new.
+    pub fades: bool = false
+    /// How far its face stands in from each side and from above and below. `press` works it out.
+    give: Option<(f32, f32)> = .None
+}
+
+fn Wear.ease(x: Wear) -> Option<ui.motion.Token> { if x.still { .None } else { .Some(if x.fades { raktui.EASE_POPOVER } else { raktui.EASE_HOVER }) } }
+
+/// The least and the most a pressed face stands in at each end: a dot of the screen, or nothing would show, and not so far that
+/// the words of a wide button, which do not go along, come near its ends.
+const GIVE_MOST: f32 = 3.0
+/// How much smaller mistri draws a pressed button.
+const GIVE_BUTTON: f32 = 0.03
+
+/// How much smaller a pressed `skin` is, as a share of its size: what mistri scales it by, or a button's where `asks`.
+fn Theme.give_of(t: raktui.Theme, skin: raktui.PartId, asks: bool = false) -> f32 {
+    // A forged button takes the blow its own way, and characters do not get smaller.
+    if t.motion == .Still || t.manner.forged || t.manner.cell_w > 0.0 { return 0.0 }
+    let p = t.part(skin)
+    let q = t.part_in(skin, .Press)
+    // One that is pressed in or down does not get smaller as well.
+    if q.rule == .Bevel || q.shift_y != p.shift_y { return 0.0 }
+    if p.w > 0.0 && p.h > 0.0 {
+        let (w, h) = (1.0 - q.w / p.w, 1.0 - q.h / p.h)
+        if w > 0.004 && h > 0.004 && (w - h).abs() < 0.01 { return w }
+    }
+    if asks { GIVE_BUTTON } else { 0.0 }
+}
+
+/// How far each end of something `long` stands in once it is `at` of the way to `share` smaller. By whole dots of the screen, or
+/// one end could move before the other and what is in the middle would seem to go aside.
+fn Theme.give_in(t: raktui.Theme, long: f32, share: f32, at: f32) -> f32 {
+    let dots = t.live.dots
+    let by = long * share / 2.0
+    let far = if by > GIVE_MOST { GIVE_MOST } else if by * dots < 1.0 { 1.0 / dots } else { by }
+    (far * at * dots + 0.5).floor() / dots
+}
+
+/// Draws the face of a control closer in while it is pressed. The toolkit cannot scale a node: its ground, edge, light and shadow
+/// are drawn smaller, and its words stay as they are.
+fn Wear.giving<Msg>(x: Wear, mut v: ui.View<Msg>, t: raktui.Theme, key: str, share: f32, size: Option<(f32, f32)>, pressed: bool) -> Wear {
+    if share <= 0.0 { return x }
+    let at = v.spring("give-$key", if pressed { 1.0 } else { 0.0 }, raktui.EASE_PRESS)
+    let (w, h) = size ?? (0.0, 0.0)
+    Wear { give: .Some((t.give_in(w, share, at), t.give_in(h, share, at))), ..x }
+}
+
+fn Wear.radii(x: Wear, p: raktui.Part) -> ui.CornerRadii {
+    x.radii ?? p.radii
+}
+
+/// The box itself: fill, even border and corners.
+pub fn Part.style(p: raktui.Part, radii: ui.CornerRadii) -> ui.Style {
+    let even = p.even_edge() && p.edge.top > 0.0 && !p.dashed && p.plain_edge()
+    raktui.eased(ui.Style {
+        radii: .Some(radii)
+        squircle: p.bends()
+        bg: .Some(p.bg ?? ui.Color.clear())
+        gradient: p.gradient
+        border_w: if even { p.edge.top } else { 0.0 }
+        border: if even { .Some(p.ink[0] ?? ui.Color.clear()) } else { .None }
+    }, .Some(raktui.EASE_HOVER))
+}
+
+fn Part.outer_style(p: raktui.Part, radii: ui.CornerRadii) -> ui.Style {
+    let st = raktui.eased(ui.Style { radii: .Some(radii), squircle: p.bends(), bg: .Some(ui.Color.clear()) }, .Some(raktui.EASE_HOVER))
+    for s in p.shadows {
+        if soft(s) && s.spread == 0.0 && p.halo <= 0.0 {
+            return ui.Style { shadow_blur: s.blur, shadow_dy: s.y, shadow_alpha: shade_alpha(s.color), ..st }
+        }
+    }
+    st
+}
+
+fn less(a: ui.Insets, b: ui.Insets) -> ui.Insets {
+    ui.Insets {
+        left: ui.nonneg_f32(a.left - b.left)
+        top: ui.nonneg_f32(a.top - b.top)
+        right: ui.nonneg_f32(a.right - b.right)
+        bottom: ui.nonneg_f32(a.bottom - b.bottom)
+    }
+}
+
+fn grow(r: ui.CornerRadii, by: f32) -> f32 { if r.tl > 0.0 { ui.nonneg_f32(r.tl + by) } else { 0.0 } }
+
+/// Whether a shadow lightens what it falls on. A dark palette's may, being mixed from its ink.
+fn pale(c: ui.Color) -> bool { c.r * 0.2126 + c.g * 0.7152 + c.b * 0.0722 > 0.4 }
+
+/// A soft shadow that is pale, which the toolkit's black ones cannot be: plates half a point apart, each adding what the blur
+/// has there. An opaque box hides their middle.
+fn glow<Msg>(mut v: ui.View<Msg>, s: raktui.Shadow, radii: ui.CornerRadii, smooth: bool, w: f32, h: f32) {
+    // The renderer blends in linear light: the alpha that gives the same grey over a dark page.
+    let ground: f32 = 0.08
+    let off = if s.y.abs() > s.x.abs() { s.y.abs() } else { s.x.abs() }
+    let step: f32 = if s.blur > 8.0 { s.blur / 16.0 } else { 0.5 }
+    let out = (s.blur / step).ceil() * step
+    let behind: f32 = 0.0
+    while out > 0.0 - off - step {
+        let there = s.color.a / (1.0 + std.f32.pow(2.71828, 3.4 * (out - step / 2.0) / s.blur))
+        let seen = std.f32.pow(ground + there * (1.0 - ground), 2.2) - std.f32.pow(ground, 2.2)
+        let grown = out + s.spread
+        let add = (seen - behind) / (1.0 - behind)
+        let at = ui.Rect.new(s.x - grown, s.y - grown, w + grown * 2.0, h + grown * 2.0)
+        raktui.bent(mut v, ui.PaintRect { at, fill: ui.Color { a: add, ..s.color }, radius: grow(radii, grown) }, smooth)
+        behind = seen
+        out -= step
+    }
+}
+
+/// Everything of `p` that lies outside its box, behind it. `size` is the box, once the layout has told it, and `x`, `y` its place.
+fn paint_outside<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>, x: f32, y: f32) {
+    let .Some((w, h)) = size else { return }
+    let smooth = p.bends()
+    if p.cast is .Some(ink) { cast_shade(mut v, p, w, h, ink) }
+    let i = p.shadows.len()
+    while i > 0 {
+        i -= 1
+        let s = raktui.Shadow { x: p.shadows[i].x + x, y: p.shadows[i].y + y, ..p.shadows[i] }
+        if !s.inset && s.blur == 0.0 {
+            let at = ui.Rect.new(s.x - s.spread, s.y - s.spread, w + s.spread * 2.0, h + s.spread * 2.0)
+            let radius = grow(radii, s.spread)
+            // One that is even all round is a ring that reaches just under the box, not to darken it while it fades in.
+            let ring = s.x == x && s.y == y && s.spread > 0.0
+            raktui.bent(mut v, if ring { ui.PaintRect { at, fill: ui.Color.clear(), radius, border_w: s.spread + 1.0, border_color: s.color } } else { ui.PaintRect { at, fill: s.color, radius } }, smooth)
+        } else if soft(s) && (pale(s.color) || p.halo > 0.0) && p.bg is .Some(fill) && fill.a >= 1.0 {
+            glow(mut v, s, radii, smooth, w, h)
+        }
+    }
+    let out = p.ring_off + p.ring_w
+    if p.ring is .Some(color) && p.ring_w > 0.0 && out > 0.0 {
+        let at = ui.Rect.new(x - out, y - out, w + out * 2.0, h + out * 2.0)
+        raktui.bent(mut v, ui.PaintRect {
+            at
+            fill: ui.Color.clear()
+            radius: grow(radii, out)
+            border_w: p.ring_w
+            border_color: color
+        }, smooth)
+    }
+}
+
+/// The shade a framed box casts, in the characters a terminal has for it: down its right and along its foot, a step away.
+fn cast_shade<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32, ink: ui.Color) {
+    let across = p.edge.left * 2.0
+    let down = p.edge.top
+    v.stack_ix(90, ui.Box.fixed(0.0, 0.0)) { v =>
+        v.decorative()
+        v.stack_ix(0, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: w, top: down, right: 0.0, bottom: 0.0 } }) { v => raktui.shade_field(mut v, "side", across, h - down, 1, ink) }
+        v.stack_ix(1, ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: across, top: h, right: 0.0, bottom: 0.0 } }) { v => raktui.shade_field(mut v, "foot", w, down, 1, ink) }
+    }
+}
+
+/// The soft shadows beyond the first, which the box's own style carries, or all of them where its face moves in it.
+fn soft_shadows<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, wear: Wear) {
+    if p.halo > 0.0 { return }
+    let taken = wear.give is .Some(_)
+    let i: u64 = 0
+    for s in p.shadows {
+        i += 1
+        if !soft(s) { continue }
+        if s.spread == 0.0 && !taken {
+            taken = true
+            continue
+        }
+        let inset = ui.nonneg_f32(0.0 - s.spread)
+        let radius = grow(radii, 0.0 - inset)
+        let st = v.style(raktui.eased(ui.Style {
+            radius
+            squircle: p.bends()
+            bg: .Some(ui.Color.clear())
+            shadow_blur: s.blur
+            shadow_dy: s.y
+            shadow_alpha: shade_alpha(s.color)
+        }, wear.ease()))
+        v.col_ix(i, ui.Box { h: .Fill, pad: ui.Insets.all(inset) }) { v =>
+            v.decorative()
+            v.rect("cast", ui.Box { style: st, w: .Fill, h: .Fill })
+        }
+    }
+}
+
+/// Whether the part has one solid light inside its edge and a flat fill, which `lights` can draw exactly.
+fn Part.lit(p: raktui.Part) -> bool {
+    let n: u64 = 0
+    for s in p.shadows {
+        if s.inset && s.blur == 0.0 {
+            n += 1
+            if s.spread != 0.0 { n += 1 }
+        }
+    }
+    n == 1 && p.bg is .Some(_) && p.gradient is .None && p.even_edge()
+}
+
+/// The colour of a left border that is not the others'. `edges` draws it over them.
+fn Part.side_ink(p: raktui.Part) -> Option<ui.Color> {
+    if p.edge.left <= 0.0 || p.edge.top <= 0.0 || p.ink[3] == p.ink[0] { return .None }
+    p.ink[3]
+}
+
+/// The colour of borders that differ by side on a round box with a flat, solid fill, which `rim_fill` can draw exactly.
+fn Part.rimmed(p: raktui.Part, radii: ui.CornerRadii, wear: Wear) -> Option<ui.Color> {
+    if p.dashed || !p.plain_edge() || p.even_edge() || radii.tl <= 0.0 || p.gradient is .Some(_) { return .None }
+    // A border on the left alone is a crescent of its own.
+    if p.edge.top + p.edge.bottom + p.edge.right == 0.0 { return .None }
+    let fill = wear.bg ?? p.bg ?? ui.Color.clear()
+    if fill.a < 1.0 { return .None }
+    let ink: Option<ui.Color> = .None
+    let sides = [p.edge.top, p.edge.right, p.edge.bottom, p.edge.left]
+    for i in 0..4 {
+        if sides[i] <= 0.0 || (i == 3 && p.side_ink() is .Some(_)) { continue }
+        let .Some(c) = p.ink[i] else { return .None }
+        if ink is .Some(seen) && seen != c { return .None }
+        ink = .Some(c)
+    }
+    ink
+}
+
+/// How far from the left and from the foot the fill of a round box starts whose only border is there and solid: a fill as wide as
+/// the border would show round it where the two follow a corner.
+fn Part.undercut(p: raktui.Part, radii: ui.CornerRadii, wear: Wear) -> Option<(f32, f32)> {
+    if p.dashed || p.gradient is .Some(_) || p.edge.top + p.edge.right > 0.0 { return .None }
+    // A light along the left is drawn as such a border would be.
+    if p.lit() && p.edge.left + p.edge.bottom == 0.0 && radii.tl > 0.0 {
+        for s in p.shadows { if s.inset && s.blur == 0.0 && s.spread == 0.0 && s.y == 0.0 && s.x > 1.0 && s.color.a >= 1.0 { return .Some((1.0, 0.0)) } }
+    }
+    let left = p.edge.left > 1.0 && p.edge.bottom == 0.0 && radii.tl > 0.0
+    let foot = p.edge.bottom > 1.0 && p.edge.left == 0.0 && radii.bl > 0.0
+    if !left && !foot { return .None }
+    let side: u64 = if left { 3 } else { 2 }
+    let .Some(ink) = p.ink[side] else { return .None }
+    if ink.a < 1.0 || (wear.bg ?? p.bg ?? ui.Color.clear()).a < 1.0 { return .None }
+    .Some(if left { (1.0, 0.0) } else { (0.0, 1.0) })
+}
+
+/// Borders that differ by side, following the corners: the box in their colour, then its inside in the fill.
+fn rim_fill<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, w: f32, h: f32, ink: ui.Color, fill: ui.Color) {
+    let e = p.edge
+    let smooth = p.bends()
+    raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: ink, radius: radii.tl }, smooth)
+    // Round above and square below, as the head of a round box is.
+    let square = radii.bl <= 0.0 && radii.br <= 0.0
+    if square { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, h / 2.0, w, h / 2.0), fill: ink }) }
+    // A corner between a border and none curves by a little more than one between two borders; the wider of the two is used.
+    let less = if e.top > e.bottom { e.top } else { e.bottom }
+    let radius = grow(radii, 0.0 - less)
+    let at = ui.Rect.new(e.left, e.top, w - e.left - e.right, h - e.top - e.bottom)
+    for s in p.shadows {
+        if !s.inset || s.blur > 0.0 || s.spread > 0.0 || s.x != 0.0 || s.y <= 0.0 { continue }
+        raktui.bent(mut v, ui.PaintRect { at, fill: s.color, radius }, smooth)
+        raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(at.x, at.y + s.y, at.w, at.h - s.y), fill, radius }, smooth)
+        if square { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, h / 2.0, at.w, h / 2.0 - e.bottom), fill }) }
+        return
+    }
+    raktui.bent(mut v, ui.PaintRect { at, fill, radius }, smooth)
+    if square { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at.x, h / 2.0, at.w, h / 2.0 - e.bottom), fill }) }
+}
+
+/// A frame of box-drawing lines: each side's runs through the middle of its border, which is a character cell wide, and meets
+/// the next in the corner cell as the characters would.
+fn ruled<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32) {
+    match p.rule {
+        .Plate => return plate_edge(mut v, p, w, h)
+        .Bevel => return bevel_edge(mut v, p, w, h)
+        .Ticks => return ticked_edge(mut v, p, w, h)
+        .Glaze => return glaze(mut v, p, w, h)
+        _ => ()
+    }
+    let width: f32 = if p.rule == .Heavy { 2.0 } else { 1.0 }
+    let lines: u64 = if p.rule == .Double { 2 } else { 1 }
+    for i in 0..lines {
+        // The two of a double line stand a line's width apart on either side of the middle, the outer one first.
+        let off = if lines == 1 { 0.0 } else if i == 0 { -width } else { width }
+        let left = if p.edge.left > 0.0 { on_dot(p.edge.left / 2.0 - width / 2.0 + off) } else { 0.0 }
+        let top = if p.edge.top > 0.0 { on_dot(p.edge.top / 2.0 - width / 2.0 + off) } else { 0.0 }
+        let right = if p.edge.right > 0.0 { w - on_dot(p.edge.right / 2.0 - width / 2.0 + off) } else { w }
+        let bottom = if p.edge.bottom > 0.0 { h - on_dot(p.edge.bottom / 2.0 - width / 2.0 + off) } else { h }
+        if p.edge.top > 0.0 && p.ink[0] is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top, right - left, width), fill }) }
+        if p.edge.bottom > 0.0 && p.ink[2] is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, bottom - width, right - left, width), fill }) }
+        if p.edge.left > 0.0 && p.ink[3] is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(left, top, width, bottom - top), fill }) }
+        if p.edge.right > 0.0 && p.ink[1] is .Some(fill) { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(right - width, top, width, bottom - top), fill }) }
+    }
+}
+
+/// The edge of a plate, its sides meeting on the slant, and rivets where there is room for them.
+fn plate_edge<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32) {
+    let e = p.edge.top
+    let steps = (e * 2.0).to_u64()
+    for i in 0..steps {
+        let at = i.to_f32() / 2.0
+        if p.ink[0] is .Some(lit) {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at, at, w - at * 2.0, 0.5), fill: lit })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at, at, 0.5, h - at * 2.0), fill: p.ink[3] ?? lit })
+        }
+        if p.ink[2] is .Some(dark) {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(at, h - at - 0.5, w - at * 2.0, 0.5), fill: dark })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(w - at - 0.5, at, 0.5, h - at * 2.0), fill: p.ink[1] ?? dark })
+        }
+    }
+    if w < 120.0 || h < 72.0 { return }
+    let .Some(lit) = p.ink[0] else { return }
+    let .Some(dark) = p.ink[2] else { return }
+    let off = e + 3.0
+    for y in [off, h - off - 5.0] { for x in [off, w - off - 5.0] {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 5.0, 5.0), fill: dark, radius: 2.5 })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + 0.5, y + 0.5, 3.0, 3.0), fill: lit, radius: 1.5 })
+    } }
+}
+
+/// The edge of a key, a point to each step: the outer one in its ink, those within half of it over the fill.
+fn bevel_edge<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32) {
+    let steps = p.edge.top.ceil().to_u64()
+    let fill = p.bg ?? ui.Color.clear()
+    for i in 0..steps {
+        let at = i.to_f32()
+        let wide = std.f32.min(1.0, p.edge.top - at)
+        for (side, ink) in [(0u64, p.ink[0]), (3, p.ink[3]), (2, p.ink[2]), (1, p.ink[1])] {
+            let .Some(c) = ink else { continue }
+            let there = match side {
+                0 => ui.Rect.new(at, at, w - at * 2.0, wide)
+                3 => ui.Rect.new(at, at, wide, h - at * 2.0)
+                2 => ui.Rect.new(at, h - at - wide, w - at * 2.0, wide)
+                _ => ui.Rect.new(w - at - wide, at, wide, h - at * 2.0)
+            }
+            let _ = v.paint_rect(ui.PaintRect { at: there, fill: if i == 0 || fill.a < 1.0 { c } else { halfway(c, fill) } })
+        }
+    }
+}
+
+/// Between two colours as they are written, not as they shine.
+fn halfway(a: ui.Color, b: ui.Color) -> ui.Color {
+    ui.Color { r: linear((encoded(a.r) + encoded(b.r)) / 2.0), g: linear((encoded(a.g) + encoded(b.g)) / 2.0), b: linear((encoded(a.b) + encoded(b.b)) / 2.0), a: 1.0 }
+}
+
+/// How far the lines of a frame go on past its corners.
+const TICK: f32 = 5.0
+
+/// The frame of a drawing: a hairline on each side that has one, and at each corner a cross. A dashed one is dashed between them.
+fn ticked_edge<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32) {
+    let k = p.edge.top
+    let .Some(ink) = p.ink[0] else { return }
+    if !p.dashed { for at in [ui.Rect.new(0.0, 0.0, w, k), ui.Rect.new(0.0, h - k, w, k), ui.Rect.new(0.0, 0.0, k, h), ui.Rect.new(w - k, 0.0, k, h)] { let _ = v.paint_rect(ui.PaintRect { at, fill: ink }) } }
+    // A small box has none: they would reach into its neighbours.
+    if w < 180.0 || h < 72.0 { return }
+    let mark = p.ink[1] ?? ink
+    for y in [0.0f32, h - k] { for x in [0.0f32, w - k] {
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x - TICK, y, TICK * 2.0 + k, k), fill: mark })
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y - TICK, k, TICK * 2.0 + k), fill: mark })
+    } }
+}
+
+/// A light on the upper half, as on glazed clay or a boiled sweet.
+fn glaze<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32) {
+    let e = p.edge.top + 2.0
+    let tall = ((h - e * 2.0) * 0.32).floor()
+    if tall < 2.0 || w < 12.0 { return }
+    // On a dark ground the same light would be a plate: it is as strong as what it falls on is light.
+    let bed = p.bg ?? ui.Color.clear()
+    let much = 0.05 + 0.3 * (bed.r * 0.2126 + bed.g * 0.7152 + bed.b * 0.0722)
+    let radius = std.f32.min(ui.nonneg_f32(p.radii.tl - e), tall / 2.0)
+    let aside = e + std.f32.min(2.0, radius)
+    raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(aside, e, w - aside * 2.0, tall), fill: ui.Color.from_rgb(0xffffff, much), radius }, p.bends())
+}
+
+fn on_dot(at: f32) -> f32 { (at * 2.0 + 0.5).floor() / 2.0 }
+
+/// The light along an inside edge: the whole inside in its colour, then the fill again, moved over by the light's offset,
+/// so what shows is the crescent CSS draws. The open box clips both to its rounded inside.
+fn lights<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>, fill: ui.Color) {
+    let .Some((w, h)) = size else { return }
+    let e = p.edge.top
+    let at = ui.Rect.new(e, e, w - e * 2.0, h - e * 2.0)
+    for s in p.shadows {
+        if !s.inset || s.blur > 0.0 { continue }
+        let radius = grow(radii, 0.0 - e)
+        // A light from above or below needs only that end of the box: at a side that falls between two pixels, colour
+        // under the fill would show along the whole of it.
+        let end = (if s.y < 0.0 { 0.0 - s.y + radii.bl } else { s.y + radii.tl }).ceil()
+        let part = if s.x != 0.0 || s.y == 0.0 || end >= at.h { at }
+            else if s.y < 0.0 { ui.Rect.new(at.x, at.y + at.h - end, at.w, end) }
+            else { ui.Rect.new(at.x, at.y, at.w, end) }
+        raktui.bent(mut v, ui.PaintRect { at: part, fill: s.color, radius }, p.bends())
+        raktui.bent(mut v, ui.PaintRect { at: at.offset(s.x, s.y), fill, radius }, p.bends())
+    }
+}
+
+/// Borders that differ by side, and the shadows and rings drawn inside the box.
+fn edges<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>, wear: Wear) {
+    if p.dashed && p.even_edge() && p.edge.top > 0.0 && p.ink[0] is .Some(_) { dashes(mut v, p, radii, size) }
+    if p.dashed && !p.even_edge() && p.plain_edge() && size is .Some((w, h)) { dashed_sides(mut v, p, w, h) }
+    let rimmed = size is .Some(_) && p.rimmed(radii, wear) is .Some(_)
+    if !p.even_edge() && !rimmed && !p.dashed && p.plain_edge() {
+        if p.edge.top > 0.0 && p.ink[0] is .Some(c) { bar(mut v, "edge-t", .Fill, .Fixed { pt: p.edge.top }, .Start, .Start, c) }
+        let foot = p.edge.top + p.edge.left + p.edge.right == 0.0 && radii.bl > 0.0
+        if foot && p.edge.bottom > 0.0 && size is .Some((w, h)) && p.ink[2] is .Some(c) { edge_crescent(mut v, w, h, true, radii.bl, p.edge.bottom, c) }
+        else if p.edge.bottom > 0.0 && p.ink[2] is .Some(c) { bar(mut v, "edge-b", .Fill, .Fixed { pt: p.edge.bottom }, .Start, .End, c) }
+        let alone = p.edge.top + p.edge.bottom == 0.0 && radii.tl > 0.0
+        if alone && p.edge.left > 0.0 && p.edge.right == 0.0 && size is .Some((w, h)) && p.ink[3] is .Some(c) {
+            edge_crescent(mut v, w, h, false, radii.tl, p.edge.left, c)
+        } else if p.edge.left > 0.0 && p.ink[3] is .Some(c) { bar(mut v, "edge-l", .Fixed { pt: p.edge.left }, .Fill, .Start, .Start, c) }
+        if p.edge.right > 0.0 && p.ink[1] is .Some(c) { bar(mut v, "edge-r", .Fixed { pt: p.edge.right }, .Fill, .End, .Start, c) }
+    }
+    if rimmed && size is .Some((w, h)) && p.side_ink() is .Some(c) { edge_side(mut v, w, h, fitted(radii, w, h).tl, p.edge.left, p.edge.top, c) }
+    let i: u64 = 0
+    for s in p.shadows {
+        i += 1
+        if !s.inset || s.blur > 0.0 || p.lit() || (rimmed && s.spread == 0.0 && s.x == 0.0 && s.y > 0.0) { continue }
+        if s.spread > 0.0 {
+            inner_ring(mut v, i, radii, p.bends(), p.edge, s.spread, s.color)
+        } else if s.y > 0.0 {
+            bar(mut v, "lit-t", .Fill, .Fixed { pt: s.y }, .Start, .Start, s.color)
+        } else if s.y < 0.0 {
+            bar(mut v, "lit-b", .Fill, .Fixed { pt: 0.0 - s.y }, .Start, .End, s.color)
+        } else if s.x > 0.0 {
+            bar(mut v, "lit-l", .Fixed { pt: s.x }, .Fill, .Start, .Start, s.color)
+        } else if s.x < 0.0 {
+            bar(mut v, "lit-r", .Fixed { pt: 0.0 - s.x }, .Fill, .End, .Start, s.color)
+        }
+    }
+    // A field's ring straddles its border: `paint_outside` drew the outer part, this is the part over the border.
+    if p.ring is .Some(color) && p.ring_w > 0.0 && p.ring_off < 0.0 {
+        let out = p.ring_off + p.ring_w
+        if out > 0.0 { inner_ring(mut v, 99, radii, p.bends(), ui.Insets.zero(), 0.0 - p.ring_off, color) }
+        else { inner_ring(mut v, 99, radii, p.bends(), ui.Insets.all(0.0 - out), p.ring_w, color) }
+    }
+}
+
+/// Dashed borders that differ by side, or are on one alone, each a line of its own.
+fn dashed_sides<Msg>(mut v: ui.View<Msg>, p: raktui.Part, w: f32, h: f32) {
+    let wide = [p.edge.top, p.edge.right, p.edge.bottom, p.edge.left]
+    v.canvas("edge-dashes", ui.Size { w, h }) { c, _ =>
+        for i in 0..4 {
+            if wide[i] <= 0.0 { continue }
+            let .Some(ink) = p.ink[i] else { continue }
+            let k = wide[i] / 2.0
+            let (a, b) = match i {
+                0 => (ui.canvas.Pt.new(0.0, k), ui.canvas.Pt.new(w, k))
+                1 => (ui.canvas.Pt.new(w - k, 0.0), ui.canvas.Pt.new(w - k, h))
+                2 => (ui.canvas.Pt.new(0.0, h - k), ui.canvas.Pt.new(w, h - k))
+                _ => (ui.canvas.Pt.new(k, 0.0), ui.canvas.Pt.new(k, h))
+            }
+            c.line(a, b, ui.canvas.StrokeStyle { width: wide[i], ink, caps: ui.CAP_DASH, dash_period: 7.0, dash_duty: 4.0 / 7.0 })
+        }
+    }
+    v.decorative()
+}
+
+/// The length of one dash and its gap along `long`: as many as leave the gap nearest its own. A closed line has as many gaps
+/// as dashes, an open one a dash at each end.
+fn dash_step(long: f32, dash: f32, gap: f32, closed: bool) -> f32 {
+    let few = ((if closed { long } else { long + gap }) / (dash + gap)).floor()
+    let less = if closed { 0.0 } else { 1.0 }
+    if few - less < 1.0 { return dash + gap }
+    let wide = (long - few * dash) / (few - less)
+    let tight = (long - (few + 1.0) * dash) / (few + 1.0 - less)
+    dash + (if tight <= 0.0 || (wide - gap).abs() < (tight - gap).abs() { wide } else { tight })
+}
+
+/// How much of a quarter turn Skia measures: it goes along chords, halved until each is within half a pixel of its arc. The
+/// hair that is missing can decide between two counts of dashes.
+fn dash_chords(r: f32) -> f32 {
+    let half: f32 = 0.7853982
+    while r * 2.0 * 1.1 * (1.0 - half.cos()) > 0.5 { half /= 2.0 }
+    half.sin() / half
+}
+
+/// The nearest of a 2x screen's pixels.
+fn dash_on_pixel(at: f32) -> f32 { (at * 2.0 + 0.5).floor() / 2.0 }
+
+/// A dashed border, cut as Chromium cuts it: dashes two borders long and gaps one, or three and two under three pixels of a
+/// 2x screen, stretched to come out even. Round corners make it one line, clockwise from the head of the top side; square
+/// ones make it four.
+fn dashes<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>) { dashes_early(mut v, p, radii, size, 0.0) }
+
+/// The same with every dash `early` sooner: an outline's first one starts a whole line's width before a border's.
+fn dashes_early<Msg>(mut v: ui.View<Msg>, p: raktui.Part, radii: ui.CornerRadii, size: Option<(f32, f32)>, early: f32) {
+    let .Some((w, h0)) = size else { return }
+    // Where the screen's pixels put the foot of the box.
+    let h = dash_on_pixel(h0)
+    let radii = fitted(radii, w, h)
+    let width = p.edge.top
+    let ink = p.ink[0] ?? p.fg
+    let dash = width * (if width < 1.5 { 3.0 } else { 2.0 })
+    let gap = width * (if width < 1.5 { 2.0 } else { 1.0 })
+    let k = width / 2.0
+    let square = radii.tl <= 0.0
+    // A circle's corners meet, and are no larger than half of it.
+    let half = (if w < h { w } else { h }) / 2.0
+    let corner = if radii.tl < half { radii.tl } else { half }
+    // The middle of a round one turns with the radius of the inside, and its first dash starts half a border along.
+    let r = ui.nonneg_f32(corner - width)
+    let q = if square { 0.0 } else { k + r }
+    let across = w - q * 2.0
+    let down = h - q * 2.0
+    let bend = r * 1.5707963
+    if across < -0.01 || down < -0.01 { return }
+    let around = (across + down + bend * dash_chords(r) * 2.0) * 2.0
+    // Chromium counts a thin border's dashes along the middle of the border, whose corners are half its width wider than
+    // the line it draws, then spreads them over that line. Measured on 26 boxes; thicker borders count along the line.
+    let middle = corner - k
+    let counted = if width < 1.5 { (w + h - corner * 4.0) * 2.0 + middle * dash_chords(middle) * 6.2831853 } else { around }
+    for side in 0..4 {
+        // Sides are numbered from the left one.
+        let long = if side % 2 == 0 { down } else { across }
+        let step = if square { dash_step(long, dash, gap, false) } else { around / (counted / dash_step(counted, dash, gap, true)).round() }
+        let before = if square || side == 1 { 0.0 } else if side == 2 { across + bend } else if side == 3 { across + down + bend * 2.0 }
+            else { across * 2.0 + down + bend * 3.0 }
+        let first = if square { 0.0 } else { ((before - k + early) / step).floor() * step + k - early - before }
+        let count = ((long + bend - first) / step + 0.999).floor().to_u64()
+        let foot = if side == 0 { ui.canvas.Pt.new(k, h - q) } else if side == 1 { ui.canvas.Pt.new(q, k) }
+            else if side == 2 { ui.canvas.Pt.new(w - k, q) } else { ui.canvas.Pt.new(w - q, h - k) }
+        let dir = if side == 0 { ui.canvas.Pt.new(0.0, -1.0) } else if side == 1 { ui.canvas.Pt.new(1.0, 0.0) }
+            else if side == 2 { ui.canvas.Pt.new(0.0, 1.0) } else { ui.canvas.Pt.new(-1.0, 0.0) }
+        let mid = ui.canvas.Pt.new(if side == 0 || side == 3 { q } else { w - q }, if side < 2 { q } else { h - q })
+        let turn: f32 = 3.1415926 + side.to_f32() * 1.5707963
+        // A canvas holds 256 strokes, which a wide box has more dashes than.
+        for part in 0..count / 200 + 1 {
+            v.stack_ix(1000 + side * 100 + part, ui.Box { w: .Fill, h: .Fill }) { v =>
+                v.canvas("dashes", ui.Size { w, h }) { c, _ =>
+                    let st = ui.canvas.StrokeStyle { width, ink }
+                    for i in part * 200..(if count < (part + 1) * 200 { count } else { (part + 1) * 200 }) {
+                        let at = first + i.to_f32() * step
+                        let s0 = if at > 0.0 { at } else { 0.0 }
+                        let s1 = at + dash
+                        let e = if s1 < long { s1 } else { long }
+                        if e > s0 {
+                            // A line's ends cover every pixel they touch, so they are put on the nearest.
+                            let from = ui.canvas.Pt.new(if dir.x == 0.0 { foot.x } else { dash_on_pixel(foot.x + dir.x * s0) },
+                                if dir.y == 0.0 { foot.y } else { dash_on_pixel(foot.y + dir.y * s0) })
+                            let to = ui.canvas.Pt.new(if dir.x == 0.0 { foot.x } else { dash_on_pixel(foot.x + dir.x * e) },
+                                if dir.y == 0.0 { foot.y } else { dash_on_pixel(foot.y + dir.y * e) })
+                            c.line(from, to, st)
+                        }
+                        let a0 = if s0 > long { s0 - long } else { 0.0 }
+                        let a1 = (if s1 < long + bend { s1 } else { long + bend }) - long
+                        if a1 > a0 { c.arc(mid, r, turn + a0 / r, turn + a1 / r, st) }
+                    }
+                }
+                v.decorative()
+            }
+        }
+    }
+}
+
+/// A left border, or at the `foot` a bottom one, alone on a round box: CSS thins it to nothing along both corners.
+fn edge_crescent<Msg>(mut v: ui.View<Msg>, wide: f32, high: f32, foot: bool, corner: f32, width: f32, ink: ui.Color) {
+    let (w, h) = if foot { (high, wide) } else { (wide, high) }
+    let r = if corner * 2.0 > h { h / 2.0 } else { corner }
+    let r = if r * 2.0 > w { w / 2.0 } else { r }
+    // The points are for a left border; at the foot they lie turned.
+    let base: Option<f32> = if foot { .Some(w) } else { .None }
+    v.canvas(if foot { "edge-b" } else { "edge-l" }, ui.Size { w: wide, h: high }) { c, _ =>
+        if h > r * 2.0 { c.line(crescent_at(base, width / 2.0, r), crescent_at(base, width / 2.0, h - r), ui.canvas.StrokeStyle { width, ink }) }
+        let parts: u64 = 16
+        let turn: f32 = 1.5707963 / parts.to_f32()
+        for i in 0..parts {
+            let a = turn * i.to_f32()
+            let b = a + turn
+            let cos = (a + turn / 2.0).cos()
+            let st = ui.canvas.StrokeStyle { width: width * cos * cos, ink }
+            let from = ui.canvas.Pt.new(r - (r - width / 2.0) * a.cos(), r * a.sin())
+            let to = ui.canvas.Pt.new(r - (r - width / 2.0) * b.cos(), r * b.sin())
+            c.line(crescent_at(base, from.x, r - from.y), crescent_at(base, to.x, r - to.y), st)
+            c.line(crescent_at(base, from.x, h - r + from.y), crescent_at(base, to.x, h - r + to.y), st)
+        }
+    }
+    v.decorative()
+}
+
+fn crescent_at(base: Option<f32>, x: f32, y: f32) -> ui.canvas.Pt {
+    if base is .Some(h) { ui.canvas.Pt.new(y, h - x) } else { ui.canvas.Pt.new(x, y) }
+}
+
+/// A left border on a round box whose others are of another colour: it follows the corners to where CSS mitres the two.
+fn edge_side<Msg>(mut v: ui.View<Msg>, w: f32, h: f32, r: f32, left: f32, top: f32, ink: ui.Color) {
+    v.canvas("edge-side", ui.Size { w, h }) { c, _ =>
+        if h > r * 2.0 { c.line(ui.canvas.Pt.new(left / 2.0, r), ui.canvas.Pt.new(left / 2.0, h - r), ui.canvas.StrokeStyle { width: left, ink }) }
+        // The mitre leaves the box's corner towards that of its inside.
+        let k = top / left
+        let b = r * (1.0 + k)
+        let x = (b - (b * b - (1.0 + k * k) * r * r).sqrt()) / (1.0 + k * k)
+        let parts: u64 = 16
+        let turn = ((r - x * k) / (r - x)).atan() / parts.to_f32()
+        for i in 0..parts {
+            let a = turn * i.to_f32()
+            let z = a + turn
+            let half = a + turn / 2.0
+            let st = ui.canvas.StrokeStyle { width: left * half.cos() * half.cos() + top * half.sin() * half.sin(), ink }
+            let from = ui.canvas.Pt.new(r - (r - left / 2.0) * a.cos(), (r - top / 2.0) * a.sin())
+            let to = ui.canvas.Pt.new(r - (r - left / 2.0) * z.cos(), (r - top / 2.0) * z.sin())
+            c.line(ui.canvas.Pt.new(from.x, r - from.y), ui.canvas.Pt.new(to.x, r - to.y), st)
+            c.line(ui.canvas.Pt.new(from.x, h - r + from.y), ui.canvas.Pt.new(to.x, h - r + to.y), st)
+        }
+    }
+    v.decorative()
+}
+
+fn bar<Msg>(mut v: ui.View<Msg>, key: str, w: ui.Sizing, h: ui.Sizing, align: ui.Align, justify: ui.Justify, color: ui.Color) {
+    let st = v.style(raktui.eased(ui.Style { bg: .Some(color) }, .Some(raktui.EASE_HOVER)))
+    v.col(key, ui.Box { h: .Fill, align, justify }) { v =>
+        v.decorative()
+        v.rect("bar", ui.Box { style: st, w, h })
+    }
+}
+
+fn inner_ring<Msg>(mut v: ui.View<Msg>, ix: u64, radii: ui.CornerRadii, smooth: bool, inset: ui.Insets, width: f32, color: ui.Color) {
+    let st = v.style(raktui.eased(ui.Style {
+        radius: grow(radii, 0.0 - inset.top)
+        squircle: smooth
+        bg: .Some(ui.Color.clear())
+        border_w: width
+        border: .Some(color)
+    }, .Some(raktui.EASE_HOVER)))
+    v.col_ix(ix, ui.Box { h: .Fill, pad: inset }) { v =>
+        v.decorative()
+        v.rect("ring", ui.Box { style: st, w: .Fill, h: .Fill })
+    }
+}
+
+/// Corners of a box of `w` by `h` as CSS fits them: all smaller by as much as the two on the tightest side need.
+fn fitted(r: ui.CornerRadii, w: f32, h: f32) -> ui.CornerRadii {
+    let k: f32 = 1.0
+    for side in [(r.tl + r.tr, w), (r.bl + r.br, w), (r.tl + r.bl, h), (r.tr + r.br, h)] { if side.0 * k > side.1 { k = side.1 / side.0 } }
+    ui.CornerRadii { tl: r.tl * k, tr: r.tr * k, br: r.br * k, bl: r.bl * k }
+}
+
+fn known(t: raktui.Theme, id: ui.Id, b: ui.Box) -> Option<(f32, f32)> {
+    if b.w is .Fixed { pt: w } && b.h is .Fixed { pt: h } { return .Some((w, h)) }
+    t.size_of(id)
+}
+
+/// The layout a drawn box gives its children.
+@derive(Copy, Eq)
+pub enum Flow { Row, Col, Stack, Scroll }
+
+/// An open drawn box; close it with `close`.
+pub struct Drawn { outer: ui.Group, rim: Option<ui.Group>, inner: ui.Group, size: Option<(f32, f32)>, first: u64 }
+
+/// How high a box can be and still hold one line of words, in its middle.
+const LOW: f32 = 44.0
+
+/// Puts the words of a low box in its true middle: their capitals are as far from its top as from its foot. CSS centres the line, and
+/// a face whose letters do not stand in the middle of their line (Barlow, by a twentieth of its size) looks low in every button.
+/// Lines set one above the other keep their places, words on one baseline theirs, and a chip in a sentence the sentence's.
+fn even_words<Msg>(mut v: ui.View<Msg>, d: Drawn, wear: Wear) {
+    if wear.in_line || d.size is .Some((_, h)) && h > LOW { return }
+    even_from(mut v, d.first)
+}
+
+/// Puts the words declared since the tree was `first` long in the true middle of their lines.
+pub fn even_from<Msg>(mut v: ui.View<Msg>, first: u64) {
+    for i in first..v.decl.len() {
+        if !(v.decl.kind[i] is ui.engine.Kind.Text) || !(v.decl.h[i] is .Fixed { pt: _ }) { continue }
+        let up = v.decl.parent[i].to_u64()
+        match v.decl.kind[up] {
+            .Col { align: _ } => if up + 1 != i || v.decl.end[up].to_u64() > i + 1 { continue }
+            .Row { align } => if align == .Baseline { continue }
+            // With a line drawn under it or through it.
+            .Stack => if v.decl.end[up].to_u64() > i + 1 { continue }
+            _ => ()
+        }
+        let was = v.decl.styles[v.decl.style[i].to_u64()].clone()
+        if was.text_trim is .Cap { continue }
+        v.decl.style[i] = v.decl.intern_style(ui.engine.NO_SLOT, ui.Style { text_trim: .Cap, ..was })
+    }
+}
+
+/// Opens a box drawn as part `p`: its shadows, rings, fill and borders. `b` gives its size and how it lines its children
+/// up; `gap` and `pad` default to the part's. Children declared before `close` go inside it.
+pub fn open<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, flow: Flow, b: ui.Box, wear: Wear) -> Drawn {
+    let id = v.scope_id().child(key)
+    let outer = v.open_stack(key, outer_box(mut v, p, b, wear))
+    open_in(mut v, t, move outer, id, p, flow, b, wear)
+}
+
+/// Closes a box `open` opened, drawing the borders and rings that lie over its fill.
+pub fn close<Msg>(mut v: ui.View<Msg>, move d: Drawn, p: raktui.Part, wear: Wear) {
+    even_words(mut v, d, wear)
+    let Drawn { outer, rim, inner, size, first: _ } = move d
+    v.end(move inner)
+    if move rim is .Some(g) { v.end(move g) }
+    edges(mut v, p, wear.radii(p), size, wear)
+    v.end(move outer)
+}
+
+/// Whether a box drawn as `p` has its title in the line at its top. It is then `close_titled` that draws it.
+pub fn titled(t: raktui.Theme, p: raktui.Part) -> bool { t.manner.title_in_line && p.rule != .None && p.edge.top > 0.0 }
+
+/// `close`, with a title set into the frame's top line, a cell from its corner and a space on either side of it.
+pub fn close_titled<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move d: Drawn, p: raktui.Part, title: raktui.Part, words: str, wear: Wear) {
+    let Drawn { outer, rim, inner, size, first: _ } = move d
+    v.end(move inner)
+    if move rim is .Some(g) { v.end(move g) }
+    edges(mut v, p, wear.radii(p), size, wear)
+    v.row("title", ui.Box { h: .Fixed { pt: p.edge.top }, align: .Center, pad: ui.Insets { left: p.edge.left + t.manner.cell_w, top: 0.0, right: p.edge.right, bottom: 0.0 } }) { v =>
+        let ground = v.style(ui.Style { bg: p.bg })
+        let side = t.manner.cell_w
+        v.row("words", ui.Box { style: ground, w: .Hug, h: .Fill, align: .Center, pad: ui.Insets { left: side, top: 0.0, right: side, bottom: 0.0 } }) { v => raktui.text_coming(mut v, t, "t", title, words) }
+    }
+    v.end(move outer)
+}
+
+fn outer_box<Msg>(mut v: ui.View<Msg>, p: raktui.Part, b: ui.Box, wear: Wear) -> ui.Box {
+    let look = if wear.give is .Some(_) { ui.Style { bg: .Some(ui.Color.clear()) } } else { p.outer_style(wear.radii(p)) }
+    let style = v.style(raktui.moved_down(raktui.eased(ui.Style { fade_enter: wear.fades, ..look }, wear.ease()), p.shift_y))
+    let (x, y) = wear.give ?? (0.0, 0.0)
+    ui.Box { style, pad: ui.Insets { left: x, top: y, right: x, bottom: y }, w: b.w, h: b.h, min_w: b.min_w, max_w: b.max_w, min_h: b.min_h, max_h: b.max_h }
+}
+
+/// The rest of `open`, inside a stack the caller declared with `outer_box` and may have made a control.
+fn open_in<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move outer: ui.Group, id: ui.Id, p: raktui.Part, flow: Flow, b: ui.Box, wear: Wear) -> Drawn {
+    let (dx, dy) = wear.give ?? (0.0, 0.0)
+    let size: Option<(f32, f32)> = match known(t, id, b) { .Some((w, h)) => .Some((w - dx * 2.0, h - dy * 2.0)), .None => .None }
+    // The toolkit draws corners wider than their box as CSS does, but cuts by them as they are given.
+    let radii = if wear.clip && size is .Some((w, h)) { fitted(wear.radii(p), w, h) } else { wear.radii(p) }
+    paint_outside(mut v, p, radii, size, dx, dy)
+    soft_shadows(mut v, p, radii, wear)
+    let lit = p.lit()
+    let pad = less(if b.pad.specified { b.pad } else { p.insets() }, ui.Insets { left: dx, top: dy, right: dx, bottom: dy })
+    let fill = wear.bg ?? p.bg ?? ui.Color.clear()
+    let gradient: Option<ui.Gradient> = if wear.bg is .Some(_) { .None } else { p.gradient }
+    let cut: Option<(f32, f32)> = if flow is .Scroll || size is .None { .None } else { p.undercut(radii, wear) }
+    let ground = v.style(ui.Style { clip_children: lit || wear.clip, bg: .Some(if cut is .Some(_) { ui.Color.clear() } else { fill }), gradient, ..raktui.eased(p.style(radii), wear.ease()) })
+    // The toolkit's scroll box lays its content out inside its border, over and above its padding, so the border goes on
+    // a frame around it.
+    let rim: Option<ui.Group> = if flow is .Scroll { .Some(v.open_stack("rim", ui.Box { style: ground, h: .Fill, pad: p.edge })) } else { .None }
+    if lit && rim is .Some(_) { lights(mut v, p, radii, size, fill) }
+    if rim is .Some(_) && p.rimmed(radii, wear) is .Some(ink) && size is .Some((w, h)) { rim_fill(mut v, p, radii, w, h, ink, fill) }
+    let framed = flow is .Scroll
+    // On the frame that stays, not on what scrolls in it.
+    if framed && p.rule != .None && size is .Some((w, h)) { ruled(mut v, p, w, h) }
+    let within = if framed { less(pad, p.edge) } else { pad }
+    let inside = ui.Box {
+        style: if framed { v.style(ui.Style { bg: .Some(ui.Color.clear()), radius: grow(radii, 0.0 - p.edge.top), squircle: p.bends() }) } else { ground }
+        w: .Fill
+        h: .Fill
+        gap: if b.gap > 0.0 { b.gap } else if flow is .Col { p.row_gap } else { p.gap }
+        align: b.align
+        justify: b.justify
+        pad: within
+    }
+    let inner = match flow {
+        .Row => v.open_row("in", inside)
+        .Col => v.open_col("in", inside)
+        .Stack => v.open_stack("in", inside)
+        .Scroll => v.open_scroll("in", inside)
+    }
+    let first = if t.as_css { ui.NO_NODE.to_u64() } else { v.decl.len() }
+    if cut is .Some((x, y)) && size is .Some((w, h)) { raktui.bent(mut v, ui.PaintRect { at: ui.Rect.new(x, 0.0, w - x, h - y), fill, radius: radii.tl }, p.bends()) }
+    if lit && !framed { lights(mut v, p, radii, size, fill) }
+    if !framed && p.rule != .None && size is .Some((w, h)) { ruled(mut v, p, w, h) }
+    if !framed && p.rimmed(radii, wear) is .Some(ink) && size is .Some((w, h)) { rim_fill(mut v, p, radii, w, h, ink, fill) }
+    Drawn { outer: move outer, rim: move rim, inner: move inner, size, first }
+}
+
+/// A box drawn as part `p`, its children in `flow`.
+@inline
+pub fn box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, flow: Flow, b: ui.Box, body: |mut ui.View<Msg>| -> ()) {
+    let d = open(mut v, t, key, p, flow, b, Wear {})
+    body(mut v)
+    close(mut v, move d, p, Wear {})
+}
+
+/// The row at the foot of a box that wears `outer`, `p` itself: round at the bottom where that is, so that its ground does not
+/// show outside.
+@inline
+pub fn foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, outer: raktui.Part, justify: ui.Justify, body: |mut ui.View<Msg>| -> ()) {
+    let r = outer.radii
+    let wear = Wear { radii: .Some(ui.CornerRadii { bl: ui.nonneg_f32(r.bl - outer.edge.bottom), br: ui.nonneg_f32(r.br - outer.edge.bottom) }) }
+    let d = open(mut v, t, "foot", p, .Row, ui.Box { w: .Fill, h: .Hug, align: .Center, justify }, wear)
+    body(mut v)
+    close(mut v, move d, p, wear)
+}
+
+/// A box that is a control: pressing it anywhere, or Enter or Space on it, sends `msg`. The part it wears follows its
+/// state, and the body gets that part's record to draw its text in. `flags` are the toolkit's (`ui.CHECKED`, ...).
+@inline
+pub fn press<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, skin: raktui.PartId, b: ui.Box, label: str, flags: u8, wear: Wear, move msg: Msg,
+    body: |mut ui.View<Msg>, raktui.Part, raktui.State| -> (),
+) {
+    let id = v.scope_id().child(key)
+    let state = t.state(mut v, id)
+    let p = t.part_in(skin, state)
+    let share = if wear.gives == .Some(false) { 0.0 } else { t.give_of(skin, wear.gives == .Some(true)) }
+    let wear = wear.giving(mut v, t, key, share, known(t, id, b), state == .Press)
+    let outer = v.open_stack(key, outer_box(mut v, p, b, wear))
+    v.on_click(move msg)
+    v.describe(flags, label)
+    if wear.skip { raktui.tab_skip(mut v) }
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, wear)
+    body(mut v, p, state)
+    close(mut v, move d, p, wear)
+}
+
+/// A control that cannot be pressed now: drawn as `skin`, told to assistive technology as disabled.
+@inline
+pub fn hold<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, skin: raktui.PartId, b: ui.Box, label: str, wear: Wear,
+    body: |mut ui.View<Msg>, raktui.Part| -> (),
+) {
+    let id = v.scope_id().child(key)
+    let p = t.part(skin)
+    let outer = v.open_stack(key, outer_box(mut v, p, b, wear))
+    v.describe(ui.DISABLED, label)
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, wear)
+    body(mut v, p)
+    close(mut v, move d, p, wear)
+}
+
+/// One line of text in the part's face, size, colour and line height, as wide as it is.
+pub fn text<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, words: str) {
+    text_in(mut v, key, p, words, .Hug, p.fg)
+}
+
+/// Letters cut out of a thick plate: what they stand on shows in `under` below them.
+fn struck<Msg>(mut v: ui.View<Msg>, key: str, font: ui.Font, line: f32, up: f32, words: str, ink: ui.Color, under: ui.Color) {
+    let w = v.measure_text(words, font)
+    let left = ui.Font { align: .Left, ..font }
+    v.stack(key, ui.Box.fixed(w, line)) { v =>
+        v.describe(0u8, words)
+        for down in [2.0f32, 1.0, 0.0] { let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(0.0, up + down - 1.0, w + font.size_pt, line), color: if down > 0.0 { under } else { ink }, font: left }) }
+    }
+}
+
+/// Letters printed twice, the first time `aside` to the right and `down`, as two inks that do not quite meet.
+fn misprinted<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, words: str, ink: ui.Color, under: ui.Color) {
+    let font = ui.Font { align: .Left, ..p.font() }
+    let w = v.measure_text(words, font)
+    let up = 0.0 - p.low()
+    v.stack(key, ui.Box.fixed(w, p.line())) { v =>
+        v.describe(0u8, words)
+        for (x, y, color) in [(p.shift_x, p.shift_y, under), (0.0, 0.0, ink)] { let _ = v.paint_text(words, ui.PaintText { at: ui.Rect.new(x, up + y, w + font.size_pt, p.line()), color, font }) }
+    }
+}
+
+/// One line of text of a given width: `.Fill` to align it by the part's `text-align`.
+pub fn text_in<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, words: str, w: ui.Sizing, color: ui.Color) {
+    if p.cast is .Some(under) && w == .Hug && p.shift_x > 0.0 { return misprinted(mut v, key, p, if p.upper { words.upper() } else { words.clone() }, color, under) }
+    if p.cast is .Some(under) && w == .Hug { return struck(mut v, key, p.font(), p.line(), 0.0 - p.low(), words, color, under) }
+    let st = v.style(raktui.eased(ui.Style { font: p.font(), color: .Some(color) }, .Some(raktui.EASE_HOVER)))
+    let line = p.line()
+    // The toolkit cuts letters off at their box: a line lower than its letters keeps its place and gets a taller box.
+    if line < p.size * 1.3 {
+        let over = (p.size * 0.25).ceil()
+        v.row(key, ui.Box { w, h: .Fixed { pt: line }, align: .Center }) { v =>
+            let h: ui.Sizing = .Fixed { pt: line + over * 2.0 }
+            if p.upper { v.text_box("words", words.upper(), w, h, st) } else { v.text_box("words", words, w, h, st) }
+        }
+        return
+    }
+    let h: ui.Sizing = .Fixed { pt: line }
+    if p.upper { v.text_box(key, words.upper(), w, h, st) } else { v.text_box(key, words, w, h, st) }
+}
+
+/// Text that wraps to the width it is given. The part must be extracted as `prose`.
+pub fn prose<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, words: str) {
+    let st = v.style(raktui.eased(ui.Style { font: p.font(), color: .Some(p.fg) }, .Some(raktui.EASE_HOVER)))
+    if p.cast is .Some(under) && p.shift_x > 0.0 {
+        let said = if p.upper { words.upper() } else { words.clone() }
+        // Both as wide, for them to wrap alike.
+        v.stack(key, ui.Box { w: .Fill, h: .Hug }) { v =>
+            v.col("under", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: p.shift_x, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                v.decorative()
+                v.text_box("text", said, .Fill, .Hug, v.style(raktui.moved_down(ui.Style { font: p.font(), color: .Some(under) }, p.shift_y)))
+            }
+            v.col("over", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: p.shift_x, bottom: 0.0 } }) { v => v.text_box("text", said, .Fill, .Hug, st) }
+        }
+        return
+    }
+    if p.upper { v.text_box(key, words.upper(), .Fill, .Hug, st) } else { v.text_box(key, words, .Fill, .Hug, st) }
+}
+
+/// The arrow that points on, or back, where one reads from the right.
+fn facing(glyph: str) -> Option<str> {
+    let pairs = [(raktui.icons.ARROW_LEFT, raktui.icons.ARROW_RIGHT), (raktui.icons.CARET_LEFT, raktui.icons.CARET_RIGHT)]
+    for p in pairs {
+        if glyph == p.0 { return .Some(p.1.clone()) }
+        if glyph == p.1 { return .Some(p.0.clone()) }
+    }
+    .None
+}
+
+/// For what is drawn the same whichever side one reads from: a tick, a clock, a chart.
+pub fn upright<Msg>(mut v: ui.View<Msg>) -> ui.StyleId { v.style(raktui.sides_kept(ui.Style {})) }
+
+@derive(Copy, Eq)
+pub enum IconWeight { Regular, Bold, Fill }
+
+/// An icon from `raktui.icons`, `px` square.
+pub fn icon<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, px: f32, color: ui.Color, weight: IconWeight = .Regular) {
+    if raktui.from_right(v) && facing(glyph) is .Some(other) { return icon_as(mut v, key, other, px, color, weight) }
+    icon_as(mut v, key, glyph, px, color, weight)
+}
+
+fn icon_as<Msg>(mut v: ui.View<Msg>, key: str, glyph: str, px: f32, color: ui.Color, weight: IconWeight) {
+    if raktui.dot_of(v) > 0.0 && icon_squares(glyph, weight == .Fill) is .Some(rows) { return icon_blocks(mut v, key, rows, px, color) }
+    let face = match weight { .Regular => raktui.FACE_ICONS, .Bold => raktui.FACE_ICONS_BOLD, .Fill => raktui.FACE_ICONS_FILL }
+    let st = v.style(raktui.eased(ui.Style { font: ui.Font.sized(px, face), color: .Some(color) }, .Some(raktui.EASE_HOVER)))
+    v.text_box(key, glyph, .Fixed { pt: px }, .Fixed { pt: px }, st)
+    v.decorative()
+}
+
+/// The sign that something is at work: a ring that turns, or the characters the look has for it.
+pub fn busy<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part) {
+    if t.manner.busy.len() == 0 { return spinner(mut v, key, p) }
+    let ink = p.ink[1] ?? p.fg
+    v.stack(key, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h } }) { v =>
+        let at = beat(mut v, t, BEATS[0])
+        v.col("mid", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v => cells(mut v, t, "sign", p, busy_words(t, at), ink) }
+    }
+    v.decorative()
+}
+
+/// The busy ring: a circle with a quarter missing, turning. The part is the ring element: its size, border width and
+/// colours; the side without one, the top or the right, is where the ring starts out open.
+pub fn spinner<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part) {
+    let ink = p.ink[1] ?? p.fg
+    let turn: f32 = if p.ink[1] is .None && p.ink[0] is .Some(_) { 1.570796 } else { 0.0 }
+    let size = p.w
+    let width = p.edge.right
+    let sides = upright(mut v)
+    v.canvas_styled(key, ui.Size { w: size, h: size }, sides) { c, _ =>
+        c.arc(ui.canvas.Pt.new(size / 2.0, size / 2.0), (size - width) / 2.0, turn - 0.785398, turn + 3.926991, ui.canvas.StrokeStyle {
+            width
+            ink
+            drift: ui.canvas.Drift.Spin { rad_per_s: 8.9759 }
+        })
+    }
+    v.decorative()
+}

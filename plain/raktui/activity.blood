@@ -1,0 +1,445 @@
+/// What has happened to a record, newest last, with what people said about it, and the box they say it in.
+namespace raktui
+
+pub struct Reaction { pub emoji: str, pub count: u64 = 1, pub mine: bool = false }
+
+pub struct ActivityFile { pub name: str, pub size: str = "" }
+
+pub struct ActivityItem {
+    pub who: str
+    pub when: str
+    /// What they did, between their name and `target`. Empty for a comment, which says `body` instead.
+    pub did: str = ""
+    pub target: str = ""
+    pub tone: raktui.Tone = .Neutral
+    /// From `raktui.icons`; a commit's where empty.
+    pub icon: str = ""
+    /// Beside the name of whoever wrote a comment.
+    pub role: str = ""
+    /// `@handle` in it stands out.
+    pub body: str = ""
+    pub files: Vec<ActivityFile> = []
+    pub reactions: Vec<Reaction> = []
+}
+
+@derive(Show)
+pub enum ActivityEvent {
+    /// A comment's reactions opened to choose from, or closed.
+    Offer { item: u64 }
+    React { item: u64, emoji: str }
+    File { item: u64, file: u64 }
+}
+
+/// Adds someone's own reaction, or takes it back; one that nobody has left goes.
+pub fn toggle_reaction(mut all: Vec<Reaction>, emoji: str) {
+    for i in 0..all.len() {
+        if all[i].emoji != emoji { continue }
+        all[i].count = if !all[i].mine { all[i].count + 1 } else if all[i].count > 0 { all[i].count - 1 } else { 0 }
+        all[i].mine = !all[i].mine
+        if all[i].count == 0 { all.remove(i) ?? all[i].clone() }
+        return
+    }
+    all.push(Reaction { emoji: emoji.clone(), mine: true })
+}
+
+pub struct FeedSpec {
+    /// Said when nothing has happened.
+    pub empty: str = "No activity recorded yet."
+    /// The comment whose reactions are being chosen.
+    pub offering: Option<u64> = .None
+}
+
+/// The most a feed is high before it scrolls, `32rem` in the stylesheet.
+const FEED_TALL: f32 = 512.0
+
+/// The items one under another on a line. `name` is for assistive technology.
+pub fn activity_feed<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, items: Vec<ActivityItem>, spec: FeedSpec, send: |move ActivityEvent| -> Msg) {
+    let list = v.open_stack(key, ui.Box {})
+    let feed = v.open_scroll("feed", ui.Box { h: .Hug, max_h: FEED_TALL })
+    v.describe(0u8, name)
+    let add = ui.Id.none()
+    for i in 0..items.len() {
+        let made = feed_item(mut v, t, items[i], i, i + 1 == items.len(), spec.offering == .Some(i), send)
+        if spec.offering == .Some(i) { add = made }
+    }
+    if items.len() == 0 { feed_empty(mut v, t, t.say(spec.empty)) }
+    v.end(move feed)
+    // Out here, as what scrolls cuts off everything declared in it.
+    if spec.offering is .Some(i) && !add.is_none() {
+        raktui.anchored(mut v, t, "offer", add, raktui.AnchorSpec { side: .Top, along: .Start, gap: 4.0 }, send(.Offer { item: i })) { v, move _room =>
+            feed_emojis(mut v, t, i, send)
+        }
+    }
+    v.end(move list)
+}
+
+fn feed_empty<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, said: str) {
+    let mark = t.part(raktui.parts.workflows.EMPTY_MARK)
+    let words = t.part(raktui.parts.workflows.EMPTY_TEXT)
+    v.col("empty", ui.Box { gap: ui.nonneg_f32(words.y - mark.margin.top - mark.h) }) { v =>
+        feed_mark(mut v, t, raktui.parts.workflows.EMPTY_MARK, raktui.icons.CHAT_CIRCLE, .Regular)
+        raktui.text(mut v, "words", words, said)
+    }
+}
+
+fn feed_mark<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, skin: raktui.PartId, glyph: str, weight: raktui.IconWeight) {
+    let p = t.part(skin)
+    v.col("mark", ui.Box { w: .Hug, pad: p.margin }) { v =>
+        raktui.box(mut v, t, "disc", p, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v =>
+            raktui.icon(mut v, "glyph", glyph, t.part(raktui.parts.workflows.MARK_GLYPH).w, p.fg, weight)
+        }
+        v.decorative()
+    }
+}
+
+/// The answer is the button that offers its reactions, if it has one.
+fn feed_item<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, item: ActivityItem, i: u64, last: bool, offering: bool, send: |move ActivityEvent| -> Msg) -> ui.Id {
+    let add = ui.Id.none()
+    let event = item.did.len() > 0
+    let grid = t.part(raktui.parts.workflows.FEED_ITEM)
+    v.row_ix(i, ui.Box { h: .Hug, gap: grid.gap, align: .Start }) { v =>
+        // The line runs down beside what is said, however much that is.
+        let id = v.scope_id().child("what")
+        let tall = match t.size_of(id) { .Some(s) => s.1, .None => 0.0 }
+        let mark = t.part(if event { raktui.parts.workflows.MARK_NEUTRAL } else { raktui.parts.workflows.FACE })
+        let line = t.part(raktui.parts.workflows.CONNECTOR)
+        let top = mark.h + mark.margin.top + line.margin.top
+        let least = if last { mark.h + mark.margin.top } else { top + CONNECTOR_LEAST + line.margin.bottom }
+        v.col("rail", ui.Box { w: .Fixed { pt: t.part(raktui.parts.workflows.RAIL).w }, h: .Hug, align: .Center }) { v =>
+            if event { feed_mark(mut v, t, raktui.parts.workflows.MARK_NEUTRAL.plus(feed_tone(item.tone)), if item.icon.len() > 0 { item.icon } else { raktui.icons.GIT_COMMIT }, .Bold) }
+            else { feed_face(mut v, t, raktui.parts.workflows.FACE, raktui.parts.workflows.FACE_WORDS, item.who) }
+            if !last {
+                let run = tall - top - line.margin.bottom
+                let st = v.style(ui.Style { bg: line.bg })
+                v.col("run", ui.Box { w: .Hug, pad: line.margin }) { v => v.rect("line", ui.Box { style: st, w: .Fixed { pt: line.w }, h: .Fixed { pt: if run > CONNECTOR_LEAST { run } else { CONNECTOR_LEAST } } }) }
+                v.decorative()
+            }
+        }
+        v.stack("what", ui.Box { min_h: if event { least } else { 0.0 } }) { v =>
+            if event { feed_event(mut v, t, item, least) } else { add = feed_comment(mut v, t, item, i, offering, send) }
+        }
+    }
+    add
+}
+
+/// The least the line between two items is long, `0.875rem` in the stylesheet.
+const CONNECTOR_LEAST: f32 = 14.0
+
+fn feed_tone(tone: raktui.Tone) -> u64 { match tone { .Accent => 1, .Info => 2, .Good => 3, .Warning => 4, .Critical => 5, _ => 0 } }
+
+/// Somebody's initials on a disc.
+fn feed_face<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, skin: raktui.PartId, letters: raktui.PartId, who: str) {
+    let p = t.part(skin)
+    raktui.box(mut v, t, "face", p, .Row, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }) { v => raktui.text(mut v, "words", t.part(letters), raktui.initials(who)) }
+    v.decorative()
+}
+
+fn feed_event<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, item: ActivityItem, least: f32) {
+    let id = v.scope_id().child("row")
+    let over = v.hover_within(id)
+    raktui.box(mut v, t, "row", t.part_in(raktui.parts.workflows.EVENT, if over { .Hover } else { .Rest }), .Row, ui.Box { min_h: least, align: .Center }) { v =>
+        let words = raktui.parts.workflows.EVENT_TITLE
+        let tag = feed_tone(item.tone) * 2
+        // In a browser the chip's first piece stands on the words' baseline: its dot where it has one, its words where not.
+        let dotted = t.part(raktui.parts.workflows.TAG_DOT_NEUTRAL.plus(tag)).present
+        let by = t.part(if dotted { raktui.parts.workflows.DOTTED_WHO } else { raktui.parts.workflows.EVENT_WHO })
+        let line = t.part(if dotted { raktui.parts.workflows.DOTTED_TITLE } else { words })
+        let lift = if item.target.len() > 0 { line.h / 2.0 - by.y - by.h / 2.0 } else { 0.0 }
+        let runs: Vec<raktui.Run> = [raktui.Run { said: item.who.clone(), part: raktui.parts.workflows.EVENT_WHO, lift }, raktui.Run { said: " ${item.did}", part: words, lift }]
+        if item.target.len() > 0 {
+            runs.push(raktui.Run { said: " ", part: words })
+            runs.push(raktui.Run { said: item.target.clone(), part: raktui.parts.workflows.TAG_NEUTRAL.plus(tag), chip: true, dot: .Some(raktui.parts.workflows.TAG_DOT_NEUTRAL.plus(tag)) })
+        }
+        raktui.rich(mut v, t, "words", t.part(words), runs)
+        raktui.text(mut v, "when", t.part(raktui.parts.workflows.TIME), item.when)
+    }
+}
+
+/// `body` in runs, each `@handle` in its own look.
+fn mention_runs(body: str) -> Vec<raktui.Run> {
+    let out: Vec<raktui.Run> = []
+    let from: u64 = 0
+    let i: u64 = 0
+    while i < body.len() {
+        let to = i + 1
+        if body.byte(i) == '@' { while to < body.len() && mention_byte(body.byte(to)) { to += 1 } }
+        if to > i + 1 {
+            if i > from { out.push(raktui.Run { said: body[from..i].clone(), part: raktui.parts.workflows.COMMENT_BODY }) }
+            out.push(raktui.Run { said: body[i..to].clone(), part: raktui.parts.workflows.MENTION, chip: true })
+            from = to
+        }
+        i = to
+    }
+    if from < body.len() { out.push(raktui.Run { said: body[from..body.len()].clone(), part: raktui.parts.workflows.COMMENT_BODY }) }
+    out
+}
+
+fn mention_byte(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-' }
+
+fn feed_comment<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, item: ActivityItem, i: u64, offering: bool, send: |move ActivityEvent| -> Msg) -> ui.Id {
+    let card = t.part(raktui.parts.workflows.COMMENT)
+    let room = v.open_col("room", ui.Box { pad: card.margin })
+    let on = raktui.open(mut v, t, "card", card, .Col, ui.Box {}, raktui.Wear {})
+    feed_words(mut v, t, item)
+    if item.files.len() > 0 {
+        v.row("files", ui.Box { gap: t.part(raktui.parts.workflows.FILES).gap }) { v =>
+            for n in 0..item.files.len() { feed_file(mut v, t, item.files[n], n, send(.File { item: i, file: n })) }
+        }
+    }
+    let row = v.open_row("reactions", ui.Box { align: .Center, gap: t.part(raktui.parts.workflows.REACTIONS).gap })
+    for r in item.reactions { feed_reaction(mut v, t, r, send(.React { item: i, emoji: r.emoji.clone() })) }
+    let add = v.scope_id().child("add")
+    feed_offer(mut v, t, offering, send(.Offer { item: i }))
+    v.end(move row)
+    raktui.close(mut v, move on, card, raktui.Wear {})
+    v.end(move room)
+    add
+}
+
+fn feed_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, item: ActivityItem) {
+    v.row("head", ui.Box { align: .Center, justify: .SpaceBetween, gap: t.part(raktui.parts.workflows.COMMENT_HEAD).gap }) { v =>
+        let who = t.part(raktui.parts.workflows.COMMENT_WHO)
+        v.row("who", ui.Box { w: .Hug, align: .Center, gap: who.gap }) { v =>
+            raktui.text(mut v, "name", who, item.who)
+            if item.role.len() > 0 { raktui.text(mut v, "role", t.part(raktui.parts.workflows.COMMENT_ROLE), item.role) }
+        }
+        raktui.text(mut v, "when", t.part(raktui.parts.workflows.TIME), item.when)
+    }
+    if item.body.len() > 0 { raktui.rich(mut v, t, "body", t.part(raktui.parts.workflows.COMMENT_BODY), mention_runs(item.body)) }
+}
+
+fn feed_file<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, file: ActivityFile, n: u64, move msg: Msg) {
+    raktui.press(mut v, t, "file$n", raktui.parts.workflows.FILE, ui.Box { w: .Hug, align: .Center }, file.name, 0u8, raktui.Wear {}, move msg) { v, p, _ =>
+        raktui.icon(mut v, "glyph", raktui.icons.FILE_TEXT, t.part(raktui.parts.workflows.FILE_GLYPH).w, p.fg)
+        raktui.text(mut v, "name", p, file.name)
+        if file.size.len() > 0 { raktui.text(mut v, "size", t.part(raktui.parts.workflows.FILE_SIZE), file.size) }
+    }
+}
+
+fn feed_reaction<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, r: Reaction, move msg: Msg) {
+    let skin = if r.mine { raktui.parts.workflows.REACTED } else { raktui.parts.workflows.REACTION }
+    let count = t.part(if r.mine { raktui.parts.workflows.REACTED_COUNT } else { raktui.parts.workflows.REACTION_COUNT })
+    raktui.press(mut v, t, r.emoji, skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, "${r.emoji} ${r.count}", if r.mine { ui.CHECKED } else { 0u8 }, raktui.Wear {}, move msg) { v, p, _ =>
+        raktui.emoji(mut v, t, "emoji", p, r.emoji)
+        raktui.text(mut v, "count", count, "${r.count}")
+    }
+}
+
+fn feed_offer<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, offering: bool, move msg: Msg) {
+    let p = t.part(raktui.parts.workflows.REACT)
+    let square = ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center }
+    raktui.press(mut v, t, "add", raktui.parts.workflows.REACT, square, t.say("Add emoji reaction"), if offering { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, move msg) { v, q, _ =>
+        raktui.icon(mut v, "glyph", raktui.icons.SMILEY, t.part(raktui.parts.workflows.REACT_GLYPH).w, q.fg)
+    }
+}
+
+fn feed_emojis<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, send: |move ActivityEvent| -> Msg) {
+    let panel = t.part(raktui.parts.workflows.PICKER)
+    raktui.box(mut v, t, "panel", panel, .Row, ui.Box { w: .Hug, align: .Center, gap: panel.row_gap }) { v =>
+        for emoji in raktui.EMOJI { feed_emoji(mut v, t, emoji, send(.React { item: i, emoji: emoji.clone() })) }
+    }
+}
+
+fn feed_emoji<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, emoji: str, move msg: Msg) {
+    let p = t.part(raktui.parts.workflows.EMOJI)
+    raktui.press(mut v, t, emoji, raktui.parts.workflows.EMOJI, ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, align: .Center, justify: .Center, pad: ui.Insets.zero() }, emoji, 0u8, raktui.Wear {}, move msg) { v, q, _ => raktui.emoji(mut v, t, "t", q, emoji) }
+}
+
+/// Someone a comment can mention.
+pub struct Mate { pub name: str, pub handle: str, pub role: str = "" }
+
+/// A comment being written.
+pub struct ComposerState {
+    pub draft: raktui.Draft = raktui.Draft {}
+    /// Being sent: nothing else is until it is answered.
+    pub busy: bool = false
+    /// The person the keyboard is at in the list of mentions, among those it shows.
+    pub lit: u64 = 0
+    /// The `@` whose list was closed with Escape, by its place in the text and one more.
+    pub shut: u64 = 0
+    /// What was sent, to tell it from what was written since.
+    pub sent: str = ""
+}
+
+@derive(Show)
+pub enum ComposerEvent {
+    Write(raktui.Draft)
+    /// The button that begins a mention.
+    Mention
+    Attach
+    Move { down: bool }
+    /// One of the people shown, by the place in the list.
+    Pick { ix: u64 }
+    Close
+    Send
+}
+
+pub struct ComposerSpec {
+    pub placeholder: str = "Leave a comment… Type @ to mention a teammate"
+    pub label: str = "Comment"
+    /// Shows a button to attach a file.
+    pub attaches: bool = false
+    /// Lists the people to mention whatever has the keyboard: for specimens.
+    pub listed: bool = false
+}
+
+/// Where the `@` being typed after stands and what has been typed after it, or none.
+fn ComposerState.asking(s: ComposerState) -> Option<(u64, str)> {
+    let text = s.draft.text
+    if s.draft.anchor != s.draft.caret { return .None }
+    let i = s.draft.caret
+    while i > 0 && text.byte(i - 1) != ' ' && text.byte(i - 1) != '\n' {
+        i -= 1
+        if text.byte(i) != '@' { continue }
+        if i > 0 && mention_byte(text.byte(i - 1)) || s.shut == i + 1 { return .None }
+        return .Some((i, text[i + 1..s.draft.caret].clone()))
+    }
+    .None
+}
+
+/// The people the list shows for what has been typed after the `@`, by their places in `mates`.
+pub fn ComposerState.shown(s: ComposerState, mates: [Mate]) -> Vec<u64> {
+    let .Some((_, typed)) = s.asking() else { return [] }
+    let sought = typed.lower()
+    let out: Vec<u64> = []
+    for i in 0..mates.len() { if mates[i].name.lower().contains(sought) || mates[i].handle.lower().contains(sought) || mates[i].role.lower().contains(sought) { out.push(i) } }
+    out
+}
+
+/// Takes what someone did; the answer is the comment to send now, if there is one.
+pub fn ComposerState.take(mut s: ComposerState, mates: [Mate], ev: ComposerEvent) -> Option<str> {
+    match ev {
+        .Write(d) => {
+            if d.text != s.draft.text {
+                s.lit = 0
+                s.shut = 0
+            }
+            s.draft = d.clone()
+        }
+        .Mention => {
+            let at = s.draft.from()
+            let apart = at > 0 && s.draft.text.byte(at - 1) != ' ' && s.draft.text.byte(at - 1) != '\n'
+            s.draft = s.draft.insert(if apart { " @" } else { "@" })
+            s.lit = 0
+            s.shut = 0
+        }
+        .Attach => ()
+        .Move { down } => {
+            let n = s.shown(mates).len()
+            if n > 0 { s.lit = if down { (s.lit + 1) % n } else { (s.lit + n - 1) % n } }
+        }
+        .Pick { ix } => {
+            let shown = s.shown(mates)
+            if s.asking() is .Some((at, _)) && ix < shown.len() {
+                let whole = raktui.Draft { anchor: at, ..s.draft.clone() }
+                s.draft = whole.insert("@${mates[shown[ix]].handle} ")
+                s.lit = 0
+            }
+        }
+        .Close => if s.asking() is .Some((at, _)) { s.shut = at + 1 }
+        .Send => {
+            let words = s.draft.text.trim()
+            if words.len() == 0 || s.busy { return .None }
+            s.busy = true
+            s.sent = s.draft.text.clone()
+            return .Some(words)
+        }
+    }
+    .None
+}
+
+/// Whether the comment was taken. Words written while it was on its way stay, for the next one.
+pub fn ComposerState.answer(mut s: ComposerState, ok: bool) {
+    if ok && s.draft.text == s.sent { s.draft = raktui.Draft {} }
+    s.busy = false
+}
+
+/// What has the keyboard in the composer keyed `key` in `scope`, for `cmds.focus` after `.Mention` and `.Pick`.
+pub fn composer_input(scope: ui.Id, key: str) -> ui.Id { raktui.area_input(scope.child(key).child("in"), "area") }
+
+/// A box to write a comment in. `@` lists `mates` to choose from; Command or Control with Enter sends.
+pub fn comment_composer<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, mates: Vec<Mate>, s: ComposerState, spec: ComposerSpec, send: |move ComposerEvent| -> Msg) {
+    let skin = raktui.parts.workflows.COMPOSER
+    let id = v.scope_id().child(key)
+    let input = composer_input(v.scope_id(), key)
+    let wear = raktui.Wear { clip: true }
+    let shown = s.shown(mates)
+    // Pressing someone in the list takes the focus from the text; the list stays for as long as the pointer is on it.
+    let list = v.scope_id().child("$key-mates")
+    let typing = t.live.typing == input
+    let listed = shown.len() > 0 && (spec.listed || typing || v.hover_within(list))
+    let p = t.part_in(skin, if listed || typing { .Focus } else { raktui.field_state(mut v, t, id, input) })
+    let whole = raktui.open(mut v, t, key, p, .Col, ui.Box {}, wear)
+    if typing {
+        v.key(.Enter, ui.Mods { ctrl: true }, send(.Send))
+        v.key(.Enter, ui.Mods { cmd: true }, send(.Send))
+    }
+    if listed {
+        v.key(.Up, ui.Mods {}, send(.Move { down: false }))
+        v.key(.Down, ui.Mods {}, send(.Move { down: true }))
+        v.key(.Enter, ui.Mods {}, send(.Pick { ix: s.lit }))
+        v.key(.Escape, ui.Mods {}, send(.Close))
+    }
+    raktui.area(mut v, t, "area", t.say("Write a comment"), s.draft, false, raktui.TextAreaSpec { placeholder: t.say(spec.placeholder), bare: .Some(raktui.parts.workflows.COMPOSER_AREA), yields: listed }) { move d => send(.Write(move d)) }
+    raktui.box(mut v, t, "bar", t.part(raktui.parts.workflows.COMPOSER_BAR), .Row, ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+        v.row("tools", ui.Box { w: .Hug, align: .Center, gap: t.part(raktui.parts.workflows.COMPOSER_TOOLS).gap }) { v =>
+            if mates.len() > 0 { composer_tool(mut v, t, "mention", t.say("Mention"), raktui.icons.AT, .Bold, send(.Mention)) }
+            if spec.attaches { composer_tool(mut v, t, "attach", t.say("Attach"), raktui.icons.PAPERCLIP, .Regular, send(.Attach)) }
+            let keys = t.part(raktui.parts.workflows.KEYS)
+            v.row("keys", ui.Box { w: .Hug, gap: keys.gap, pad: keys.margin }) { v =>
+                raktui.kbd(mut v, t, "mod", "⌘")
+                raktui.kbd(mut v, t, "enter", "↵")
+            }
+            v.decorative()
+        }
+        let empty = s.draft.text.trim().len() == 0
+        raktui.button(mut v, t, "send", t.say(spec.label), raktui.ButtonSpec { variant: .Primary, size: .Sm, trailing: raktui.icons.PAPER_PLANE_TILT, icon_weight: .Bold, icon_px: t.part(raktui.parts.workflows.SEND_GLYPH).w, disabled: empty || s.busy }, send(.Send))
+    }
+    raktui.close(mut v, move whole, p, wear)
+    if listed { composer_mates(mut v, t, key, input, mates, shown, s, send) }
+}
+
+fn composer_tool<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, glyph: str, weight: raktui.IconWeight, move msg: Msg) {
+    let skin = raktui.parts.workflows.TOOL
+    raktui.press(mut v, t, key, skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, label, 0u8, raktui.Wear {}, move msg) { v, p, _ =>
+        raktui.icon(mut v, "glyph", glyph, t.part(raktui.parts.workflows.TOOL_GLYPH).w, p.fg, weight)
+        raktui.text(mut v, "words", p, label)
+    }
+}
+
+/// The people to mention, over the `@` they are listed for.
+fn composer_mates<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, input: ui.Id, mates: [Mate], shown: Vec<u64>, s: ComposerState, send: |move ComposerEvent| -> Msg) {
+    let .Some((at, _)) = s.asking() else { return }
+    let .Some(place) = t.place_of(input) else { return }
+    let p = t.part(raktui.parts.workflows.COMPOSER_AREA)
+    let pad = p.insets()
+    let lines = raktui.wrap(s.draft.text, place.w - pad.left - pad.right) { move run => v.measure_text(run, p.font()) }
+    let n = raktui.line_at(lines, at)
+    let x = v.measure_text(s.draft.text[lines[n].from..at], p.font())
+    let from = if n > s.draft.top { n - s.draft.top } else { 0 }
+    // As tall as the font's letters are, which words in the middle of others tell, in the middle of their line.
+    let word = t.part(raktui.parts.workflows.EVENT_WHO)
+    let tall = (p.size * word.h / word.size * 2.0).round() / 2.0
+    let spot = ui.Rect { x: place.x + pad.left + x, y: place.y + pad.top + p.line() * from.to_f32() + (p.line() - tall) / 2.0, w: 1.0, h: tall }
+    let layer = raktui.open_layer(mut v, t, "$key-mates", false)
+    let held = open_spot_at(mut v, t, spot, raktui.AnchorSpec { side: .Top, along: .Start, gap: 6.0, min_w: t.part(raktui.parts.workflows.MATES).w })
+    let panel = t.part(raktui.parts.workflows.MATES)
+    raktui.box(mut v, t, "list", panel, .Col, ui.Box {}) { v =>
+        v.describe(0u8, t.say("Mention suggestions"))
+        for i in 0..shown.len() { composer_mate(mut v, t, mates[shown[i]], i, s.lit == i, send(.Pick { ix: i })) }
+    }
+    close_spot(mut v, move held)
+    raktui.close_layer(mut v, move layer)
+}
+
+fn composer_mate<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, mate: Mate, i: u64, lit: bool, move msg: Msg) {
+    let p = t.part(if lit { raktui.parts.workflows.MATE_ON } else { raktui.parts.workflows.MATE })
+    choice_hit(mut v, t, "m$i", .Stack, ui.Box { h: .Fixed { pt: p.h } }, "${mate.name}, @${mate.handle}", ui.SELECTABLE | (if lit { ui.SELECTED } else { 0u8 }), false, move msg, { _v => }) { v, _ =>
+        raktui.box(mut v, t, "row", p, .Row, ui.Box { h: .Fill, align: .Center }) { v =>
+            feed_face(mut v, t, raktui.parts.workflows.MATE_FACE, raktui.parts.workflows.MATE_WORDS, mate.name)
+            raktui.text(mut v, "name", t.part(raktui.parts.workflows.MATE_NAME), mate.name)
+            raktui.text(mut v, "handle", t.part(raktui.parts.workflows.MATE_HANDLE), "@${mate.handle}")
+            if mate.role.len() > 0 { v.row("role", ui.Box { justify: .End }) { v => raktui.text(mut v, "words", t.part(raktui.parts.workflows.MATE_ROLE), mate.role) } }
+        }
+    }
+}

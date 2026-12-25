@@ -1,0 +1,350 @@
+/// A choice, or several, from a list that opens under a button: mistri's Select, MultiSelect and Dropdown.
+namespace raktui
+
+pub struct SelectSpec {
+    /// What the button says while nothing is chosen.
+    pub placeholder: str = "—"
+    pub size: raktui.ControlSize = .Md
+    /// Asks for ends rounded to a pill. A look with square controls keeps them square.
+    pub pill: bool = false
+    pub wrong: bool = false
+    pub disabled: bool = false
+    /// Stands in `raktui.field`: as wide as the form's other fields.
+    pub framed: bool = false
+    /// Things to do instead of choosing, under a line at the end of the list. One pressed sends `Pick.Action`.
+    pub actions: Vec<str> = []
+}
+
+/// One choice from `options`. `label` names the button to assistive technology.
+pub fn select<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, options: Vec<raktui.ListOption>, chosen: Option<u64>, state: raktui.ListState,
+    spec: SelectSpec, send: |move raktui.Picked| -> Msg,
+) {
+    let one: Vec<u64> = match chosen { .Some(ix) if ix < options.len() => [ix], _ => [] }
+    select_box(mut v, t, key, label, options, one, state, spec, false, send)
+}
+
+/// Several choices from `options`: the list stays open while it is chosen from, and the button says them all.
+pub fn multi_select<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, options: Vec<raktui.ListOption>, chosen: Vec<u64>, state: raktui.ListState,
+    spec: SelectSpec, send: |move raktui.Picked| -> Msg,
+) {
+    let known: Vec<u64> = [i for i in 0..options.len() if select_has(chosen, i)]
+    select_box(mut v, t, key, label, options, known, state, spec, true, send)
+}
+
+fn select_has(chosen: Vec<u64>, ix: u64) -> bool {
+    for c in chosen { if c == ix { return true } }
+    false
+}
+
+fn select_pieces(options: Vec<raktui.ListOption>, actions: Vec<str>, h: f32) -> Vec<ListPiece> {
+    let out: Vec<ListPiece> = [ListPiece { label: o.label.clone(), can: !o.disabled, h } for o in options]
+    for a in actions { out.push(ListPiece { label: a.clone(), kind: .Action, h }) }
+    out
+}
+
+/// What a press or Enter on option `ix` does.
+fn select_take(state: ListState, count: u64, several: bool, ix: u64) -> Picked {
+    if ix >= count { return Picked { state: state.shut(), pick: .Action { ix: ix - count } } }
+    let next = if several { ListState { lit: .Some(ix), ..state.clone() } } else { state.shut() }
+    Picked { state: next, pick: .Option { ix } }
+}
+
+/// The answer of the button and its list to a key, or none if the key is not for them.
+fn select_key(pieces: Vec<ListPiece>, count: u64, chosen: Vec<u64>, several: bool, s: ListState, e: ui.InputEvent) -> Option<Picked> {
+    let order = list_order(pieces)
+    let on: Option<u64> = if chosen.len() > 0 { .Some(chosen[0]) } else { .None }
+    if e.kind is .Key { key, repeat: _ } && !e.mods.cmd && !e.mods.ctrl {
+        if !s.open {
+            match key {
+                .Down | .Up | .Enter => return .Some(just(s.lighting(if list_find(order, on) is .Some(_) { on } else if key == .Up { list_last(order) } else { list_first(order) })))
+                .Home => return .Some(just(s.lighting(list_first(order))))
+                .End => return .Some(just(s.lighting(list_last(order))))
+                _ => ()
+            }
+        } else {
+            match key {
+                .Escape | .Tab => return .Some(just(s.shut()))
+                .Up if e.mods.opt => return .Some(if s.lit is .Some(ix) && !several { select_take(s, count, several, ix) } else { just(s.shut()) })
+                .Down | .Up => return .Some(just(s.lighting(list_next(order, s.lit, key == .Up))))
+                .Home | .PageUp => return .Some(just(s.lighting(list_first(order))))
+                .End | .PageDown => return .Some(just(s.lighting(list_last(order))))
+                .Enter => return .Some(if s.lit is .Some(ix) { select_take(s, count, several, ix) } else { just(s.shut()) })
+                _ => ()
+            }
+        }
+    }
+    let text = typed_text(e)
+    if text.len() == 0 { return .None }
+    let word = s.seeking(text, e.time_ns)
+    // A space is a letter while a word that goes on with it is being typed, and otherwise a press.
+    if text == " " && (word == " " || list_seek(pieces, order, if s.open { s.lit } else { on }, word) is .None) {
+        let s = ListState { sought: "", ..s.clone() }
+        if !s.open { return .Some(just(s.lighting(if list_find(order, on) is .Some(_) { on } else { list_first(order) }))) }
+        return .Some(if s.lit is .Some(ix) { select_take(s, count, several, ix) } else { just(s.shut()) })
+    }
+    let found = list_seek(pieces, order, if s.open { s.lit } else { on }, word)
+    let next = ListState { sought: word, sought_at: e.time_ns, ..s.clone() }
+    let .Some(ix) = found else { return .Some(just(move next)) }
+    if s.open { return .Some(just(next.lighting(.Some(ix)))) }
+    if several || ix >= count { return .Some(just(move next)) }
+    .Some(Picked { state: move next, pick: .Option { ix } })
+}
+
+/// The box of the closed button, in its size and state.
+fn select_skin(t: raktui.Theme, spec: SelectSpec, open: bool, state: raktui.State) -> raktui.Part {
+    let sized = raktui.parts.selects.TRIGGER_XS.plus(spec.size.ix())
+    let base = t.part(if spec.framed { raktui.parts.selects.TRIGGER_FRAMED } else { sized })
+    let look = if spec.disabled { t.part(raktui.parts.selects.TRIGGER_OFF) } else if spec.wrong { t.part_in(raktui.parts.selects.TRIGGER_WRONG, state) }
+        else if open { t.part(raktui.parts.selects.TRIGGER_OPEN) }
+        else if spec.framed && state != .Focus { base } else { t.part_in(sized, state) }
+    dressed_as(base, look)
+}
+
+fn select_box<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, options: Vec<raktui.ListOption>, chosen: Vec<u64>, state: raktui.ListState,
+    spec: SelectSpec, several: bool, send: |move raktui.Picked| -> Msg,
+) {
+    v.stack(key, ui.Box { w: if spec.framed { .Fill } else { .Hug }, h: .Hug }) { v =>
+        let id = v.scope_id().child("button")
+        let open = state.open && !spec.disabled
+        let look = if spec.disabled { raktui.State.Rest } else { t.state(mut v, id) }
+        let p = select_skin(t, spec, open, look)
+        let wear = raktui.Wear { radii: if spec.pill { .Some(t.part(raktui.parts.selects.TRIGGER_PILL).radii) } else { .None } }
+        let b = ui.Box { w: if spec.framed { .Fill } else { .Hug }, h: .Fixed { pt: finger(mut v, t, p.h, false) }, align: .Center, justify: if spec.framed { .SpaceBetween } else { .Start } }
+        let pieces = select_pieces(options, spec.actions, t.part(raktui.parts.selects.SELECT_ITEM).h)
+        let on: Option<u64> = if chosen.len() > 0 { .Some(chosen[0]) } else { .None }
+        let state = list_settled(t, list_window(v, "list").child("rows"), list_plan(pieces, ListMeasure {}), state, state.lit)
+        let outer = v.open_stack("button", outer_box(mut v, p, b, wear))
+        if spec.disabled { v.describe(ui.DISABLED, label) } else {
+            v.on_click(send(just(if state.open { state.shut() } else { state.lighting(on) })))
+            v.describe(if open { ui.EXPANDED } else { 0u8 }, label)
+        }
+        let d = open_in(mut v, t, move outer, id, p, .Row, b, wear)
+        if !spec.disabled { forge_field(mut v, t, id, p, open, look) }
+        select_value(mut v, t, options, chosen, several, open, spec, p)
+        raktui.close(mut v, move d, p, wear)
+        if !spec.disabled {
+            v.on_input { move e => match select_key(pieces, options.len(), chosen, several, state, e) { .Some(answer) => .Send(send(move answer)), .None => .Pass } }
+        }
+        if open { select_list(mut v, t, id, options, pieces, chosen, state, spec, several, send) }
+    }
+}
+
+/// The same dressed as `skin` and keyed `button` in this scope, for a control that is made of more than a select.
+fn select_worn<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, label: str, options: Vec<raktui.ListOption>, at: Option<u64>, state: raktui.ListState, skin: raktui.PartId, spec: SelectSpec,
+    send: |move raktui.Picked| -> Msg,
+) {
+    let id = v.scope_id().child("button")
+    let p = t.part_in(skin, if spec.disabled { .Rest } else { t.state(mut v, id) })
+    let pieces = select_pieces(options, [], t.part(raktui.parts.selects.SELECT_ITEM).h)
+    let chosen: Vec<u64> = if at is .Some(ix) { [ix] } else { [] }
+    let state = list_settled(t, list_window(v, "list").child("rows"), list_plan(pieces, ListMeasure {}), state, state.lit)
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: finger(mut v, t, p.h, false) }, align: .Center }
+    let outer = v.open_stack("button", outer_box(mut v, p, b, raktui.Wear {}))
+    if spec.disabled { v.describe(ui.DISABLED, label) } else {
+        v.on_click(send(just(if state.open { state.shut() } else { state.lighting(at) })))
+        v.describe(if state.open { ui.EXPANDED } else { 0u8 }, label)
+    }
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+    select_value(mut v, t, options, chosen, false, state.open, spec, p)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if spec.disabled { return }
+    v.on_input { move e => match select_key(pieces, options.len(), chosen, false, state, e) { .Some(answer) => .Send(send(move answer)), .None => .Pass } }
+    if state.open { select_list(mut v, t, id, options, pieces, chosen, state, spec, false, send) }
+}
+
+/// The same behind the browser's own select, dressed as `skin`: keyed `button` in this scope, for a control that is made of more than a select.
+/// `shown` is the state it is drawn in when that is not its own.
+fn select_bare<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, label: str, options: Vec<raktui.ListOption>, at: u64, state: raktui.ListState, skin: raktui.PartId, b: ui.Box,
+    spec: SelectSpec, shown: Option<raktui.State>, send: |move raktui.Picked| -> Msg,
+) {
+    let id = v.scope_id().child("button")
+    let look = shown ?? t.state(mut v, id)
+    let p = t.part_in(skin, look)
+    let pieces = select_pieces(options, [], t.part(raktui.parts.selects.SELECT_ITEM).h)
+    let chosen: Vec<u64> = if at < options.len() { [at] } else { [] }
+    let on: Option<u64> = if at < options.len() { .Some(at) } else { .None }
+    let state = list_settled(t, list_window(v, "list").child("rows"), list_plan(pieces, ListMeasure {}), state, state.lit)
+    let outer = v.open_stack("button", outer_box(mut v, p, b, raktui.Wear {}))
+    if spec.disabled { v.describe(ui.DISABLED, label) } else {
+        v.on_click(send(just(if state.open { state.shut() } else { state.lighting(on) })))
+        v.describe(if state.open { ui.EXPANDED } else { 0u8 }, label)
+    }
+    // The browser keeps 4 points before the words, and as much after its mark whatever the padding says.
+    let pad = ui.Insets { left: p.insets().left + 4.0, top: 0.0, right: 3.4, bottom: 0.0 }
+    let b = ui.Box { pad, ..b }
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+    select_bare_face(mut v, p, if at < options.len() { options[at].label } else { spec.placeholder })
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    if spec.disabled { return }
+    v.on_input { move e => match select_key(pieces, options.len(), chosen, false, state, e) { .Some(answer) => .Send(send(move answer)), .None => .Pass } }
+    if state.open { select_list(mut v, t, id, options, pieces, chosen, state, spec, false, send) }
+}
+
+/// What the browser's own select says, and its mark.
+fn select_bare_face<Msg>(mut v: ui.View<Msg>, p: raktui.Part, said: str) {
+    // On the line the words of a text input as high would stand on.
+    let top = p.edge.top + ((p.h - p.edge.top - p.edge.bottom - p.size * 1.5) / 2.0).floor()
+    field_still(mut v, "value", ui.Insets { left: 0.0, top, right: 0.0, bottom: top }, raktui.Part { lead: p.size * 1.5, ..p.clone() }, said)
+    v.canvas("caret", ui.Size { w: 10.0, h: 6.0 }) { c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.1, ink: p.fg }
+        c.line(ui.canvas.Pt.new(1.05, 0.6), ui.canvas.Pt.new(5.35, 4.9), st)
+        c.line(ui.canvas.Pt.new(4.65, 4.9), ui.canvas.Pt.new(8.95, 0.6), st)
+    }
+    v.decorative()
+}
+
+/// What the button says: the marks of a single choice, then the words, then the caret.
+fn select_value<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, options: Vec<raktui.ListOption>, chosen: Vec<u64>, several: bool, open: bool, spec: SelectSpec, p: raktui.Part) {
+    if !several && chosen.len() > 0 {
+        let o = options[chosen[0]]
+        if o.swatches.len() > 0 { select_swatches(mut v, t, o.swatches) }
+        if o.icon.len() > 0 {
+            let icon = t.part(raktui.parts.selects.VALUE_ICON)
+            raktui.icon(mut v, "icon", o.icon, icon.w, if spec.disabled { p.fg } else { icon.fg })
+        }
+    }
+    let words = ""
+    for ix in chosen { words = if words.len() > 0 { "$words, ${options[ix].label}" } else { options[ix].label.clone() } }
+    let empty = chosen.len() == 0
+    let line = t.part(raktui.parts.selects.VALUE_XS.plus(spec.size.ix()))
+    let ink = if spec.disabled { p.fg } else if empty { t.part(raktui.parts.selects.VALUE_NONE).fg } else { line.fg }
+    let said = raktui.Part { size: p.size, lead: if spec.framed { p.lead } else { line.lead }, face: p.face, track: p.track, ..line.to_owned() }
+    raktui.text_in(mut v, "value", said, if empty { spec.placeholder } else { words }, if spec.framed { .Fill } else { .Hug }, ink)
+    let caret = t.part(if spec.disabled { raktui.parts.selects.TRIGGER_CARET_OFF } else { raktui.parts.selects.TRIGGER_CARET })
+    select_caret(mut v, "caret", caret.w, open, caret.bg ?? caret.fg)
+}
+
+/// mistri's `--ui-icon-chevron`, a line 2 wide with square ends on a 24 grid, upside down over an open list.
+fn select_caret<Msg>(mut v: ui.View<Msg>, key: str, px: f32, up: bool, ink: ui.Color) {
+    let k = px / 24.0
+    let (high, low) = if up { (15.707 * k, 8.293 * k) } else { (8.293 * k, 15.707 * k) }
+    v.canvas(key, ui.Size { w: px, h: px }) { c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink }
+        c.line(ui.canvas.Pt.new(5.293 * k, high), ui.canvas.Pt.new(12.707 * k, low), st)
+        c.line(ui.canvas.Pt.new(11.293 * k, low), ui.canvas.Pt.new(18.707 * k, high), st)
+    }
+    v.decorative()
+}
+
+fn select_swatches<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, colors: Vec<ui.Color>) {
+    let row = t.part(raktui.parts.selects.SELECT_SWATCHES)
+    let one = t.part(raktui.parts.selects.SELECT_SWATCH)
+    v.row("swatches", ui.Box { w: .Hug, h: .Hug, gap: row.gap, pad: ui.Insets { left: 0.0, top: 0.0, right: row.margin.right, bottom: 0.0 } }) { v =>
+        for i in 0..colors.len() {
+            // The edge lets the colour through: rgb(128 128 128 / 0.314).
+            let edge = ui.Color.over_srgb(colors[i], ui.Color.from_rgb(0x808080, 1.0), 0.314)
+            let st = v.style(ui.Style { radii: .Some(one.radii), bg: .Some(colors[i]), border_w: one.edge.top, border: .Some(edge) })
+            v.col_ix(i, ui.Box { w: .Hug, h: .Hug }) { v => v.rect("s", ui.Box { style: st, w: .Fixed { pt: one.w }, h: .Fixed { pt: one.h } }) }
+            v.decorative()
+        }
+    }
+}
+
+/// Everything of an open select but its button.
+fn select_list<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, id: ui.Id, options: Vec<raktui.ListOption>, pieces: Vec<ListPiece>, chosen: Vec<u64>, state: raktui.ListState,
+    spec: SelectSpec, several: bool, send: |move raktui.Picked| -> Msg,
+) {
+    let p = t.part(raktui.parts.selects.SELECT_PANEL)
+    let widest: f32 = 384.0
+    let anchor_w = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let w = if anchor_w > widest { widest } else if anchor_w > p.w { anchor_w } else { p.w }
+    let l = list_layer(mut v, t, "list", id, id, raktui.AnchorSpec { gap: p.margin.top, min_w: w, max_w: w }, state, send)
+    let b = ui.Box { w: .Fixed { pt: w }, h: .Hug }
+    let seen = l.room.max_h - p.insets().top - p.insets().bottom
+    let panel = raktui.open(mut v, t, "box", p, .Col, b, raktui.Wear {})
+    let line = t.part(raktui.parts.selects.SELECT_LINE)
+    let plan = list_plan_in(pieces, ListMeasure { line: line.h, above: line.margin.top, below: line.margin.bottom }, seen)
+    let rows = list_rows(mut v, "rows", plan, seen, 0.0, state)
+    for i in 0..plan.rows.len() {
+        let ix = plan.rows[i].ix
+        let place = list_place(mut v, plan, i)
+        if plan.rows[i].kind == .Line { list_line(mut v, line) } else {
+            let lit = state.lit is .Some(l) && l == ix
+            let take: Option<Msg> = if pieces[ix].can { .Some(send(select_take(state, options.len(), several, ix))) } else { .None }
+            if ix < options.len() { select_item(mut v, t, options[ix], select_has(chosen, ix), lit, several, move take) }
+            else { select_action(mut v, t, spec.actions[ix - options.len()], lit, move take) }
+        }
+        list_place_close(mut v, move place, rows, plan, i, pieces[ix].can, state, send)
+    }
+    list_rows_close(mut v, move rows)
+    raktui.close(mut v, move panel, p, raktui.Wear {})
+    list_layer_close(mut v, move l)
+}
+
+/// A line across a list, as high as its place.
+fn list_line<Msg>(mut v: ui.View<Msg>, line: raktui.Part) {
+    let st = v.style(ui.Style { bg: .Some(line.bg ?? ui.Color.clear()) })
+    v.row("line", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: line.margin.left, top: 0.0, right: line.margin.right, bottom: 0.0 } }) { v => v.rect("rule", ui.Box { style: st, w: .Fill, h: .Fill }) }
+    v.decorative()
+}
+
+/// A row of a list: a box that sends `take`, or holds still without it. The body gets nothing but its place.
+@inline
+fn list_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, h: f32, label: str, on: bool, move take: Option<Msg>, body: |mut ui.View<Msg>| -> ()) {
+    let b = ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center }
+    let id = v.scope_id().child("row")
+    let can = take is .Some(_)
+    let outer = v.open_stack("row", outer_box(mut v, p, b, raktui.Wear {}))
+    // The arrows go from row to row, from the field or the list that has the keyboard: Tab passes by.
+    if move take is .Some(msg) { v.on_click(move msg); raktui.tab_skip(mut v) }
+    v.describe((if on { ui.SELECTED } else { 0u8 }) | (if can { 0u8 } else { ui.DISABLED }), label)
+    let d = open_in(mut v, t, move outer, id, p, .Row, b, raktui.Wear {})
+    body(mut v)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn select_item<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, o: raktui.ListOption, on: bool, lit: bool, several: bool, move take: Option<Msg>) {
+    let skin = if o.disabled { raktui.parts.selects.SELECT_ITEM_OFF } else if on && lit { raktui.parts.selects.SELECT_ITEM_ON_LIT } else if on { raktui.parts.selects.SELECT_ITEM_ON }
+        else if lit { raktui.parts.selects.SELECT_ITEM_LIT } else { raktui.parts.selects.SELECT_ITEM }
+    let p = t.part(skin)
+    let words = t.part(if o.disabled { raktui.parts.selects.SELECT_LABEL_OFF } else if lit { raktui.parts.selects.SELECT_LABEL_LIT } else if on { raktui.parts.selects.SELECT_LABEL_ON }
+        else { raktui.parts.selects.SELECT_LABEL })
+    let ink = match o.tone {
+        .Critical => t.part(raktui.parts.selects.SELECT_CRITICAL).fg
+        .Good => t.part(raktui.parts.selects.SELECT_GOOD).fg
+        .Warning => t.part(raktui.parts.selects.SELECT_WARNING).fg
+        .Info => t.part(raktui.parts.selects.SELECT_INFO).fg
+        _ => words.fg
+    }
+    list_row(mut v, t, p, p.h, o.label, on, move take) { v =>
+        if several {
+            let tick = t.part(if on { raktui.parts.selects.SELECT_TICK_ON } else { raktui.parts.selects.SELECT_TICK })
+            if on { select_tick(mut v, "tick", tick.w, t.part(raktui.parts.selects.SELECT_TICK_GLYPH).fg) }
+            else { v.rect("tick", ui.Box { w: .Fixed { pt: tick.w }, h: .Fixed { pt: tick.h } }) }
+        }
+        if o.swatches.len() > 0 { select_swatches(mut v, t, o.swatches) }
+        if o.icon.len() > 0 {
+            let icon = t.part(raktui.parts.selects.SELECT_ICON)
+            raktui.icon(mut v, "icon", o.icon, icon.w, icon.fg)
+        }
+        raktui.text_in(mut v, "label", words, o.label, .Fill, ink)
+        if o.detail.len() > 0 { raktui.text(mut v, "detail", t.part(raktui.parts.selects.SELECT_DETAIL), o.detail) }
+        if o.badge.len() > 0 {
+            let badge = t.part(raktui.parts.selects.SELECT_BADGE)
+            raktui.box(mut v, t, "badge", badge, .Row, ui.Box { w: .Hug, h: .Fixed { pt: badge.h }, align: .Center }) { v => raktui.text(mut v, "words", badge, o.badge) }
+        }
+    }
+}
+
+/// The mark of a choice of several, on mistri's 16 grid.
+fn select_tick<Msg>(mut v: ui.View<Msg>, key: str, px: f32, ink: ui.Color) {
+    let k = px / 16.0
+    let sides = raktui.upright(mut v)
+    v.canvas_styled(key, ui.Size { w: px, h: px }, sides) { c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 2.0 * k, ink, caps: 1u32 }
+        c.line(ui.canvas.Pt.new(3.0 * k, 8.5 * k), ui.canvas.Pt.new(6.25 * k, 11.75 * k), st)
+        c.line(ui.canvas.Pt.new(6.25 * k, 11.75 * k), ui.canvas.Pt.new(13.0 * k, 4.75 * k), st)
+    }
+    v.decorative()
+}
+
+fn select_action<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, words: str, lit: bool, move take: Option<Msg>) {
+    let p = t.part(if lit { raktui.parts.selects.SELECT_ACTION_LIT } else { raktui.parts.selects.SELECT_ACTION })
+    list_row(mut v, t, p, p.h, words, false, move take) { v => raktui.text(mut v, "label", p, words) }
+}

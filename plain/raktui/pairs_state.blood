@@ -1,0 +1,229 @@
+/// Names and their values, the secret ones out of sight: what is done to them, and how a block of them is read from text.
+namespace raktui
+
+@derive(Eq, Show)
+pub struct PairItem {
+    pub id: str
+    pub key: str = ""
+    pub value: str = ""
+    pub secret: bool = false
+}
+
+pub struct PairsState {
+    /// The ids of the secrets whose value is shown.
+    pub shown: Vec<str> = []
+}
+
+@derive(Show)
+pub enum PairEvent {
+    Key { row: u64, said: str }
+    Value { row: u64, said: str }
+    /// Text with pairs in it, for a row or, without one, for the whole empty editor. A field gives this by itself for what is
+    /// pasted into it; an app that reads the clipboard can hand over a block as it is.
+    Paste { row: Option<u64>, said: str }
+    Secret { row: u64 }
+    Show { row: u64 }
+    Add
+    Remove { row: u64 }
+}
+
+/// How rows are made and read.
+@derive(Copy, Eq, Show)
+pub struct PairRules {
+    /// Values can be marked as secret, and are when their name says so.
+    pub secrets: bool = true
+    /// A new row is a secret.
+    pub as_secret: bool = false
+    /// Names are written in capitals.
+    pub upper: bool = false
+    /// A pasted block becomes rows.
+    pub blocks: bool = true
+}
+
+pub fn PairsState.shows(s: PairsState, id: str) -> bool { s.shown.contains(id) }
+
+/// Does what happened to the pairs and the state. True when the pairs are other than they were.
+pub fn PairsState.take(mut s: PairsState, mut items: Vec<PairItem>, rules: PairRules, move ev: PairEvent) -> bool {
+    match move ev {
+        .Key { row, said } => {
+            if row >= items.len() { return false }
+            items[row].key = if rules.upper { said.upper() } else { move said }
+            true
+        }
+        .Value { row, said } => {
+            if row >= items.len() { return false }
+            items[row].value = move said
+            true
+        }
+        .Paste { row, said } => pairs_paste(mut items, rules, row, said)
+        .Secret { row } => {
+            if row >= items.len() { return false }
+            items[row].secret = !items[row].secret
+            true
+        }
+        .Show { row } => {
+            if row >= items.len() { return false }
+            let id = items[row].id.clone()
+            if s.shows(id) { s.shown = [x.clone() for x in s.shown if x != id] } else { s.shown.push(id) }
+            false
+        }
+        .Add => {
+            items.push(PairItem { id: fresh_id("nx-kv", [i.id.clone() for i in items]), secret: rules.as_secret })
+            true
+        }
+        .Remove { row } => {
+            if row >= items.len() { return false }
+            let id = items[row].id.clone()
+            s.shown = [x.clone() for x in s.shown if x != id]
+            items = [i.clone() for i in items if i.id != id]
+            true
+        }
+    }
+}
+
+/// A block takes the place of a row with nothing in it, and goes in after any other.
+fn pairs_paste(mut items: Vec<PairItem>, rules: PairRules, row: Option<u64>, said: str) -> bool {
+    let read = pairs_block(said, rules)
+    if read.len() == 0 { return false }
+    let at = row ?? items.len()
+    let taken = [i.id.clone() for i in items]
+    let out: Vec<PairItem> = []
+    for i in 0..items.len() {
+        let blank = i == at && items[i].key.trim().len() == 0 && items[i].value.trim().len() == 0
+        if !blank { out.push(items[i].clone()) }
+        if i != at { continue }
+        for n in 0..read.len() { out.push(pair_named(read[n], mut taken, if blank && n == 0 { items[i].id } else { "" })) }
+    }
+    if at >= items.len() { for p in read { out.push(pair_named(p, mut taken, "")) } }
+    items = move out
+    true
+}
+
+/// `p` with the id `id`, or a fresh one.
+fn pair_named(p: PairItem, mut taken: Vec<str>, id: str) -> PairItem {
+    let own = if id.len() > 0 { id.clone() } else { fresh_id("nx-kv", taken) }
+    taken.push(own.clone())
+    PairItem { id: own, ..p.clone() }
+}
+
+/// The pairs in `NAME=value` or `Name: value` lines, as an .env file or a list of headers has them, without ids. Blank lines
+/// and those that start with `#` are left out, as are `export` and the quotes around a value.
+pub fn pairs_block(text: str, rules: PairRules) -> Vec<PairItem> {
+    let out: Vec<PairItem> = []
+    for raw in text.split("\n") {
+        let line = raw.trim().clone()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let rest = pair_exported(line)
+        let equals = rest.find("=") ?? rest.len()
+        let colon = rest.find(":") ?? rest.len()
+        let at = if equals > 0 && equals < colon { equals } else { colon }
+        if at == 0 || at == rest.len() { continue }
+        let key = rest[0..at].trim().clone()
+        let value = rest[at + 1..rest.len()].trim().clone()
+        let quoted = value.len() >= 2 && ((value.starts_with("\"") && value.ends_with("\"")) || (value.starts_with("'") && value.ends_with("'")))
+        if quoted { value = value[1..value.len() - 1].clone() }
+        if rules.upper { key = key.upper() }
+        out.push(PairItem { id: "", secret: rules.secrets && (rules.as_secret || pair_hides(key)), key, value })
+    }
+    out
+}
+
+/// `line` without the `export` a shell needs.
+fn pair_exported(line: str) -> str {
+    if pair_after(line, "export") { line[6..line.len()].trim().clone() } else { line.clone() }
+}
+
+/// Whether `line` starts with `word` and then a space.
+fn pair_after(line: str, word: str) -> bool { line.starts_with(word) && line.len() > word.len() && (line.byte(word.len()) == ' ' || line.byte(word.len()) == '\t') }
+
+/// Whether a name says that its value is a secret.
+pub fn pair_hides(key: str) -> bool {
+    let k = key.lower()
+    for word in ["secret", "token", "password", "passwd", "pwd", "private", "apikey", "api_key", "api-key", "auth", "credential"] { if k.contains(word) { return true } }
+    false
+}
+
+fn pair_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '.' || b == '-' }
+
+/// How long the `NAME` of a `NAME =` at the byte `at` is; 0 where there is none.
+fn pair_name_at(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() && pair_letter(text.byte(end)) { end += 1 }
+    let sign = end
+    while sign < text.len() && text.byte(sign) == ' ' { sign += 1 }
+    if end > at && sign < text.len() && text.byte(sign) == '=' { end - at } else { 0 }
+}
+
+/// A line is one that gives a name a value.
+fn pair_line(text: str) -> bool {
+    let n = pair_name_at(text, 0)
+    if n == 0 { return false }
+    let rest = text[n..text.len()].trim().clone()
+    rest[1..rest.len()].trim().len() > 0
+}
+
+/// What was put into a field at once to make `was` read `now`, if that is a block of pairs. A key press puts in one letter; the
+/// clipboard any number.
+fn pairs_pasted(was: str, now: str) -> Option<str> {
+    if now.len() < was.len() + 3 { return .None }
+    let head: u64 = 0
+    while head < was.len() && was.byte(head) == now.byte(head) { head += 1 }
+    // Two letters may share their first bytes; what was put in starts and ends with a whole one.
+    while head > 0 && pairs_mid(now, head) { head -= 1 }
+    let tail: u64 = 0
+    while tail < was.len() - head && was.byte(was.len() - 1 - tail) == now.byte(now.len() - 1 - tail) { tail += 1 }
+    while tail > 0 && pairs_mid(now, now.len() - tail) { tail -= 1 }
+    let block = pairs_unfold(now[head..now.len() - tail].trim())
+    if block.contains("\n") || pair_line(block) { .Some(block) } else { .None }
+}
+
+/// Whether byte `at` is inside a letter rather than the first of one.
+fn pairs_mid(text: str, at: u64) -> bool { at < text.len() && text.byte(at) >= 0x80 && text.byte(at) < 0xC0 }
+
+/// The toolkit's field turns the line breaks of what is pasted into spaces. This puts one back before every `NAME=` that is not
+/// in quotes, if the text starts as a block does.
+fn pairs_unfold(text: str) -> str {
+    let starts = text.starts_with("#") || pair_after(text, "export") || pair_name_at(text, 0) > 0
+    if !starts { return text.clone() }
+    let out = ""
+    let quote: u8 = 0
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if quote != 0 {
+            if b == quote { quote = 0 }
+            continue
+        }
+        if (b == '"' || b == '\'') && i > 0 && text.byte(i - 1) == '=' { quote = b }
+        if b != ' ' || i + 1 >= text.len() { continue }
+        let exported = text.byte(i + 1) == 'e' && pair_after(text[i + 1..text.len()], "export")
+        let after = i >= 6 && text[from..i].trim() == "export"
+        if !after && (exported || pair_name_at(text, i + 1) > 0) {
+            out.push(text[from..i])
+            out.push("\n")
+            from = i + 1
+        }
+    }
+    out.push(text[from..text.len()])
+    out
+}
+
+/// The names that stand in more than one row.
+pub fn pairs_twice(items: Vec<PairItem>) -> Vec<bool> {
+    let out: Vec<bool> = []
+    for i in 0..items.len() {
+        let twice = false
+        let key = items[i].key.trim()
+        if key.len() > 0 { for j in 0..items.len() { if i != j && items[j].key.trim() == key { twice = true } } }
+        out.push(twice)
+    }
+    out
+}
+
+/// "3 entries · 1 secret"; nothing without entries.
+pub fn pairs_count(t: raktui.Tongue, items: Vec<PairItem>) -> str {
+    let secrets = [i.secret for i in items if i.secret].len()
+    if items.len() == 0 { return "" }
+    let said = t.count("{n} entry", "{n} entries", items.len())
+    if secrets > 0 { "$said · ${t.count("{n} secret", "{n} secret", secrets)}" } else { said }
+}

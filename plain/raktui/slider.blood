@@ -1,0 +1,502 @@
+/// An amount set along a line: one handle, or two for a range, with the number to read or to type.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum Amount { Number, Money, Percent }
+
+/// `n` in thousands, with at most `places` decimals and none that are nought.
+fn grouped_amount(n: f64, places: u64) -> str {
+    let scale: f64 = 1.0
+    for _ in 0..places { scale = scale * 10.0 }
+    let all = std.f64.round((if n < 0.0 { 0.0 - n } else { n }) * scale).to_u64()
+    let unit = scale.to_u64()
+    let whole = "${all / unit}"
+    let out = ""
+    for i in 0..whole.len() {
+        if i > 0 && (whole.len() - i) % 3 == 0 { out = "$out," }
+        let digit = whole[i..i + 1]
+        out = "$out$digit"
+    }
+    let rest = all % unit
+    let step = unit
+    if rest > 0 { out = "$out." }
+    while rest > 0 {
+        step = step / 10
+        out = "$out${rest / step}"
+        rest = rest % step
+    }
+    if n < 0.0 && all > 0 { "-$out" } else { out }
+}
+
+/// `n` as the format says it: `1,800`, `$1,800` or `35%`.
+pub fn Amount.say(a: Amount, n: f64) -> str {
+    match a {
+        .Number => grouped_amount(n, 3)
+        .Money => {
+            let s = grouped_amount(n, 0)
+            if s.starts_with("-") { "-$$${s[1..s.len()]}" } else { "$$$s" }
+        }
+        .Percent => "${grouped_amount(n, 1)}%"
+    }
+}
+
+/// The numbers an amount runs through.
+@derive(Copy)
+pub struct Span { pub min: f64 = 0.0, pub max: f64 = 100.0, pub step: f64 = 1.0 }
+
+/// `n` on the nearest step inside the span.
+pub fn Span.snap(s: Span, n: f64) -> f64 {
+    let held = if n < s.min { s.min } else if n > s.max { s.max } else { n }
+    if s.step <= 0.0 { return held }
+    let at = s.min + std.f64.round((held - s.min) / s.step) * s.step
+    if at > s.max { s.max } else { at }
+}
+
+fn Span.share(s: Span, n: f64) -> f32 {
+    if s.max <= s.min { return 0.0 }
+    ui.clamp01(((n - s.min) / (s.max - s.min)).to_f32())
+}
+
+fn Span.at(s: Span, share: f32) -> f64 { s.snap(s.min + (s.max - s.min) * ui.clamp01(share).to_f64()) }
+
+/// The number typed as `text`, whatever signs and commas stand round it.
+fn typed_amount(text: str) -> Option<f64> {
+    let clean = ""
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if (b >= '0' && b <= '9') || b == '.' || b == '-' { clean = "$clean${text[i..i + 1]}" }
+    }
+    if clean.len() == 0 { return .None }
+    try { .Some(std.num.parse_f64(clean)?) } catch { std.Malformed { .. } => .None }
+}
+
+pub struct SliderSpec {
+    pub span: Span = Span {}
+    pub amount: Amount = .Number
+    pub frame: raktui.ChoiceFrame = raktui.ChoiceFrame {}
+    pub disabled: bool = false
+    /// Low, for a form: the number on the label's line, the span's ends right under it, and the hint last.
+    pub low: bool = false
+}
+
+/// What someone did to an amount that can also be typed. The app keeps `Typing`'s text and shows it until the number is
+/// settled by `Set`, or let go by `Drop`.
+@derive(Show)
+pub enum AmountEdit { Set { to: f64 }, Typing { text: str }, Drop }
+
+/// A labelled amount with its number read out large over the line. Moving the handle sends `pick` with the new amount.
+pub fn slider<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: f64, spec: SliderSpec, pick: |f64| -> Msg) {
+    if spec.low {
+        slider_low(mut v, t, key, label, value, spec, pick)
+        return
+    }
+    v.col(key, ui.Box { gap: t.part(raktui.parts.choices.KIT_FIELD).row_gap }) { v =>
+        kit_head(mut v, t, label, spec.frame, spec.disabled)
+        let read = t.part(if spec.disabled { raktui.parts.choices.SLIDER_READOUT_HELD } else { raktui.parts.choices.SLIDER_READOUT })
+        raktui.text(mut v, "readout", read, t.tongue.amount(spec.amount, value))
+        slider_line(mut v, t, label, value, spec, pick)
+        kit_lines(mut v, t, spec.frame)
+        slider_ends(mut v, t, spec)
+    }
+}
+
+fn slider_low<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: f64, spec: SliderSpec, pick: |f64| -> Msg) {
+    v.col(key, ui.Box { gap: t.part(raktui.parts.choices.KIT_FIELD).row_gap }) { v =>
+        v.row("top", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+            v.stack("label", ui.Box { w: .Fill, h: .Hug }) { v => kit_head(mut v, t, label, spec.frame, spec.disabled) }
+            raktui.text(mut v, "readout", raktui.Part { fg: t.part(if spec.disabled { raktui.parts.choices.SLIDER_END_HELD } else { raktui.parts.choices.SLIDER_READOUT }).fg, ..t.text(.Base, .Semibold).to_owned() }, t.tongue.amount(spec.amount, value))
+        }
+        v.col("on", ui.Box { h: .Hug }) { v =>
+            slider_line(mut v, t, label, value, spec, pick)
+            slider_ends(mut v, t, spec)
+        }
+        kit_lines(mut v, t, spec.frame)
+    }
+}
+
+/// The line and its handle alone, for a place that says by itself what it is and how much.
+pub fn slider_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: f64, span: Span, pick: |f64| -> Msg) {
+    v.col(key, ui.Box {}) { v => slider_line(mut v, t, label, value, SliderSpec { span }, pick) }
+}
+
+/// The same, its number in a box to type in. `typing` is the text while someone does; Enter settles it, Escape drops it.
+pub fn slider_edit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: f64, typing: Option<str>, spec: SliderSpec, edit: |move AmountEdit| -> Msg) {
+    v.col(key, ui.Box { gap: t.part(raktui.parts.choices.KIT_FIELD).row_gap }) { v =>
+        kit_head(mut v, t, label, spec.frame, spec.disabled)
+        amount_box(mut v, t, "box", label, value, typing, spec.amount, spec.disabled, raktui.parts.choices.SLIDER_WRAP, RangeHandle {}, { n => spec.span.snap(n) }) { move e, _ => edit(move e) }
+        slider_line(mut v, t, label, value, spec) { to => edit(AmountEdit.Set { to }) }
+        kit_lines(mut v, t, spec.frame)
+        slider_ends(mut v, t, spec)
+    }
+}
+
+/// Which box of a range an amount is typed in, and where the range stands.
+@derive(Copy)
+struct RangeHandle { high_one: bool = false, low: f64 = 0.0, high: f64 = 0.0 }
+
+/// A box with the amount in it as text, its sign beside it. `skin` is the box's part, its input and sign the two after.
+fn amount_box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, value: f64, typing: Option<str>, amount: Amount, held: bool,
+    skin: raktui.PartId, side: RangeHandle, settle: |f64| -> f64, edit: |move AmountEdit, RangeHandle| -> Msg) {
+    let id = v.scope_id().child(key)
+    let field = id.child("in").child("field").child("in").child("input")
+    let state = if held { raktui.State.Rest } else if t.live.pose is .Some(s) { s } else if t.live.focus == field { raktui.State.Focus } else { raktui.State.Rest }
+    let p = t.part_in(skin, state)
+    let words = t.part_in(skin.plus(1), state)
+    let sign = t.part(skin.plus(2))
+    raktui.box(mut v, t, key, p, .Row, ui.Box { h: .Fixed { pt: t.part(skin).h }, align: .Center }) { v =>
+        if amount == .Money { raktui.text(mut v, "sign", sign, "$$") }
+        raktui.box(mut v, t, "field", words, .Row, ui.Box { h: .Fixed { pt: words.h }, align: .Center, pad: if held { words.insets() } else { ui.Insets.zero() } }) { v =>
+            amount_words(mut v, name, words, value, typing, held, side, settle, edit)
+        }
+        if amount == .Percent { raktui.text(mut v, "sign", sign, "%") }
+    }
+}
+
+fn amount_words<Msg>(mut v: ui.View<Msg>, name: str, words: raktui.Part, value: f64, typing: Option<str>, held: bool, side: RangeHandle, settle: |f64| -> f64, edit: |move AmountEdit, RangeHandle| -> Msg) {
+    let st = v.style(ui.Style { font: words.font(), color: .Some(words.fg), bg: .Some(ui.Color.clear()), radii: .Some(words.radii), pad: words.evened(words.insets()) })
+    let text = match typing { .Some(s) => s.clone(), .None => grouped_amount(value, 3) }
+    if held {
+        raktui.text_in(mut v, "input", words, text, .Fill, words.fg)
+        v.describe(ui.DISABLED, name)
+    } else {
+        v.field("input", name, text, ui.FieldSpec { h: .Fill, font: .Some(words.font()), style: st }) { move to => edit(AmountEdit.Typing { text: move to }, side) }
+        let done = match typing { .Some(s) => match typed_amount(s) { .Some(n) => AmountEdit.Set { to: settle(n) }, .None => AmountEdit.Drop }, .None => AmountEdit.Drop }
+        v.on_key(.Enter, ui.Mods {}, edit(done, side))
+        v.on_key(.Escape, ui.Mods {}, edit(AmountEdit.Drop, side))
+    }
+}
+
+fn slider_ends<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: SliderSpec) {
+    let p = t.part(if spec.disabled { raktui.parts.choices.SLIDER_END_HELD } else { raktui.parts.choices.SLIDER_END })
+    line_ends(mut v, p, t.tongue.amount(spec.amount, spec.span.min), t.tongue.amount(spec.amount, spec.span.max))
+}
+
+fn line_ends<Msg>(mut v: ui.View<Msg>, p: raktui.Part, first: str, last: str) {
+    v.row("ends", ui.Box { justify: .SpaceBetween }) { v =>
+        v.decorative()
+        raktui.text(mut v, "first", p, first)
+        raktui.text(mut v, "last", p, last)
+    }
+}
+
+/// The browser's own range, as mistri dresses it: a line filled to the amount and a round handle that stops inside it.
+fn slider_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, name: str, value: f64, spec: SliderSpec, pick: |f64| -> Msg) {
+    let held = spec.disabled
+    let skin = t.part(raktui.parts.choices.SLIDER_RANGE)
+    let handle = t.part(if held { raktui.parts.choices.HANDLE_HELD } else { raktui.parts.choices.HANDLE })
+    let line = t.part(if held { raktui.parts.choices.LINE_HELD } else { raktui.parts.choices.LINE })
+    let grip = handle.w
+    v.col("line", ui.Box { pad: ui.Insets { left: 0.0, top: skin.margin.top, right: 0.0, bottom: 0.0 } }) { v =>
+        let id = v.scope_id().child("range")
+        let w = match t.size_of(id) { .Some(s) => s.0, .None => skin.w }
+        v.stack("range", ui.Box { h: .Fixed { pt: skin.h } }) { v =>
+            let state = if held { raktui.State.Rest } else { t.state(mut v, v.scope_id().child("hit")) }
+            let span = spec.span
+            if held {
+                v.col("hit", ui.Box { h: .Fill }) { v => v.describe(ui.DISABLED, t.tongue.amount(spec.amount, value)) }
+            } else {
+                line_hit(mut v, "hit", name, t.tongue.amount(spec.amount, value), .Fill, value, span, line_page(span), pick)
+                v.on_drag { ev =>
+                    if ev.kind is .Cancel || ev.rect.w <= grip { return .None }
+                    let next = span.at((ev.x - ev.rect.x - grip / 2.0) / (ev.rect.w - grip))
+                    if next == value { .None } else { .Some(pick(next)) }
+                }
+                raktui.grab(mut v, .Across)
+            }
+            v.stack("drawn", ui.Box { h: .Fill }) { v =>
+                v.decorative()
+                if t.manner.forged { return line_forged(mut v, t, line, handle, w, skin.h, 0.0, span.share(value), false, held, .Rest, state) }
+                let ground = if held { t.part(raktui.parts.choices.SLIDER_RANGE_HELD) } else { t.part_in(raktui.parts.choices.SLIDER_RANGE, state) }
+                raktui.box(mut v, t, "ground", ground, .Row, ui.Box { h: .Fill }) { _v => }
+                let share = span.share(value)
+                if t.manner.meter_full.len() > 0 { return line_written(mut v, t, w, skin.h, 0.0, share, false, line.bg ?? t.surface(), line.fg, handle.fg) }
+                let down = (skin.h - line.h) / 2.0
+                v.col("rail", ui.Box { pad: ui.Insets { left: 0.0, top: down, right: 0.0, bottom: 0.0 } }) { v =>
+                    raktui.box(mut v, t, "all", line, .Row, ui.Box { h: .Fixed { pt: line.h } }) { v =>
+                        if share > 0.0 {
+                            let r = line.radii.tl
+                            let st = v.style(ui.Style { bg: .Some(line.fg), radii: .Some(if share < 1.0 { ui.CornerRadii { tl: r, tr: 0.0, br: 0.0, bl: r } } else { line.radii }) })
+                            v.rect("done", ui.Box { style: st, w: .Fixed { pt: w * share }, h: .Fixed { pt: line.h } })
+                        }
+                    }
+                }
+                v.col("grip", ui.Box { pad: ui.Insets { left: share * (w - grip), top: (skin.h - handle.h) / 2.0, right: 0.0, bottom: 0.0 } }) { v =>
+                    raktui.box(mut v, t, "handle", handle, .Row, ui.Box.fixed(handle.w, handle.h)) { _v => }
+                }
+            }
+        }
+    }
+}
+
+/// The line in characters: full ones between `a` and `b`, the shade on either side, and a handle a cell wide that stands
+/// over them at `b`, and at `a` too where there are `two`.
+fn line_written<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, a: f32, b: f32, two: bool, rest: ui.Color, ink: ui.Color, knob: ui.Color) {
+    let m = t.manner
+    let n = m.cells(w)
+    if n < 2 { return }
+    let last = (n - 1).to_f32()
+    let (from, to) = ((a * last).round() * m.cell_w, (b * last).round() * m.cell_w)
+    let p = t.part(raktui.parts.choices.LINE)
+    let top = ((h - m.cell_h) / 2.0).round()
+    v.col("shade", ui.Box { pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } }) { v => raktui.cells(mut v, t, "left", p, raktui.repeat(m.meter_left, n), rest) }
+    let full = v.style(ui.Style { bg: .Some(ink) })
+    if to > from { v.col("full", ui.Box { pad: ui.Insets { left: from, top, right: 0.0, bottom: 0.0 } }) { v => v.rect("in", ui.Box { style: full, ..ui.Box.fixed(to - from, m.cell_h) }) } }
+    let st = v.style(ui.Style { bg: .Some(knob) })
+    for i in (if two { 0u64 } else { 1u64 })..2 {
+        v.col_ix(i, ui.Box { pad: ui.Insets { left: if i == 0 { from } else { to }, top: ui.nonneg_f32(top - m.cell_h / 4.0), right: 0.0, bottom: 0.0 } }) { v => v.rect("in", ui.Box { style: st, ..ui.Box.fixed(m.cell_w, std.f32.min(m.cell_h * 1.5, h)) }) }
+    }
+}
+
+/// A browser's leap for Page Up: a tenth of the range, and never less than a step.
+fn line_page(s: Span) -> f64 {
+    let tenth = (s.max - s.min) / 10.0
+    if tenth > s.step { tenth } else { s.step }
+}
+
+/// The part of a line that is pressed, dragged and walked with the keys. The caller adds its drag.
+fn line_hit<Msg>(mut v: ui.View<Msg>, key: str, name: str, said: str, w: ui.Sizing, value: f64, span: Span, page: f64, pick: |f64| -> Msg) {
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    let up = span.snap(value + span.step)
+    let down = span.snap(value - span.step)
+    v.button_box(key, name, w, .Fill, st, pick(up))
+    v.describe(0u8, said)
+    let bare = ui.Mods {}
+    v.on_key(.Left, bare, pick(down))
+    v.on_key(.Down, bare, pick(down))
+    v.on_key(.Right, bare, pick(up))
+    v.on_key(.Up, bare, pick(up))
+    v.on_key(.PageDown, bare, pick(span.snap(value - page)))
+    v.on_key(.PageUp, bare, pick(span.snap(value + page)))
+    v.on_key(.Home, bare, pick(span.min))
+    v.on_key(.End, bare, pick(span.max))
+}
+
+pub struct RangeSpec {
+    pub label: str = ""
+    pub span: Span = Span {}
+    pub amount: Amount = .Number
+    pub frame: raktui.ChoiceFrame = raktui.ChoiceFrame { reserve: false }
+    /// The two numbers in boxes to type in, over the line.
+    pub inputs: bool = true
+    /// The span's two ends in words under it.
+    pub bounds: bool = true
+    /// Steps the two handles keep between them.
+    pub apart: f64 = 0.0
+    pub disabled: bool = false
+}
+
+/// What someone did to a range. `Typing.high` says in which box; the app shows that text until `Set` or `Drop`.
+@derive(Show)
+pub enum RangeEdit { Set { low: f64, high: f64 }, Typing { high: bool, text: str }, Drop }
+
+/// Two amounts on one line. `name` is what assistive technology calls it; `typing` the text of the box someone types in,
+/// with whether that is the higher one's.
+pub fn range_slider<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, value: (f64, f64), typing: Option<(bool, str)>, spec: RangeSpec, edit: |move RangeEdit| -> Msg) {
+    let held = spec.disabled
+    set_frame(mut v, t, key, spec.label, spec.frame, held) { v =>
+        range_body(mut v, t, name, value, typing, spec, edit)
+    }
+}
+
+fn span_part(held: bool, n: raktui.PartId) -> raktui.PartId { if held { n.plus(SPAN_PARTS) } else { n } }
+
+/// How many parts a range has, which is how far after them its disabled ones stand.
+const SPAN_PARTS: u64 = 11
+
+fn range_body<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, name: str, value: (f64, f64), typing: Option<(bool, str)>, spec: RangeSpec, edit: |move RangeEdit| -> Msg) {
+    let held = spec.disabled
+    let span = spec.span
+    let (low, high) = value
+    let gap = spec.apart * span.step
+    let lowest = if spec.label.len() > 0 { "${spec.label} minimum" } else { t.say("Minimum") }
+    let highest = if spec.label.len() > 0 { "${spec.label} maximum" } else { t.say("Maximum") }
+    v.col("range", ui.Box { gap: t.part(raktui.parts.choices.SPAN).row_gap }) { v =>
+        if spec.inputs {
+            let row = t.part(raktui.parts.choices.SPAN_BOXES)
+            let dash = t.part(span_part(held, raktui.parts.choices.SPAN_DASH))
+            v.row("boxes", ui.Box { gap: row.gap, align: .Center }) { v =>
+                let low_text: Option<str> = match typing { .Some(p) => if p.0 { .None } else { .Some(p.1.clone()) }, .None => .None }
+                let high_text: Option<str> = match typing { .Some(p) => if p.0 { .Some(p.1.clone()) } else { .None }, .None => .None }
+                range_box(mut v, t, "low", lowest, false, low, high, gap, low_text, spec, edit)
+                raktui.text(mut v, "dash", dash, "–")
+                range_box(mut v, t, "high", highest, true, low, high, gap, high_text, spec, edit)
+            }
+        }
+        range_line(mut v, t, name, lowest, highest, low, high, gap, spec, edit)
+        if spec.bounds { line_ends(mut v, t.part(span_part(held, raktui.parts.choices.SPAN_END)), t.tongue.amount(spec.amount, span.min), t.tongue.amount(spec.amount, span.max)) }
+    }
+}
+
+fn range_box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, high_one: bool, low: f64, high: f64, gap: f64, typing: Option<str>, spec: RangeSpec, edit: |move RangeEdit| -> Msg) {
+    let skin = span_part(spec.disabled, raktui.parts.choices.SPAN_BOX)
+    amount_box(mut v, t, key, name, if high_one { high } else { low }, typing, spec.amount, spec.disabled, skin, RangeHandle { high_one, low, high }, { n => spec.span.snap(if high_one && n < low + gap { low + gap } else if !high_one && n > high - gap { high - gap } else { n }) }) { move e, at => edit(range_said(at.high_one, at.low, at.high, e)) }
+}
+
+fn range_said(high_one: bool, low: f64, high: f64, e: AmountEdit) -> RangeEdit {
+    match e {
+        .Set { to } => if high_one { RangeEdit.Set { low, high: to } } else { RangeEdit.Set { low: to, high } }
+        .Typing { text } => RangeEdit.Typing { high: high_one, text: text.clone() }
+        .Drop => RangeEdit.Drop
+    }
+}
+
+/// The line with its two handles. Each half of it, parted midway between the handles, belongs to the nearer one: a press
+/// there brings that handle, and dragging moves it as far as the other.
+fn range_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, name: str, lowest: str, highest: str, low: f64, high: f64, gap: f64, spec: RangeSpec, edit: |move RangeEdit| -> Msg) {
+    let held = spec.disabled
+    let span = spec.span
+    let control = t.part(raktui.parts.choices.SPAN_CONTROL)
+    let track = t.part(span_part(held, raktui.parts.choices.SPAN_TRACK))
+    let fill = t.part(span_part(held, raktui.parts.choices.SPAN_FILL))
+    let w = match t.size_of(v.scope_id().child("line")) { .Some(s) => s.0, .None => control.w }
+    let a = span.share(low)
+    let b = span.share(high)
+    v.stack("line", ui.Box { h: .Fixed { pt: control.h } }) { v =>
+        v.describe(0u8, name)
+        let hits = v.scope_id().child("hits")
+        let at_low = if held { raktui.State.Rest } else { t.state(mut v, hits.child("low")) }
+        let at_high = if held { raktui.State.Rest } else { t.state(mut v, hits.child("high")) }
+        if !held {
+            v.row("hits", ui.Box { h: .Fill }) { v =>
+                range_hit(mut v, "low", lowest, t.tongue.amount(spec.amount, low), .Fixed { pt: w * (a + b) / 2.0 }, false, low, high, gap, span, edit)
+                v.on_drag { ev =>
+                    if ev.kind is .Cancel || w <= 0.0 { return .None }
+                    let to = span.at((ev.x - ev.rect.x) / w)
+                    range_moved(false, low, high, gap, to, edit)
+                }
+                raktui.grab(mut v, .Across)
+                range_hit(mut v, "high", highest, t.tongue.amount(spec.amount, high), .Fill, true, low, high, gap, span, edit)
+                v.on_drag { ev =>
+                    if ev.kind is .Cancel || w <= 0.0 { return .None }
+                    let to = span.at(1.0 - (ev.rect.x + ev.rect.w - ev.x) / w)
+                    range_moved(true, low, high, gap, to, edit)
+                }
+                raktui.grab(mut v, .Across)
+            }
+        }
+        v.stack("drawn", ui.Box { h: .Fill }) { v =>
+            v.decorative()
+            if t.manner.forged { return line_forged(mut v, t, track, t.part(raktui.parts.choices.SPAN_THUMB), w, control.h, a, b, true, held, at_low, at_high) }
+            if t.manner.meter_full.len() > 0 {
+                let knob = t.part_in(raktui.parts.choices.SPAN_THUMB, if at_low == .Focus || at_high == .Focus { .Focus } else { .Rest })
+                return line_written(mut v, t, w, control.h, a, b, true, track.bg ?? t.surface(), fill.bg ?? fill.fg, if held { track.fg } else { knob.fg })
+            }
+            v.col("rail", ui.Box { pad: ui.Insets { left: 0.0, top: track.y, right: 0.0, bottom: 0.0 } }) { v =>
+                raktui.box(mut v, t, "all", track, .Row, ui.Box { h: .Fixed { pt: track.h }, pad: ui.Insets { left: w * a, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                    if b > a { raktui.box(mut v, t, "between", fill, .Row, ui.Box.fixed(w * (b - a), fill.h)) { _v => } }
+                }
+            }
+            range_knob(mut v, t, "low", at_low, w * a, control.h, if held { .Some(false) } else { .None })
+            range_knob(mut v, t, "high", at_high, w * b, control.h, if held { .Some(true) } else { .None })
+        }
+    }
+}
+
+/// The range with one handle brought to `to`, or as near as the other lets it.
+pub fn range_with(high_one: bool, low: f64, high: f64, gap: f64, to: f64) -> RangeEdit {
+    if high_one { RangeEdit.Set { low, high: if to < low + gap { low + gap } else { to } } }
+    else { RangeEdit.Set { low: if to > high - gap { high - gap } else { to }, high } }
+}
+
+fn range_moved<Msg>(high_one: bool, low: f64, high: f64, gap: f64, to: f64, edit: |move RangeEdit| -> Msg) -> Option<Msg> {
+    let next = range_with(high_one, low, high, gap, to)
+    if next is .Set { low: l, high: h } && l == low && h == high { return .None }
+    .Some(edit(next))
+}
+
+fn range_hit<Msg>(mut v: ui.View<Msg>, key: str, name: str, said: str, w: ui.Sizing, high_one: bool, low: f64, high: f64, gap: f64, span: Span, edit: |move RangeEdit| -> Msg) {
+    let st = v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    let now = if high_one { high } else { low }
+    let up = span.snap(now + span.step)
+    let down = span.snap(now - span.step)
+    let leap = span.step * 10.0
+    v.button_box(key, name, w, .Fill, st, edit(range_with(high_one, low, high, gap, up)))
+    v.describe(0u8, said)
+    let bare = ui.Mods {}
+    v.on_key(.Left, bare, edit(range_with(high_one, low, high, gap, down)))
+    v.on_key(.Down, bare, edit(range_with(high_one, low, high, gap, down)))
+    v.on_key(.Right, bare, edit(range_with(high_one, low, high, gap, up)))
+    v.on_key(.Up, bare, edit(range_with(high_one, low, high, gap, up)))
+    v.on_key(.PageDown, bare, edit(range_with(high_one, low, high, gap, span.snap(now - leap))))
+    v.on_key(.PageUp, bare, edit(range_with(high_one, low, high, gap, span.snap(now + leap))))
+    v.on_key(.Home, bare, edit(range_with(high_one, low, high, gap, span.min)))
+    v.on_key(.End, bare, edit(range_with(high_one, low, high, gap, span.max)))
+}
+
+/// Disabled, the control and the handle in it are each half seen, so the line shows through the handle.
+const HELD_KNOB: f32 = 0.5
+/// How much of a disabled range is seen.
+const HELD_SPAN: f32 = 0.55
+
+fn range_knob<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, state: raktui.State, x: f32, h: f32, held: Option<bool>) {
+    // The stylesheet centres it with a shift; here it stands where that leaves it.
+    let p = t.part_in(raktui.parts.choices.SPAN_THUMB, state).to_owned()
+    p.shift_x = 0.0
+    p.shift_y = 0.0
+    let half = p.w / 2.0
+    let left = x - half
+    // At the very start half the handle hangs off the line, where padding cannot go: a box of its own width reaches there.
+    v.row(key, ui.Box { h: .Fill, pad: ui.Insets { left: if left > 0.0 { left } else { 0.0 }, top: (h - p.h) / 2.0, right: 0.0, bottom: 0.0 } }) { v =>
+        if left >= 0.0 {
+            knob_face(mut v, t, p, held)
+        } else {
+            v.row("hang", ui.Box { w: .Fixed { pt: p.w + left * 2.0 }, h: .Fixed { pt: p.h }, justify: .Center }) { v =>
+                knob_face(mut v, t, p, held)
+            }
+        }
+    }
+}
+
+/// A handle. In a disabled range it is half seen: `held` says whether the chosen stretch lies before it.
+fn knob_face<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, held: Option<bool>) {
+    let b = ui.Box.fixed(p.w, p.h)
+    let .Some(after) = held else { raktui.box(mut v, t, "knob", p, .Row, b) { _v => }; return }
+    // The toolkit blends in linear light, a browser does not: what shows through is worked out and drawn whole.
+    let track = t.part(raktui.parts.choices.SPAN_TRACK)
+    let line = track.bg ?? ui.Color.clear()
+    let chosen = t.part(raktui.parts.choices.SPAN_FILL).bg ?? ui.Color.clear()
+    let ground = unseen(t.part(raktui.parts.choices.SPAN_HELD_TRACK).bg ?? ui.Color.clear(), line)
+    v.stack("knob", b) { v =>
+        knob_disc(mut v, p, ground)
+        v.col("line", ui.Box { h: .Fill, justify: .Center }) { v =>
+            v.row("halves", ui.Box { h: .Fixed { pt: track.h } }) { v =>
+                knob_strip(mut v, "left", p, ground, if after { chosen } else { line }, true)
+                knob_strip(mut v, "right", p, ground, if after { line } else { chosen }, false)
+            }
+        }
+    }
+}
+
+/// What lies under a disabled part, from the colour it shows and the colour it has.
+fn unseen(shown: ui.Color, own: ui.Color) -> ui.Color {
+    ui.Color.srgb(unseen_part(shown.r, own.r), unseen_part(shown.g, own.g), unseen_part(shown.b, own.b), 1.0)
+}
+
+fn unseen_part(shown: f32, own: f32) -> u8 {
+    let s = (ui.linear_to_srgb_u8(shown).to_f32() - ui.linear_to_srgb_u8(own).to_f32() * HELD_SPAN) / (1.0 - HELD_SPAN)
+    if s <= 0.0 { 0u8 } else if s >= 255.0 { 255u8 } else { (s + 0.5).to_u8() }
+}
+
+/// The handle's colour over `under`, in a control that is itself seen through to the ground.
+fn held_knob(ground: ui.Color, under: ui.Color, own: Option<ui.Color>) -> ui.Color {
+    ui.Color.over_srgb(ground, ui.Color.over_srgb(under, own ?? under, HELD_KNOB), HELD_SPAN)
+}
+
+fn knob_disc<Msg>(mut v: ui.View<Msg>, p: raktui.Part, ground: ui.Color) {
+    let rim = held_knob(ground, ground, p.ink[0])
+    let core = held_knob(ground, ground, p.bg)
+    let st = v.style(ui.Style { bg: .Some(core), border: .Some(rim), border_w: p.edge.top, radius: p.h / 2.0 })
+    v.rect("disc", ui.Box { style: st, w: .Fill, h: .Fill })
+}
+
+/// The line as it shows through half of a handle: under its rim, then under its middle.
+fn knob_strip<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part, ground: ui.Color, under: ui.Color, rim_first: bool) {
+    let rim = v.style(ui.Style { bg: .Some(held_knob(ground, under, p.ink[0])) })
+    let core = v.style(ui.Style { bg: .Some(held_knob(ground, under, p.bg)) })
+    let edge = ui.Box { style: rim, w: .Fixed { pt: p.edge.left }, h: .Fill }
+    v.row(key, ui.Box { h: .Fill }) { v =>
+        if rim_first { v.rect("rim", edge) }
+        v.rect("core", ui.Box { style: core, w: .Fill, h: .Fill })
+        if !rim_first { v.rect("rim", edge) }
+    }
+}

@@ -1,0 +1,183 @@
+/// Pictures as cards, with a row of categories to choose from over them. A press asks to see one large.
+namespace raktui
+
+const CARD_ROUND: f32 = 24.0
+
+pub struct GalleryItem {
+    pub title: str
+    pub category: str = ""
+    pub caption: str = ""
+    pub dimensions: str = ""
+    /// As it is to be read.
+    pub size: str = ""
+    pub picture: Option<raktui.Picture> = .None
+    /// The drawing in place of a missing picture; 0 to take them in turn.
+    pub art: u64 = 0
+}
+
+pub struct GallerySpec {
+    /// How wide the cards are: at least a half, a third or a quarter of the usual room, for 2, 3 or 4.
+    pub columns: u64 = 3
+    pub filters: bool = true
+    /// The category shown; empty for all.
+    pub category: str = ""
+    pub empty: str = "No media items to display."
+    pub name: str = ""
+}
+
+@derive(Show)
+pub enum GalleryAct {
+    Category { name: str }
+    /// A card pressed: its place in `gallery_shown`.
+    Open { ix: u64 }
+}
+
+/// The places in `items` of those shown under `category`; all of them when it is empty.
+pub fn gallery_shown(items: Vec<GalleryItem>, category: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..items.len() { if category.len() == 0 || items[i].category == category { out.push(i) } }
+    out
+}
+
+/// The files `file_lightbox` steps through for the items shown under `category`.
+pub fn gallery_files(items: Vec<GalleryItem>, category: str) -> Vec<raktui.FileItem> {
+    let shown = gallery_shown(items, category)
+    let out: Vec<raktui.FileItem> = []
+    for n in 0..shown.len() {
+        let g = items[shown[n]]
+        out.push(raktui.FileItem {
+            name: "${file_slug(g.title)}.png", size: g.size.clone(), kind: .Some(.Png), picture: g.picture, art: art_at(g.art, n)
+            dimensions: g.dimensions.clone(), caption: if g.caption.len() > 0 { g.caption.clone() } else { g.title.clone() }
+        })
+    }
+    out
+}
+
+/// Small letters and digits, whatever else stands between them made one underscore.
+fn file_slug(title: str) -> str {
+    let low = title.lower()
+    let out: Vec<u8> = []
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') { out.push(b) }
+        else if out.len() == 0 || out[out.len() - 1] != '_' { out.push('_') }
+    }
+    str.from_utf8_lossy(out)
+}
+
+/// Pictures and files in a grid, by kind.
+pub fn media_gallery<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, items: Vec<GalleryItem>, spec: GallerySpec, on: |move GalleryAct| -> Msg) {
+    let id = v.scope_id().child(key)
+    let wide = (t.size_of(id) ?? (0.0, 0.0)).0
+    let kinds: Vec<str> = []
+    for g in items { if g.category.len() > 0 && !kinds.contains(g.category) { kinds.push(g.category.clone()) } }
+    let shown = gallery_shown(items, spec.category)
+    v.stack(key, ui.Box { h: .Hug }) { v =>
+        v.col("all", ui.Box { h: .Hug, gap: t.part(raktui.parts.media.GALLERY).row_gap }) { v =>
+            if spec.filters && kinds.len() > 0 && wide > 0.0 { gallery_pills(mut v, t, items, kinds, spec.category, wide, on) }
+            if shown.len() == 0 { media_empty(mut v, t, raktui.icons.IMAGE, t.say(spec.empty), 18.0) }
+            else if wide > 0.0 {
+                let g = t.part(raktui.parts.media.GALLERY_GRID)
+                let n = raktui.columns_in(wide, if spec.columns == 2 { 288.0 } else if spec.columns == 4 { 192.0 } else { 224.0 }, g.gap, 1000)
+                let w = (wide - g.gap * (n - 1).to_f32()) / n.to_f32()
+                v.col("cards", ui.Box { h: .Hug, gap: g.row_gap }) { v =>
+                    for r in 0..(shown.len() + n - 1) / n {
+                        let row = v.open_row_at("line", r, ui.Box { h: .Hug, gap: g.gap })
+                        for i in r * n..(r + 1) * n { if i < shown.len() { gallery_card(mut v, t, items[shown[i]], i, w, on(GalleryAct.Open { ix: i })) } }
+                        v.end(move row)
+                    }
+                }
+            }
+        }
+    }
+    v.describe(0u8, spec.name)
+}
+
+fn gallery_pills<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, items: Vec<GalleryItem>, kinds: Vec<str>, now: str, wide: f32, on: |move GalleryAct| -> Msg) {
+    let gap = t.part(raktui.parts.media.GALLERY_FILTERS).gap
+    let widths: Vec<f32> = []
+    let words = t.part(raktui.parts.media.GALLERY_PILL)
+    let digits = t.part(raktui.parts.media.GALLERY_COUNT)
+    for i in 0..kinds.len() + 1 {
+        let name = if i == 0 { t.say("All") } else { kinds[i - 1].clone() }
+        let count = gallery_shown(items, if i == 0 { "" } else { name.clone() }).len()
+        widths.push(v.measure_text(name, words.font()) + v.measure_text("$count", digits.font()) + words.gap + words.insets().left + words.insets().right)
+    }
+    let lines = filter_lines(widths, gap, wide)
+    let n = kinds.len() + 1
+    v.col("kinds", ui.Box { h: .Hug, gap }) { v =>
+        for l in 0..lines.len() {
+            let row = v.open_row_at("line", l, ui.Box { h: .Hug, gap })
+            for i in lines[l]..(if l + 1 < lines.len() { lines[l + 1] } else { n }) {
+                let name = if i == 0 { "" } else { kinds[i - 1].clone() }
+                gallery_pill(mut v, t, i, name, gallery_shown(items, name).len(), name == now, on)
+            }
+            v.end(move row)
+        }
+    }
+    v.describe(0u8, t.say("Filter media by category"))
+}
+
+fn gallery_pill<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, ix: u64, name: str, count: u64, chosen: bool, on: |move GalleryAct| -> Msg) {
+    let said = if ix == 0 { t.say("All") } else { name.clone() }
+    let skin = if chosen { raktui.parts.media.GALLERY_PILL_ON } else { raktui.parts.media.GALLERY_PILL }
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    raktui.press(mut v, t, "kind-$ix", skin, b, "$said $count", ui.SELECTABLE | (if chosen { ui.SELECTED } else { 0u8 }), raktui.Wear {}, on(GalleryAct.Category { name: name.clone() })) { v, p, _ =>
+        raktui.text(mut v, "name", p, said)
+        let digits = t.part(if chosen { raktui.parts.media.GALLERY_COUNT_ON } else { raktui.parts.media.GALLERY_COUNT })
+        // The name's ink, thinner.
+        raktui.text_in(mut v, "count", digits, "$count", .Hug, chart_blend(p.fg, 0.78, p.bg ?? t.surface()))
+    }
+}
+
+fn gallery_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, g: GalleryItem, ix: u64, w: f32, move msg: Msg) {
+    // A look whose cards are round to the end would cut the words at the foot.
+    let own = t.part(raktui.parts.media.GALLERY_CARD).radii
+    let radii = if own.tl > CARD_ROUND { ui.CornerRadii.new(CARD_ROUND, CARD_ROUND, CARD_ROUND, CARD_ROUND) } else { own }
+    raktui.press(mut v, t, "card-$ix", raktui.parts.media.GALLERY_CARD, ui.Box { w: .Fixed { pt: w }, h: .Fill }, g.title, 0u8, raktui.Wear { radii: .Some(radii), clip: true }, move msg) { v, p, state =>
+        let iw = w - p.edge.left - p.edge.right
+        let body = t.part(raktui.parts.media.GALLERY_BODY)
+        let room = iw - body.pad.left - body.pad.right
+        v.col("inside", ui.Box { h: .Hug }) { v =>
+            gallery_stage(mut v, t, g, ix, iw, state)
+            raktui.box(mut v, t, "body", body, .Col, ui.Box { h: .Hug }) { v =>
+                gallery_words(mut v, t, g, room)
+            }
+        }
+    }
+}
+
+fn gallery_stage<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, g: GalleryItem, ix: u64, w: f32, state: raktui.State) {
+    let p = t.part(raktui.parts.media.GALLERY_STAGE)
+    let h = w * 2.0 / 3.0
+    raktui.box(mut v, t, "stage", p, .Stack, ui.Box { h: .Fixed { pt: h } }) { v =>
+        v.stack("room", ui.Box { h: .Fixed { pt: h - p.edge.bottom } }) { v =>
+            media_preview(mut v, t, "picture", "", g.picture, art_at(g.art, ix), w, h - p.edge.bottom)
+            if state == .Hover || state == .Press {
+                let z = t.part_in(raktui.parts.media.GALLERY_ZOOM, .Hover)
+                v.row("corner", ui.Box { h: .Hug, justify: .End, pad: ui.Insets.all(8.0) }) { v =>
+                    raktui.box(mut v, t, "zoom", z, .Row, ui.Box { w: .Fixed { pt: z.w }, h: .Fixed { pt: z.h }, align: .Center, justify: .Center }) { v =>
+                        raktui.icon(mut v, "glyph", raktui.icons.ARROWS_OUT_SIMPLE, 12.0, z.fg, .Bold)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn gallery_words<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, g: GalleryItem, room: f32) {
+    let title = t.part(raktui.parts.media.GALLERY_TITLE)
+    v.row("head", ui.Box { h: .Hug, align: .Center, gap: t.part(raktui.parts.media.GALLERY_HEAD).gap }) { v =>
+        raktui.text_in(mut v, "title", title, g.title, .Fill, title.fg)
+        if g.category.len() > 0 { raktui.text(mut v, "kind", t.part(raktui.parts.media.GALLERY_CAT), g.category) }
+    }
+    if g.caption.len() > 0 { raktui.clamped(mut v, "caption", t.part(raktui.parts.media.GALLERY_CAPTION), g.caption, room, 2) }
+    if g.dimensions.len() > 0 || g.size.len() > 0 {
+        let p = t.part(raktui.parts.media.GALLERY_META)
+        v.row("meta", ui.Box { h: .Hug, gap: p.gap, pad: ui.Insets { left: 0.0, right: 0.0, bottom: 0.0, top: p.margin.top } }) { v =>
+            if g.dimensions.len() > 0 { raktui.text(mut v, "wide", p, g.dimensions) }
+            if g.dimensions.len() > 0 && g.size.len() > 0 { raktui.text(mut v, "dot", p, "·") }
+            if g.size.len() > 0 { raktui.text(mut v, "size", p, g.size) }
+        }
+    }
+}

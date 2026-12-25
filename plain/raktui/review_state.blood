@@ -1,0 +1,185 @@
+/// What a review queue holds, and what has been decided in it. `review_queue` draws it.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum ReviewPriority { Urgent, High, Medium, Low }
+
+@derive(Copy, Eq, Show)
+pub enum ReviewVerdict { Approved, ChangesRequested, Discarded }
+
+@derive(Copy, Eq, Show)
+pub enum ReviewChangeKind { Modified, Added, Removed }
+
+pub struct ReviewChange {
+    pub field: str
+    /// Empty where there was nothing before.
+    pub was: str = ""
+    pub now: str
+    pub kind: ReviewChangeKind = .Modified
+}
+
+pub struct ReviewFact { pub label: str, pub value: str }
+
+pub struct ReviewItem {
+    pub id: str
+    /// Which of `ReviewSpec.queues` it belongs to; empty where there is one.
+    pub queue: str = ""
+    pub code: str = ""
+    pub title: str
+    pub category: str = ""
+    pub tone: raktui.Tone = .Neutral
+    pub priority: Option<ReviewPriority> = .None
+    pub at: str = ""
+    pub asker: str
+    pub asker_line: str = ""
+    pub summary: str
+    pub source: raktui.Provenance = raktui.Provenance {}
+    pub changes: Vec<ReviewChange> = []
+    pub facts: Vec<ReviewFact> = []
+}
+
+pub struct ReviewQueue {
+    pub id: str
+    pub label: str
+    /// How many wait in it, where the items here are not all of them.
+    pub count: Option<u64> = .None
+    pub tone: raktui.Tone = .Neutral
+}
+
+pub struct DiscardReason { pub id: str, pub label: str, pub detail: str = "" }
+
+pub struct ReviewSpec {
+    pub title: str = "Approval and triage queue"
+    pub queues: Vec<ReviewQueue> = []
+    /// Why a request can be thrown out; none to leave that button out.
+    pub reasons: Vec<DiscardReason> = []
+    pub notes: bool = true
+    pub note_hint: str = "Add an optional reviewer note or reason for the requester…"
+    /// A, R and S decide while the keyboard is in the queue and not in the note.
+    pub keys: bool = true
+    /// Its own border and shadow; off inside a card, which has them.
+    pub framed: bool = true
+    pub empty: str = "Review queue is empty"
+    pub empty_line: str = "New approval requests and flagged records will appear here automatically."
+}
+
+/// What was decided about an item.
+pub struct ReviewRecord { pub id: str, pub verdict: ReviewVerdict, pub note: str = "", pub reason: str = "", pub at: str = "" }
+
+@derive(Show)
+pub enum ReviewEvent {
+    Queue(u64)
+    /// Takes up the item with this number.
+    Jump(u64)
+    Decide(ReviewVerdict)
+    Discarding(bool)
+    Discard(u64)
+    Skip
+    Note(raktui.Draft)
+    Reset
+}
+
+pub enum ReviewAsk { Decided(ReviewRecord), Queue(str), Reset }
+
+struct ReviewNote { id: str, draft: raktui.Draft }
+
+pub struct ReviewState {
+    /// Dealt with before this session, by id.
+    pub handled: Vec<str> = []
+    /// The queue shown; empty for the first.
+    pub queue: str = ""
+    records: Vec<ReviewRecord> = []
+    notes: Vec<ReviewNote> = []
+    discarding: bool = false
+    /// The place, among what is left, of the one in hand.
+    at: u64 = 0
+}
+
+pub fn ReviewState.record(s: ReviewState, id: str) -> Option<ReviewRecord> {
+    for one in s.records { if one.id == id { return .Some(one.clone()) } }
+    .None
+}
+
+fn ReviewState.dealt(s: ReviewState, id: str) -> bool {
+    for one in s.handled { if one == id { return true } }
+    for one in s.records { if one.id == id { return true } }
+    false
+}
+
+fn ReviewState.shown(s: ReviewState, spec: ReviewSpec) -> str { if s.queue.len() > 0 || spec.queues.len() == 0 { s.queue.clone() } else { spec.queues[0].id.clone() } }
+
+/// The numbers of the items in the queue shown. Where no item names a queue, all of them.
+fn ReviewState.scope(s: ReviewState, spec: ReviewSpec, items: Vec<ReviewItem>) -> Vec<u64> {
+    let tagged = false
+    for one in items { if one.queue.len() > 0 { tagged = true } }
+    let on = s.shown(spec)
+    [i for i in 0..items.len() if spec.queues.len() == 0 || !tagged || items[i].queue == on]
+}
+
+fn ReviewState.left(s: ReviewState, spec: ReviewSpec, items: Vec<ReviewItem>) -> Vec<u64> { [i for i in s.scope(spec, items) if !s.dealt(items[i].id)] }
+
+/// The number of the item in hand, or none at the end of the queue.
+pub fn ReviewState.current(s: ReviewState, spec: ReviewSpec, items: Vec<ReviewItem>) -> Option<u64> {
+    let left = s.left(spec, items)
+    if left.len() == 0 { return .None }
+    .Some(left[if s.at < left.len() { s.at } else { left.len() - 1 }])
+}
+
+fn ReviewState.note(s: ReviewState, id: str) -> raktui.Draft {
+    for one in s.notes { if one.id == id { return one.draft.clone() } }
+    raktui.Draft {}
+}
+
+fn ReviewState.decide(mut s: ReviewState, spec: ReviewSpec, items: Vec<ReviewItem>, verdict: ReviewVerdict, reason: str, time: str) -> Option<ReviewAsk> {
+    let .Some(ix) = s.current(spec, items) else { return .None }
+    let left = s.left(spec, items).len()
+    let id = items[ix].id.clone()
+    let note = s.note(id).text.trim().clone()
+    s.records.push(ReviewRecord { id: id.clone(), verdict, note: note.clone(), reason: reason.clone(), at: time.clone() })
+    s.discarding = false
+    // Past the last, what was skipped is what is left, from its start.
+    if s.at + 1 >= left { s.at = 0 }
+    .Some(.Decided(ReviewRecord { id: move id, verdict, note: move note, reason: reason.clone(), at: time.clone() }))
+}
+
+/// Follows an event, and gives back what the app has to do about it. `time` is what a decision made now is stamped with.
+/// The keyboard belongs on the next item's name after a decision or a skip: `cmds.focus(raktui.review_name(…))`.
+pub fn ReviewState.take(mut s: ReviewState, spec: ReviewSpec, items: Vec<ReviewItem>, move ev: ReviewEvent, time: str) -> Option<ReviewAsk> {
+    match move ev {
+        .Queue(ix) => {
+            if ix >= spec.queues.len() { return .None }
+            s.queue = spec.queues[ix].id.clone()
+            s.at = 0
+            return .Some(.Queue(spec.queues[ix].id.clone()))
+        }
+        .Jump(ix) => {
+            let left = s.left(spec, items)
+            for i in 0..left.len() { if left[i] == ix { s.at = i } }
+        }
+        .Decide(verdict) => { return s.decide(spec, items, verdict, "", time) }
+        .Discarding(open) => { s.discarding = open }
+        .Discard(ix) => { if ix < spec.reasons.len() { return s.decide(spec, items, .Discarded, spec.reasons[ix].id, time) } }
+        .Skip => {
+            let n = s.left(spec, items).len()
+            if n > 1 { s.at = ((if s.at < n { s.at } else { n - 1 }) + 1) % n }
+        }
+        .Note(draft) => {
+            let .Some(ix) = s.current(spec, items) else { return .None }
+            let id = items[ix].id.clone()
+            s.notes = [ReviewNote { id: one.id.clone(), draft: one.draft.clone() } for one in s.notes if one.id != id]
+            s.notes.push(ReviewNote { id, draft: move draft })
+        }
+        .Reset => {
+            s.records = []
+            s.notes = []
+            s.handled = []
+            s.at = 0
+            return .Some(.Reset)
+        }
+    }
+    .None
+}
+
+fn ReviewPriority.tone(p: ReviewPriority) -> raktui.Tone { match p { .Urgent => .Critical, .High => .Warning, .Medium => .Info, .Low => .Neutral } }
+
+fn ReviewPriority.said(p: ReviewPriority) -> str { match p { .Urgent => "Urgent priority", .High => "High priority", .Medium => "Medium priority", .Low => "Low priority" } }

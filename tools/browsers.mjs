@@ -23,7 +23,7 @@ const server = createServer((ask, answer) => {
 await new Promise(done => server.listen(0, '127.0.0.1', done))
 const browser = await browsers[kind].launch(kind === 'chromium' ? { args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] } : {})
 console.log(kind, browser.version(), real ? '' : 'with fingers made up')
-let page = await (await browser.newContext({ viewport: { width: 900, height: 500 }, ...kind === 'chromium' && { permissions: ['clipboard-read', 'clipboard-write'] } })).newPage()
+let page = await (await browser.newContext({ viewport: { width: 900, height: 600 }, ...kind === 'chromium' && { permissions: ['clipboard-read', 'clipboard-write'] } })).newPage()
 const wrong = []
 page.on('pageerror', e => wrong.push(String(e.stack)))
 
@@ -34,7 +34,16 @@ async function expect(what, wanted, read) {
   const ok = got === wanted
   if (!ok) failed++
   console.log(ok ? 'ok  ' : 'FAIL', what, ok ? '' : `\n     wanted ${wanted}\n     got    ${got}`)
+  last = Date.now()
 }
+// A page that hangs, or a wait that never ends, says where it was and not only that the time was up.
+let last = Date.now()
+setInterval(async () => {
+  if (Date.now() - last < 120000) return
+  const at = await Promise.race([page.evaluate(async () => JSON.stringify({ draws: await Promise.race([new Promise(done => requestAnimationFrame(() => done(true))), new Promise(done => setTimeout(done, 2000, false))]), busy: app.busy, frames: app.view.stats.frames, says: document.querySelector('[role=button][aria-label]')?.getAttribute('aria-label') })), new Promise(done => setTimeout(done, 5000, 'the page does not answer'))]).catch(String)
+  console.log('FAIL nothing for two minutes after the line above:', at)
+  process.exit(1)
+}, 5000).unref()
 // The state is read as a screen reader finds it.
 const label = () => page.evaluate(() => document.querySelector('[role=button][aria-label^="Name "]')?.getAttribute('aria-label'))
 const box = name => page.evaluate(name => {
@@ -46,6 +55,56 @@ const click = async name => page.mouse.click(...await box(name))
 await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial&mode=light`)
 await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
 await expect('starts empty', 'Name ; notes ; ticks 0; found 0', label)
+
+// Whether the page keeps a key from the browser.
+const kept = how => page.evaluate(how => {
+  const e = new KeyboardEvent('keydown', { ...how, bubbles: true, cancelable: true })
+  document.querySelector('textarea').dispatchEvent(e)
+  return e.defaultPrevented
+}, how)
+// On a Mac Alt with an arrow goes a word on in a field, and is the app's.
+const mac = await page.evaluate(() => /Mac/.test(navigator.platform))
+await expect('finding, printing and going back are the browser’s, the rest the app’s', `false false ${mac} true true`, async () =>
+  (await Promise.all([{ key: 'f', metaKey: true }, { key: 'p', metaKey: true }, { key: 'ArrowLeft', altKey: true }, { key: 'j', metaKey: true }, { key: 'ArrowLeft' }].map(kept))).join(' '))
+await page.evaluate(() => app.tell('order', 'seven'))
+await expect('the app is told what it has not asked for', true, () => page.evaluate(() => !!document.querySelector('[role=button][aria-label="Told order seven"]')))
+const hash = () => page.evaluate(() => location.hash)
+const here = words => page.evaluate(words => !!document.querySelector(`[role=button][aria-label="${words}"]`), words)
+await click('Go away')
+await expect('a step in the app is one in the address', '#away', hash)
+await page.goBack()
+await expect('and back in the browser is back in the app', true, () => here('Go away'))
+await page.goForward()
+await expect('and forward', true, () => here('Come back'))
+await page.goBack()
+await expect('the browser finds words where they are drawn', true, () => page.evaluate(() => {
+  getSelection().removeAllRanges()
+  if (!window.find('elsewhere')) return 'not found'
+  const word = getSelection().getRangeAt(0).getBoundingClientRect()
+  const at = document.querySelector('a[aria-label="A page elsewhere"]').getBoundingClientRect()
+  getSelection().removeAllRanges()
+  return word.left > at.left + at.width * 0.25 && word.right < at.right && word.top >= at.top && word.bottom <= at.bottom
+}))
+
+// Words that are only read are taken with the pointer and copied.
+const copied = async () => {
+  await page.keyboard.press('ControlOrMeta+c')
+  await page.waitForTimeout(100)
+  return page.evaluate(() => navigator.clipboard.readText()).catch(e => String(e))
+}
+const words = await page.evaluate(() => {
+  const at = [...document.querySelectorAll('[data-id]')].find(e => e.textContent === 'Words that are only there to be read.').getBoundingClientRect()
+  return [at.x, at.y + at.height / 2, at.width]
+})
+if (kind === 'chromium') {
+  await page.mouse.click(words[0] + 20, words[1], { clickCount: 2 })
+  await expect('two presses take a word', 'Words', copied)
+  await page.mouse.move(words[0] + words[2] + 40, words[1])
+  await page.mouse.down()
+  await page.mouse.move(words[0] - 4, words[1], { steps: 5 })
+  await page.mouse.up()
+  await expect('and a pull all that it goes over', 'Words that are only there to be read.', copied)
+}
 
 await click('Name')
 await page.keyboard.type('Añe b')
@@ -103,7 +162,6 @@ await page.keyboard.press('Enter')
 await page.keyboard.type('two')
 await expect('two lines in the text area', 'Name Mira日本; notes one\ntwo; ticks 0; found 0', label)
 // Ctrl+K is a Mac's own, to delete to the end of a line.
-const mac = await page.evaluate(() => /Mac/.test(navigator.platform))
 await page.keyboard.press(mac ? 'Meta+k' : 'Control+k')
 await page.keyboard.press('Meta+k')
 await expect(mac ? 'Meta+K' : 'Ctrl+K and Meta+K', 'Name Mira日本; notes one\ntwo; ticks 0; found 2', label)
@@ -111,6 +169,7 @@ await expect(mac ? 'Meta+K' : 'Ctrl+K and Meta+K', 'Name Mira日本; notes one\n
 await click('Name Mira')
 await expect('timers, with nothing else going on', 'Name Mira日本; notes one\ntwo; ticks 3; found 2', label)
 const frames = () => page.evaluate(() => app.view.stats.frames)
+await page.waitForFunction(() => !app.busy)
 const before = await frames()
 await page.waitForTimeout(700)
 await expect('no frames while nothing moves', before, frames)
@@ -121,8 +180,65 @@ await page.context().route('https://example.com/**', route => route.fulfill({ bo
 await click('A page elsewhere')
 await expect('a link opens in a tab of its own', 'https://example.com/there', async () => opened.map(other => other.url()).join())
 await page.bringToFront()
+// The browser opens it by itself, and the app hears nothing of it.
+await page.keyboard.down(mac ? 'Meta' : 'Control')
+await page.mouse.click(...await box('A page elsewhere'))
+await page.keyboard.up(mac ? 'Meta' : 'Control')
+await expect('a press with the key for another tab opens one', 'https://example.com/there', async () => opened.splice(1).map(other => other.url()).join())
+await page.bringToFront()
+// What the wheel does with a link is the browser's own: Chromium and Firefox open a tab, and WebKit without Safari round it goes there
+// in the same one. So a plain link on a plain page says what is wanted of ours.
+await page.context().route('**/plain.html', route => route.fulfill({ contentType: 'text/html', body: '<a href="https://example.com/there" style="position:fixed;left:0;top:0;font-size:60px">there</a>' }))
+async function wheel(address, ready, find) {
+  const on = await page.context().newPage(), more = []
+  await on.goto(`http://127.0.0.1:${server.address().port}/${address}`)
+  await on.waitForFunction(ready, null, { timeout: 60000 })
+  const at = await on.evaluate(find)
+  on.context().on('page', other => more.push(other))
+  await on.mouse.click(...at, { button: 'middle' })
+  const there = one => one.url() === 'https://example.com/there'
+  for (const until = Date.now() + 5000; Date.now() < until && !there(on) && !more.some(there);) await page.waitForTimeout(50)
+  const said = more.some(there) ? 'in a tab of its own' : there(on) ? 'in the same tab' : 'nowhere'
+  for (const other of [on, ...more]) await other.close()
+  return said
+}
+const plain = await wheel('plain.html', () => document.querySelector('a'), () => [30, 30])
+await expect('the wheel opens a plain link', true, async () => plain !== 'nowhere')
+await expect('and one of ours just as that', plain, () => wheel('index.html?app=trial&mode=light', () => document.querySelector('a[aria-label="A page elsewhere"]'), () => {
+  const at = document.querySelector('a[aria-label="A page elsewhere"]').getBoundingClientRect()
+  return [at.x + 40, at.y + at.height / 2]
+}))
+await page.bringToFront()
+await expect('the right button has the browser’s menu for a link, and none beside it', 'false true', () => page.evaluate(() => {
+  const asks = e => { const ask = new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true }); e.dispatchEvent(ask); return ask.defaultPrevented }
+  return `${asks(document.querySelector('a[aria-label="A page elsewhere"]'))} ${asks(document.querySelector('canvas'))}`
+}))
 
+// What is on show, kept as a file with real words and the icon in it.
+const [drawing] = await Promise.all([page.waitForEvent('download'), click('Keep')])
+await expect('a drawing is kept', 'trial.svg', () => drawing.suggestedFilename())
+const drawn = await (async () => { let said = ''; for await (const part of await drawing.createReadStream()) said += part; return said })()
+await expect('its words are words', true, () => /<text [^>]*>Words that are only there to be read\.<\/text>/.test(drawn))
+await expect('its icon is a shape', true, () => /<path transform="translate[^>]* d="M/.test(drawn))
+// Two pages for the printer, which is not asked here: they are written in fonts the page has, and are not to be seen on it.
+await page.evaluate(() => { window.print = () => { window.printed = document.title } })
+await click('Print')
+await page.waitForFunction(() => window.printed, null, { timeout: 10000 })
+await expect('pages are printed', 'Two pages, 2, none, true, Page 1 Page 2', () => page.evaluate(() => {
+  const paper = document.querySelector('.raktui-paper'), words = [...paper.querySelectorAll('text')]
+  const known = new Set([...document.fonts].filter(f => f.status === 'loaded').map(f => f.family.replaceAll('"', '')))
+  return [window.printed, paper.querySelectorAll('svg').length, getComputedStyle(paper).display,
+    words.every(at => known.has(at.parentNode.getAttribute('font-family').split(',')[0].replaceAll('"', ''))),
+    words.map(at => at.textContent).filter(said => said.startsWith('Page')).join(' ')].join(', ')
+}))
+if (await page.pdf().catch(() => null)) await expect('and nothing else is on the paper', '2 true true', async () => {
+  const said = (await page.pdf({ preferCSSPageSize: true })).toString('latin1'), box = said.match(/\/MediaBox \[0 0 ([\d.]+) ([\d.]+)\]/)
+  // It takes sheets in whole units of its own.
+  const near = (said, wanted) => Math.abs(said / 0.75 - wanted) < 1.5
+  return `${said.match(/\/Type \/Page\b/g).length} ${near(box[1], 480)} ${near(box[2], 270)}`
+})
 await click('Another look')
+await expect('its pages are put away', 0, () => page.evaluate(() => document.querySelectorAll('.raktui-paper').length))
 await expect('the app asks for a look', 'lumen #2d4fd6 true', () => page.evaluate(() => `${app.worn.look} ${app.worn.palette} ${app.worn.dark}`))
 await page.waitForTimeout(500)
 await expect('and keeps what it had', 'Name Mira日本; notes one\ntwo; ticks 3; found 2', label)
@@ -173,7 +289,9 @@ async function phone(device) {
     return [at.x + at.width / 2, at.y + at.height / 2]
   }, name)
   const still = () => page.waitForFunction(() => !app.busy, null, { polling: 50 })
-  const stands = async name => { await still(); return (await where(name))[1] }
+  // What a flick has carried out of sight is above all that is in it.
+  const GONE = -100000
+  const stands = async name => { await still(); return (await where(name))?.[1] ?? GONE }
   const between = (a, b, read) => async () => { const n = +await read(); return n >= a && n <= b ? `${a} to ${b}` : n }
   const note = what => `${device}: ${what}`
 
@@ -196,11 +314,13 @@ async function phone(device) {
     await flick(await where('Thing'), [0, -60])
     await expect(note('a flick glides on'), true, async () => await stands('Card') - head < -220)
     // To the top, however far the flick went.
-    for (let was = null; was !== head;) {
+    const heads = [head]
+    for (let was = null; (was !== head || head === GONE) && heads.length < 25;) {
       was = head
       await drag([30, 60], [0, 400], { linger: 150 })
-      head = await stands('Card')
+      heads.push(head = await stands('Card'))
     }
+    await expect(note('drags bring it back to the top'), true, async () => heads.length < 25 || heads.join(' '))
 
     const row = await stands('Row 1')
     await drag(await where('Row 2'), [0, -100], { linger: 150 })
@@ -269,6 +389,42 @@ async function phone(device) {
   await expect(note('the keyboard leaves the field in sight'), true, async () => { const y = await stands('Last'); return y > 0 && y < tall - lost })
   await over(0)
   await expect(note('and gives the page back'), tall, () => page.evaluate(() => Math.round(document.querySelector('canvas').getBoundingClientRect().height)))
+  // Words that are only read are taken by a finger that rests on them.
+  if (real && page.viewportSize().height > 500) {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    const clip = () => page.evaluate(() => navigator.clipboard.readText())
+    // The boxes around it have its words too.
+    const copy = async () => { await still(); return page.evaluate(() => { const at = [...document.querySelectorAll('[data-id]')].filter(e => e.textContent === 'Copy').pop()?.getBoundingClientRect(); return at ? [at.x + at.width / 2, at.y + at.height / 2] : null }) }
+    const bar = async () => (await copy()) !== null
+    // Where the letters from..to of the words `name` stand.
+    const letters = (name, from, to) => page.evaluate(([name, from, to]) => {
+      const text = document.createTreeWalker([...document.querySelectorAll('[data-id]')].find(e => e.textContent === name), NodeFilter.SHOW_TEXT).nextNode()
+      const range = document.createRange()
+      range.setStart(text, from)
+      range.setEnd(text, to)
+      const at = range.getBoundingClientRect()
+      return [at.left, at.right, at.y + at.height / 2]
+    }, [name, from, to])
+    await show('After 5')
+    const [left, right, y] = await letters('After 3', 0, 5)
+    await drag([(left + right) / 2, y], [0, 0], { rest: 600 })
+    await expect(note('a finger that rests on a word takes it'), true, bar)
+    await tap(await copy())
+    await expect(note('and the bar copies it'), 'After', clip)
+    const [, end, below] = await letters('After 4', 0, 7)
+    await drag([right, y + 14], [end + 4 - right, below - y], { rest: 60, linger: 100 })
+    await expect(note('its end is taken further'), true, bar)
+    await page.waitForTimeout(1600)
+    await tap(await copy())
+    await expect(note('over more than one line'), 'After 3\nAfter 4', clip)
+    const before = await stands('After 4')
+    await drag([end + 2, below + 14], [0, page.viewportSize().height - below - 24], { rest: 60, linger: 700 })
+    await expect(note('past the edge the page goes along'), true, async () => await stands('After 4') < before - 40)
+    await drag([30, page.viewportSize().height * 0.6], [0, 60], { linger: 120 })
+    await expect(note('a drag elsewhere scrolls and leaves it taken'), true, bar)
+    await tap([right + 60, 40])
+    await expect(note('a tap beside it lets go'), false, bar)
+  }
   if (!device.includes('landscape')) await drag([30, 100], [0, 200], { linger: 150 })
   await expect(note('the page stays where it is'), '0 1', () => page.evaluate(() => `${scrollY} ${visualViewport.scale}`))
   const [w, h] = [page.viewportSize().width, page.viewportSize().height]

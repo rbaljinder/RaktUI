@@ -1,0 +1,351 @@
+/// Whether a component looks like a picture of an app's own, and if not, which parts of the look are off.
+namespace raktui
+
+@derive(Copy)
+pub struct MatchSpec {
+    /// Every control in it is in this state.
+    pub state: raktui.State = .Rest
+    /// As in a phone's window, where a control is 44 points high at least. Otherwise it is as high as the look says, however small the picture.
+    pub phone: bool = false
+    /// How far a channel may be off, of 255, where two colours meet: two programs do not smooth an edge alike.
+    pub off: u64 = 12
+    /// The same for an even ground, where nothing has to be smoothed.
+    pub shade: u64 = 2
+    /// The same for the edges of letters, which programs smooth the least alike. Letters that stand aside are further off.
+    pub letters: u64 = 80
+}
+
+/// For a picture that was taken in a browser, which smooths corners and letters in a way of its own. A corner a point off is still found.
+pub fn MatchSpec.browser() -> MatchSpec { MatchSpec { off: 84, letters: 110 } }
+
+/// A part that is drawn where two pictures differ.
+pub struct OffPart {
+    /// What a look calls it: `button.FACE_PRIMARY_MD`.
+    pub name: str
+    /// What it is now: `h 32, radius 8, padding 12`.
+    pub now: str
+}
+
+/// One place where they differ.
+pub struct OffPlace {
+    /// In points, from the picture's first corner.
+    pub at: ui.Rect
+    /// The parts that are seen there, the one that covers most of it first.
+    pub parts: Vec<OffPart>
+}
+
+pub enum Matched {
+    Same
+    Off { places: Vec<OffPlace> }
+    /// The picture is neither as large as was asked for, in pixels, nor twice that.
+    Size { w: u64, h: u64 }
+    /// This system draws nothing without a window.
+    Failed
+}
+
+/// What is off, for a person or a test to read. Nothing if they are the same.
+pub fn Matched.why(m: Matched) -> Option<str> {
+    match m {
+        .Same => .None
+        .Failed => .Some("nothing can be drawn here without a window")
+        .Size { w, h } => .Some("the picture is $w by $h pixels, which is not the size asked for and not twice that")
+        .Off { places } => {
+            let lines: Vec<str> = []
+            for place in places {
+                lines.push("off at ${short(place.at.x)}, ${short(place.at.y)}, ${short(place.at.w)} wide and ${short(place.at.h)} high")
+                if place.parts.is_empty() { lines.push("    no part of the look is seen there") }
+                for p in place.parts { lines.push("    ${p.name}: ${p.now}") }
+            }
+            .Some(std.text.join(lines, "\n"))
+        }
+    }
+}
+
+/// How many parts of one place are named.
+const NAMED_MOST: u64 = 6
+
+/// Draws what `draw` draws in the look `t`, `width` by `height` points and without a window, and holds it against the PNG `file`: a picture of
+/// the control an app had before, in pixels or twice that. What only the edges of letters differ by is left out.
+///
+/// `draw` gets `state` as `app` and `t` as `theme`. `t` is as it was afterwards. A test keeps a look the way it is: `assert raktui.matches(…)?.why() == .None`.
+pub fn matches<S, Msg: std.Storable>(
+    file: str, width: f32, height: f32, mut t: raktui.Theme, move state: S, spec: MatchSpec = MatchSpec {},
+    draw: |raktui.Dressed<S>, mut ui.View<Msg>| -> (),
+) -> Matched needs { ui.WindowHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let theirs = Pixels.read(std.sys.Fs.read(file)?)?
+    let (w, h) = (width.round().to_u64(), height.round().to_u64())
+    let dots: u64 = if theirs.w == w && theirs.h == h { 1 } else if theirs.w == w * 2 && theirs.h == h * 2 { 2 } else { return .Size { w: theirs.w, h: theirs.h } }
+    let (motion, pose, alone) = (t.motion, t.live.pose, t.live.alone)
+    let a = raktui.Dressed { app: move state, theme: std.mem.replace(mut t, raktui.Theme.empty("")) }
+    a.theme.motion = .Still
+    a.theme.live.pose = .Some(spec.state)
+    a.theme.live.alone = !spec.phone
+    defer {
+        a.theme.motion = motion
+        a.theme.live.pose = pose
+        a.theme.live.alone = alone
+        std.mem.swap(mut t, mut a.theme)
+    }
+    let sh = ui.Window.open(width, height, "match", tone(a.theme), .Headless { scale: if dots == 2 { .Retina2x } else { .Scale1x } })
+    if !sh.is_open() { return .Failed }
+    defer sh.close()
+    a.theme.register(mut sh)
+    let _ = sh.set_ui_scale(a.theme.density.milli())
+    let z = a.theme.density.milli().to_f32() / 1000.0
+    let scene = ui.Scene.new<Msg>(width / z, height / z)
+    scene.prefer(.Instant)
+    let ours = shoot(mut sh, mut scene, mut a, draw)
+    if ours.w != theirs.w || ours.h != theirs.h { return .Failed }
+    let boxes = unlike(ours, theirs, letter_dots(scene, z * dots.to_f32(), ours.w, ours.h), spec)
+    if boxes.is_empty() { return .Same }
+    // Each part is drawn otherwise in turn. Those that change a place are seen in it.
+    let near = [reach_of(b, dots.to_f32(), ours) for b in boxes]
+    let seen: Vec<Vec<(raktui.PartId, u64)>> = [[] for _ in boxes]
+    for sizes in [false, true] {
+        // Its size is asked for only where no colour is a part's: it would push all that comes after it aside.
+        if sizes && [i for i in 0..seen.len() if seen[i].is_empty()].is_empty() { break }
+        let rows = a.theme.rows.len()
+        for i in 0..rows { a.theme.rows.push(other(a.theme.rows[i], sizes)) }
+        let left: Vec<Vec<raktui.PartId>> = [every_part(a.theme)]
+        while left.len() > 0 {
+            let .Some(some) = left.try_pop() else { break }
+            a.theme.move_rows(some, rows, true)
+            let now = shoot(mut sh, mut scene, mut a, draw)
+            a.theme.move_rows(some, rows, false)
+            let moved = [changed_in(ours, now, r) for r in near]
+            if [n for n in moved if n > 0].is_empty() { continue }
+            if some.len() > 1 {
+                let half = some.len() / 2
+                left.push(some.slice(0, half))
+                left.push(some.slice(half, some.len()))
+                continue
+            }
+            for i in 0..seen.len() { if moved[i] > 0 && (!sizes || seen[i].is_empty()) { seen[i].push((some[0], moved[i])) } }
+        }
+        a.theme.rows.truncate(rows)
+    }
+    let places: Vec<OffPlace> = []
+    for i in 0..boxes.len() {
+        let b = boxes[i]
+        let d = dots.to_f32()
+        seen[i].sort_by { x, y => y.1.cmp(x.1) }
+        let parts: Vec<OffPart> = []
+        for (id, _) in seen[i] {
+            if parts.len() == NAMED_MOST { break }
+            parts.push(OffPart { name: "${raktui.parts.name_of(id)}${in_state(a.theme, id, spec.state)}", now: a.theme.said(id, spec.state) })
+        }
+        places.push(OffPlace { at: ui.Rect.new(b.x / d, b.y / d, b.w / d, b.h / d), parts })
+    }
+    .Off { places }
+}
+
+fn shoot<S, Msg: std.Storable>(mut sh: ui.Window, mut w: ui.Scene<Msg>, mut a: raktui.Dressed<S>, draw: |raktui.Dressed<S>, mut ui.View<Msg>| -> ()) -> Pixels needs { ui.WindowHost } {
+    let kind = ui.engine.FrameKind.Idle
+    let _ = a.theme.upload(mut sh)
+    for _ in 0..3 {
+        let _ = a.theme.on_dots(mut sh, w.vp().w)
+        w.invalidate()
+        a.theme.ready(mut w.draft)
+        a.theme.ready(mut w.slab.v)
+        let now = w.step_host_with(a, mut sh, draw)
+        if !(now is ui.engine.FrameKind.Idle) { kind = now }
+        let _ = a.theme.follow(w)
+    }
+    let _ = sh.present_offscreen(mut w, kind, false)
+    let size = sh.pixel_size()
+    let (wide, high) = (size.w.to_u64(), size.h.to_u64())
+    let raw: Vec<u8> = [0u8 for _ in 0..wide * high * 4]
+    if sh.read_pixels(mut raw) == 0 { return Pixels { w: 0, h: 0, rgba: [] } }
+    // The toolkit gives blue first.
+    for i in 0..wide * high {
+        let blue = raw[i * 4]
+        raw[i * 4] = raw[i * 4 + 2]
+        raw[i * 4 + 2] = blue
+    }
+    Pixels { w: wide, h: high, rgba: raw }
+}
+
+/// Which pixels are of a line of letters, or beside one.
+fn letter_dots<Msg>(w: ui.Scene<Msg>, scale: f32, wide: u64, high: u64) -> Vec<bool> {
+    let out = [false for _ in 0..wide * high]
+    let d = w.slab.v.decl
+    for i in 0..d.len() {
+        if d.text_len[i] == 0u32 { continue }
+        let r = w.slab.shown.presented[i]
+        for y in dot_at(r.y * scale - 1.0, high)..dot_at((r.y + r.h) * scale + 1.0, high) {
+            for x in dot_at(r.x * scale - 1.0, wide)..dot_at((r.x + r.w) * scale + 1.0, wide) { out[y * wide + x] = true }
+        }
+    }
+    out
+}
+
+fn dot_at(at: f32, most: u64) -> u64 { if at <= 0.0 { 0 } else if at.round().to_u64() > most { most } else { at.round().to_u64() } }
+
+/// The places where `a` and `b` differ, in pixels. They are equally large.
+fn unlike(a: Pixels, b: Pixels, letter: Vec<bool>, spec: MatchSpec) -> Vec<ui.Rect> {
+    // `b` without what does not count.
+    let c = Pixels { w: a.w, h: a.h, rgba: a.rgba.clone() }
+    for y in 0..a.h {
+        for x in 0..a.w {
+            let i = y * a.w + x
+            let far = far_apart(a.rgba, i, b.rgba, i)
+            if far <= spec.shade { continue }
+            if far <= spec.off && !(even(a, x, y) && even(b, x, y)) { continue }
+            if letter[i] && far <= spec.letters && amid(a, b, x, y, spec.off) && amid(b, a, x, y, spec.off) { continue }
+            for n in 0u64..4u64 { c.rgba[i * 4 + n] = b.rgba[i * 4 + n] }
+        }
+    }
+    changed_places(a, c, DifferSpec { off: 0 })
+}
+
+/// Whether the pixels round this one are all of its colour.
+fn even(p: Pixels, x: u64, y: u64) -> bool {
+    let i = y * p.w + x
+    for (nx, ny) in round_it(p, x, y) { if far_apart(p.rgba, i, p.rgba, ny * p.w + nx) > 1 { return false } }
+    true
+}
+
+/// Whether `a` has a colour here that `b` has in the pixels round it, or one between those: an edge that is smoothed otherwise, or stands part of
+/// a pixel aside.
+fn amid(a: Pixels, b: Pixels, x: u64, y: u64, off: u64) -> bool {
+    let i = (y * a.w + x) * 4
+    for n in 0u64..4u64 {
+        let (low, high) = (255u64, 0u64)
+        for (nx, ny) in round_it(b, x, y) {
+            let is = b.rgba[(ny * b.w + nx) * 4 + n].to_u64()
+            low = std.num.min(low, is)
+            high = std.num.max(high, is)
+        }
+        let is = a.rgba[i + n].to_u64()
+        if is + off < low || is > high + off { return false }
+    }
+    true
+}
+
+fn round_it(p: Pixels, x: u64, y: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for ny in (if y > 0 { y - 1 } else { 0 })..std.num.min(y + 2, p.h) {
+        for nx in (if x > 0 { x - 1 } else { 0 })..std.num.min(x + 2, p.w) { out.push((nx, ny)) }
+    }
+    out
+}
+
+fn reach_of(r: ui.Rect, by: f32, p: Pixels) -> ui.Rect {
+    let (x, y) = (ui.nonneg_f32(r.x - by), ui.nonneg_f32(r.y - by))
+    ui.Rect.new(x, y, std.num.min(r.x + r.w + by, p.w.to_f32()) - x, std.num.min(r.y + r.h + by, p.h.to_f32()) - y)
+}
+
+fn changed_in(a: Pixels, b: Pixels, r: ui.Rect) -> u64 {
+    let n = 0u64
+    if b.w != a.w || b.h != a.h { return 0 }
+    for y in r.y.to_u64()..(r.y + r.h).to_u64() {
+        for x in r.x.to_u64()..(r.x + r.w).to_u64() { if far_apart(a.rgba, y * a.w + x, b.rgba, y * a.w + x) > 2 { n += 1 } }
+    }
+    n
+}
+
+fn every_part(t: raktui.Theme) -> Vec<raktui.PartId> {
+    let out: Vec<raktui.PartId> = []
+    for a in 0..t.areas.len() { for i in 0..t.areas[a].at.len() { out.push(raktui.PartId { area: a.to_u16(), ix: i.to_u16() }) } }
+    out
+}
+
+/// Has `some` parts read the rows `by` further on, or those they read before.
+fn Theme.move_rows(mut t: raktui.Theme, some: Vec<raktui.PartId>, by: u64, on: bool) {
+    let by = by.to_u32()
+    for id in some {
+        let (a, i) = (id.area.to_u64(), id.ix.to_u64())
+        for s in 0u64..4u64 { t.areas[a].at[i][s] = if on { t.areas[a].at[i][s] + by } else { t.areas[a].at[i][s] - by } }
+    }
+}
+
+/// `p` in other colours, or in other sizes: whatever shows of it shows otherwise.
+fn other(p: raktui.Part, sizes: bool) -> raktui.Part {
+    let q = p.clone()
+    if sizes {
+        q.w += 3.0
+        q.h += 3.0
+        q.gap += 2.0
+        q.lead += 2.0
+        q.pad = ui.Insets { left: p.pad.left + 2.0, top: p.pad.top + 1.0, right: p.pad.right + 2.0, bottom: p.pad.bottom + 1.0 }
+        return q
+    }
+    q.fg = inked(p.fg)
+    q.bg = inked_if(p.bg)
+    for i in 0..4 { q.ink[i] = inked_if(p.ink[i]) }
+    q.ring = inked_if(p.ring)
+    q.cast = inked_if(p.cast)
+    if p.gradient is .Some(_) {
+        q.gradient = .None
+        q.bg = .Some(ui.Color.from_rgb(0x00ff00, 1.0))
+    }
+    for i in 0..q.shadows.len() { q.shadows[i].color = inked(q.shadows[i].color) }
+    q
+}
+
+fn inked_if(c: Option<ui.Color>) -> Option<ui.Color> { match c { .Some(c) => .Some(inked(c)), .None => .None } }
+
+fn inked(c: ui.Color) -> ui.Color {
+    ui.Color { r: far_from(c.r), g: far_from(c.g), b: far_from(c.b), a: c.a }
+}
+
+fn far_from(x: f32) -> f32 { if x > 0.3 { x * 0.2 } else { x + 0.6 } }
+
+/// Says which state is meant, where the look has the part otherwise in it.
+fn in_state(t: raktui.Theme, id: raktui.PartId, state: raktui.State) -> str {
+    let at = t.areas[id.area.to_u64()].at[id.ix.to_u64()]
+    match state {
+        .Hover if at[1] != at[0] => " in .Hover"
+        .Press if at[2] != at[0] => " in .Press"
+        .Focus if at[3] != at[0] => " in .Focus"
+        _ => ""
+    }
+}
+
+/// What part `id` is, in the words of a part's fields: `h 32, radius 8, padding 12, bg #1f6feb`.
+pub fn Theme.said(t: raktui.Theme, id: raktui.PartId, state: raktui.State = .Rest) -> str {
+    let p = t.part_in(id, state)
+    let out: Vec<str> = []
+    if p.w > 0.0 && p.w == p.h { out.push("w ${short(p.w)}") }
+    if p.h > 0.0 { out.push("h ${short(p.h)}") }
+    let r = p.radii
+    if r.tl + r.tr + r.br + r.bl > 0.0 { out.push("radius ${if r.tl == r.tr && r.tl == r.br && r.tl == r.bl { short(r.tl) } else { "${short(r.tl)} ${short(r.tr)} ${short(r.br)} ${short(r.bl)}" }}") }
+    if p.smooth { out.push("smooth") }
+    if p.pad.left + p.pad.top + p.pad.right + p.pad.bottom > 0.0 { out.push("padding ${sides(p.pad)}") }
+    if p.gap > 0.0 { out.push("gap ${short(p.gap)}") }
+    if p.edge.left + p.edge.top + p.edge.right + p.edge.bottom > 0.0 {
+        let inks = [ink_said(c) for x in p.ink if x is .Some(c)]
+        out.push(if inks.is_empty() { "edge ${sides(p.edge)}" } else { "edge ${sides(p.edge)} ${inks[0]}" })
+    }
+    if p.gradient is .Some(_) { out.push("a gradient") }
+    if p.bg is .Some(c) { out.push("bg ${ink_said(c)}") }
+    if p.fg.a > 0.0 { out.push("fg ${ink_said(p.fg)}") }
+    if p.ring_w > 0.0 && p.ring is .Some(c) { out.push("ring ${short(p.ring_w)} ${ink_said(c)}, ${short(p.ring_off)} away") }
+    if p.shadows.len() > 0 { out.push(if p.shadows.len() == 1 { "a shadow" } else { "${p.shadows.len()} shadows" }) }
+    if p.size > 0.0 { out.push("letters ${short(p.size)}") }
+    if p.lead > 0.0 { out.push("lines ${short(p.lead)}") }
+    if p.face >= raktui.FACE_FIRST && (p.face - raktui.FACE_FIRST).to_u64() < t.faces.len() {
+        // A face is its family, weight, features and track, and what is left out here.
+        let face = t.faces[(p.face - raktui.FACE_FIRST).to_u64()].split("/")
+        if face.len() > 3 { out.push("${face[0]} ${face[1]}${if face[3] == "0" { "" } else { ", track ${face[3]}" }}") }
+    }
+    std.text.join(out, ", ")
+}
+
+/// As CSS writes them: from the top round to the left, or fewer where they are the same.
+fn sides(i: ui.Insets) -> str {
+    if i.left != i.right { return "${short(i.top)} ${short(i.right)} ${short(i.bottom)} ${short(i.left)}" }
+    if i.top != i.bottom { return "${short(i.top)} ${short(i.right)} ${short(i.bottom)}" }
+    if i.top != i.left { return "${short(i.top)} ${short(i.left)}" }
+    short(i.left)
+}
+
+fn ink_said(c: ui.Color) -> str { if c.a >= 0.999 { "#${hex_text(hex_of(c))}" } else { "#${hex_text(hex_of(c))} at ${(c.a * 100.0).round().to_u64()}%" } }
+
+/// A number with two places at most, and none it does not need.
+fn short(x: f32) -> str {
+    let n = (x.abs() * 100.0).round().to_u64()
+    let sign = if x < 0.0 && n > 0 { "-" } else { "" }
+    let (whole, rest) = (n / 100, n % 100)
+    if rest == 0 { "$sign$whole" } else if rest % 10 == 0 { "$sign$whole.${rest / 10}" } else if rest < 10 { "$sign$whole.0$rest" } else { "$sign$whole.$rest" }
+}

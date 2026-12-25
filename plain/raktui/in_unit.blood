@@ -1,0 +1,97 @@
+/// How a figure is said with what it is a number of: "640 ms", "3.4 s", "€1,284.50", "12.5%".
+namespace raktui
+
+/// A size of something measured, and how many of the smallest there are in it.
+struct Size { name: str, of: f64 }
+
+/// The sizes `unit` is one of, or none.
+fn sizes_of(unit: str) -> Vec<Size> {
+    match unit {
+        "ms" | "s" | "min" | "h" => [Size { name: "ms", of: 1.0 }, Size { name: "s", of: 1000.0 }, Size { name: "min", of: 60000.0 }, Size { name: "h", of: 3600000.0 }]
+        "bytes" | "B" | "kB" | "KB" | "MB" | "GB" | "TB" => [Size { name: "B", of: 1.0 }, Size { name: "kB", of: 1.0e3 }, Size { name: "MB", of: 1.0e6 }, Size { name: "GB", of: 1.0e9 }, Size { name: "TB", of: 1.0e12 }]
+        _ => []
+    }
+}
+
+/// Which of the sizes `unit` is.
+fn size_named(all: Vec<Size>, unit: str) -> u64 {
+    let name = if unit == "bytes" { "B" } else if unit == "KB" { "kB" } else { unit }
+    for i in 0..all.len() { if all[i].name == name { return i } }
+    0
+}
+
+/// The size `x` of `unit` is said in: `unit`, or the first larger one it is not a thousand (or sixty) of.
+fn size_fitting(all: Vec<Size>, unit: str, x: f64) -> u64 {
+    let i = size_named(all, unit)
+    let least = x.abs() * all[i].of
+    while i + 1 < all.len() && std.f64.round(least / all[i].of * 10.0) / 10.0 >= all[i + 1].of / all[i].of { i += 1 }
+    i
+}
+
+/// The sign of a currency, given as its sign or its three letters.
+fn money_sign(unit: str) -> str {
+    match unit { "$$" | "USD" => "$$", "€" | "EUR" => "€", "£" | "GBP" => "£", "¥" | "JPY" => "¥", "₹" | "INR" => "₹", _ => "" }
+}
+
+/// The digits of `x` without its sign, as a plain decimal: `most` places, fewer where the last are noughts, but never less than `least`.
+fn measured_digits(x: f64, least: u64, most: u64) -> str {
+    let out = std.text.fmt_f64_fixed(x.abs(), most)
+    let spare = most - least
+    while spare > 0 && out.ends_with("0") {
+        out = out[0..out.len() - 1].clone()
+        spare -= 1
+    }
+    if out.ends_with(".") { out[0..out.len() - 1].clone() } else { out }
+}
+
+fn measured_nought(digits: str) -> bool {
+    for i in 0..digits.len() { if digits.byte(i) >= '1' && digits.byte(i) <= '9' { return false } }
+    true
+}
+
+/// The figure `x` of `unit`, as the reader's language writes it. `%`, `$$`, `€`, `£`, `¥` and `₹` stand where they belong. Time (`ms`, `s`,
+/// `min`, `h`) and `bytes` (`kB` to `TB`, a thousand of each) go up to the size that fits: 3,400 of `ms` is "3.4 s". Any other unit
+/// stands after the number. `decimals` is how many places there always are, in the unit as given; unset, no more than say it.
+///
+///     raktui.in_unit(t, 1284.5, "€")             // €1,284.50, and 1.284,50 € in German
+///     raktui.in_unit(t, 99.934, "%", .Some(2))   // 99.93%
+pub fn in_unit(t: raktui.Theme, x: f64, unit: str, decimals: Option<u64> = .None) -> str {
+    let sizes = sizes_of(unit)
+    let size = if sizes.len() > 0 && std.f64.is_finite(x) { size_fitting(sizes, unit, x) } else { 0 }
+    measured_in(t, x, unit, decimals, sizes, size, .None)
+}
+
+/// `size`: which of the unit's sizes. `places`: exactly so many of them, for figures under one another.
+fn measured_in(t: raktui.Theme, x: f64, unit: str, decimals: Option<u64>, sizes: Vec<Size>, size: u64, places: Option<u64>) -> str {
+    if !std.f64.is_finite(x) { return "0" }
+    let given = if sizes.len() > 0 { size_named(sizes, unit) } else { 0 }
+    let y = if sizes.len() > 0 { x * (sizes[given].of / sizes[size].of) } else { x }
+    let sign = money_sign(unit)
+    let whole = y == std.f64.floor(y)
+    let asked: Option<u64> = if size == given { decimals } else { .None }
+    let (least, most): (u64, u64) = match places {
+        .Some(n) => (n, n)
+        .None => match asked {
+            .Some(n) => (std.num.min(n, 6), std.num.min(n, 6))
+            .None => if sizes.len() > 0 { (0, 1) } else if sign.len() > 0 { if whole { (0, 0) } else { (2, 2) } } else { (0, 2) }
+        }
+    }
+    let digits = measured_digits(y, least, most)
+    let minus = if y < 0.0 && !measured_nought(digits) { "-" } else { "" }
+    if unit == "%" { return t.tongue.respelt("$minus$digits%") }
+    let words = t.tongue.number(digits)
+    if sign.len() > 0 { return t.tongue.priced(words, minus, sign) }
+    let name = if sizes.len() > 0 { sizes[size].name.clone() } else { unit.clone() }
+    if name.len() == 0 { "$minus$words" } else { "$minus$words\u{a0}$name" }
+}
+
+/// How many places tell levels `step` apart from each other.
+fn step_places(step: f64) -> u64 {
+    let n: u64 = 0
+    let x = step.abs()
+    while n < 6 && (x - std.f64.round(x)).abs() > 1.0e-6 * x {
+        x = x * 10.0
+        n += 1
+    }
+    n
+}

@@ -1,0 +1,198 @@
+/// What floats above the page: a layer over the whole window, a panel anchored to a control, and the scrim under a
+/// dialog. Menus, selects, pickers, popovers and dialogs are all drawn through these.
+namespace raktui
+
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum Side { Top, Bottom, Left, Right }
+
+fn Side.across(s: Side) -> Side { match s { .Top => .Bottom, .Bottom => .Top, .Left => .Right, .Right => .Left } }
+
+fn Side.upright(s: Side) -> bool { s == .Top || s == .Bottom }
+
+/// Which edge of its anchor a panel lines up with.
+@derive(Copy, Eq, Show, ui.Choice)
+pub enum Along { Start, Center, End }
+
+/// How a panel stands by its anchor.
+@derive(Copy)
+pub struct AnchorSpec {
+    pub side: Side = .Bottom
+    pub along: Along = .Start
+    /// Space between the anchor and the panel.
+    pub gap: f32 = 4.0
+    /// Moves the panel along the anchor's edge.
+    pub shift: f32 = 0.0
+    /// Least space between the panel and the window's edge.
+    pub edge: f32 = 8.0
+    /// The panel's width limits; 0 for none. The room beside the anchor limits it too.
+    pub min_w: f32 = 0.0
+    pub max_w: f32 = 0.0
+    /// At least as wide as the anchor.
+    pub match_anchor: bool = false
+    /// Stands beside the page instead of over it: the page keeps the pointer and the keyboard, and nothing outside
+    /// dismisses the panel. For tooltips.
+    pub passive: bool = false
+    /// Is there at once, without coming in.
+    pub still: bool = false
+    /// Stands on whole points, as mistri places a panel that never moves; the others stand on the nearest pixel.
+    pub whole: bool = false
+}
+
+/// The room a panel was given and the side it ended up on.
+@derive(Copy)
+pub struct Room { pub side: Side, pub max_w: f32, pub max_h: f32, pub anchor_w: f32 }
+
+@derive(Copy)
+struct Spot { x: f32, y: f32, room: Room }
+
+fn between(v: f32, lo: f32, hi: f32) -> f32 {
+    let top = if hi > lo { hi } else { lo }
+    if v < lo { lo } else if v > top { top } else { v }
+}
+
+/// The space from the anchor to the window's edge on `side`.
+fn space(a: ui.Rect, side: Side, win: ui.Size, s: AnchorSpec) -> f32 {
+    ui.nonneg_f32(match side {
+        .Top => a.y - s.gap - s.edge
+        .Bottom => win.h - s.edge - a.y - a.h - s.gap
+        .Left => a.x - s.gap - s.edge
+        .Right => win.w - s.edge - a.x - a.w - s.gap
+    })
+}
+
+/// The nearest pixel of a screen with two to a point.
+fn on_pixel(x: f32) -> f32 { std.f32.floor(x * 2.0 + 0.5) / 2.0 }
+
+/// Where a panel of `size` goes: on the side asked for, on the other when it does not fit there and has more room
+/// there, and slid along the anchor to stay inside the window.
+fn spot(a: ui.Rect, size: ui.Size, win: ui.Size, s: AnchorSpec) -> Spot {
+    let upright = s.side.upright()
+    let need = if upright { size.h } else { size.w }
+    let here = space(a, s.side, win, s)
+    let there = space(a, s.side.across(), win, s)
+    // A panel that scrolls is never taller than its room, so one that fills it counts as too tall.
+    let full = if upright { need >= here - 0.5 } else { need > here + 0.5 }
+    let side = if full && there > here { s.side.across() } else { s.side }
+    let (x, y) = if upright {
+        let x = match s.along {
+            .Start => a.x + s.shift
+            .Center => a.x + (a.w - size.w) / 2.0 + s.shift
+            .End => a.x + a.w - size.w - s.shift
+        }
+        (between(x, s.edge, win.w - size.w - s.edge), if side == .Bottom { a.y + a.h + s.gap } else { a.y - s.gap - size.h })
+    } else {
+        let y = match s.along {
+            .Start => a.y + s.shift
+            .Center => a.y + (a.h - size.h) / 2.0 + s.shift
+            .End => a.y + a.h - size.h - s.shift
+        }
+        (if side == .Right { a.x + a.w + s.gap } else { a.x - s.gap - size.w }, between(y, s.edge, win.h - size.h - s.edge))
+    }
+    let along_w = win.w - s.edge * 2.0
+    let along_h = win.h - s.edge * 2.0
+    let room = space(a, side, win, s)
+    Spot {
+        x: if s.whole { std.f32.floor(x + 0.5) } else { on_pixel(x) }
+        y: if s.whole { std.f32.floor(y + 0.5) } else { on_pixel(y) }
+        room: Room { side, max_w: if upright { along_w } else { room }, max_h: if upright { room } else { along_h }, anchor_w: a.w }
+    }
+}
+
+/// An open layer; close it with `close_layer`.
+pub struct Layer { root: ui.Group, across: ui.Group, down: ui.Group, window: ui.Group }
+
+/// Opens a box the size of the window above everything declared before it, from wherever it is called. `blocks` keeps the
+/// pointer, Tab and shortcuts from what is under it. It takes no space, but counts as a child: declare it beside its
+/// anchor in a stack, or a row's gap grows by one. Boxes that clip or scroll round that place do not cut it, and one opened
+/// inside another lies over all of it.
+pub fn open_layer<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, blocks: bool) -> Layer { open_layer_in(mut v, t.live, key, blocks) }
+
+fn open_layer_in<Msg>(mut v: ui.View<Msg>, live: raktui.Live, key: str, blocks: bool) -> Layer {
+    let w = v.width()
+    let h = v.height()
+    let from = live.place_of(v.scope_id().child(key)) ?? ui.Rect.zero()
+    let over = v.style(raktui.eased(ui.Style { overlay: true, fade_exit: true }, .Some(raktui.EASE_POPOVER)))
+    let st = v.style(ui.Style { overlay: true, blocks_input: blocks })
+    let root = v.open_stack(key, ui.Box { style: over, w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } })
+    // Content wider than a box that ends its row runs over the box's start: that is how the layer reaches the window's
+    // corner from here.
+    let across = v.open_row("across", ui.Box { w: .Fixed { pt: ui.nonneg_f32(w - from.x) }, h: .Fixed { pt: h }, justify: .End })
+    let down = v.open_col("down", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: ui.nonneg_f32(h - from.y) }, justify: .End })
+    let window = v.open_stack("window", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    Layer { root: move root, across: move across, down: move down, window: move window }
+}
+
+/// Ends what `open_layer` began.
+pub fn close_layer<Msg>(mut v: ui.View<Msg>, move l: Layer) {
+    let Layer { root, across, down, window } = move l
+    v.end(move window)
+    v.end(move down)
+    v.end(move across)
+    v.end(move root)
+}
+
+/// Sends `msg` for a press anywhere no later box takes it, and for Escape.
+pub fn dismiss<Msg: std.Clone>(mut v: ui.View<Msg>, msg: Msg) {
+    v.key(.Escape, ui.Mods {}, msg.clone())
+    outside_press(mut v, msg.clone())
+}
+
+fn outside_press<Msg>(mut v: ui.View<Msg>, move msg: Msg) {
+    let st = v.style(ui.Style { bg: .Some(ui.Color.clear()) })
+    v.rect("outside", ui.Box { style: st, w: .Fill, h: .Fill })
+    v.on_click(move msg)
+    raktui.tab_skip(mut v)
+    v.decorative()
+}
+
+/// Puts what `body` draws beside the control `anchor`: on the side asked for, or the other when it does not fit, and
+/// always inside the window. `body` draws one box, at most `Room.max_w` by `Room.max_h`. A press outside it or Escape
+/// sends `on_close`, and the control that opened it has the focus again.
+///
+/// The anchor has to be a stack, as every control of RaktUI is: `v.scope_id().child(key)` before drawing it is its id.
+@inline
+pub fn anchored<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Id, spec: AnchorSpec, on_close: Msg,
+    body: |mut ui.View<Msg>, move raktui.Room| -> (),
+) {
+    let layer = open_layer(mut v, t, key, !spec.passive)
+    if !spec.passive { dismiss(mut v, on_close) }
+    let held = open_spot(mut v, t, anchor, spec)
+    let room = held.room
+    body(mut v, move room)
+    close_spot(mut v, move held)
+    close_layer(mut v, move layer)
+}
+
+struct Held { at: ui.Group, panel: ui.Group, room: Room }
+
+fn open_spot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, anchor: ui.Id, spec: AnchorSpec) -> Held {
+    open_spot_at(mut v, t, t.place_of(anchor) ?? ui.Rect.zero(), spec)
+}
+
+fn open_spot_at<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, a: ui.Rect, spec: AnchorSpec) -> Held { open_spot_in(mut v, t.live, a, spec) }
+
+fn open_spot_in<Msg>(mut v: ui.View<Msg>, live: raktui.Live, a: ui.Rect, spec: AnchorSpec) -> Held {
+    let win = ui.Size { w: v.width(), h: v.height() }
+    let id = v.scope_id().child("at").child("panel")
+    let (w, h) = live.size_of(id) ?? (0.0, 0.0)
+    let s = spot(a, ui.Size { w, h }, win, spec)
+    let max_w = if spec.max_w > 0.0 && spec.max_w < s.room.max_w { spec.max_w } else { s.room.max_w }
+    let least = if spec.match_anchor && a.w > spec.min_w { a.w } else { spec.min_w }
+    let room = Room { max_w: if max_w > least { max_w } else { least }, ..s.room }
+    let at = v.open_stack("at", ui.Box {
+        w: .Fixed { pt: ui.nonneg_f32(s.x) + room.max_w }
+        h: .Fixed { pt: ui.nonneg_f32(s.y) + room.max_h }
+        pad: ui.Insets { left: ui.nonneg_f32(s.x), top: ui.nonneg_f32(s.y), right: 0.0, bottom: 0.0 }
+    })
+    let come = if spec.still { ui.Style {} } else { raktui.arriving(raktui.EASE_POPOVER, 0.0, -4.0) }
+    let st = v.style(ui.Style { overlay: true, blocks_input: !spec.passive, ..come })
+    let panel = v.open_stack("panel", ui.Box { style: st, w: .Hug, h: .Hug, min_w: least, max_w: room.max_w, max_h: room.max_h })
+    Held { at: move at, panel: move panel, room }
+}
+
+fn close_spot<Msg>(mut v: ui.View<Msg>, move held: Held) {
+    let Held { at, panel, room: _ } = move held
+    v.end(move panel)
+    v.end(move at)
+}

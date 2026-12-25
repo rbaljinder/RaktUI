@@ -1,0 +1,479 @@
+/// The window loop: the toolkit's, plus what themed controls need to know that only the last frame can tell them.
+namespace raktui
+
+/// Registers the faces the theme names on `sh`, and its pictures.
+pub fn Theme.register(mut t: raktui.Theme, mut sh: ui.Window) needs { ui.WindowHost } {
+    for f in t.fonts() { let _ = sh.font(f.face, f.file, 0u8) }
+    t.show_emoji(mut sh)
+}
+
+/// Takes the pressed and focused controls and the box sizes from the frame just laid out. True when a control would
+/// now draw differently, so the caller should draw again before it presents.
+const CLIPPED_NS: u64 = 1_500_000_000
+
+pub fn Live.follow<Msg>(mut l: raktui.Live, w: ui.Scene<Msg>) -> bool {
+    let press = w.pressed()
+    let focus = if w.focus_visible() { w.focused() } else { ui.Id.none() }
+    let moved = l.press != press || l.focus != focus || l.typing != w.focused()
+    if !w.focused().is_none() { l.quiet = w.eph.pointer_focus }
+    if l.held != raktui.files_over(w) {
+        l.held = raktui.files_over(w)
+        moved = true
+    }
+    if l.clipped.len() > 0 {
+        if l.clipped_ns == 0 { l.clipped_ns = std.num.max(w.now_ns, 1) }
+        else if w.now_ns >= l.clipped_ns + CLIPPED_NS {
+            l.clipped = ""
+            moved = true
+        }
+    }
+    l.press = press
+    l.focus = focus
+    l.typing = w.focused()
+    let d = w.slab.v.decl
+    l.lead(w)
+    l.leave(w)
+    // Only a layer, and what stays while its page scrolls, is drawn from where another box stands, so without one a scrolled
+    // page is not laid out twice.
+    let layered = d.has_overlay
+    let covers: u64 = 0
+    let field = ui.Id.none()
+    let layer: u64 = 0
+    let lists: u64 = 0
+    let all = w.vp()
+    let still = raktui.resting(w)
+    let inside: u64 = 0
+    let foot = ui.Rect.zero()
+    for i in 0..d.len() {
+        if i >= w.slab.shown.presented.len() { break }
+        if layered && d.styles[d.style[i].to_u64()].overlay {
+            let r = w.slab.shown.presented[i]
+            if r.w >= all.w && r.h >= all.h {
+                inside = d.end[i].to_u64()
+                if d.styles[d.style[i].to_u64()].blocks_input {
+                    covers += 1
+                    layer = i
+                    field = ui.Id.none()
+                }
+                // What takes a press outside a list comes first in its layer; a tooltip's takes none.
+                else if i + 1 < d.len() && d.msg[i + 1] is .Some(_) { lists += 1 }
+            }
+        }
+        if covers > l.homes.len() && field.is_none() { for f in w.slab.v.fields { if f.id == d.id[i] { field = f.id } } }
+        if d.kind[i] is ui.engine.Kind.Stack | ui.engine.Kind.Scroll {
+            let r = if i < still.len() { still[i] } else { raktui.plain_place(w, i) }
+            if i < inside && r.y + r.h > foot.y + foot.h && keyed(d, i, "foot") { foot = r }
+            let key = d.id[i].bits
+            let same = match l.sizes.get_view(key) { .Some(s) => s.0 == r.w && s.1 == r.h, .None => false }
+            if !same {
+                l.sizes.insert(key, (r.w, r.h))
+                moved = true
+            }
+            let still = match l.places.get_view(key) { .Some(p) => p.0 == r.x && p.1 == r.y, .None => false }
+            if !still {
+                l.places.insert(key, (r.x, r.y))
+                if layered || keyed(d, i, "stays") { moved = true }
+            }
+        }
+    }
+    if l.foot != foot { moved = true }
+    l.foot = foot
+    // A layer that opens gives its first text field the focus, and a dialog without one its first control.
+    let opened = l.homes.len() < covers
+    if opened && field.is_none() { for m in d.marks { if m.is_dialog && m.node.to_u64() > layer && m.node < d.end[layer] { field = d.id[m.node.to_u64()] } } }
+    // Whatever has it on the page still does while the layer is as good as invisible, on the first frame of its coming in.
+    if opened { if field.is_none() || within(w, layer, w.focused()) { l.home = field } else if l.goal.is_none() { l.goal = field } }
+    while l.homes.len() < covers { l.homes.push(l.last) }
+    while l.homes.len() > covers { l.home = l.homes.pop() ?? ui.Id.none() }
+    l.strayed = strayed(w)
+    let none = w.focused().is_none()
+    let aside = !l.strayed && over_page(w) is .Some(_)
+    if !opened && (l.strayed || (none && (lists < l.lists || l.aside))) { l.home = l.last }
+    else if !none && !aside { l.last = w.focused() }
+    l.aside = aside
+    l.lists = lists
+    let due = l.tips.follow(w)
+    let beat = l.pulse.follow(w)
+    let rested = l.rests.follow(w)
+    moved || due || beat || rested
+}
+
+/// Whether `id` is in what node `at` holds.
+fn within<Msg>(w: ui.Scene<Msg>, at: u64, id: ui.Id) -> bool {
+    let d = w.slab.v.decl
+    d.find(id) is .Some(i) && i.to_u64() >= at && i < d.end[at]
+}
+
+pub fn Theme.follow<Msg>(mut t: raktui.Theme, w: ui.Scene<Msg>) -> bool {
+    let moved = t.live.follow(w)
+    if !t.manner.block_caret { return moved }
+    let now = caret_of(w)
+    let same = match (now, t.live.caret) { (.Some(a), .Some(b)) => a == b, (.None, .None) => true, _ => false }
+    t.live.caret = now
+    moved || !same
+}
+
+/// Where the toolkit drew a field's caret, if any of it shows.
+fn caret_of<Msg>(w: ui.Scene<Msg>) -> Option<ui.Rect> {
+    let shown = w.slab.shown
+    for m in shown.field_paints {
+        // The line under what is being composed is marked alike, and is not as narrow.
+        if !m.caret_ink || m.mark.at.w != 1.5 { continue }
+        let n = m.node.to_u64()
+        if n >= shown.presented.len() { continue }
+        let box = shown.presented[n]
+        return .Some(ui.Rect.new(box.x + m.mark.at.x, box.y + m.mark.at.y, m.mark.at.w, m.mark.at.h))
+    }
+    .None
+}
+
+/// Keeps the focus on the chosen one of a group that is one stop for Tab, as the arrows choose another.
+fn Live.lead<Msg>(mut l: raktui.Live, w: ui.Scene<Msg>) {
+    let id = w.focused()
+    let was = l.led
+    l.led = ui.Id.none()
+    if id.is_none() { return }
+    let d = w.slab.v.decl
+    let .Some(node) = d.find(id) else { return }
+    let stop = false
+    for m in d.marks { if raktui.is_stop(m) && m.node == node { stop = true } }
+    if stop { l.led = id }
+    if stop || was != id { return }
+    let at = d.parent[node.to_u64()]
+    while at != ui.NO_NODE {
+        let end = d.end[at.to_u64()]
+        for m in d.marks { if raktui.is_stop(m) && m.node > at && m.node < end { l.goal = d.id[m.node.to_u64()]; return } }
+        at = d.parent[at.to_u64()]
+    }
+}
+
+/// Notes which boxes the keyboard was in and is no longer.
+fn Live.leave<Msg>(mut l: raktui.Live, w: ui.Scene<Msg>) {
+    let around: Vec<ui.Id> = []
+    let d = w.slab.v.decl
+    let at = d.find(w.focused()) ?? ui.NO_NODE
+    while at != ui.NO_NODE {
+        around.push(d.id[at.to_u64()])
+        at = d.parent[at.to_u64()]
+    }
+    let left = [id for id in l.around if !around.contains(id)]
+    if left.len() > 0 { l.left = move left }
+    l.around = move around
+}
+
+/// The boxes the keyboard has left since this was last asked, for `App.left`.
+pub fn Live.left(mut l: raktui.Live) -> Vec<ui.Id> { std.mem.replace(mut l.left, []) }
+
+pub fn Theme.left(mut t: raktui.Theme) -> Vec<ui.Id> { t.live.left() }
+
+/// Whether the focus has to go back to the page: a press took it into a layer that leaves the page its keyboard, or it is in the
+/// list of a field someone types in. With Tab one gets to a toast's button and stays there.
+fn strayed<Msg>(w: ui.Scene<Msg>) -> bool { over_page(w) is .Some(list) && (list || w.eph.pointer_focus) }
+
+/// The layer over the page that has the focus and leaves the page its keyboard, if there is one: whether it is a list.
+fn over_page<Msg>(w: ui.Scene<Msg>) -> Option<bool> {
+    let d = w.slab.v.decl
+    if !d.has_overlay || w.focused().is_none() { return .None }
+    let id = w.focused()
+    let at = d.len()
+    for i in 0..d.len() { if d.id[i] == id { at = i } }
+    if at >= w.slab.shown.presented.len() { return .None }
+    let all = w.vp()
+    loop {
+        let st = d.styles[d.style[at].to_u64()]
+        let r = w.slab.shown.presented[at]
+        if st.overlay && r.w >= all.w && r.h >= all.h {
+            return if st.blocks_input { .None } else { .Some(at + 1 < d.len() && d.msg[at + 1] is .Some(_)) }
+        }
+        if d.parent[at] == ui.NO_NODE { return .None }
+        at = d.parent[at].to_u64()
+    }
+}
+
+fn keyed(d: ui.engine.Decl, i: u64, key: str) -> bool { d.parent[i] != ui.NO_NODE && d.id[i] == d.id[d.parent[i].to_u64()].child(key) }
+
+/// Scrolls the page to the first thing keyed `key` once it is drawn, and leaves a little room over it: to a section, or to
+/// the top of another page in the same frame.
+pub fn Theme.show(mut t: raktui.Theme, key: str) { t.live.sight = key.clone() }
+
+const SIGHT_ROOM: f32 = 24.0
+
+/// The key of what stands in a box that the list round it scrolls to as soon as it is there, by as little as shows all of it.
+pub const IN_SIGHT: str = "in-sight"
+
+/// This near to a list's top it is scrolled to its top, which shows the heading there too.
+const SIGHT_TOP: f32 = 48.0
+
+fn Live.keep_in_sight<Msg>(mut l: raktui.Live, mut w: ui.Scene<Msg>) -> bool {
+    let d = w.slab.v.decl
+    let at: Option<u64> = .None
+    for i in 0..d.len() { if i < w.slab.shown.presented.len() && keyed(d, i, IN_SIGHT) { at = .Some(i) } }
+    let .Some(i) = at else {
+        l.sighted = ui.Id.none()
+        return false
+    }
+    if d.id[i] == l.sighted { return false }
+    l.sighted = d.id[i]
+    let row = w.slab.shown.presented[d.parent[i].to_u64()]
+    let up = i
+    while d.parent[up] != ui.NO_NODE {
+        up = d.parent[up].to_u64()
+        if !(d.kind[up] is ui.engine.Kind.Scroll) { continue }
+        let top = w.slab.shown.presented[up].y
+        let seen = ui.engine.scroll_viewport_h(d, up, w.slab.laid.target[up])
+        let off = w.eph.scroll_of(d.id[up])
+        let y = row.y - top + off
+        let by = if y < SIGHT_TOP { 0.0 - off } else if row.y < top { row.y - top } else if row.y + row.h > top + seen { row.y + row.h - top - seen } else { 0.0 }
+        if by == 0.0 { return false }
+        return w.eph.scroll_by(d.id[up], by, ui.nonneg_f32(ui.engine.content_h_laid(d, up, w.slab.laid.target) - seen), w.now_ns)
+    }
+    false
+}
+
+/// Answers `show`, and keeps in sight what is keyed so. True when something moved.
+pub fn Theme.scroll<Msg>(mut t: raktui.Theme, mut w: ui.Scene<Msg>) -> bool {
+    if t.live.keep_in_sight(mut w) { return true }
+    if t.live.sight.len() == 0 { return false }
+    let sight = t.live.sight.clone()
+    for i in 0..w.slab.shown.presented.len() {
+        if i >= w.slab.v.decl.len() || !keyed(w.slab.v.decl, i, sight) { continue }
+        t.live.sight = ""
+        let at = i
+        while w.slab.v.decl.parent[at] != ui.NO_NODE {
+            at = w.slab.v.decl.parent[at].to_u64()
+            if !(w.slab.v.decl.kind[at] is ui.engine.Kind.Scroll) { continue }
+            // As far as what was just laid out goes, which another page's frame does not know.
+            let most = ui.nonneg_f32(ui.engine.content_h_laid(w.slab.v.decl, at, w.slab.laid.target) - ui.engine.scroll_viewport_h(w.slab.v.decl, at, w.slab.laid.target[at]))
+            if most == 0.0 { continue }
+            let by = w.slab.shown.presented[i].y - w.slab.shown.presented[at].y - SIGHT_ROOM
+            return w.eph.scroll_by(w.slab.v.decl.id[at], by, most, w.now_ns)
+        }
+        // It stands in nothing that scrolls. Another of that name may: the frame's own scroll is keyed `page`, as an app's page often is.
+    }
+    false
+}
+
+/// Gives the keyboard to `id` once the next frame is drawn: to a field that opens with it, which nothing could focus before.
+pub fn Live.aim(mut l: raktui.Live, id: ui.Id) { if !id.is_none() { l.goal = id } }
+
+pub fn Theme.aim(mut t: raktui.Theme, id: ui.Id) { t.live.aim(id) }
+
+/// The control whose layer has closed since, or the field of one that has opened, if nothing took the focus in the meantime;
+/// or the one whose list a press took the focus into.
+pub fn Live.refocus<Msg>(mut l: raktui.Live, w: ui.Scene<Msg>) -> Option<ui.Id> {
+    // Nothing takes the focus before it can be seen, which in a layer that fades in is from its second frame on.
+    if still_hidden(w, l.goal) || still_hidden(w, l.home) { return .None }
+    let goal = std.mem.replace(mut l.goal, ui.Id.none())
+    if !goal.is_none() { return if goal == w.focused() { .None } else { .Some(goal) } }
+    let home = std.mem.replace(mut l.home, ui.Id.none())
+    if home.is_none() || (!w.focused().is_none() && !l.strayed) { .None } else { .Some(home) }
+}
+
+/// After the focus went where `refocus` said.
+pub fn Live.hush<Msg>(l: raktui.Live, mut w: ui.Scene<Msg>) { if l.quiet { w.eph.pointer_focus = true } }
+
+fn still_hidden<Msg>(w: ui.Scene<Msg>, id: ui.Id) -> bool {
+    !id.is_none() && w.slab.v.decl.find(id) is .Some(i) && i.to_u64() < w.slab.shown.alpha.len() && w.slab.shown.alpha[i.to_u64()] <= 0.0
+}
+
+pub fn Theme.refocus<Msg>(mut t: raktui.Theme, w: ui.Scene<Msg>) -> Option<ui.Id> { t.live.refocus(w) }
+
+/// The key of a box that is dragged across to make something wider, and of one dragged down to make it taller: the pointer
+/// takes the shape that says so over them.
+pub const RESIZE_ACROSS: str = "resize-across"
+pub const RESIZE_DOWN: str = "resize-down"
+
+/// The shape the pointer has where it is: over text that can be typed in, and over what is dragged to size.
+pub fn pointer_shape<Msg>(w: ui.Scene<Msg>) -> ui.PointerCursor {
+    let id = w.hovered()
+    if id.is_none() { return if taken_under(w) { .Text } else { .Default } }
+    for f in w.slab.v.fields { if f.id == id { return .Text } }
+    let d = w.slab.v.decl
+    for i in 0..d.len() {
+        if d.id[i] != id { continue }
+        if d.parent[i] == ui.NO_NODE { return .Default }
+        let up = d.id[d.parent[i].to_u64()]
+        return if id == up.child(RESIZE_ACROSS) { .ResizeEW } else if id == up.child(RESIZE_DOWN) { .ResizeNS } else { .Default }
+    }
+    .Default
+}
+
+/// An app drawn in a look: `draw` declares the frame from the app's state, `on` answers a message and may dress the
+/// window anew with `t.ask`.
+pub trait App<Msg> {
+    fn draw(s: Self, t: raktui.Theme, mut v: ui.View<Msg>)
+    fn on(mut s: Self, mut t: raktui.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>) from {}
+    /// The keyboard has left these boxes, the innermost first: for `Checks.left`.
+    fn left(mut s: Self, from: Vec<ui.Id>) from {} {}
+    /// Files dropped where nothing takes them, or chosen for no box: see `Theme.choose`.
+    fn files(mut s: Self, mut t: raktui.Theme, files: Vec<raktui.FileRow>) from {} {}
+    /// Page `ix` of what `Theme.print` was asked for, which has a window of the page's size to itself.
+    fn page(s: Self, t: raktui.Theme, ix: u64, mut v: ui.View<Msg>) {}
+}
+
+/// Tells `v` what icons are drawn as and which side its language is read from. `Dressed` does it; whoever draws parts of a look
+/// without it does so first.
+pub fn Theme.ready<Msg>(t: raktui.Theme, mut v: ui.View<Msg>) {
+    raktui.say_dot(mut v, if t.manner.icons == "blocks" { 1.0 / t.live.dots } else { 0.0 })
+    raktui.read_from_right(mut v, t.tongue.leftward())
+}
+
+/// An app and the look it wears, together one app of the toolkit's.
+pub struct Dressed<S> { pub app: S, pub theme: raktui.Theme }
+
+impl<S: raktui.App<Msg>, Msg> ui.App<Msg> for Dressed<S> {
+    fn draw(s: Dressed<S>, mut v: ui.View<Msg>) {
+        s.theme.ready(mut v)
+        if s.theme.sheet is .Some(ix) {
+            raktui.App.page(s.app, s.theme, ix, mut v)
+            return
+        }
+        raktui.App.draw(s.app, s.theme, mut v)
+        s.theme.finish(mut v)
+        if s.theme.manner.block_caret && s.theme.live.caret is .Some(at) { block_caret(mut v, s.theme, at) }
+        if s.theme.manner.scan > 0.0 { tube(mut v, s.theme) }
+    }
+    fn on(mut s: Dressed<S>, msg: Msg, mut cmds: ui.Cmds<Msg>) { raktui.App.on(mut s.app, mut s.theme, msg, mut cmds) }
+}
+
+/// Puts what `sh`, a window `width` points wide, shows on whole dots of its screen. True where a point has another number of them
+/// than it had, and the frame is to be declared anew.
+pub fn Theme.on_dots(mut t: raktui.Theme, mut sh: ui.Window, width: f32) -> bool needs { ui.WindowHost } {
+    raktui.snap_boxes(mut sh, width)
+    let (was, wide) = (t.live.dots, sh.pixel_size().w)
+    if wide > 0u32 && width > 0.0 { t.live.dots = wide.to_f32() / width }
+    t.live.dots != was
+}
+
+/// Lays the scene out until what the controls know of the last frame agrees with what they were drawn from.
+pub fn settle<S: raktui.App<Msg>, Msg: std.Clone>(mut w: ui.Scene<Msg>, mut sh: ui.Window, mut app: Dressed<S>) -> ui.engine.FrameKind needs { ui.WindowHost } {
+    let _ = app.theme.on_dots(mut sh, w.vp().w)
+    if app.theme.scroll(mut w) { w.invalidate() }
+    let first = ui.engine.FrameKind.Idle
+    for pass in 0..6 {
+        let kind = w.step_host(app, mut sh)
+        if !(kind is ui.engine.FrameKind.Idle) { first = kind }
+        if kind is ui.engine.FrameKind.Idle { break }
+        let stopped = std.mem.replace(mut app.theme.live.rests.stopped, false)
+        if stopped { w.input(mut app, .Move { x: w.eph.pointer_x, y: w.eph.pointer_y }) }
+        let moved = app.theme.follow(w) || stopped
+        let left = app.theme.left()
+        if left.len() > 0 {
+            raktui.App.left(mut app.app, left)
+            moved = true
+        }
+        if raktui.tidy(mut w) { moved = true }
+        if app.theme.live.taken.mark(w, sh) { moved = true }
+        if app.theme.scroll(mut w) { moved = true }
+        if app.theme.refocus(w) is .Some(id) {
+            w.input(mut app, .Focus { id })
+            app.theme.live.hush(mut w)
+            if moved && pass < 5 { w.invalidate() }
+            continue
+        }
+        if !moved { break }
+        if pass < 5 { w.invalidate() }
+    }
+    app.theme.live.sight = ""
+    first
+}
+
+fn tone(t: raktui.Theme) -> ui.tokens.Theme { if t.mode == .Dark { .Dark } else { .Light } }
+
+const NO_EVENT: ui.engine.HostEvent = ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 }
+
+/// A window with an app in it. `run` is its loop; a page, whose loop is the browser's, calls `take` and `show` itself.
+pub struct Opened<S, Msg> {
+    pub sh: ui.Window
+    pub scene: ui.Scene<Msg>
+    pub app: Dressed<S>
+    events: buf<ui.engine.HostEvent>
+    worn: u64
+    density: raktui.Density
+}
+
+/// Opens a window wearing `t` around `app`. Whether there is one, `sh.is_open()` says.
+pub fn Opened.new<S: raktui.App<Msg>, Msg: std.Clone>(title: str, width: f32, height: f32, move t: raktui.Theme, move app: S, mode: ui.SurfaceMode = .Standard {}) -> Opened<S, Msg> needs { ui.WindowHost } {
+    let sh = ui.Window.open(width, height, title, tone(t), mode)
+    let both = Dressed { app: move app, theme: move t }
+    let worn = both.theme.rev
+    let density = both.theme.density
+    if sh.is_open() {
+        both.theme.register(mut sh)
+        let _ = sh.set_ui_scale(density.milli())
+    }
+    Opened { sh: move sh, scene: ui.Scene.new<Msg>(width, height), app: move both, events: std.buf.filled<ui.engine.HostEvent>(32, NO_EVENT), worn, density }
+}
+
+/// Hands the app what has happened, waiting up to `wait` milliseconds for something to. False once the window should close.
+pub fn Opened.take<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, wait: u64) -> bool needs { ui.WindowHost } {
+    let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut o.events, 0u64, 32u64)
+    for i in 0..32 { into[i] = NO_EVENT }
+    let on = o.sh.poll_inputs(wait, mut into, mut o.scene, mut o.app, ui.OutlineText {})
+    for ev in into {
+        if ev.kind == NO_EVENT.kind { break }
+        o.app.theme.hear(ev, o.scene, o.sh)
+    }
+    on
+}
+
+/// Wears what the app asked for since the last time: another look, another density.
+fn Opened.dress<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) needs { ui.WindowHost } {
+    if o.app.theme.rev != o.worn {
+        o.worn = o.app.theme.rev
+        o.app.theme.register(mut o.sh)
+        let _ = o.sh.set_theme(tone(o.app.theme))
+        o.scene.invalidate()
+    }
+    if o.app.theme.density != o.density {
+        o.density = o.app.theme.density
+        let _ = o.sh.set_ui_scale(o.density.milli())
+        o.scene.invalidate()
+    }
+}
+
+/// Draws what has changed since the last time.
+pub fn Opened.show<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) needs { ui.WindowHost } {
+    o.dress()
+    o.app.theme.reach(o.sh, mut o.scene)
+    let loose = raktui.loose_files(mut o.scene)
+    if loose.len() > 0 {
+        raktui.App.files(mut o.app.app, mut o.app.theme, raktui.file_rows(loose))
+        o.scene.invalidate()
+    }
+    o.scene.prefer(o.app.theme.motion.pref())
+    if o.app.theme.upload(mut o.sh) { o.scene.invalidate() }
+    if o.app.theme.follow(o.scene) { o.scene.invalidate() }
+    if o.app.theme.pull(mut o.scene) { o.scene.invalidate() }
+    if o.app.theme.owed(o.scene) is .Some(turn) { o.scene.input(mut o.app, turn) }
+    if o.app.theme.live.taken.mark(o.scene, o.sh) { o.scene.invalidate() }
+    let kind = settle(mut o.scene, mut o.sh, mut o.app)
+    let _ = o.sh.set_cursor(pointer_shape(o.scene))
+    if !(kind is ui.engine.FrameKind.Idle) { let _ = o.sh.present(mut o.scene, kind, o.scene.wants_frame() || o.app.theme.waits()) }
+}
+
+/// Brings what someone types in back into view, as when a keyboard has taken half the window.
+pub fn Opened.reveal<S, Msg>(mut o: Opened<S, Msg>) {
+    let id = o.scene.focused()
+    if !id.is_none() { let _ = raktui.bring(mut o.scene, id) }
+}
+
+/// Waits a moment for something to happen, answers it and draws. False once the window should close.
+pub fn Opened.turn<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if !o.take(16) { return false }
+    // A look whose tables cannot be read leaves the window in the one it has.
+    o.app.theme.change() ?? ()
+    if o.app.theme.speaks() ?? false { o.scene.invalidate() }
+    o.show()
+    o.print()
+    true
+}
+
+/// Opens a window wearing `t` and runs `app` in it until it closes. Returns 0, or 2 when no window could be opened.
+pub fn run<S: raktui.App<Msg>, Msg: std.Clone>(title: str, width: f32, height: f32, move t: raktui.Theme, move app: S) -> u8 needs { ui.WindowHost, std.sys.Fs } {
+    let o: Opened<S, Msg> = Opened.new(title, width, height, move t, move app)
+    if !o.sh.is_open() { return 2u8 }
+    defer o.sh.close()
+    while o.turn() {}
+    0u8
+}

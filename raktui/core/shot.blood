@@ -84,7 +84,7 @@ pub fn Pictured.why(p: Pictured) -> Option<str> {
     }
 }
 
-/// Draws `app` in the look `t`, `width` by `height` points, to the PNG `file`, after the steps in `did`, whose points are the picture's. Everything goes the way it does
+/// Draws `app` in the look `t`, `width` by `height` points, to `file`, a PNG, or an SVG where its name ends in `.svg`, after the steps in `did`, whose points are the picture's. Everything goes the way it does
 /// in `raktui.run`: messages, looks changed by a press, the keyboard's place.
 pub fn picture<S: raktui.App<Msg>, Msg: std.Clone>(file: str, width: f32, height: f32, move t: raktui.Theme, move app: S, did: Vec<Did> = [], spec: PictureSpec = PictureSpec {}) -> Pictured needs { ui.WindowHost, std.sys.Fs } {
     if spec.still { t.motion = .Still }
@@ -98,7 +98,7 @@ pub fn picture<S: raktui.App<Msg>, Msg: std.Clone>(file: str, width: f32, height
         match did[i] {
             .Press { on } => {
                 let .Some(id) = named(o.scene, on) else { return .Lost { step: i, name: on.clone(), there: names(o.scene) } }
-                if o.scene.bring(id) { let _ = o.quiet(width, height) }
+                if raktui.bring(mut o.scene, id) { let _ = o.quiet(width, height) }
                 let r = o.scene.rect_of(id) ?? ui.Rect.zero()
                 o.click(r.x + r.w / 2.0, r.y + r.h / 2.0, width, height)
             }
@@ -115,6 +115,12 @@ pub fn picture<S: raktui.App<Msg>, Msg: std.Clone>(file: str, width: f32, height
         let _ = o.quiet(width, height)
     }
     let kind = o.quiet(width, height)
+    if file.ends_with(".svg") {
+        o.app.theme.cut_icons() ?? ()
+        let said = raktui.svg(o.app.theme, o.scene, o.sh, ui.Rect.new(0.0, 0.0, o.scene.vp().w, o.scene.vp().h), o.density.milli().to_f32() / 1000.0)
+        std.sys.Fs.write(file, std.bytes.of_str(said)) catch { _ => return .Failed }
+        return .Drawn
+    }
     let _ = o.sh.present_offscreen(mut o.scene, kind, false)
     if o.sh.screenshot(file) { .Drawn } else { .Failed }
 }
@@ -134,7 +140,11 @@ priv fn Opened.quiet<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, 
     let _ = o.app.theme.speaks() ?? false
     o.dress()
     let z = o.density.milli().to_f32() / 1000.0
-    if o.scene.vp().w != width / z || o.scene.vp().h != height / z { o.scene.input(mut o.app, .Resize { width: width / z, height: height / z }) }
+    if o.scene.vp().w != width / z || o.scene.vp().h != height / z {
+        // The picture stays as large when everything in it is larger.
+        o.sh.set_logical_size((width / z).floor().to_u32(), (height / z).floor().to_u32())
+        o.scene.input(mut o.app, .Resize { width: width / z, height: height / z })
+    }
     o.scene.prefer(.Instant)
     let _ = o.app.theme.upload(mut o.sh)
     let _ = o.app.theme.follow(o.scene)
@@ -156,13 +166,20 @@ fn named<Msg>(w: ui.Scene<Msg>, name: str) -> Option<ui.Id> {
     .None
 }
 
+/// What a screen reader is told of, in order.
+fn heard<Msg>(w: ui.Scene<Msg>) -> Vec<ui.engine.Sem> {
+    let out: Vec<ui.engine.Sem> = []
+    for id in w.slab.shown.id { if w.a11y.node(id) is .Some(n) { out.push(n) } }
+    out
+}
+
 priv fn pressable<Msg>(w: ui.Scene<Msg>) -> Vec<(ui.Id, str)> {
     let out: Vec<(ui.Id, str)> = []
-    let tree = w.a11y.curr
-    for n in tree.nodes {
-        if !(n.role is ui.engine.Role.Button | ui.engine.Role.TextField | ui.engine.Role.Switch) || n.flags & ui.DISABLED != 0u8 { continue }
+    let names = w.a11y.curr.name_bytes()
+    for n in raktui.heard(w) {
+        if !(raktui.can_press(n.role) || n.role is ui.engine.Role.TextField | ui.engine.Role.Switch) || n.flags & ui.DISABLED != 0u8 { continue }
         let (from, long) = if n.label_len > 0 { (n.label_at.to_u64(), n.label_len) } else { (n.value_at.to_u64(), n.value_len) }
-        out.push((n.id, std.text.from_utf8_lossy(tree.bytes[from..from + long.to_u64()])))
+        out.push((n.id, std.text.from_utf8_lossy(names[from..from + long.to_u64()])))
     }
     out
 }

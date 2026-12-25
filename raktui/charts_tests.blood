@@ -40,6 +40,14 @@ fn draw(s: Desk, mut v: ui.View<Msg>) {
     let spec = raktui.ChartSpec { width: 400.0, range: s.range }
     match s.kind {
         "line" => raktui.line_chart(mut v, t, "c", "", labels, series, s.state, spec) { e => Msg.Chart(e) }
+        // Won was read at 0, 10 and 60 minutes, lost at 10 and 30.
+        "time" => {
+            let over: Vec<raktui.ChartSeries> = [
+                raktui.ChartSeries { label: "Won", values: raktui.chart_values([4.0, 8.0, 6.0]), times: [0, 600000, 3600000] }
+                raktui.ChartSeries { label: "Lost", values: raktui.chart_values([2.0, 1.0]), times: [600000, 1800000] }
+            ]
+            raktui.line_chart(mut v, t, "c", "", [], over, s.state, spec) { e => Msg.Chart(e) }
+        }
         "bar" => raktui.bar_chart(mut v, t, "c", "", labels, series, s.state, spec) { e => Msg.Chart(e) }
         "heat" => raktui.heatmap_matrix(mut v, t, "c", "", ["a", "b"], ["x", "y", "z"], [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], s.state.hover, raktui.HeatmapSpec { width: 400.0 }) { e => Msg.Chart(e) }
         "radar" => raktui.radar_chart(mut v, t, "c", "", [raktui.RadarAxis { label: "N" }, raktui.RadarAxis { label: "E" }, raktui.RadarAxis { label: "S" }, raktui.RadarAxis { label: "W" }], series, s.state,
@@ -102,6 +110,30 @@ test "a pointer reads the point it is nearest, and pressing picks it" {
             hover(mut a, mut s, (590.0, 450.0))
             assert s.state.hover is .None
         }
+    }
+}
+
+test "over time the nearest reading is read, and the keys pass those of a series that was put away" {
+    provide { std.sys.Host } {
+        let s = desk("time")?
+        let a = stand(mut s)
+        let early = spot(a, plot(), 0.3, 0.5)
+        hover(mut a, mut s, early)
+        assert s.state.hover == .Some(1)
+        let middle = spot(a, plot(), 0.55, 0.5)
+        hover(mut a, mut s, middle)
+        assert s.state.hover == .Some(2)
+        s.state.hidden = 2
+        redraw(mut a, s)
+        hover(mut a, mut s, early)
+        assert s.state.hover == .Some(1)
+        // A press puts the keys there.
+        down(mut a, mut s, early)
+        up(mut a, mut s, early)
+        key(mut a, mut s, .Right)
+        assert s.state.hover == .Some(3)
+        key(mut a, mut s, .Left)
+        assert s.state.hover == .Some(1)
     }
 }
 
@@ -272,5 +304,76 @@ test "on a grid of characters levels are whole rows of dots apart, and bars are 
         let out: Vec<raktui.ChartMark> = []
         raktui.bar_block(mut out, t, 0.0, 0.0, 20.0, 80.0, .Top, t.accent(), t.accent())
         assert out.len() == 1 && out[0] is .Dotted { .. }
+    }
+}
+
+fn stand_of(marks: Vec<raktui.ChartMark>, name: str) -> (f64, f64, bool) {
+    for m in marks { if m is .Words { said, x, y, at, plate, .. } && said == name { return (if at == .End { x - 6.0 * name.len().to_f64() } else { x }, y, plate is .Some(_)) } }
+    (-1.0, -1.0, false)
+}
+
+test "moments stand at their labels, and their names keep off each other and off the drawing" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let p = raktui.ChartPlot { w: 400.0, h: 240.0, left: 40.0, wide: 340.0, tall: 190.0, y: raktui.value_scale(0.0, 9.0, 4), right: .None }
+        let along: Vec<f64> = [40.0, 125.0, 210.0, 295.0, 380.0]
+        let labels: Vec<str> = ["a", "b", "c", "d", "e"]
+        let all = raktui.chart_moments(t, labels, [raktui.ChartMoment { at: "b", label: "Version 41" }, raktui.ChartMoment { at: "gone", label: "Nowhere" }, raktui.ChartMoment { at: "e", label: "Freeze", tone: .Critical }])
+        assert all.len() == 2 && all[1].value == 4.0 && all[1].color == .Some(t.tone(.Critical).solid)
+        let rules: Vec<raktui.ChartMark> = []
+        raktui.moment_rules(mut rules, t, p, all, along, false)
+        assert rules.len() == 2 && rules[0] is .Line { a, b, .. } && a.x == 125.0 && b.x == 125.0 && b.y == p.foot()
+        // The last has no room at its right.
+        let free: Vec<raktui.ChartMark> = []
+        raktui.moment_words(mut free, t, p, all, along, false, [], t.ground())
+        let (b, e) = (stand_of(free, "Version 41"), stand_of(free, "Freeze"))
+        assert b.0 == 129.0 && !b.2 && e.0 < 376.0 && e.0 > 300.0 && e.1 == b.1 && !e.2
+        // Three within a few points of each other, one of them between two labels.
+        let near: Vec<raktui.ChartReference> = [raktui.ChartReference { value: 2.0, label: "Version 41", upright: true }, raktui.ChartReference { value: 2.1, label: "Version 42", upright: true }, raktui.ChartReference { value: 2.2, label: "Version 43", upright: true }]
+        let close: Vec<raktui.ChartMark> = []
+        raktui.moment_words(mut close, t, p, near, along, false, [], t.ground())
+        for i in 0..3 {
+            for j in 0..i {
+                let (m, o) = (stand_of(close, near[i].label), stand_of(close, near[j].label))
+                assert (m.1 - o.1).abs() >= 12.0 || (m.0 - o.0).abs() > 60.0
+            }
+        }
+        // A line of the chart along the top sends the name down.
+        let under: Vec<raktui.ChartMark> = []
+        raktui.moment_words(mut under, t, p, [all[0].clone()], along, false, [flat(40.0, 380.0, b.1 - 4.0)], t.ground())
+        assert stand_of(under, "Version 41").1 > b.1 && !stand_of(under, "Version 41").2
+        let said = raktui.chart_said(t, "Sign-in", labels, [raktui.ChartSeries { label: "p95", values: raktui.chart_values([1.0, 2.0, 3.0, 4.0, 5.0]) }], raktui.ChartState {}, raktui.ChartSpec { references: [all[0].clone(), near[1].clone()] })
+        assert said.contains("b, Version 41: p95 2. c: p95 3. Version 42. d")
+    }
+}
+
+test "a figure is said in its unit, in the size that fits" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let all: Vec<(f64, str, Option<u64>, str)> = [
+            (640.0, "ms", .Some(0), "640 ms"), (3400.0, "ms", .Some(0), "3.4 s"), (999.97, "ms", .None, "1 s"), (150000.0, "ms", .None, "2.5 min"), (90.0, "min", .None, "1.5 h")
+            (1200000000.0, "bytes", .None, "1.2 GB"), (640.0, "MB", .None, "640 MB"), (512.0, "bytes", .None, "512 B")
+            (99.934, "%", .Some(2), "99.93%"), (12.0, "%", .None, "12%"), (1284.5, "€", .None, "€1,284.50"), (1284.0, "USD", .None, "$$1,284"), (-3.5, "$$", .None, "-$$3.50"), (-0.001, "$$", .None, "$$0.00")
+            (12480.0, "gifts", .None, "12,480 gifts"), (0.5, "", .Some(2), "0.50")
+        ]
+        for (x, unit, places, said) in all { assert raktui.in_unit(t, x, unit, places).replace("\u{a0}", " ") == said }
+        let german = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        german.tongue = raktui.Tongue.of("de")
+        assert raktui.in_unit(german, 1284.5, "€") == "1.284,50\u{a0}€" && raktui.in_unit(german, 12.5, "%") == "12,5\u{a0}%" && raktui.in_unit(german, 3400.0, "ms") == "3,4\u{a0}s"
+    }
+}
+
+fn levels_of(t: raktui.Theme, spec: raktui.ChartSpec, low: f64, high: f64, zero: bool) -> str { std.text.join(spec.levels_said(t, spec.scale(low, high, zero)), "|").replace("\u{a0}", " ") }
+
+test "an axis says its levels in one size, and tells them apart" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        assert levels_of(t, raktui.ChartSpec { unit: "ms" }, 180.0, 1900.0, false) == "0.0 s|0.5 s|1.0 s|1.5 s|2.0 s"
+        assert levels_of(t, raktui.ChartSpec { unit: "s" }, 0.0, 500.0, false) == "0 min|5 min|10 min"
+        assert levels_of(t, raktui.ChartSpec { unit: "%", from_zero: false }, 99.91, 99.99, false) == "99.90%|99.92%|99.94%|99.96%|99.98%|100.00%"
+        // An area is read from zero, whatever is asked.
+        assert levels_of(t, raktui.ChartSpec { unit: "%", from_zero: false }, 20.0, 90.0, true).starts_with("0%")
+        assert levels_of(t, raktui.ChartSpec {}, 0.0, 0.04, false) == "0.00|0.01|0.02|0.03|0.04"
+        assert raktui.ChartSpec { from_zero: false }.left_say(t, 99.934) == "99.93"
     }
 }

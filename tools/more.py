@@ -26,6 +26,7 @@ from fontTools.pens.transformPen import TransformPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
 from fontTools.varLib import instancer
+import cuts
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FONTS = os.path.join(ROOT, "assets/fonts")
@@ -320,8 +321,9 @@ def at_weight(font, weight):
 def cut(key):
     family, weight, forms, italic = key.split("_")
     folder, weights = fetched(family), FROM[family][2]
-    latin = next(p for p in glob.glob(f"{FONTS}/{family}_{weight}_*_{italic}.ttf"))
-    have = set(TTFont(latin, lazy=True).getBestCmap())
+    cut_so_far = cuts.Cuts(FONTS)
+    latin = next(n for n in cut_so_far.names() if n.startswith(f"{family}_{weight}_") and n.endswith(f"_{italic}"))
+    have = set(TTFont(io.BytesIO(cut_so_far.read(latin))).getBestCmap())
     parts, seen = [], set(have)
     for part in PARTS:
         name = f"{os.path.basename(folder).rsplit('-', 2)[0]}-{part}-"

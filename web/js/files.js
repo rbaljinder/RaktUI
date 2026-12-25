@@ -1,6 +1,8 @@
 // The files an app reads, as web/build.py packs them: a look's tables are one file, a line `=<area>` before each, and so are
 // the lists of the gallery's cells. What the app asks for and is not here is fetched, and `came` called once it is.
 
+import { where } from './where.js'
+
 const decoder = new TextDecoder(), encoder = new TextEncoder()
 
 // How much of the reader's own files is kept at once.
@@ -12,7 +14,7 @@ export function files(assets, came) {
   let held = [], given = 0
 
   const bytes = async at => {
-    const r = await fetch(at)
+    const r = await fetch(where(at))
     if (!r.ok) throw Error(`${at}: ${r.status}`)
     return new Uint8Array(await r.arrayBuffer())
   }

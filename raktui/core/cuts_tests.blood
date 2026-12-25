@@ -1,0 +1,78 @@
+/// The fonts made out of the letters they share: `Theme.cut_faces`.
+namespace raktui
+
+/// The sum of a whole font file, as it stands in it, in the words of the index.
+fn told_sum(font: Vec<u8>) -> str fails { std.Malformed } {
+    for t in font_tables(font)? { if t.tag == "head" { return std.enc.hex_str(t.body[8..12]) } }
+    ""
+}
+
+test "every cut comes out as the index says" {
+    provide { std.sys.Host } {
+        let from = ""
+        let letters: Vec<u8> = []
+        let made: u64 = 0
+        for line in std.sys.Fs.read_text("assets/fonts/outlines/index.txt")?.lines() {
+            let words = line.split(" ")
+            assert words.len() == 4
+            if words[1] != from {
+                from = words[1].clone()
+                letters = std.sys.Fs.read("assets/fonts/outlines/$from.ttf")?
+            }
+            let font = cut_of(letters, words[0], int_of(words[2]))?
+            assert told_sum(font)? == words[3]
+            // A font file's own sum is of the whole of it.
+            assert font_sum(font) == 0xb1b0afba
+            made += 1
+        }
+        assert made > 1000
+    }
+}
+
+fn no_bytes() -> Vec<u8> { [] }
+
+test "a look's cuts are made once, and again where the letters are newer" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("raktui-cuts") { under =>
+            let own = "$under/fonts/outlines"
+            std.sys.Fs.make_dir_all(own)?
+            let t = Theme.empty(under)
+            // One that nobody has cut is left out, as the letters of a look of one's own are until tools/fonts.py has been.
+            t.faces = ["barlow/400/-/0/1500/-".clone(), "inter/600/tnum/-11/0/-".clone(), "barlow/400/-/7/1234/-".clone()]
+            let index = std.sys.Fs.read_text("assets/fonts/outlines/index.txt")?
+            std.sys.Fs.write_atomic("$own/index.txt", index)?
+            for line in index.lines() {
+                let words = line.split(" ")
+                if t.faces.contains(words[0]) { std.sys.Fs.write_atomic("$own/${words[1]}.ttf", std.sys.Fs.read("assets/fonts/outlines/${words[1]}.ttf")?)? }
+            }
+            t.cut_faces()?
+            let (one, two) = (t.face_path(t.faces[0]), t.face_path(t.faces[1]))
+            let was = std.sys.Fs.read(one)?
+            assert was.len() > 10_000 && std.sys.Fs.exists(two)? && !std.sys.Fs.exists(t.face_path(t.faces[2]))?
+            std.sys.Fs.write_atomic(one, "mine")?
+            t.cut_faces()?
+            assert std.sys.Fs.read_text(one)? == "mine"
+            let made = std.sys.Fs.stat(one)?.modified
+            std.sys.Fs.set_times("$own/index.txt", .Omit, .At { value: std.time.Timestamp { ns: made.ns + 1_000_000_000 } })?
+            t.cut_faces()?
+            assert std.sys.Fs.read(one)? == was
+        }?
+    }
+}
+
+test "a folder that has the cuts alone is left as it is, and damaged letters are refused" {
+    provide { std.sys.Host } {
+        std.test.with_temp_dir("raktui-cuts") { under =>
+            let t = Theme.empty(under)
+            t.faces = ["barlow/400/-/0/1500/-".clone()]
+            t.cut_faces()?
+            assert !std.sys.Fs.exists("$under/fonts")?
+        }?
+        let whole = std.sys.Fs.read("assets/fonts/outlines/barlow_400_-_-.ttf")?
+        for n in [0u64, 11, 40, 300, whole.len() - 5] {
+            let refused = false
+            let _ = cut_of(whole[0..n], "barlow/400/-/-10/1500/-", 0) catch { _ => { refused = true; no_bytes() } }
+            assert refused
+        }
+    }
+}

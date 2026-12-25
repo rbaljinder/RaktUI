@@ -1,0 +1,80 @@
+/// Pages on paper: an app draws each of them as it draws its window, and the reader's browser prints them, or keeps them as a PDF.
+namespace raktui
+
+/// What is to be printed: `count` pages of `width` by `height` points, each drawn by `App.page`. `name` is what a PDF of it is first called.
+pub struct Pages { pub name: str, pub count: u64, pub width: f32 = 1280.0, pub height: f32 = 720.0 }
+
+/// Prints `pages`, from inside an app's `on`: `t.print(raktui.Pages { name: "Spring drives", count: s.slides.len() })`. In a browser its own dialog
+/// opens. From a window the pages open in the reader's browser, which begins to print them. They are drawn sharp at any size, with the look's own
+/// fonts, and what they say can be searched and copied.
+pub fn Theme.print(mut t: Theme, move pages: Pages) { t.prints = .Some(move pages) }
+
+/// Draws the pages asked for since the last time, in a window nobody sees, and has them printed.
+pub fn Opened.print<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>) needs { ui.WindowHost, std.sys.Fs } {
+    if o.app.theme.prints is .None { return }
+    if o.app.theme.lacks_cuts() { return }
+    let .Some(asked) = std.mem.replace(mut o.app.theme.prints, .None) else { return }
+    let whole = o.paper(asked)
+    if whole.len() == 0 { return }
+    if std.os.target() is .Wasm {
+        // A font that no page has shown yet comes a moment later, and then they are drawn again.
+        if !raktui.print_page(o.sh, asked.name, whole) { o.app.theme.prints = .Some(move asked) }
+        return
+    }
+    if std.os.target() is .Windows {
+        let _ = raktui.print_page(o.sh, asked.name, whole)
+        return
+    }
+    // A folder nobody else can look into, and that was not there.
+    let (own, seed) = std.sys.Fs.temp_seed("print")
+    let folder = "/tmp/raktui-print-$own-$seed"
+    std.sys.Fs.create_dir_mode(folder, 0o700u32) catch { _ => return }
+    std.sys.Fs.write("$folder/pages.html", std.bytes.of_str(whole)) catch { _ => return }
+    raktui.open_page(o.sh, "file://$folder/pages.html")
+}
+
+/// The pages as one page of a browser: a drawing each, the fonts they are written in, and the word to print.
+pub fn Opened.paper<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, asked: Pages) -> str needs { ui.WindowHost, std.sys.Fs } {
+    let (w, h) = (std.f32.max(asked.width, 1.0), std.f32.max(asked.height, 1.0))
+    let sh = ui.Window.open(w, h, asked.name, tone(o.app.theme), .Headless { scale: .Retina2x })
+    if !sh.is_open() { return "" }
+    defer sh.close()
+    o.app.theme.register(mut sh)
+    let drawn = ""
+    let names = SvgNames { own: true }
+    for ix in 0..asked.count {
+        o.app.theme.sheet = .Some(ix)
+        let scene = ui.Scene.new<Msg>(w, h)
+        scene.prefer(.Instant)
+        for _ in 0..4 {
+            let kind = scene.step_host(o.app, mut sh)
+            if kind is .Idle { break }
+            if o.app.theme.follow(scene) { scene.invalidate() }
+        }
+        names.mark = "p$ix"
+        drawn.push(svg_of(o.app.theme, scene, sh, ui.Rect.new(0.0, 0.0, w, h), 1.0, mut names))
+    }
+    o.app.theme.sheet = .None
+    let faces = ""
+    for name in names.used {
+        // A page has them already, and gives them to the drawings by name.
+        if std.os.target() is .Wasm { break }
+        let bytes = std.sys.Fs.read("${o.app.theme.assets}/fonts/$name.ttf") catch { _ => continue }
+        faces.push("@font-face{font-family:\"$name\";font-weight:1 1000;src:url(data:font/ttf;base64,${std.enc.base64_str(bytes, .Standard)})}\n")
+    }
+    let size = "width:${short(w)}px;height:${short(h)}px"
+    "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>${svg_words(asked.name)}</title>\n<style>\n@page{size:${short(w)}px ${short(h)}px;margin:0}\nhtml,body{margin:0}\nsvg{display:block;$size;break-after:page;-webkit-print-color-adjust:exact;print-color-adjust:exact}\nsvg:last-of-type{break-after:auto}\n$faces</style></head>\n<body>\n$drawn<script>document.fonts.ready.then(()=>print())</script></body></html>\n"
+}
+
+/// Writes `pages` of `app` in the look `t` to the HTML file `file`, without a window: a page that prints itself once it is opened.
+pub fn paper<S: raktui.App<Msg>, Msg: std.Clone>(file: str, pages: Pages, move t: raktui.Theme, move app: S) -> Pictured needs { ui.WindowHost, std.sys.Fs } {
+    let o: Opened<S, Msg> = Opened.new("paper", 100.0, 100.0, move t, move app, .Headless { scale: .Scale1x })
+    if !o.sh.is_open() { return .Failed }
+    defer o.sh.close()
+    let _ = o.app.theme.speaks() ?? false
+    o.app.theme.cut_icons() ?? ()
+    let whole = o.paper(pages)
+    if whole.len() == 0 { return .Failed }
+    std.sys.Fs.write(file, std.bytes.of_str(whole)) catch { _ => return .Failed }
+    .Drawn
+}

@@ -23,6 +23,10 @@ anything new. What is known to be off stands in [status](status.md).
 - **Languages.** The library's own words in Arabic, German, Spanish, French, Hindi, Punjabi and Japanese, an app's beside them, with
   plurals, dates, numbers and sorting, changed while the app runs. In Arabic and Hebrew the page is turned over, to be read from the
   right. See [languages](languages.md).
+- **One file to hand over.** An app can have its look and letters inside the program: 5.1 MB for one with a chart, a table and a drawn answer.
+  See [what an app ships](theming.md#what-an-app-ships).
+- **Your own controls, kept.** A test holds a component against a picture of the control you have, and names the parts of the look that are
+  still off.
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
 
 ## Now
@@ -33,10 +37,11 @@ anything new. What is known to be off stands in [status](status.md).
 
 ## Then: for real apps
 
-- **Windows and Linux as good as the Mac.** Windows has not been tried at all, and files are not taken there. Wayland, input methods and pointer shapes on Linux.
-- **Smaller apps on the desktop.** Only the looks, letters and parts an app uses.
-- **Data that lasts.** Pages of rows as they are scrolled to, changes made offline and sent later, and live updates.
-- **Names that stay.** Public names settle, and a change that breaks an app is written down with how to move.
+- **Windows and Linux as good as the Mac.** Windows is drawn and used on GitHub's machines: a graphics card, a screen with small dots, typing with an input
+  method and a screen reader are still to be tried there. Wayland, input methods and pointer shapes on Linux.
+- **Data that lasts.** Pages of rows as they are scrolled to, changes made offline and sent later, and live updates on the desktop as in the browser.
+- **Names that stay.** Public names settle, and versions are tagged. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
+  check sees to it that no public name goes or changes without being in there.
 
 ## After that
 

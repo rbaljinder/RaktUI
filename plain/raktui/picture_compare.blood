@@ -1,0 +1,489 @@
+/// Two pictures of the same thing, such as a page before and after a change: one over the other with a line to draw across, side by side,
+/// or with only what changed in full colour.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum CompareWay {
+    /// One over the other, with an upright line between them to drag.
+    Slide
+    /// Side by side, moving and growing together.
+    Beside
+    /// One of them faint, but for the places that changed.
+    Difference
+}
+
+/// One of the two pictures.
+pub struct Compared {
+    /// From `Theme.picture`.
+    pub picture: Option<raktui.Picture> = .None
+    /// The number of the drawing that stands in for a picture.
+    pub art: u64 = 1
+    /// What is written on it. Empty for "Before" on the first and "After" on the second.
+    pub label: str = ""
+}
+
+pub struct CompareSpec {
+    /// The places that changed, in the pictures' own pixels: `raktui.changed_places` finds them. Without it `Difference` is not offered.
+    pub changed: Option<Vec<ui.Rect>> = .None
+    /// The highest the pictures may stand, in points; 0 for as high as they are at the full width.
+    pub most: f32 = 0.0
+    /// The bar over them, to look in another way or nearer.
+    pub bar: bool = true
+}
+
+/// How two pictures are looked at. The app keeps one and hands it each `CompareAct`.
+@derive(Copy, Eq, Show)
+pub struct CompareState {
+    pub way: CompareWay = .Slide
+    /// How far across the line stands, from 0 to 1.
+    pub line: f32 = 0.5
+    /// `Difference` shows the first picture and not the second.
+    pub before: bool = false
+    pub zoom: f32 = 1.0
+    /// How far to the side, in points.
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    line_from: Option<f32> = .None
+    from: Option<(f32, f32)> = .None
+}
+
+@derive(Copy, Eq, Show)
+pub enum CompareAct {
+    Way { way: CompareWay }
+    /// The line put somewhere, from 0 to 1.
+    Line { to: f32 }
+    /// The line dragged this far since it was taken hold of, as a share of the width.
+    Pull { by: f32 }
+    /// A key moved the line.
+    Step { by: f32 }
+    Before { on: bool }
+    /// Nearer or further about a point, counted from the middle.
+    Zoom { to: f32, x: f32 = 0.0, y: f32 = 0.0 }
+    Reset
+    Pan { dx: f32, dy: f32 }
+    /// The pictures dragged this far since they were taken hold of.
+    Drag { dx: f32, dy: f32 }
+    Drop { kept: bool }
+}
+
+/// Share of the width an arrow moves the line, and with Shift.
+const LINE_STEP: f32 = 0.01
+const LINE_LEAP: f32 = 0.1
+
+/// How wide the line is to the pointer.
+const LINE_HIT: f32 = 32.0
+
+/// More places than this are drawn as they stand in the picture, without a box each.
+const MOST_PLACES: u64 = 80
+
+pub fn CompareState.take(mut s: CompareState, act: CompareAct) {
+    match act {
+        .Way { way } => s.way = way
+        .Line { to } => {
+            s.line = ui.clamp01(to)
+            s.line_from = .None
+        }
+        .Pull { by } => {
+            let from = s.line_from ?? s.line
+            s.line_from = .Some(from)
+            s.line = ui.clamp01(from + by)
+        }
+        .Step { by } => s.line = ui.clamp01(((s.line + by) * 1000.0).round() / 1000.0)
+        .Before { on } => s.before = on
+        .Zoom { to, x, y } => {
+            let box = LightboxState { zoom: s.zoom, x: s.x, y: s.y }
+            box.near(to, x, y)
+            s.zoom = box.zoom
+            s.x = box.x
+            s.y = box.y
+        }
+        .Reset => {
+            s.zoom = 1.0
+            s.x = 0.0
+            s.y = 0.0
+            s.from = .None
+        }
+        .Pan { dx, dy } => {
+            s.x += dx
+            s.y += dy
+        }
+        .Drag { dx, dy } => {
+            let from = s.from ?? (s.x, s.y)
+            s.from = .Some(from)
+            s.x = from.0 + dx
+            s.y = from.1 + dy
+        }
+        .Drop { kept } => {
+            if !kept && s.line_from is .Some(at) { s.line = at }
+            if !kept && s.from is .Some(from) {
+                s.x = from.0
+                s.y = from.1
+            }
+            s.line_from = .None
+            s.from = .None
+        }
+    }
+}
+
+fn Compared.size(c: Compared) -> (f32, f32) { match c.picture { .Some(p) => (p.w, p.h), .None => (480.0, 320.0) } }
+
+/// Both together: as wide as the wider and as high as the higher.
+fn both_size(a: Compared, b: Compared) -> (f32, f32) {
+    let (aw, ah) = a.size()
+    let (bw, bh) = b.size()
+    (std.f32.max(aw, bw), std.f32.max(ah, bh))
+}
+
+/// Where the pictures' common corner lies in their frame, and how many points one of their pixels takes.
+@derive(Copy, Eq, Show)
+struct ComparePlace { x: f32, y: f32, k: f32 }
+
+/// `all` pixels fitted into the width `w`, then nearer and to the side about their own middle.
+fn ComparePlace.of(all: (f32, f32), w: f32, zoom: f32, x: f32, y: f32) -> ComparePlace {
+    let k = w / all.0
+    ComparePlace { x: w / 2.0 + x - w * zoom / 2.0, y: all.1 * k / 2.0 + y - all.1 * k * zoom / 2.0, k: k * zoom }
+}
+
+/// `r` in the pictures' pixels as it lies in the frame.
+fn ComparePlace.rect(p: ComparePlace, r: ui.Rect) -> ui.Rect { ui.Rect.new(p.x + r.x * p.k, p.y + r.y * p.k, r.w * p.k, r.h * p.k) }
+
+/// The part of `r` inside a frame of `w` by `h`.
+fn within_frame(r: ui.Rect, w: f32, h: f32) -> ui.Rect {
+    let x = std.f32.max(0.0, r.x)
+    let y = std.f32.max(0.0, r.y)
+    ui.Rect.new(x, y, ui.nonneg_f32(std.f32.min(w, r.right()) - x), ui.nonneg_f32(std.f32.min(h, r.bottom()) - y))
+}
+
+/// What only one of two sizes covers, in pixels: beside the narrower and under the lower.
+fn one_sided(a: (f32, f32), b: (f32, f32)) -> Vec<ui.Rect> {
+    let w = std.f32.min(a.0, b.0)
+    let h = std.f32.min(a.1, b.1)
+    let out: Vec<ui.Rect> = []
+    let wide = if a.0 > b.0 { a } else { b }
+    let high = if a.1 > b.1 { a } else { b }
+    if wide.0 > w { out.push(ui.Rect.new(w, 0.0, wide.0 - w, wide.1)) }
+    if high.1 > h { out.push(ui.Rect.new(0.0, h, high.0, high.1 - h)) }
+    out
+}
+
+/// A picture with its corner at `p`, in a box that cuts off what does not fit.
+fn compare_picture<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: Compared, p: ComparePlace, light: raktui.PictureLight) {
+    let (w, h) = c.size()
+    // The far edges, which boxes end at: a picture that starts before its frame hangs back from them.
+    let right = p.x + w * p.k
+    let foot = p.y + h * p.k
+    if right <= 0.0 || foot <= 0.0 { return }
+    if c.picture is .Some(own) {
+        v.row("across", ui.Box { w: .Fixed { pt: right }, h: .Fixed { pt: foot }, justify: .End, align: .End }) { v => v.image("img", ui.Size { w: w * p.k, h: h * p.k }, own.id) }
+        return
+    }
+    paint_chart(mut v, t, "art", right, foot, art_marks(t, c.art, ArtPlace { x: p.x.to_f64(), y: p.y.to_f64(), k: p.k.to_f64() }, light))
+}
+
+/// Slanted lines where one picture is and the other has nothing.
+fn compare_nothing<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, all: (f32, f32), p: ComparePlace, w: f32, h: f32) {
+    let r = within_frame(p.rect(ui.Rect.new(0.0, 0.0, all.0, all.1)), w, h)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    v.stack("nothing", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) { v =>
+        let ground = v.style(ui.Style { clip_children: true, bg: .Some(t.raised()) })
+        v.stack("in", ui.Box { style: ground, w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h } }) { v =>
+            let step = std.f32.max(8.0, (r.w + r.h) / 200.0)
+            v.canvas("lines", ui.Size { w: r.w, h: r.h }) { c, _ =>
+                let st = ui.canvas.StrokeStyle { width: 1.0, ink: t.line_strong() }
+                let at = step
+                while at < r.w + r.h {
+                    c.line(ui.canvas.Pt.new(at, 0.0), ui.canvas.Pt.new(at - r.h, r.h), st)
+                    at += step
+                }
+            }
+        }
+    }
+    v.decorative()
+}
+
+/// The two pictures and how they are looked at.
+struct CompareView {
+    a: Compared
+    b: Compared
+    state: CompareState
+    light: raktui.PictureLight = raktui.PictureLight {}
+    /// The inside of the frame.
+    w: f32
+    h: f32
+    /// It stands in a lightbox, where the wheel alone goes nearer and the keys work without the focus.
+    boxed: bool = false
+}
+
+fn CompareView.all(c: CompareView) -> (f32, f32) { both_size(c.a, c.b) }
+fn CompareView.place(c: CompareView) -> ComparePlace { ComparePlace.of(c.all(), c.w, c.state.zoom, c.state.x, c.state.y) }
+/// How many places are marked: those that changed, and what only one of the two has.
+fn CompareView.changes(c: CompareView, changed: Vec<ui.Rect>) -> u64 { changed.len() + one_sided(c.a.size(), c.b.size()).len() }
+fn CompareView.first(c: CompareView, t: raktui.Theme) -> str { if c.a.label.len() > 0 { c.a.label.clone() } else { t.say("Before") } }
+fn CompareView.second(c: CompareView, t: raktui.Theme) -> str { if c.b.label.len() > 0 { c.b.label.clone() } else { t.say("After") } }
+
+/// One picture in a frame of its own, with its label.
+fn compare_figure<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, c: CompareView, one: Compared, label: str, frame: raktui.Part, on: |CompareAct| -> Msg) {
+    v.stack(key, ui.Box.fixed(c.w + frame.edge.left + frame.edge.right, c.h + frame.edge.top + frame.edge.bottom)) { v =>
+        let g = v.open_stack("hit", ui.Box { h: .Fill })
+        v.describe(0u8, label)
+        compare_moves(mut v, c, on)
+        let d = raktui.open(mut v, t, "frame", frame, .Stack, ui.Box { h: .Fill, pad: frame.edge }, raktui.Wear { clip: true })
+        if one.size() != c.all() { compare_nothing(mut v, t, c.all(), c.place(), c.w, c.h) }
+        compare_picture(mut v, t, one, c.place(), c.light)
+        compare_label(mut v, t, "label", label, false, c.w)
+        raktui.close(mut v, move d, frame, raktui.Wear { clip: true })
+        v.end(move g)
+    }
+}
+
+/// What is written on a picture, no wider than `most`; the second of two at the far side.
+fn compare_label<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, words: str, last: bool, most: f32) {
+    let p = t.part(raktui.parts.media.GALLERY_PILL)
+    let w = std.f32.min(most - 16.0, (v.measure_text(words, p.font()) + p.insets().left + p.insets().right).ceil() + 1.0)
+    if w < 24.0 { return }
+    v.row(key, ui.Box { h: .Hug, justify: if last { .End } else { .Start }, pad: ui.Insets.all(8.0) }) { v =>
+        raktui.box(mut v, t, "pill", raktui.Part { bg: .Some(p.bg ?? t.surface()), ..p.to_owned() }, .Row, ui.Box { w: .Fixed { pt: w }, h: .Hug, align: .Center }) { v => raktui.text_in(mut v, "t", p, words, .Fill, p.fg) }
+    }
+    v.decorative()
+}
+
+/// Dragging what is larger than its frame, the wheel with Ctrl or Command, and the keys, on the box just opened.
+fn compare_moves<Msg>(mut v: ui.View<Msg>, c: CompareView, on: |CompareAct| -> Msg) {
+    let s = c.state
+    let slides = s.way == .Slide && s.zoom <= 1.0
+    if slides || s.zoom > 1.0 {
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => if slides { .Some(on(.Line { to: ev.ratio_x() })) } else { .None }
+                .Move => .Some(on(if slides { CompareAct.Line { to: ev.ratio_x() } } else { CompareAct.Drag { dx: ev.dx, dy: ev.dy } }))
+                .End => .Some(on(.Drop { kept: true }))
+                .Cancel => .Some(on(.Drop { kept: false }))
+            }
+        }
+        raktui.grab(mut v, if slides { .Across } else { .Any })
+    }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dx: _, dy, precise: _ } => if c.boxed || ev.mods.ctrl || ev.mods.cmd { .Send(on(.Zoom { to: s.zoom + (if dy < 0.0 { ZOOM_STEP } else { 0.0 - ZOOM_STEP }), x: ev.x - ev.rect.w / 2.0, y: ev.y - ev.rect.h / 2.0 })) } else { .Pass }
+            _ => .Pass
+        }
+    }
+    if !c.boxed && s.way != .Slide { compare_keys(mut v, s, on) } else { raktui.tab_skip(mut v) }
+}
+
+fn compare_keys<Msg>(mut v: ui.View<Msg>, s: CompareState, on: |CompareAct| -> Msg) {
+    let bare = ui.Mods {}
+    v.on_key(.Char { ch: '+' }, bare, on(.Zoom { to: s.zoom + ZOOM_STEP }))
+    v.on_key(.Char { ch: '+' }, ui.Mods { shift: true }, on(.Zoom { to: s.zoom + ZOOM_STEP }))
+    v.on_key(.Char { ch: '=' }, bare, on(.Zoom { to: s.zoom + ZOOM_STEP }))
+    v.on_key(.Char { ch: '-' }, bare, on(.Zoom { to: s.zoom - ZOOM_STEP }))
+    v.on_key(.Char { ch: '0' }, bare, on(.Reset))
+    if s.way == .Slide {
+        for i in 0..2 {
+            let by = if i == 0 { LINE_STEP } else { LINE_LEAP }
+            v.on_key(.Left, ui.Mods { shift: i == 1 }, on(.Step { by: 0.0 - by }))
+            v.on_key(.Right, ui.Mods { shift: i == 1 }, on(.Step { by }))
+        }
+        v.on_key(.Home, bare, on(.Line { to: 0.0 }))
+        v.on_key(.End, bare, on(.Line { to: 1.0 }))
+    } else if s.zoom > 1.0 {
+        v.on_key(.Left, bare, on(.Pan { dx: PAN_STEP, dy: 0.0 }))
+        v.on_key(.Right, bare, on(.Pan { dx: 0.0 - PAN_STEP, dy: 0.0 }))
+        v.on_key(.Up, bare, on(.Pan { dx: 0.0, dy: PAN_STEP }))
+        v.on_key(.Down, bare, on(.Pan { dx: 0.0, dy: 0.0 - PAN_STEP }))
+    }
+}
+
+/// Both in one frame: the first left of the line, the second right of it.
+fn compare_slide<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, c: CompareView, frame: raktui.Part, on: |CompareAct| -> Msg) {
+    let p = c.place()
+    let x = c.w * c.state.line
+    v.stack(key, ui.Box.fixed(c.w + frame.edge.left + frame.edge.right, c.h + frame.edge.top + frame.edge.bottom)) { v =>
+        let hit = v.open_stack("hit", ui.Box { h: .Fill })
+        // What it does the line does too, which says what is on either side of it.
+        v.decorative()
+        compare_moves(mut v, c, on)
+        let d = raktui.open(mut v, t, "frame", frame, .Stack, ui.Box { h: .Fill, pad: frame.edge }, raktui.Wear { clip: true })
+        if c.a.size() != c.b.size() { compare_nothing(mut v, t, c.all(), p, c.w, c.h) }
+        let cut = v.style(ui.Style { clip_children: true })
+        v.row("halves", ui.Box { h: .Fill }) { v =>
+            v.stack("a", ui.Box { style: cut, w: .Fixed { pt: x }, h: .Fixed { pt: c.h } }) { v => compare_picture(mut v, t, c.a, p, c.light) }
+            v.stack("b", ui.Box { style: cut, w: .Fixed { pt: c.w - x }, h: .Fixed { pt: c.h } }) { v => compare_picture(mut v, t, c.b, ComparePlace { x: p.x - x, ..p }, raktui.PictureLight {}) }
+        }
+        compare_label(mut v, t, "first", c.first(t), false, c.w / 2.0)
+        compare_label(mut v, t, "second", c.second(t), true, c.w / 2.0)
+        raktui.close(mut v, move d, frame, raktui.Wear { clip: true })
+        v.end(move hit)
+        compare_line(mut v, t, c, x + frame.edge.left, c.w + frame.edge.left + frame.edge.right, on)
+    }
+}
+
+/// The line and its grip, `x` across a box `all` wide.
+fn compare_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: CompareView, x: f32, all: f32, on: |CompareAct| -> Msg) {
+    let left = std.f32.min(ui.nonneg_f32(all - LINE_HIT), ui.nonneg_f32(x - LINE_HIT / 2.0))
+    let share = (c.state.line * 100.0).round().to_u64()
+    v.row("place", ui.Box { h: .Fill, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+        let id = v.scope_id().child("line")
+        let g = v.open_stack("line", ui.Box { w: .Fixed { pt: LINE_HIT }, h: .Fill })
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .None
+                .Move => .Some(on(.Pull { by: ev.dx / c.w }))
+                .End => .Some(on(.Drop { kept: true }))
+                .Cancel => .Some(on(.Drop { kept: false }))
+            }
+        }
+        raktui.grab(mut v, .Across)
+        v.describe(0u8, t.say_of("Line between {a} and {b}, {n}%", [("a", c.first(t)), ("b", c.second(t)), ("n", "$share")]))
+        if !c.boxed { compare_keys(mut v, c.state, on) } else { raktui.tab_skip(mut v) }
+        let live = t.state(mut v, id)
+        let mid = x - left
+        let far = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x000000, 0.4)) })
+        let near = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 1.0)) })
+        v.row("edge", ui.Box { h: .Fill, pad: ui.Insets { left: ui.nonneg_f32(mid - 2.0), top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+            v.rect("a", ui.Box { style: far, w: .Fixed { pt: 1.0 }, h: .Fill })
+            v.rect("b", ui.Box { style: near, w: .Fixed { pt: 2.0 }, h: .Fill })
+            v.rect("c", ui.Box { style: far, w: .Fixed { pt: 1.0 }, h: .Fill })
+        }
+        compare_grip(mut v, t, live)
+        v.end(move g)
+    }
+}
+
+/// The round grip in the middle of the line.
+fn compare_grip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, live: raktui.State) {
+    v.col("grip", ui.Box { h: .Fill, align: .Center, justify: .Center }) { v =>
+        let focus = t.part_in(raktui.parts.display.CROP_BOX, .Focus)
+        let round = t.part(raktui.parts.button.FACE_PRIMARY_MD).radii.tl > 0.0
+        let r = if round { LINE_HIT / 2.0 } else { 0.0 }
+        let p = raktui.Part {
+            present: true, bg: .Some(if live == .Hover || live == .Press { t.raised() } else { t.surface() }), edge: ui.Insets.all(1.0)
+            ink: [.Some(t.line_strong()), .Some(t.line_strong()), .Some(t.line_strong()), .Some(t.line_strong())]
+            radii: ui.CornerRadii.new(r, r, r, r)
+            ring: if live == .Focus { .Some(focus.ring ?? t.accent()) } else { .None }, ring_w: 2.0, ring_off: 1.0
+        }
+        raktui.box(mut v, t, "knob", p, .Row, ui.Box { w: .Fixed { pt: LINE_HIT }, h: .Fixed { pt: LINE_HIT }, align: .Center, justify: .Center }) { v => raktui.icon(mut v, "i", raktui.icons.ARROWS_LEFT_RIGHT, 16.0, t.ink(), .Bold) }
+    }
+}
+
+/// One of the two, faint, and the places that changed as they are.
+fn compare_difference<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, c: CompareView, changed: Vec<ui.Rect>, frame: raktui.Part, on: |CompareAct| -> Msg) {
+    let p = c.place()
+    let one = if c.state.before { c.a } else { c.b }
+    let light = if c.state.before { c.light } else { raktui.PictureLight {} }
+    let sizes = one_sided(c.a.size(), c.b.size())
+    v.stack(key, ui.Box.fixed(c.w + frame.edge.left + frame.edge.right, c.h + frame.edge.top + frame.edge.bottom)) { v =>
+        let hit = v.open_stack("hit", ui.Box { h: .Fill })
+        let shown = if c.state.before { c.first(t) } else { c.second(t) }
+        v.describe(0u8, "$shown, ${compare_count(t, c.changes(changed))}")
+        compare_moves(mut v, c, on)
+        let d = raktui.open(mut v, t, "frame", frame, .Stack, ui.Box { h: .Fill, pad: frame.edge }, raktui.Wear { clip: true })
+        if one.size() != c.all() { compare_nothing(mut v, t, c.all(), p, c.w, c.h) }
+        compare_picture(mut v, t, one, p, light)
+        v.rect("veil", ui.Box { style: v.style(ui.Style { bg: .Some((frame.bg ?? t.ground()).with_alpha(if t.mode == .Dark { 0.92 } else { 0.72 })) }), w: .Fill, h: .Fill })
+        v.decorative()
+        for i in 0..sizes.len() { compare_change(mut v, t, "size-$i", c, one, light, sizes[i], true) }
+        for i in 0..(if changed.len() < MOST_PLACES { changed.len() } else { MOST_PLACES }) { compare_change(mut v, t, "place-$i", c, one, light, changed[i], false) }
+        raktui.close(mut v, move d, frame, raktui.Wear { clip: true })
+        v.end(move hit)
+        v.row("which", ui.Box { h: .Hug, justify: .SpaceBetween, pad: ui.Insets.all(8.0 + frame.edge.top) }) { v =>
+            compare_which(mut v, t, "first", c.first(t), c.state.before, c.w / 2.0, on(.Before { on: true }))
+            compare_which(mut v, t, "second", c.second(t), !c.state.before, c.w / 2.0, on(.Before { on: false }))
+        }
+    }
+}
+
+/// One of the two to show what changed in, no wider than `most`. Its ground is the page's under what a chosen one is tinted with, as it
+/// lies on a picture.
+fn compare_which<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, words: str, chosen: bool, most: f32, move msg: Msg) {
+    let skin = if chosen { raktui.parts.media.GALLERY_PILL_ON } else { raktui.parts.media.GALLERY_PILL }
+    let p = t.part(skin)
+    let tint = p.bg ?? t.surface()
+    let w = std.f32.min(most - 16.0, (v.measure_text(words, p.font()) + p.insets().left + p.insets().right).ceil() + 1.0)
+    let ground = ui.Color.over_srgb(t.surface(), tint.with_alpha(1.0), tint.a)
+    raktui.press(mut v, t, key, skin, ui.Box { w: .Fixed { pt: std.f32.max(24.0, w) }, h: .Hug, align: .Center }, words, ui.SELECTABLE | (if chosen { ui.SELECTED } else { 0u8 }), raktui.Wear { bg: .Some(ground) }, move msg) { v, p, _ => raktui.text_in(mut v, "t", p, words, .Fill, p.fg) }
+}
+
+/// A changed place, unveiled and with a line round it. `bare`: one that only one picture has, where the other shows nothing.
+fn compare_change<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, c: CompareView, one: Compared, light: raktui.PictureLight, place: ui.Rect, bare: bool) {
+    let p = c.place()
+    // A little air round it, and never so small that it is missed.
+    let own = p.rect(place)
+    let grown = if bare { own } else { own.inset(0.0 - std.f32.max(3.0, (12.0 - std.f32.min(own.w, own.h)) / 2.0)) }
+    let r = within_frame(grown, c.w, c.h)
+    if r.w <= 0.0 || r.h <= 0.0 { return }
+    v.stack(key, ui.Box { h: .Fill, pad: ui.Insets { left: r.x, top: r.y, right: 0.0, bottom: 0.0 } }) { v =>
+        let ink = t.accent()
+        let cut = v.style(ui.Style { clip_children: true, bg: .Some(t.raised()) })
+        v.stack("in", ui.Box { style: cut, w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h } }) { v =>
+            let there = ComparePlace { x: p.x - r.x, y: p.y - r.y, k: p.k }
+            if one.size() != c.all() { compare_nothing(mut v, t, c.all(), there, r.w, r.h) }
+            compare_picture(mut v, t, one, there, light)
+            v.rect("line", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.clear()), border_w: 1.5, border: .Some(ink) }), w: .Fill, h: .Fill })
+        }
+    }
+    v.decorative()
+}
+
+fn compare_count(t: raktui.Theme, n: u64) -> str { if n == 0 { t.say("Nothing changed") } else { t.tongue.count("{n} place changed", "{n} places changed", n) } }
+
+/// The bar over the pictures, and then the pictures, as wide as there is room.
+pub fn picture_compare<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, before: Compared, after: Compared, state: CompareState, spec: CompareSpec, on: |CompareAct| -> Msg) {
+    let wide = head_size(t, v.scope_id().child(key), v.width())
+    let way = if state.way == .Difference && spec.changed is .None { CompareWay.Slide } else { state.way }
+    let frame = t.part(raktui.parts.display.CROPPER_VIEW)
+    let sides = frame.edge.left + frame.edge.right
+    let gap = t.part(raktui.parts.media.BOX_GRID).gap
+    let all = both_size(before, after)
+    let w = (if way == .Beside { (wide - gap) / 2.0 } else { wide }) - sides
+    let own = w * all.1 / all.0
+    let h = if spec.most > 0.0 && own > spec.most { spec.most } else { own }
+    // A stack, which is what a width is known of.
+    v.stack(key, ui.Box { h: .Hug }) { v =>
+        v.describe(0u8, name)
+        v.col("in", ui.Box { h: .Hug, gap: 12.0 }) { v =>
+            if spec.bar { compare_bar(mut v, t, wide, way, state, spec, on) }
+            if wide <= sides { return }
+            // In a lower frame both are smaller, and as wide as that leaves them.
+            let c = CompareView { a: before.clone(), b: after.clone(), state: CompareState { way, ..state }, w: if h < own { h * all.0 / all.1 } else { w }, h }
+            v.row("shown", ui.Box { h: .Hug, justify: .Center, gap }) { v =>
+                match way {
+                    .Slide => compare_slide(mut v, t, "slide", c, frame, on)
+                    .Beside => {
+                        compare_figure(mut v, t, "first", c, c.a, c.first(t), frame, on)
+                        compare_figure(mut v, t, "second", c, c.b, c.second(t), frame, on)
+                    }
+                    .Difference => { if spec.changed is .Some(places) { compare_difference(mut v, t, "difference", c, places, frame, on) } }
+                }
+            }
+            if way == .Difference && spec.changed is .Some(places) {
+                v.row("many", ui.Box { h: .Hug, justify: .Center }) { v => raktui.text(mut v, "t", t.part(raktui.parts.media.GALLERY_CAPTION), compare_count(t, c.changes(places))) }
+            }
+        }
+    }
+}
+
+const COMPARE_WAYS: [CompareWay; 3] = [.Slide, .Beside, .Difference]
+
+fn CompareWay.name(w: CompareWay, t: raktui.Theme) -> str { match w { .Slide => t.say("Slide"), .Beside => t.say("Side by side"), .Difference => t.say("Difference") } }
+
+/// The ways at the start and how near at the end, or that under them where there is no room beside them.
+fn compare_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, wide: f32, way: CompareWay, state: CompareState, spec: CompareSpec, on: |CompareAct| -> Msg) {
+    let many: u64 = if spec.changed is .Some(_) { 3 } else { 2 }
+    let small = raktui.ButtonSpec { variant: .Ghost, size: .Sm }
+    let font = t.part(raktui.parts.media.GALLERY_PILL).font()
+    // The words and the air beside them, and the three buttons.
+    let need: f32 = 160.0
+    for i in 0..many { need += v.measure_text(COMPARE_WAYS[i].name(t), font) + 28.0 }
+    let under = need > wide
+    let g = if under { v.open_col("bar", ui.Box { h: .Hug, gap: 8.0 }) } else { v.open_row("bar", ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) }
+    let ways = [raktui.Segment { label: COMPARE_WAYS[i].name(t) } for i in 0..many]
+    let on_way: u64 = match way { .Slide => 0, .Beside => 1, .Difference => 2 }
+    raktui.segmented_control(mut v, t, "ways", t.say("Compare"), ways, .Some(on_way), raktui.SegmentedSpec { size: .Sm }) { i => on(.Way { way: COMPARE_WAYS[i] }) }
+    v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { v =>
+        raktui.icon_button(mut v, t, "out", t.say("Zoom out"), raktui.icons.MINUS, small, on(.Zoom { to: state.zoom - ZOOM_STEP }))
+        raktui.button(mut v, t, "whole", "${(state.zoom * 100.0).round().to_u64()}%", small, on(.Reset))
+        raktui.icon_button(mut v, t, "in", t.say("Zoom in"), raktui.icons.PLUS, small, on(.Zoom { to: state.zoom + ZOOM_STEP }))
+    }
+    v.end(move g)
+}

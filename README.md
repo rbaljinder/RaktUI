@@ -16,8 +16,11 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 
 ## Try it
 
-You need [Blood 0.0.19](https://github.com/anomalyco/blood#install) and clang 16 or newer: on a Mac Apple's own will do; on
-Linux `tools/linux.sh` installs all of it on Ubuntu 24.04. Fetch what the library depends on, once:
+You need [Blood 0.0.22](https://github.com/anomalyco/blood#install) and clang 16 or newer: on a Mac Apple's own will do; on
+Linux `tools/linux.sh` installs all of it on Ubuntu 24.04; on Windows it takes LLVM and Visual Studio's Build Tools, as
+[Blood's guide](https://github.com/anomalyco/blood/blob/main/docs/windows-bootstrap.md) says, and the commands below are the same but for `.exe` after
+the name of what they build. Windows is new here, and was only tried on GitHub's machines so far. An older Blood gets that version by itself in this folder. Fetch what the
+library depends on, once:
 
     blood pkg fetch
 
@@ -49,24 +52,29 @@ From this folder, one command starts an app beside it:
 
     python3 tools/start.py ../my-app
 
-It names the app after its folder, has it take RaktUI from GitHub at the commit you have here, and puts in the look it wears, 7 MB
+It names the app after its folder, has it take RaktUI from GitHub at the commit you have here, and puts in the look it wears, 9 MB
 for one. Then:
 
     cd ../my-app
     blood build my_app.main -o my_app
     ./my_app
 
+And `python3 tools/page.py ../my-app`, from this folder again, puts the same app in a browser: [docs/web.md](docs/web.md).
+
 | | |
 | --- | --- |
 | `--from counter` | a window, a button and a number; what you get without `--from` |
 | `--from list` | a list with undo, kept in a file, with tests that need no window |
 | `--from form` | a form worked by keyboard that says what is wrong with it |
+| `--from figures` | a chart, a table and an answer as it comes from a model |
+| `--from window` | a chart, a table and an answer in a window the app opens itself, on [Blood's own toolkit](docs/toolkit.md) |
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
+| `--inside` | the look inside the program, which then runs from anywhere with nothing beside it: see [what an app ships](docs/theming.md#what-an-app-ships) |
 
 To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. There is no version of RaktUI yet, so `package.blood` names a
-commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. The package was called `rakt` once: an
-app from then writes `raktui` in its place, in `package.blood` too. `raktui` and `ui` both come from here,
-because `pkg/ui` is Blood's toolkit with changes RaktUI needs, and `allow_ffi` lets them run native code, which is how the toolkit
+commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
+at in your app then, and what is new. `raktui` and `ui` both come from here,
+because `pkg/ui` is Blood's toolkit with changes RaktUI needs ([an app that has Blood's own](docs/toolkit.md) can keep it), and `allow_ffi` lets them run native code, which is how the toolkit
 opens a window.
 
 The smallest app is all of this, `examples/counter`:
@@ -107,21 +115,22 @@ anew, and `t.density` makes everything in it larger or smaller.
 | --- | --- |
 | `raktui/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
 | `raktui/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
-| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key; `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
+| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `alike`, an app's own button and a look in which RaktUI's is the same; `figures`, a chart, a table and an answer from a model; `deck`, slides to present and to print; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key; `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
 | `web/` | the build for the browser |
 | `gallery/` | every component on show, and the headless renderer the comparison uses |
 | `bloodpanel/` | a showcase window for any library built on Blood's `ui`; knows nothing of RaktUI |
 | `showcase/` | RaktUI in Bloodpanel: a story to play with for every component, and the specimens behind them |
 | `looks/` | looks written in Blood, `vein` to `delta`: [theming](docs/theming.md), [Vein](docs/vein.md) |
-| `assets/` | theme tables, fonts and icons, all generated |
+| `assets/` | theme tables, fonts and icons, all generated. The font files a look wants are made in `assets/fonts` the first time it is worn, out of the letters in `assets/fonts/outlines` |
 | `reference/` | the same specimens made with mistri's own components, for the browser |
-| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `pack` (an app's assets), `vendor` |
+| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `cuts` (the font files, out of the letters they share), `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `page` (that app in a browser), `pack` (an app's assets), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
 | `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |
 | `docs/state.md` | where state lives, and data from a database or an API |
 | `docs/theming.md` | a theme of your own |
 | `docs/languages.md` | messages in other languages, with their dates and numbers |
+| `docs/toolkit.md` | RaktUI in an app that has Blood's own toolkit, or a window loop of its own |
 | `docs/components.json` | every component as data: what it takes and tells, with types, defaults and icons, for editors, generators and coding agents |
 | `docs/porting.md` | how a component is made and measured |
 | `docs/parity.md` | every component of mistri, and what it is called here |

@@ -234,7 +234,7 @@ and as far as the door of the real one, not with an account yet: how well a mode
 - `MultiSelect` ticks every option, and leaves its optional mark empty.
 - `EntityPicker` shows its "nothing found" line under full lists.
 - The colour picker's sliders have no width. The names of unavailable days are not read by the SDK.
-- The lightbox's tools, pill and strip are white on white in light mode.
+- The lightbox's tools, pill and strip are white on white in light mode, and in a low window the head of a picture is cut off.
 - A picture's header is crushed at 448 wide. The Gallery look cuts words short in cards and board jobs.
 
 - `wrapLines={false}` of the code editor does nothing; names are the only thing it colours. A fault in JSON without a place marks the
@@ -250,7 +250,7 @@ and as far as the door of the real one, not with an account yet: how well a mode
 taken as lines of `NAME=` only. Lines break at spaces and hyphens. A text of 5,000 lines in an editor without a height of its own takes
 145 ms a key; with one, 2.5 ms.
 
-**workspace**: no cells drawn by the app in the range grid; a deck does not print; no picture of the slide being dragged; the app uses the
+**workspace**: no cells drawn by the app in the range grid; the app uses the
 clipboard and passes the focus on (`deck_focus`, `range_grid_focus`). Under the pointer and pressed it was compared in Workshop light only.
 
 **fields**: holding a drag still outside the text area does not go on scrolling; every move does. Input methods work in tests but have
@@ -271,24 +271,28 @@ wizard, the account page and the sign-in card check what is typed in their own w
 is out of sight in the toolkit's `v.scroll`, not in `raktui.scroll_area`. A text of 5,000 lines that all wrap takes some 35 ms a
 key, one whose lines fit 2 to 3 ms.
 
-**navigation**: tabs have no `listInset`, `hideIconsOnNarrow` or narrow-window rules;
-navigation groups no arrow keys; the navigation menu neither opens on hover nor stands upright; the floating bulk bar does not blur what is behind it.
+**navigation**: tabs have no `listInset`, `hideIconsOnNarrow` or narrow-window rules; the panel of a navigation menu does not slide from one
+entry to the next; the floating bulk bar does not blur what is behind it.
+
+**text that is read**: copied without its formatting; a pull goes along down and up a page and not sideways, and ends where rows begin that are
+only drawn in sight.
 
 **menus**: a context menu opens by Shift and F10, and by the key for it only in the browser build.
 
-**overlays**: no blur behind. Touch sizes under 640 points only on the drawer's cross.
+**overlays**: the page behind a dialog is blurred on Linux, on Windows and in a browser, not yet on a Mac, nor on Blood's own toolkit; a dialog under
+another stays sharp. Touch sizes under 640 points only on the drawer's cross.
 
-**charts**: no SVG export (there is no SVG); numbers in US English.
+**charts**: a chart kept as an SVG has neither pictures nor emoji; numbers in US English.
 
 **files**: tried in Chrome and on Linux with X11. The Mac's panels and drops are written and compiled, and nobody has used them; nor have
-drops under Wayland. Windows has none of it. Pictures and files cannot be pasted, and nothing can be dragged out of a window.
+drops under Wayland. On Windows the dialog to open and drops from another window were tried on GitHub's machine, saving and printing were not. Pictures and files cannot be pasted, and nothing can be dragged out of a window.
 
 **display, feedback**: the app keeps the toasts' clock; numbers and dates in US English.
 
 **layout**: `flow` lines things up by their tops, middles or feet, not by their letters, and does not stretch them. Panes and scroll areas
 have not been dragged in a live window.
 
-**shell**: nothing is blurred behind the drawer; the tabs of a head in a narrow window follow
+**shell**: the tabs of a head in a narrow window follow
 the chosen one only, and cannot be scrolled by hand.
 
 Still off: the "+" of "99+" sits lower (`counted` 1.7%) until the fonts are cut again with `tools/fonts.py` as it is now; with them it
@@ -313,5 +317,5 @@ mistri's do not.
 (`TableState.renumber`). A carried head scrolls the columns only while the pointer moves. A cell that is too long is not shown in full
 anywhere. The pointer's shape over a column's edge is set on macOS and Windows; the toolkit has none on Linux.
 
-**everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high. The cells of a table are
+**everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high, small buttons 36. The cells of a table are
 not, on purpose. The editors have not been looked at in a window 360 wide.

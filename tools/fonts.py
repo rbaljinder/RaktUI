@@ -7,15 +7,20 @@ weight, the single-substitution features (tabular figures, a slashed zero, Inter
 the tracking added to every advance, and for wrapped text the line height written into the ascent and descent. Tracking
 and line height are kept in ems, so one cut is right at every size.
 
+Most cuts share their letters with others. What is kept of them is each set of letters once, in assets/fonts/outlines, and a line
+there in index.txt for every cut, out of which tools/cuts.py and raktui/core/cuts.blood make the same file again.
+
     python3 tools/fonts.py            cut what is missing and remove what no table names
     python3 tools/fonts.py --only-add leave the others (while an area is being worked on alone)
+    python3 tools/fonts.py --files    take in cuts that lie in assets/fonts as files and are not in the index, and cut nothing
 """
-import glob, json, math, os, re, sys
+import glob, io, json, math, os, re, sys
 from concurrent.futures import ProcessPoolExecutor
 from fontTools import subset
 from fontTools.ttLib import TTFont
 from fontTools.ttLib.tables import otTables
 from fontTools.varLib import instancer
+import cuts
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RAKT = os.path.dirname(HERE)
@@ -58,10 +63,6 @@ OWN_VARIABLE = {"geist": "geist-latin-wght-normal"}
 
 # The scripts and symbols kept of the two faces taken from the system, which cover far more than an interface says.
 KEEP = [(0x20, 0x24F), (0x2B0, 0x4FF), (0x1E00, 0x1EFF), (0x2000, 0x22FF), (0x2300, 0x23FF), (0x2500, 0x27BF), (0xFFFD, 0xFFFD)]
-
-
-def file_name(spec):
-    return spec.replace("/", "_").replace("sys.", "sys-").replace("+", "") + ".ttf"
 
 
 def nearest(weights, want):
@@ -314,8 +315,46 @@ def cut(spec):
             font["name"].names.remove(record)
     font["name"].setName(name, 3, 3, 1, 0x409)
     trim(font, None if path.startswith((SRC, FACES)) else [c for a, b in KEEP for c in range(a, b + 1)])
-    font.save(os.path.join(OUT, file_name(spec)))
-    return spec
+    out = io.BytesIO()
+    font.save(out)
+    return out.getvalue()
+
+
+def lying():
+    """The cuts that lie in assets/fonts as files, by what the tables call them, which is in them."""
+    out = {}
+    for path in glob.glob(f"{OUT}/*_*_*_*_*_*.ttf"):
+        with open(path, "rb") as f:
+            font = f.read()
+        family = os.path.basename(path).split("_")[0].replace("sys-", "sys.")
+        spec = "/".join([family, *cuts.called(cuts.tables(font)[0][b"name"])[2:]])
+        assert cuts.file_name(spec) + ".ttf" == os.path.basename(path), path
+        out[spec] = font
+    return out
+
+
+def keep(made, have):
+    """Puts the cuts `made` into the index `have` holds, and their letters beside it where those are not there."""
+    folder = f"{OUT}/outlines"
+    os.makedirs(folder, exist_ok=True)
+    known = {}
+    for path in glob.glob(f"{folder}/*.ttf"):
+        with open(path, "rb") as f:
+            known[f.read()] = os.path.basename(path)[:-4]
+    for spec, font in sorted(made.items()):
+        letters, right = cuts.letters(font, spec)
+        if cuts.cut(letters, spec, right) != font:
+            sys.exit(f"{spec} does not come out of its letters as it was")
+        if letters not in known:
+            family, weight, features, track, _, slant = spec.split("/")
+            # With tracking a font has no ligatures.
+            name = cuts.file_name(f"{family}/{weight}/{features}/{slant}") + ("_spaced" if int(track) else "")
+            while name in known.values():
+                name += "x"
+            with open(f"{folder}/{name}.ttf", "wb") as f:
+                f.write(letters)
+            known[letters] = name
+        have[cuts.file_name(spec)] = (spec, known[letters], right, cuts.told(font))
 
 
 def main():
@@ -323,22 +362,26 @@ def main():
     for path in glob.glob(f"{RAKT}/assets/themes/*/*.txt"):
         with open(path) as f:
             specs.update(line[2:].strip() for line in f if line.startswith("f "))
-    os.makedirs(OUT, exist_ok=True)
-    names = {file_name(s): s for s in specs}
-    if "--only-add" not in sys.argv:
-        for path in glob.glob(f"{OUT}/*.ttf"):
-            base = os.path.basename(path)
-            if base not in names and not base.startswith("rakt-icons"):
-                os.remove(path)
-    todo = [s for f, s in sorted(names.items()) if not os.path.exists(f"{OUT}/{f}") or "--force" in sys.argv]
-    with ProcessPoolExecutor() as pool:
-        for _ in pool.map(cut, todo):
-            pass
+    have = cuts.Cuts(OUT).rows
+    if "--files" in sys.argv:
+        made = {spec: font for spec, font in lying().items() if have.get(cuts.file_name(spec), [0] * 4)[3] != cuts.told(font)}
+    else:
+        if "--only-add" not in sys.argv:
+            have = {name: row for name, row in have.items() if row[0] in specs}
+        todo = [s for s in sorted(specs) if cuts.file_name(s) not in have or "--force" in sys.argv]
+        with ProcessPoolExecutor() as pool:
+            made = dict(zip(todo, pool.map(cut, todo)))
+    keep(made, have)
+    used = {row[1] for row in have.values()}
+    for path in glob.glob(f"{OUT}/outlines/*.ttf"):
+        if os.path.basename(path)[:-4] not in used:
+            os.remove(path)
+    with open(f"{OUT}/outlines/index.txt", "w") as f:
+        f.write("".join(f"{spec} {outline} {right} {told}\n" for _, (spec, outline, right, told) in sorted(have.items())))
     # What there is, for a look made on the spot to be set in the nearest of (raktui/core/sketch.blood).
-    there = sorted(os.path.basename(p)[:-4] for p in glob.glob(f"{OUT}/*.ttf"))
     with open(f"{OUT}/faces.txt", "w") as f:
-        f.write("".join(f"{name}\n" for name in there if not name.startswith("rakt-icons")))
-    print(f"{len(names)} faces, {len(todo)} cut")
+        f.write("".join(f"{name}\n" for name in sorted(have)))
+    print(f"{len(have)} faces out of {len(used)} outlines, {len(made)} cut")
 
 
 main()

@@ -15,11 +15,13 @@ pub enum Msg {
     Chart(raktui.ChartEvent)
     Door(raktui.FunnelDoor)
     Another
+    /// Something was done to the chart over time, and the stretch or the time it was done to.
+    Timed(raktui.ChartEvent, Option<(i64, i64)>)
 }
 
 pub fn stories() -> Vec<bloodpanel.Story> {
     [
-        area_story(), line_story(), bar_story(), composed_story(), scatter_story(), donut_story(), breakdown_story(), funnel_story(), steps_story(), heatmap_story(), radar_story()
+        area_story(), line_story(), time_story(), bar_story(), composed_story(), scatter_story(), donut_story(), breakdown_story(), funnel_story(), steps_story(), heatmap_story(), radar_story()
         gauge_story(), sparkline_story(), bars_story()
     ]
 }
@@ -47,6 +49,32 @@ fn some_given(n: u64, gaps: bool) -> Vec<raktui.ChartSeries> {
     all
 }
 
+/// The clock in Oslo in winter.
+const CET: raktui.ChartZone = raktui.ChartZone { ahead: 60 }
+
+/// What two sensors in a fridge read: one evenly, one when it has something to say. With `missing` the first was off for a while.
+fn fridge(days: bool, missing: bool) -> Vec<raktui.ChartSeries> {
+    let from: i64 = 1772429400000   // 2 March 2026, 05:30 UTC
+    let step: i64 = if days { 7200000 } else { 300000 }
+    let top = raktui.ChartSeries { label: "Top shelf", values: [] }
+    for i in 0i64..85 {
+        if missing && i > 38 && i < 53 { continue }
+        let x = i.to_f64()
+        top.times.push(from + i * step)
+        top.values.push(.Some(4.4 + std.f64.sin(x / 7.0) * 0.5 + std.f64.sin(x / 2.3) * 0.18 + (if i > 24 && i < 34 { (5.0 - (x - 29.0).abs()) * 0.22 } else { 0.0 })))
+    }
+    let door = raktui.ChartSeries { label: "By the door", values: [] }
+    let at = from + step * 2 / 5
+    for i in 0i64..34 {
+        if at > from + step * 84 { break }
+        let x = i.to_f64()
+        door.times.push(at)
+        door.values.push(.Some(5.6 + std.f64.sin(x / 2.6) * 0.45 + (if i > 9 && i < 13 { 0.7 } else { 0.0 })))
+        at += step * (2 + i * 7 % 5) + step * (i % 3) / 4
+    }
+    [top, door]
+}
+
 fn whole(x: f64) -> str { raktui.number_words(std.text.fmt_f64_fixed(x, 0)) }
 
 
@@ -63,6 +91,10 @@ pub fn on(mut s: State, mut _t: raktui.Theme, mut _now: bloodpanel.Values, msg: 
                 _ => ()
             }
         }
+        .Timed(ev, when) => {
+            s.chart.take(ev)
+            if when is .Some(at) { s.said = if at.0 == at.1 { "Picked ${raktui.time_words(_t, at.0, CET)}" } else { "${raktui.time_words(_t, at.0, CET)} to ${raktui.time_words(_t, at.1, CET)}" } }
+        }
         .Door(door) => { s.door = .Some(door) }
         .Another => { s.turn += 1 }
     }
@@ -78,7 +110,16 @@ fn carded(mut v: ui.View<Msg>, t: raktui.Theme, title: str, said: str, w: f32, b
 pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
     match now.story {
         "charts/line" => carded(mut v, t, "Gifts", "By month, last year", 860.0) { v =>
-            raktui.line_chart(mut v, t, "chart", "Gifts by month", MONTHS, some_given(now.number("series").to_u64(), now.on("gaps")), s.chart, line_spec(now)) { e => .Chart(e) }
+            raktui.line_chart(mut v, t, "chart", "Gifts by month", MONTHS, some_given(now.number("series").to_u64(), now.on("gaps")), s.chart, line_spec(t, now)) { e => .Chart(e) }
+            if s.said.len() > 0 { showcase.note(mut v, t, s.said) }
+        }
+        "charts/time" => carded(mut v, t, "Blood fridge 2", "Two sensors, each by a clock of its own", 860.0) { v =>
+            let days = now.at("stretch") == 1
+            let series = fridge(days, now.on("missing"))
+            let marks = if now.on("moments") { raktui.time_moments(t, if days { [raktui.ChartMoment { at: "2026-03-04T10:20:00+01:00", label: "Door left open", tone: .Critical }] } else { [raktui.ChartMoment { at: "2026-03-02T09:32:00+01:00", label: "Stock came in" }] }) } else { [] }
+            let spec = raktui.ChartSpec { height: 280.0, unit: "°C", decimals: .Some(1), dots: now.on("dots"), bridged: now.on("bridged"), range: now.on("range"), zone: CET, references: marks }
+            let of = series.clone()
+            raktui.line_chart(mut v, t, "chart", "Temperature in blood fridge 2", [], series, s.chart, spec) { e => .Timed(e, e.times(of)) }
             if s.said.len() > 0 { showcase.note(mut v, t, s.said) }
         }
         "charts/area" => carded(mut v, t, "Gifts", "By month, last year", 860.0) { v =>
@@ -86,7 +127,7 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
             raktui.area_chart(mut v, t, "chart", "Gifts by month", MONTHS, some_given(now.number("series").to_u64(), now.on("gaps")), s.chart, spec) { e => .Chart(e) }
         }
         "charts/bar" => carded(mut v, t, "Gifts", "By quarter, last year", 760.0) { v =>
-            let spec = raktui.ChartSpec { height: 280.0, stacked: now.on("stacked"), across: now.on("across"), grid: now.on("grid"), legend: now.on("legend"), format: whole }
+            let spec = raktui.ChartSpec { height: 280.0, stacked: now.on("stacked"), across: now.on("across"), grid: now.on("grid"), legend: now.on("legend"), format: whole, references: if now.on("moments") { raktui.chart_moments(t, ["Winter", "Spring", "Summer", "Autumn"], [raktui.ChartMoment { at: "Spring", label: "Second van" }]) } else { [] } }
             raktui.bar_chart(mut v, t, "chart", "Gifts by quarter", ["Winter", "Spring", "Summer", "Autumn"], quarters(now.number("series").to_u64()), s.chart, spec) { e => .Chart(e) }
         }
         "charts/composed" => carded(mut v, t, "Gifts and nurses", "What was given at the centre, and how many were there to take it", 860.0) { v =>
@@ -176,7 +217,9 @@ fn sum(all: Vec<Option<f64>>, quarter: u64) -> Option<f64> {
     .Some(n)
 }
 
-fn line_spec(now: bloodpanel.Values) -> raktui.ChartSpec {
+fn line_spec(t: raktui.Theme, now: bloodpanel.Values) -> raktui.ChartSpec {
+    let marks: Vec<raktui.ChartReference> = if now.on("moments") { raktui.chart_moments(t, MONTHS, HAPPENED) } else { [] }
+    if now.on("target") { marks.push(raktui.ChartReference { value: 350.0, label: "Target" }) }
     raktui.ChartSpec {
         height: 280.0
         smooth: now.on("smooth")
@@ -185,9 +228,14 @@ fn line_spec(now: bloodpanel.Values) -> raktui.ChartSpec {
         legend: now.on("legend")
         range: now.on("range")
         format: whole
-        references: if now.on("target") { [raktui.ChartReference { value: 350.0, label: "Target" }] } else { [] }
+        unit: now.text("unit")
+        from_zero: now.on("from-zero")
+        references: move marks
     }
 }
+
+/// What happened in the year, in a chart of its months.
+const HAPPENED: Vec<raktui.ChartMoment> = [raktui.ChartMoment { at: "Apr", label: "Second van" }, raktui.ChartMoment { at: "May", label: "Longer hours", tone: .Good }, raktui.ChartMoment { at: "Nov", label: "Flu", tone: .Critical }]
 
 const SERIES_NOTE: str = "Point at a month to read it, and press a name in the legend to put its series away. With the keyboard, Left and Right go from month to month."
 
@@ -204,6 +252,9 @@ fn line_story() -> bloodpanel.Story {
             bloodpanel.toggle("dots", false)
             bloodpanel.toggle("grid", true)
             bloodpanel.toggle("legend", true)
+            bloodpanel.text("unit", "")
+            bloodpanel.toggle("from-zero", true)
+            bloodpanel.toggle("moments", true)
             bloodpanel.toggle("target", false)
             bloodpanel.toggle("gaps", false)
             bloodpanel.toggle("range", false)
@@ -213,13 +264,47 @@ fn line_story() -> bloodpanel.Story {
                 raktui.ChartSeries { label: "At the centre", values: raktui.chart_values(CHAIRS) }
                 raktui.ChartSeries { label: "At drives", values: raktui.chart_values(DRIVES) }
             ]
-            let spec = raktui.ChartSpec { height: 280.0, smooth: {smooth}, dots: {dots}, grid: {grid}, legend: {legend}, range: {range}, format: whole }
+            let marks = raktui.chart_moments(t, MONTHS, [raktui.ChartMoment { at: "Apr", label: "Second van" }, raktui.ChartMoment { at: "Nov", label: "Flu", tone: .Critical }])
+            let spec = raktui.ChartSpec { height: 280.0, smooth: {smooth}, dots: {dots}, grid: {grid}, legend: {legend}, range: {range}, format: whole, unit: {unit}, from_zero: {from-zero}, references: marks }
             raktui.line_chart(mut v, t, "gifts", "Gifts by month", MONTHS, series, s.chart, spec) { e => .Chart(e) }
 
             // In `on`:
             s.chart.take(e)
             """
-        notes: "For figures that follow one another, where the way they go matters more than any one of them. More than five lines are a tangle: put the rest away or say them in a table.\n\n$SERIES_NOTE\n\nWith `range` on, drag over the plot to pick a stretch of it. A month without a figure is `.None`, which leaves a gap; nought does not. A target is a `raktui.ChartReference` in `references`."
+        notes: "For figures that follow one another, where the way they go matters more than any one of them. More than five lines are a tangle: put the rest away or say them in a table.\n\n$SERIES_NOTE\n\nWith `range` on, drag over the plot to pick a stretch of it. A month without a figure is `.None`, which leaves a gap; nought does not. A target is a `raktui.ChartReference` in `references`, and `raktui.chart_moments` puts what happened there too, each at its label. `unit` says what the values are of: `ms`, `bytes`, `%`, `€` or a word."
+    }
+}
+
+fn time_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "charts/time"
+        title: "Chart over time"
+        about: "Readings that stand where their time is, however evenly they come."
+        w: 920.0
+        h: 470.0
+        controls: [
+            bloodpanel.choice("stretch", ["a morning", "a week"], 0)
+            bloodpanel.toggle("missing", true)
+            bloodpanel.toggle("bridged", false)
+            bloodpanel.toggle("dots", false)
+            bloodpanel.toggle("moments", true)
+            bloodpanel.toggle("range", false)
+        ]
+        source: """
+            let zone = raktui.ChartZone { ahead: 60 }
+            let series: Vec<raktui.ChartSeries> = [
+                raktui.ChartSeries { label: "Top shelf", values: top.values, times: top.times }
+                raktui.ChartSeries { label: "By the door", values: door.values, times: door.times }
+            ]
+            let marks = raktui.time_moments(t, [raktui.ChartMoment { at: "2026-03-02T09:32:00+01:00", label: "Stock came in" }])
+            let spec = raktui.ChartSpec { unit: "°C", decimals: .Some(1), dots: {dots}, bridged: {bridged}, range: {range}, zone, references: marks }
+            raktui.line_chart(mut v, t, "fridge", "Temperature in blood fridge 2", [], series, s.chart, spec) { e => .Chart(e) }
+
+            // In `on`:
+            s.chart.take(e)
+            if e.times(series) is .Some(at) { s.shown = at }   // from and to, in milliseconds
+            """
+        notes: "For readings that don't come evenly, or of which some are missing: `line_chart` and `area_chart` with `times` in their series and no labels. Each series may have times of its own. The axis is ruled at round times by the clock in `zone`, and names the day where it begins.\n\nWhere readings come evenly, a stretch without them is left open, or dashed with `bridged`. `apart` says how long a stretch has to be when they don't. The keys go from reading to reading.\n\n$SERIES_NOTE"
     }
 }
 
@@ -260,6 +345,7 @@ fn bar_story() -> bloodpanel.Story {
             bloodpanel.toggle("across", false)
             bloodpanel.toggle("grid", true)
             bloodpanel.toggle("legend", true)
+            bloodpanel.toggle("moments", false)
         ]
         source: """
             let spec = raktui.ChartSpec { height: 280.0, stacked: {stacked}, across: {across}, grid: {grid}, legend: {legend}, format: whole }

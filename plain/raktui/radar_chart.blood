@@ -1,0 +1,215 @@
+/// A thing measured on several scales at once, a shape for each one compared.
+namespace raktui
+
+pub struct RadarAxis {
+    pub label: str
+    /// Unset, those of the figures.
+    pub min: Option<f64> = .None
+    pub max: Option<f64> = .None
+}
+
+pub struct RadarSpec {
+    /// How wide the web may be, without the words round it.
+    pub size: f32 = 290.0
+    pub width: f32 = 0.0
+    pub levels: u64 = 4
+    pub min: Option<f64> = .None
+    pub dots: bool = true
+    pub legend: bool = true
+    pub fill: f32 = 0.16
+    pub format: fn(f64) -> str = raktui.chart_words()
+    pub base: Option<ui.Color> = .None
+}
+
+/// A shape for each of `series`, a value for each of `axes`. `state.hover` is the axis being read.
+pub fn radar_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, axes: Vec<raktui.RadarAxis>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.RadarSpec, send: |raktui.ChartEvent| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let size = std.f32.max(120.0, std.f32.min(spec.size, w - 136.0))
+    let web = RadarWeb { cx: size.to_f64() / 2.0 + 68.0, cy: size.to_f64() / 2.0 + 34.0, r: std.f64.max(40.0, size.to_f64() / 2.0 - 14.0), n: axes.len() }
+    let n = axes.len()
+    let say = spec.format
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
+        v.col("c", ui.Box { gap: t.part(raktui.parts.charts.CHART).row_gap }) { v =>
+            if spec.legend && series.len() > 0 { chart_legend(mut v, t, w, [s.label.clone() for s in series], series_inks(t, series), state, send) }
+            let pic_w = size + 136.0
+            let pic_h = size + 68.0
+            let left = ui.nonneg_f32((w - pic_w) / 2.0)
+            let id = v.scope_id().child("plot")
+            let sides = raktui.upright(mut v)
+            let g = v.open_stack("plot", ui.Box { style: sides, ..ui.Box.fixed(w, pic_h) })
+            v.describe(0u8, radar_said(t, name, axes, series, state, spec))
+            let ends = radar_range(series, spec)
+            let now = chart_moving(mut v, t, id, series, state, ends, ends, false)
+            v.stack("at", ui.Box { pad: ui.Insets { left, right: 0.0, top: 0.0, bottom: 0.0 } }) { v => paint_chart(mut v, t, "marks", pic_w, pic_h, radar_marks(t, web, axes, now, state, spec, ends)) }
+            plot_ring(mut v, t, id, w, pic_h)
+            if state.hover is .Some(i) && i < n {
+                let lines: Vec<TipLine> = []
+                for k in 0..series.len() { if state.shows(k) { lines.push(TipLine { ink: .Some(chart_ink(t, k, series[k].color)), name: series[k].label.clone(), figure: charted(t, say, series[k].at(i) ?? 0.0) }) } }
+                // As far from the side as from the top.
+                let in_ = t.part(raktui.parts.charts.RADAR_TIP).y
+                chart_tip(mut v, t, TipAt { x: w - in_, y: in_, by: .End }, 0.0, axes[i].label, lines, .None, false)
+            }
+            v.end(move g)
+            plot_input(mut v, n, raktui.ChartState { hover: state.hover }, false, { x, y => web.hit(x - left.to_f64(), y) }) { e => send(e) }
+        }
+    }
+}
+
+/// Where the web stands in its picture.
+@derive(Copy)
+struct RadarWeb { cx: f64, cy: f64, r: f64, n: u64 }
+
+fn RadarWeb.angle(w: RadarWeb, i: u64) -> f64 { TURN * i.to_f64() / (if w.n > 0 { w.n.to_f64() } else { 1.0 }) - TURN / 4.0 }
+
+fn RadarWeb.at(w: RadarWeb, i: u64, share: f64) -> ChartPt {
+    let a = w.angle(i)
+    let k = std.f64.max(0.0, share) * w.r
+    ChartPt { x: w.cx + std.f64.cos(a) * k, y: w.cy + std.f64.sin(a) * k }
+}
+
+/// The axis whose end a place is near.
+fn RadarWeb.hit(w: RadarWeb, x: f64, y: f64) -> Option<u64> {
+    let i = w.n
+    while i > 0 {
+        i -= 1
+        let p = w.at(i, 0.85)
+        if std.f64.hypot(x - p.x, y - p.y) <= std.f64.max(16.0, w.r * 0.24) { return .Some(i) }
+    }
+    .None
+}
+
+fn radar_marks(t: raktui.Theme, web: RadarWeb, axes: Vec<raktui.RadarAxis>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.RadarSpec, ends: (f64, f64)) -> Vec<ChartMark> {
+    let out: Vec<ChartMark> = []
+    let base = spec.base ?? t.ground()
+    let n = axes.len()
+    let rule = chart_rule(t, base)
+    let o = ChartPt { x: web.cx, y: web.cy }
+    // A browser mixes a fill with each thing under it, which one colour cannot do here for a pale ground and a dark line at once.
+    // So the fills go down first, then each line in the colours the fills over it give it.
+    let (lo, hi) = ends
+    let films: Vec<RadarFilm> = []
+    let webs: Vec<Vec<ChartPt>> = []
+    if n >= 3 {
+        let levels = if spec.levels > 2 { spec.levels } else { 2 }
+        for k in 0..levels {
+            webs.push([web.at(i, (k + 1).to_f64() / levels.to_f64()) for i in 0..n])
+            if k % 2 == 0 { films.push(RadarFilm { pts: webs[k].clone(), ink: t.raised(), a: 0.45, over: k }) }
+        }
+        let under = base
+        for f in films { shape_fill(mut out, o, f.pts, chart_veil(f.ink, f.a, base)) }
+        for k in 0..series.len() {
+            if !state.shows(k) { continue }
+            let ink = chart_ink(t, k, series[k].color)
+            let pts: Vec<ChartPt> = []
+            for i in 0..n {
+                let least = axes[i].min ?? lo
+                let most = axes[i].max ?? hi
+                if most <= least { most = std.f64.max(least + 1.0, hi) }
+                pts.push(web.at(i, std.f64.clamp(((series[k].at(i) ?? 0.0) - least) / (most - least), 0.0, 1.0)))
+            }
+            // The shapes lie over one another more than beside, so each is mixed for the one under it.
+            shape_fill(mut out, o, pts, chart_veil(ink, spec.fill, under))
+            under = chart_blend(ink, spec.fill, under)
+            films.push(RadarFilm { pts, ink, a: spec.fill, over: levels + k })
+        }
+        for k in 0..levels { filmed_shape(mut out, webs[k], 1.0, if k + 1 == levels { t.line() } else { rule }, films, k) }
+    }
+    for i in 0..n {
+        let on = state.hover == .Some(i)
+        filmed_line(mut out, o, web.at(i, 1.0), if on { 1.5 } else { 1.0 }, if on { t.accent() } else { rule }, films, webs.len(), t.manner.plot == "braille")
+    }
+    for i in 0..n {
+        let on = state.hover == .Some(i)
+        let skin = if on { raktui.parts.charts.RADAR_LABEL_ON } else { raktui.parts.charts.RADAR_LABEL }
+        let p = t.part(skin)
+        let at = web.at(i, 1.0 + 17.0 / web.r)
+        let way = std.f64.cos(web.angle(i))
+        // The middle of the words is on the point, not their baseline.
+        let y = at.y - p.h.to_f64() / 2.0 + p.pad.top.to_f64()
+        out.push(ChartMark.Words { said: axes[i].label.clone(), x: at.x, y, at: if way.abs() < 0.16 { .Middle } else if way > 0.0 { .Start } else { .End }, ink: p.fg, skin, plate: .None })
+    }
+    for f in films {
+        if f.over < webs.len() { continue }
+        let line = rim_of(t, f.ink, t.surface())
+        filmed_shape(mut out, f.pts, 2.0, line, films, f.over + 1)
+        if spec.dots { for i in 0..n {
+            let p = f.pts[i]
+            chart_dot(mut out, p.x, p.y, if state.hover == .Some(i) { 4.25 } else { 3.0 }, filmed(line, p, films, f.over + 1), filmed(t.surface(), p, films, f.over + 1), 1.5)
+        } }
+    }
+    out
+}
+
+/// A fill lying over what was drawn before it: `over` says which that is.
+struct RadarFilm { pts: Vec<ChartPt>, ink: ui.Color, a: f32, over: u64 }
+
+/// The colour `ink` comes to at a place under the films from `from` on.
+fn filmed(ink: ui.Color, p: ChartPt, films: Vec<RadarFilm>, from: u64) -> ui.Color {
+    let out = ink
+    for f in films { if f.over >= from && shape_holds(f.pts, p) { out = chart_blend(f.ink, f.a, out) } }
+    out
+}
+
+fn shape_holds(pts: Vec<ChartPt>, p: ChartPt) -> bool {
+    let inside = false
+    for i in 0..pts.len() {
+        let a = pts[i]
+        let b = pts[(i + 1) % pts.len()]
+        if (a.y > p.y) != (b.y > p.y) && p.x < a.x + (b.x - a.x) * (p.y - a.y) / (b.y - a.y) { inside = !inside }
+    }
+    inside
+}
+
+/// A line under the films, a piece for each stretch between their edges.
+fn filmed_line(mut out: Vec<ChartMark>, a: ChartPt, b: ChartPt, width: f32, ink: ui.Color, films: Vec<RadarFilm>, from: u64, round: bool) {
+    let cuts: Vec<f64> = [0.0, 1.0]
+    for f in films {
+        if f.over < from { continue }
+        for i in 0..f.pts.len() { if line_cut(a, b, f.pts[i], f.pts[(i + 1) % f.pts.len()]) is .Some(u) { cuts.push(u) } }
+    }
+    cuts.sort_by { x, y => if x < y { .Less } else if x > y { .Greater } else { .Equal } }
+    for i in 1..cuts.len() {
+        if cuts[i] - cuts[i - 1] < 1.0e-6 { continue }
+        let p = chart_between(a, b, cuts[i - 1])
+        let q = chart_between(a, b, cuts[i])
+        out.push(ChartMark.Line { a: p, b: q, width, ink: filmed(ink, chart_between(p, q, 0.5), films, from), dash: 0.0, gap: 0.0, round })
+    }
+}
+
+fn filmed_shape(mut out: Vec<ChartMark>, pts: Vec<ChartPt>, width: f32, ink: ui.Color, films: Vec<RadarFilm>, from: u64) {
+    for i in 0..pts.len() { filmed_line(mut out, pts[i], pts[(i + 1) % pts.len()], width, ink, films, from, true) }
+}
+
+fn chart_between(a: ChartPt, b: ChartPt, u: f64) -> ChartPt { ChartPt { x: a.x + (b.x - a.x) * u, y: a.y + (b.y - a.y) * u } }
+
+/// How far along `a` to `b` the line from `c` to `d` crosses it.
+fn line_cut(a: ChartPt, b: ChartPt, c: ChartPt, d: ChartPt) -> Option<f64> {
+    let k = (b.x - a.x) * (d.y - c.y) - (b.y - a.y) * (d.x - c.x)
+    if k.abs() < 1.0e-9 { return .None }
+    let u = ((c.x - a.x) * (d.y - c.y) - (c.y - a.y) * (d.x - c.x)) / k
+    let w = ((c.x - a.x) * (b.y - a.y) - (c.y - a.y) * (b.x - a.x)) / k
+    if u > 0.0 && u < 1.0 && w >= 0.0 && w <= 1.0 { .Some(u) } else { .None }
+}
+
+fn radar_range(series: Vec<raktui.ChartSeries>, spec: raktui.RadarSpec) -> (f64, f64) {
+    let all: Vec<u64> = [k for k in 0..series.len()]
+    let (lo, hi) = series_extent(series, all)
+    let min = spec.min ?? lo
+    (min, if hi > min { hi } else { min + 100.0 })
+}
+
+/// A shape seen whole from `o`, filled.
+fn shape_fill(mut out: Vec<ChartMark>, o: ChartPt, pts: Vec<ChartPt>, ink: ui.Color) {
+    for i in 0..pts.len() { out.push(ChartMark.Tri { a: o, b: pts[i], c: pts[(i + 1) % pts.len()], ink }) }
+}
+
+fn radar_said(t: raktui.Theme, name: str, axes: Vec<raktui.RadarAxis>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.RadarSpec) -> str {
+    let out = if name.len() > 0 { name.clone() } else { t.say("Multi-axis radar chart") }
+    let say = spec.format
+    for k in 0..series.len() {
+        if !state.shows(k) { continue }
+        out = "$out. ${series[k].label}: "
+        for i in 0..axes.len() { out = "$out${if i > 0 { ", " } else { "" }}${axes[i].label} ${charted(t, say, series[k].at(i) ?? 0.0)}" }
+    }
+    out
+}

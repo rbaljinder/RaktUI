@@ -127,6 +127,25 @@ pub fn clip_rounded_to(parent: ui.Rect, parent_radii: [f32; 4], area: ui.Rect, a
     (rect, out)
 }
 
+/// RaktUI: hosts cut children off along a circle's arc, which would leave a gap at a squircle's corner. The arc returned here meets the
+/// squircle in the middle of the corner, where the two are furthest apart.
+@budget(max_heap_allocs: 0)
+fn clip_arcs(style: ui.Style, rect: ui.Rect, r: [f32; 4]) -> [f32; 4] {
+    let (_, bent) = ui.engine.resolve_corners(style, rect)
+    if !bent { return r }
+    let half = std.num.min<f32>(rect.w, rect.h) * 0.5
+    let out = r
+    for i in 0u64..4u64 {
+        let own = std.num.min<f32>(r[i], half)
+        // Outside of this the shaders draw a circle's arc too.
+        if !(own > 1.5) || !(own < half * 0.95) { continue }
+        let x = std.f32.clamp((own / half - 0.55) / 0.4, 0.0, 1.0)
+        let power = 2.7 - 0.7 * x * x * (3.0 - 2.0 * x)
+        out[i] = own * (1.0 - std.f32.pow(0.5, 1.0 / power)) / 0.29289322
+    }
+    out
+}
+
 /// Insets `rect` and `style`'s resolved corner radii strictly inward by `style.border_w`
 /// (matching the GPU shaders' inward `d + bw` border ring). This is a deliberate geometric
 /// width-reservation rule independent of paint eligibility (`border`, opacity fades,
@@ -140,7 +159,7 @@ pub fn clip_rounded_to(parent: ui.Rect, parent_radii: [f32; 4], area: ui.Rect, a
 pub fn inner_clip_box(style: ui.Style, rect: ui.Rect) -> (ui.Rect, [f32; 4]) {
     let bw = ui.nonneg_f32(style.border_w)
     if bw == 0.0 {
-        return (rect, ui.engine.resolve_corner_radii(style, rect))
+        return (rect, clip_arcs(style, rect, ui.engine.resolve_corner_radii(style, rect)))
     }
     if !finite_rect(rect) || !(rect.w > 0.0 && rect.h > 0.0) {
         return (empty_clip(), [0.0, 0.0, 0.0, 0.0])
@@ -160,7 +179,7 @@ pub fn inner_clip_box(style: ui.Style, rect: ui.Rect) -> (ui.Rect, [f32; 4]) {
     if !finite_rect(inner) || !(inner.w > 0.0 && inner.h > 0.0) {
         return (empty_clip(), [0.0, 0.0, 0.0, 0.0])
     }
-    let own_r = clamp_own_radii(ui.engine.resolve_corner_radii(style, rect), rect.w, rect.h)
+    let own_r = clip_arcs(style, rect, clamp_own_radii(ui.engine.resolve_corner_radii(style, rect), rect.w, rect.h))
     let inner_r: [f32; 4] = [
         ui.nonneg_f32(own_r[0u64] - bw),
         ui.nonneg_f32(own_r[1u64] - bw),
@@ -326,6 +345,27 @@ priv fn inherit_hover_bits(decl: ui.engine.Decl, i: u64, n: u64, hover_ix: u64, 
     bits
 }
 
+@budget(max_heap_allocs: 0)
+priv fn resolve_hover_node(decl: ui.engine.Decl, eph: ui.engine.Ephemera, st: ui.Style, i: u64, limit: u64,
+    base_op: f32, p_alpha: f32, show_focus: bool, mut hover_ix: u64, mut press_ix: u64) -> (u8, f32, bool) {
+    let inh = st.inherit_hover
+    let has_hop = st.hover_opacity is .Some(_) || st.pressed_opacity is .Some(_)
+    let has_fx = inh || has_hop
+    let node_state = eph.state(decl.id[i])
+    let eff_op = base_op
+    if has_fx {
+        if inh {
+            if hover_ix == std.u64.MAX { hover_ix = resolve_id_ix(decl, eph.hover, limit) }
+            if press_ix == std.u64.MAX { press_ix = resolve_id_ix(decl, eph.press, limit) }
+            node_state = node_state | inherit_hover_bits(decl, i, limit, hover_ix, press_ix)
+        }
+        if has_hop {
+            eff_op = pick_state_opacity(st, paint_state(node_state, show_focus), base_op)
+        }
+    }
+    (node_state, p_alpha * st.opacity_window.apply(eff_op), has_fx)
+}
+
 /// Phase 3 seals Shown for both the scheduler and synchronous live resize.
 /// Projection, accessibility and native encoding only borrow the sealed result.
 /// What this frame shows at its present time `t_ns`. Reads `decl`, `laid`, `eph` and
@@ -452,7 +492,7 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
         let next_fade = if snap_fade { false } else { cur_fade }
         let ease_above: Option<ui.motion.Token> = .None
         // Resolve the layer once, in tree order. Only a declared overlay
-        // owns a backdrop or frosts the content underneath it.
+        // owns a backdrop; what stands in it frosts the content underneath where it says so.
         if p_node != ui.NO_NODE {
             let p_ix = p_node.to_u64()
             if any_overlay && !shown.style[i].overlay && shown.style[p_ix].overlay {
@@ -473,31 +513,14 @@ pub fn commit(decl: ui.engine.Decl, laid: ui.engine.Laid, eph: ui.engine.Ephemer
             if has_pad { st[0u64].pad = decl.pad[i] }
             if motion.styling { motion.surface_at(id, mut st[0u64], t_ns) }
             if motion.looks.len() > 0 { motion.look_at(id, mut st[0u64], t_ns) }
-            if inherit_ov {
-                st[0u64].overlay = true
-                st[0u64].frost = 0.0
-            }
+            if inherit_ov { st[0u64].overlay = true }
             if next_fade != cur_fade {
                 st[0u64].fade_exit = next_fade
                 if next_fade && ease_above is .Some(_) { st[0u64].ease = ease_above }
             }
         }
-        let inh = shown.style[i].inherit_hover
-        let has_hop = shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_)
-        let node_state = eph.state(id)
-        let eff_op = op
-        if inh || has_hop {
-            any_hover_fx = true
-            if inh {
-                if hover_ix == std.u64.MAX { hover_ix = resolve_id_ix(decl, eph.hover, n) }
-                if press_ix == std.u64.MAX { press_ix = resolve_id_ix(decl, eph.press, n) }
-                node_state = node_state | inherit_hover_bits(decl, i, n, hover_ix, press_ix)
-            }
-            if has_hop {
-                eff_op = pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), op)
-            }
-        }
-        let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
+        let (node_state, alpha, has_fx) = resolve_hover_node(decl, eph, shown.style[i], i, n, op, p_alpha, show_focus, mut hover_ix, mut press_ix)
+        if has_fx { any_hover_fx = true }
         shown.alpha.push(alpha)
         shown.state.push(node_state)
         if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
@@ -994,23 +1017,10 @@ fn sync_hover_effects(decl: ui.engine.Decl, eph: ui.engine.Ephemera, mut shown: 
     shown.focus_anchor = ui.NO_NODE
     let limit = std.num.min<u64>(n, std.num.min<u64>(shown.state.len(), std.num.min<u64>(shown.alpha.len(), shown.style.len())))
     for i in 0u64..limit {
-        let id = decl.id[i]
-        let node_state = eph.state(id)
-        if shown.style[i].inherit_hover {
-            if hover_ix == std.u64.MAX { hover_ix = resolve_id_ix(decl, eph.hover, limit) }
-            if press_ix == std.u64.MAX { press_ix = resolve_id_ix(decl, eph.press, limit) }
-            node_state = node_state | inherit_hover_bits(decl, i, limit, hover_ix, press_ix)
-        }
-        shown.state[i] = node_state
         let p_node = decl.parent[i]
         let p_alpha: f32 = if p_node != ui.NO_NODE && p_node.to_u64() < i { shown.alpha[p_node.to_u64()] } else { 1.0 }
-        let base_op = shown.style[i].opacity
-        let eff_op = if shown.style[i].hover_opacity is .Some(_) || shown.style[i].pressed_opacity is .Some(_) {
-            pick_state_opacity(shown.style[i], paint_state(node_state, show_focus), base_op)
-        } else {
-            base_op
-        }
-        let alpha = p_alpha * shown.style[i].opacity_window.apply(eff_op)
+        let (node_state, alpha, _) = resolve_hover_node(decl, eph, shown.style[i], i, limit, shown.style[i].opacity, p_alpha, show_focus, mut hover_ix, mut press_ix)
+        shown.state[i] = node_state
         shown.alpha[i] = alpha
         if show_focus && alpha > 0.0 && shown.style[i].focus_for == eph.focus {
             shown.focus_anchor = i.to_u32()

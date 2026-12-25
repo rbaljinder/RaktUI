@@ -3,6 +3,7 @@
 Blood. The marks of the services someone can sign in with follow from U+F000, the same in every weight. An icon is then text: any size, any colour, its colour following a hover as the words beside it do.
 
     python3 tools/icons.py            writes assets/fonts/rakt-icons.ttf, rakt-icons-bold.ttf and raktui/core/icon_names.blood
+    python3 tools/icons.py --outlines writes assets/icons/outlines.txt from the fonts, for a drawing kept as a file, and needs no mistri
     python3 tools/icons.py --blocks   writes raktui/core/icon_blocks.blood from tools/icon_blocks.txt, and needs no mistri
 """
 import json, os, re, subprocess, sys
@@ -63,6 +64,25 @@ def blocks():
             f.write(f'/// {what}\npub const {name}: str = "' + "".join(code(of(have[n])) if n in have else "-" * 18 for n in names) + '"\n')
     print(f"{len(have)} of {len(names)} icons in squares")
 
+
+def outlines():
+    """Every icon as an SVG path, for drawings kept as files: the font it is in, its code point, its outline."""
+    from fontTools.pens.svgPathPen import SVGPathPen
+    from fontTools.ttLib import TTFont
+    os.makedirs(f"{RAKT}/assets/icons", exist_ok=True)
+    with open(f"{RAKT}/assets/icons/outlines.txt", "w") as f:
+        for face, name in enumerate(["rakt-icons", "rakt-icons-bold", "rakt-icons-fill"]):
+            font = TTFont(f"{RAKT}/assets/fonts/{name}.ttf")
+            glyphs = font.getGlyphSet()
+            for code, glyph in sorted(font.getBestCmap().items()):
+                pen = SVGPathPen(glyphs)
+                glyphs[glyph].draw(pen)
+                f.write(f"{face} {code} {pen.getCommands()}\n")
+
+
+if "--outlines" in sys.argv:
+    outlines()
+    sys.exit()
 
 if "--blocks" in sys.argv:
     blocks()
@@ -134,3 +154,4 @@ with open(f"{RAKT}/raktui/core/icon_names.blood", "w") as f:
         f.write(f'        "{n}" => .Some(raktui.icons.{const(n)})\n')
     f.write("        _ => .None\n    }\n}\n")
 print(f"{len(names)} icons")
+outlines()

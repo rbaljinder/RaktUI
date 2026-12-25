@@ -1,0 +1,214 @@
+namespace raktui
+test "the line follows a drag from where it was taken hold of, and goes back when the drag is cut off" {
+    let s = CompareState { line: 0.4 }
+    s.take(.Pull { by: 0.1 })
+    s.take(.Pull { by: 0.25 })
+    assert (s.line - 0.65).abs() < 0.001
+    s.take(.Pull { by: 0.9 })
+    assert s.line == 1.0
+    s.take(.Drop { kept: false })
+    assert s.line == 0.4
+    s.take(.Pull { by: 0.0 - 0.9 })
+    s.take(.Drop { kept: true })
+    assert s.line == 0.0
+}
+
+test "an arrow moves the line a little, with Shift further, and never off the pictures" {
+    let s = CompareState {}
+    s.take(.Step { by: LINE_STEP })
+    assert (s.line - 0.51).abs() < 0.0001
+    s.take(.Step { by: 0.0 - LINE_LEAP })
+    assert (s.line - 0.41).abs() < 0.0001
+    for _ in 0..12 { s.take(.Step { by: LINE_LEAP }) }
+    assert s.line == 1.0
+}
+
+test "both pictures lie at the same corner, as large as their own pixels say" {
+    let a = Compared { picture: .Some(Picture { id: ui.ImageId.none(), w: 800.0, h: 400.0, foot: ui.Color.clear() }) }
+    let b = Compared { picture: .Some(Picture { id: ui.ImageId.none(), w: 600.0, h: 500.0, foot: ui.Color.clear() }) }
+    assert both_size(a, b) == (800.0, 500.0)
+    let p = ComparePlace.of(both_size(a, b), 400.0, 1.0, 0.0, 0.0)
+    assert p == ComparePlace { x: 0.0, y: 0.0, k: 0.5 }
+    // Twice as near, about the middle.
+    let q = ComparePlace.of(both_size(a, b), 400.0, 2.0, 0.0, 0.0)
+    assert q == ComparePlace { x: 0.0 - 200.0, y: 0.0 - 125.0, k: 1.0 }
+    assert q.rect(ui.Rect.new(400.0, 250.0, 10.0, 10.0)) == ui.Rect.new(200.0, 125.0, 10.0, 10.0)
+}
+
+test "what only one of two sizes covers is a place of its own" {
+    assert one_sided((800.0, 400.0), (800.0, 400.0)).len() == 0
+    let lower = one_sided((800.0, 400.0), (800.0, 500.0))
+    assert lower.len() == 1 && lower[0] == ui.Rect.new(0.0, 400.0, 800.0, 100.0)
+    let both = one_sided((800.0, 400.0), (600.0, 500.0))
+    assert both.len() == 2 && both[0] == ui.Rect.new(600.0, 0.0, 200.0, 400.0) && both[1] == ui.Rect.new(0.0, 400.0, 600.0, 100.0)
+}
+
+/// `w` by `h` pixels of one grey, with boxes of another.
+fn sheet(w: u64, h: u64, marks: Vec<(u64, u64, u64, u64)>) -> Pixels {
+    let rgba: Vec<u8> = Vec.with_capacity<u8>(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let on = false
+            for m in marks { if x >= m.0 && y >= m.1 && x < m.0 + m.2 && y < m.1 + m.3 { on = true } }
+            for _ in 0..3 { rgba.push(if on { 40u8 } else { 220u8 }) }
+            rgba.push(255u8)
+        }
+    }
+    Pixels { w, h, rgba }
+}
+
+test "each change has one box, just round it, and near ones share theirs" {
+    let plain = sheet(200, 120, [])
+    assert changed_places(plain, plain).len() == 0
+    let far = changed_places(plain, sheet(200, 120, [(10, 10, 30, 20), (150, 80, 5, 7)]))
+    assert far.len() == 2
+    assert far[0] == ui.Rect.new(10.0, 10.0, 30.0, 20.0) && far[1] == ui.Rect.new(150.0, 80.0, 5.0, 7.0)
+    let near = changed_places(plain, sheet(200, 120, [(10, 10, 10, 10), (24, 14, 10, 10)]))
+    assert near.len() == 1 && near[0] == ui.Rect.new(10.0, 10.0, 24.0, 14.0)
+}
+
+test "a few steps of colour are no change unless they are asked for, and sizes may differ" {
+    let a = sheet(40, 40, [])
+    let b = sheet(40, 40, [])
+    b.rgba[(12 * 40 + 9) * 4] = 214u8
+    assert changed_places(a, b).len() == 0
+    let one = changed_places(a, b, DifferSpec { off: 4 })
+    assert one.len() == 1 && one[0] == ui.Rect.new(9.0, 12.0, 1.0, 1.0)
+    assert changed_places(a, sheet(40, 60, [(0, 45, 40, 5)])).len() == 0
+}
+
+test "in a lightbox the ways of comparing keep to what can be shown" {
+    let s = LightboxState { compare: true, way: .Difference }
+    assert lightbox_way(s, LightboxSpec {}, 2) == .Some(CompareWay.Beside)
+    assert lightbox_way(s, LightboxSpec { changed: .Some([]) }, 2) == .Some(CompareWay.Difference)
+    assert lightbox_way(s, LightboxSpec {}, 1) is .None
+    s.take(.Compared { act: .Way { way: .Slide } }, 2)
+    s.take(.Compared { act: .Step { by: 0.1 } }, 2)
+    assert s.way == .Slide && (s.line - 0.6).abs() < 0.001
+    // Nearer is one thing, whoever is asked.
+    s.take(.Compared { act: .Zoom { to: 2.0 } }, 2)
+    s.take(.Pan { dx: 32.0, dy: 0.0 }, 2)
+    s.take(.Compared { act: .Drag { dx: 8.0, dy: 0.0 } }, 2)
+    assert s.zoom == 2.0 && s.x == 40.0
+}
+
+struct ComparePage { t: raktui.Theme, card: CompareState = CompareState {}, box: LightboxState = LightboxState { compare: true, way: .Slide }, open: bool = false }
+
+@derive(Copy)
+enum CompareMsg { Card(CompareAct), Box(LightboxAct) }
+
+fn compare_page(s: ComparePage, mut v: ui.View<CompareMsg>) {
+    let t = s.t
+    t.ready(mut v)
+    v.stack("page", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.col("all", ui.Box { w: .Fixed { pt: 640.0 }, h: .Hug, pad: ui.Insets.all(20.0) }) { v =>
+            picture_compare(mut v, t, "it", "A page", Compared { art: 1 }, Compared { art: 4 }, s.card, CompareSpec { changed: .Some([ui.Rect.new(48.0, 32.0, 96.0, 64.0)]) }) { act => .Card(act) }
+        }
+        let files: Vec<FileItem> = [FileItem { name: "a.png", art: 1 }, FileItem { name: "b.png", art: 4 }]
+        if s.open { file_lightbox(mut v, t, "box", files, s.box, LightboxSpec {}) { act => .Box(act) } }
+    }
+}
+
+fn compare_on(mut s: ComparePage, move msg: CompareMsg, move cmds: ui.Cmds<CompareMsg>) -> ui.Cmds<CompareMsg> {
+    match msg {
+        .Card(act) => s.card.take(act)
+        .Box(act) => s.box.take(act, 2)
+    }
+    cmds
+}
+
+struct CompareBench { w: ui.Scene<CompareMsg>, sh: ui.Window, page: ComparePage }
+
+fn compare_bench(open: bool) -> CompareBench needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let w = ui.Scene.open<CompareMsg>(1024u64, 1000.0, 900.0)
+    w.prefer(.Instant)
+    let b = CompareBench { w: move w, sh: ui.Window.headless(.Light), page: ComparePage { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, open } }
+    b.turns()
+    b
+}
+
+fn CompareBench.turns(mut b: CompareBench) {
+    for _ in 0..40 {
+        let _ = b.w.step_with(b.page, mut b.sh, ui.OutlineText {}, compare_page)
+        let wait = b.page.t.learn(mut b.w)
+        if wait > 0 && !b.page.t.waits() { return }
+        b.w.now_ns += wait * 1_000_000
+    }
+}
+
+fn CompareBench.give(mut b: CompareBench, ev: ui.Input) {
+    b.w.input_with(mut b.page, ev, compare_page, compare_on)
+    b.turns()
+}
+
+/// Where `id` stands: it has to be there.
+fn CompareBench.at(b: CompareBench, id: ui.Id) -> ui.Rect {
+    let r = b.w.rect_of(id) ?? ui.Rect.zero()
+    assert r.w > 0.0
+    r
+}
+
+fn shown_in_card() -> ui.Id { ui.key("page").child("all").child("it").child("in").child("shown") }
+
+test "the line is dragged, put where a press is, and moved with the arrows, further with Shift" {
+    provide { std.sys.Host } {
+        let b = compare_bench(false)?
+        let line = shown_in_card().child("slide").child("place").child("line")
+        let r = b.at(line)
+        let (x, y) = (r.x + r.w / 2.0, r.y + 40.0)
+        b.give(.Down { x, y })
+        b.give(.Move { x: x - 60.0, y })
+        b.give(.Move { x: x - 120.0, y: y + 5.0 })
+        assert (b.page.card.line - 0.3).abs() < 0.01
+        b.give(.Up { x: x - 120.0, y })
+        assert (b.at(line).x + r.w / 2.0 - x + 120.0).abs() < 1.5
+        assert b.w.focused() == line
+        b.give(.Key { key: .Right, mods: ui.Mods {} })
+        assert (b.page.card.line - 0.31).abs() < 0.01
+        b.give(.Key { key: .Right, mods: ui.Mods { shift: true } })
+        assert (b.page.card.line - 0.41).abs() < 0.01
+        b.give(.Key { key: .End, mods: ui.Mods {} })
+        assert b.page.card.line == 1.0
+        // A press beside the line brings it there.
+        let hit = b.at(shown_in_card().child("slide").child("hit"))
+        b.give(.Down { x: hit.x + hit.w * 0.25, y })
+        b.give(.Up { x: hit.x + hit.w * 0.25, y })
+        assert (b.page.card.line - 0.25).abs() < 0.01
+    }
+}
+
+test "side by side both move together, and what changed can be seen in either" {
+    provide { std.sys.Host } {
+        let b = compare_bench(false)?
+        b.page.card = CompareState { way: .Beside, zoom: 2.0 }
+        b.w.invalidate()
+        b.turns()
+        let second = b.at(shown_in_card().child("second").child("hit"))
+        let (x, y) = (second.x + 100.0, second.y + 100.0)
+        b.give(.Down { x, y })
+        b.give(.Move { x: x + 30.0, y: y + 10.0 })
+        b.give(.Up { x: x + 30.0, y: y + 10.0 })
+        assert b.page.card.x == 30.0 && b.page.card.y == 10.0
+        assert b.at(shown_in_card().child("first").child("hit")).w == second.w
+        b.page.card = CompareState { way: .Difference }
+        b.w.invalidate()
+        b.turns()
+        let first = b.at(shown_in_card().child("difference").child("which").child("first"))
+        b.give(.Down { x: first.x + 5.0, y: first.y + 5.0 })
+        b.give(.Up { x: first.x + 5.0, y: first.y + 5.0 })
+        assert b.page.card.before
+    }
+}
+
+test "in a lightbox the arrows move the line, and go through the files where there is none" {
+    provide { std.sys.Host } {
+        let b = compare_bench(true)?
+        b.give(.Key { key: .Left, mods: ui.Mods { shift: true } })
+        assert (b.page.box.line - 0.4).abs() < 0.01 && b.page.box.at == 0
+        b.page.box.way = .Beside
+        b.w.invalidate()
+        b.turns()
+        b.give(.Key { key: .Right, mods: ui.Mods {} })
+        assert b.page.box.at == 1
+    }
+}

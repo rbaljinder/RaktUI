@@ -855,3 +855,83 @@ float4 image_fs(ImageVOut inp) : SV_Target0 {
     if (out_col.a <= 0.0005) { discard; }
     return out_col;
 }
+
+// -----------------------------------------------------------------------------
+// Frosted backdrops (RaktUI), as in linux/shaders.wgsl.inc: page_fs copies the page drawn beside the
+// window into it; blur_x_fs and blur_y_fs blur it at half the size, in the colours as they are written,
+// which is how a browser does it; frost_fs lays the blur inside a quad's shape.
+// -----------------------------------------------------------------------------
+
+float4 whole_vs(uint vid : SV_VertexID) : SV_Position {
+    return float4(vid == 1u ? 3.0 : -1.0, vid == 2u ? 3.0 : -1.0, 0.0, 1.0);
+}
+
+float4 page_fs(float4 at : SV_Position) : SV_Target0 {
+    return image_tex.Load(int3(int2(at.xy), 0));
+}
+
+float3 as_written(float3 c) {
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(max(c, float3(0.0031308, 0.0031308, 0.0031308)), float3(1.0 / 2.4, 1.0 / 2.4, 1.0 / 2.4)) - 0.055;
+    return lerp(hi, lo, step(c, float3(0.0031308, 0.0031308, 0.0031308)));
+}
+
+float3 as_light(float3 c) {
+    float3 hi = pow((c + 0.055) / 1.055, float3(2.4, 2.4, 2.4));
+    return lerp(hi, c / 12.92, step(c, float3(0.04045, 0.04045, 0.04045)));
+}
+
+float3 frost_tap(float2 at, bool light) {
+    float3 c = image_tex.SampleLevel(image_samp, at, 0.0).rgb;
+    return light ? as_written(c) : c;
+}
+
+float4 frost_blur(float2 at, float2 along, bool light) {
+    float spread = min(2.0 * max(scale, 0.25), 16.0);
+    float3 sum = frost_tap(at, light);
+    float total = 1.0;
+    int reach = (int)ceil(spread * 3.0);
+    for (int n = 1; n <= reach; n++) {
+        float i = (float)n;
+        float w = exp(-i * i / (2.0 * spread * spread));
+        sum += w * (frost_tap(at + along * i, light) + frost_tap(at - along * i, light));
+        total += 2.0 * w;
+    }
+    return float4(sum / total, 1.0);
+}
+
+float2 under_size() {
+    uint w, h;
+    image_tex.GetDimensions(w, h);
+    return float2((float)w, (float)h);
+}
+
+float4 blur_x_fs(float4 at : SV_Position) : SV_Target0 {
+    float2 size = under_size();
+    return frost_blur(at.xy * 2.0 / size, float2(2.0 / size.x, 0.0), true);
+}
+
+float4 blur_y_fs(float4 at : SV_Position) : SV_Target0 {
+    float2 size = under_size();
+    return frost_blur(at.xy / size, float2(0.0, 1.0 / size.y), false);
+}
+
+// The blur inside the quad's shape, at the opacity in `border.w`.
+float4 frost_fs(QuadVOut inp) : SV_Target0 {
+    QuadInst q = quads[inp.iid];
+    float aa = 0.5 / max(scale, 1.0);
+    float cov = unpack_f16x4(q.border).w;
+    if ((q.flags & 32u) != 0u) {
+        uint cslot = q.flags >> 16u;
+        if (cslot >= clip_count) { discard; }
+        cov *= clip_coverage(clips[cslot], inp.pt, aa);
+    } else if (clipped(q.clip, inp.pt)) {
+        discard;
+    }
+    float2 half_sz = q.rect.zw * 0.5;
+    float2 p = inp.pt - (q.rect.xy + half_sz);
+    cov *= saturate(0.5 - sdf_rrect(p, half_sz, quad_corner_radius(p, unpack_f16x4(q.radii)), (q.flags & 1u) != 0u) / (2.0 * aa));
+    if (cov <= 0.0005) { discard; }
+    float4 lit = float4(as_light(frost_tap(inp.pt / max(viewport_pt, float2(1.0, 1.0)), false)), 1.0);
+    return float4(ign_dither_srgb(inp.pos.xy, lit) * cov, cov);
+}

@@ -47,6 +47,11 @@
 #define UI_UIA_SizeOfSetPropertyId              30153
 #define UI_UIA_EditControlTypeId                50004
 #define UI_UIA_ButtonControlTypeId              50000
+#define UI_UIA_HyperlinkControlTypeId           50005
+#define UI_UIA_MenuControlTypeId                50009
+#define UI_UIA_MenuItemControlTypeId            50011
+#define UI_UIA_TabControlTypeId                 50018
+#define UI_UIA_TabItemControlTypeId             50019
 #define UI_UIA_CheckBoxControlTypeId            50002
 #define UI_UIA_ListItemControlTypeId            50007
 #define UI_UIA_ListControlTypeId                50008
@@ -372,6 +377,11 @@ static LONG role_to_uia_control_type(uint8_t role) {
         case UI_A11Y_ROLE_SWITCH:      return UI_UIA_CheckBoxControlTypeId;
         case UI_A11Y_ROLE_DIALOG:      return UI_UIA_WindowControlTypeId;
         case UI_A11Y_ROLE_EMBED:       return UI_UIA_PaneControlTypeId;
+        case UI_A11Y_ROLE_LINK:        return UI_UIA_HyperlinkControlTypeId;
+        case UI_A11Y_ROLE_TAB:         return UI_UIA_TabItemControlTypeId;
+        case UI_A11Y_ROLE_TAB_LIST:    return UI_UIA_TabControlTypeId;
+        case UI_A11Y_ROLE_MENU:        return UI_UIA_MenuControlTypeId;
+        case UI_A11Y_ROLE_MENU_ITEM:   return UI_UIA_MenuItemControlTypeId;
         default:                       return UI_UIA_PaneControlTypeId;
     }
 }
@@ -379,13 +389,13 @@ static LONG role_to_uia_control_type(uint8_t role) {
 // Switches expose IToggleProvider and keep IInvokeProvider so callers that only dispatch
 // InvokePattern (without a TogglePattern fallback) continue to activate them.
 static bool role_is_invokable(uint8_t role) {
-    return role == UI_A11Y_ROLE_BUTTON
+    return UI_A11Y_PRESSED_AS_BUTTON(role)
         || role == UI_A11Y_ROLE_LIST_ITEM
         || role == UI_A11Y_ROLE_SWITCH;
 }
 
 static bool role_is_focusable(uint8_t role) {
-    return role == UI_A11Y_ROLE_BUTTON
+    return UI_A11Y_PRESSED_AS_BUTTON(role)
         || role == UI_A11Y_ROLE_TEXT_FIELD
         || role == UI_A11Y_ROLE_SWITCH
         || role == UI_A11Y_ROLE_LIST_ITEM

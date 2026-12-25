@@ -44,6 +44,9 @@ _Static_assert(FACE_ID_CAP >= UI_FACE_SLOTS && FACE_ID_CAP <= 0x3FFFu, "face_cac
 #define PATH_CAP              1024u
 #define SCRIPT_CAP            128u
 #define UI_CLUSTER_SPACE      0x80000000u
+// RaktUI: a glyph's level (UAX #9), odd from right to left, stands above its place in the text.
+#define UI_CLUSTER_LEVEL      24u
+#define UI_CLUSTER_PLACE      0x00FFFFFFu
 
 // Bounded <= 4 MB shaped-glyph + width cache (~3.59 MB total footprint).
 #define SHAPE_CACHE_BITS      11u
@@ -62,6 +65,10 @@ typedef struct FaceSlot {
     DWRITE_FONT_METRICS    metrics;
     uint16_t               face_id;
     bool                   set;
+    // RaktUI: the rest of a cut's own family, or NULL, how far apart its letters stand in thousandths of an em, and the cut's slant.
+    IDWriteFontFace       *more;
+    int32_t                track;
+    DWRITE_FONT_STYLE      style;
 } FaceSlot;
 
 typedef struct FaceCacheEntry {
@@ -99,6 +106,8 @@ typedef struct ShapeCacheEntry {
     uint32_t glyph_count;
     float    width_px;
     bool     used;
+    uint8_t  base;
+    bool     turned;
 } ShapeCacheEntry;
 
 _Static_assert(
@@ -144,6 +153,17 @@ struct UiText {
     FLOAT                           *sh_advs;
     DWRITE_GLYPH_OFFSET             *sh_offs;
     uint32_t                         sh_glyph_cap;
+
+    // RaktUI: for each UTF-16 unit of the text being shaped, its level, its code point, the glyph one face has for it, and which font
+    // draws it (PICK_*); and of the text last shaped, its own level and whether any of it runs from right to left.
+    uint8_t                         *tx_level;
+    uint8_t                         *tx_pick;
+    UINT32                          *tx_cp;
+    UINT16                          *tx_gid;
+    uint32_t                         tx_cap;
+    uint8_t                          base;
+    bool                             turned;
+    uint16_t                         order[SHAPE_CAP];
 
     // Bounded <= 4 MB shaped-glyph + width cache.
     ShapeCacheEntry       *sc_entries;
@@ -258,6 +278,7 @@ typedef struct CTextSource {
     const WCHAR              *text;
     uint32_t                  len;
     const WCHAR              *locale;
+    bool                      rtl; // RaktUI
 } CTextSource;
 
 static HRESULT STDMETHODCALLTYPE src_qi(IDWriteTextAnalysisSource *This, REFIID riid, void **ppv) {
@@ -289,8 +310,7 @@ static HRESULT STDMETHODCALLTYPE src_text_before(IDWriteTextAnalysisSource *This
 }
 
 static DWRITE_READING_DIRECTION STDMETHODCALLTYPE src_dir(IDWriteTextAnalysisSource *This) {
-    (void)This;
-    return DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
+    return ((CTextSource *)This)->rtl ? DWRITE_READING_DIRECTION_RIGHT_TO_LEFT : DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
 }
 
 static HRESULT STDMETHODCALLTYPE src_locale(IDWriteTextAnalysisSource *This, UINT32 pos, UINT32 *len, const WCHAR **locale) {
@@ -323,6 +343,8 @@ typedef struct CTextSink {
     ScriptRun               runs[SCRIPT_CAP];
     uint32_t                count;
     bool                    overflow;
+    uint8_t                *levels; // RaktUI: where AnalyzeBidi's answer goes, level_n of them.
+    uint32_t                level_n;
 } CTextSink;
 
 static HRESULT STDMETHODCALLTYPE sink_qi(IDWriteTextAnalysisSink *This, REFIID riid, void **ppv) {
@@ -348,7 +370,12 @@ static HRESULT STDMETHODCALLTYPE sink_set_script(IDWriteTextAnalysisSink *This, 
     return S_OK;
 }
 static HRESULT STDMETHODCALLTYPE sink_set_lb(IDWriteTextAnalysisSink *This, UINT32 p, UINT32 l, const void *b) { (void)This; (void)p; (void)l; (void)b; return S_OK; }
-static HRESULT STDMETHODCALLTYPE sink_set_bidi(IDWriteTextAnalysisSink *This, UINT32 p, UINT32 l, UINT8 e, UINT8 r) { (void)This; (void)p; (void)l; (void)e; (void)r; return S_OK; }
+static HRESULT STDMETHODCALLTYPE sink_set_bidi(IDWriteTextAnalysisSink *This, UINT32 p, UINT32 l, UINT8 e, UINT8 r) {
+    CTextSink *sk = (CTextSink *)This;
+    (void)e;
+    for (uint32_t i = p; sk->levels && i < sk->level_n && i - p < l; i++) sk->levels[i] = r;
+    return S_OK;
+}
 static HRESULT STDMETHODCALLTYPE sink_set_num(IDWriteTextAnalysisSink *This, UINT32 p, UINT32 l, void *s) { (void)This; (void)p; (void)l; (void)s; return S_OK; }
 
 static const IDWriteTextAnalysisSinkVtbl g_sink_vtbl = {
@@ -414,6 +441,7 @@ static void forget_glyphs(UiText *t) {
 }
 
 static void drop_slot(FaceSlot *fs) {
+    DW_RELEASE(fs->more);
     DW_RELEASE(fs->face);
     DW_RELEASE(fs->collection);
     memset(fs, 0, sizeof(*fs));
@@ -663,6 +691,10 @@ void ui_text_destroy(UiText *t) {
     free(t->sh_gids);
     free(t->sh_tprops);
     free(t->sh_cmap);
+    free(t->tx_gid);
+    free(t->tx_cp);
+    free(t->tx_pick);
+    free(t->tx_level);
     free(t->u16_buf);
     free(t->scratch);
     free(t->atlas);
@@ -714,6 +746,35 @@ bool ui_text_has_icon_face(const UiText *t) {
     return t != NULL && t->slots[UI_FACE_ICON].set;
 }
 
+// RaktUI: a cut is named family_weight_features_tracking_line_slant.ttf, and the file with the rest of its family's letters
+// more/family_weight_forms_slant.ttf beside it (part_more in linux/parts_linux.h). What neither has is asked of the system in the cut's
+// weight and slant.
+static void find_more(UiText *t, const uint8_t *spec, uint64_t spec_len, FaceSlot *cut) {
+    char path[PATH_CAP], at[PATH_CAP], family[32], features[64], slant = 0;
+    int weight = 0, track = 0, line = 0;
+    if (spec_len >= sizeof(path)) return;
+    memcpy(path, spec, (size_t)spec_len);
+    path[spec_len] = 0;
+    const char *name = path;
+    for (const char *c = path; *c; c++) if (*c == '/' || *c == '\\') name = c + 1;
+    if (sscanf(name, "%31[^_]_%d_%63[^_]_%d_%d_%c.ttf", family, &weight, features, &track, &line, &slant) != 6) return;
+    if (weight >= 100 && weight <= 900) cut->weight = (DWRITE_FONT_WEIGHT)weight;
+    if (slant == 'i') cut->style = DWRITE_FONT_STYLE_ITALIC;
+    const char *forms = strcmp(family, "inter") == 0 && strstr(features, "cv11") ? "alt" : "-";
+    int n = snprintf(at, sizeof(at), "%.*smore/%s_%d_%s_%c.ttf", (int)(name - path), path, family, weight, forms, slant);
+    WCHAR wide[PATH_CAP];
+    uint32_t wlen = 0u;
+    if (n <= 0 || (size_t)n >= sizeof(at) || !utf8_to_utf16_buf((const uint8_t *)at, (uint64_t)n, wide, PATH_CAP, &wlen)) return;
+    if (GetFileAttributesW(wide) == INVALID_FILE_ATTRIBUTES) return;
+    FaceSlot rest;
+    memset(&rest, 0, sizeof(rest));
+    if (!resolve_font_file(t, wide, cut->weight, &rest)) return;
+    cut->more = rest.face;
+    cut->track = track;
+    rest.face = NULL;
+    drop_slot(&rest);
+}
+
 bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight) {
     if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS || !spec || spec_len == 0u || spec_len >= PATH_CAP) return false;
     if (memchr(spec, 0, (size_t)spec_len) != NULL) return false;
@@ -727,6 +788,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
     bool ok = false;
     if (spec_is_file_path(spec, spec_len)) {
         ok = resolve_font_file(t, wspec, dw_w, &found);
+        if (ok) find_more(t, spec, spec_len, &found);
     } else {
         ok = resolve_family_in_collection(t, t->sys_col, wspec, dw_w, true, &found);
     }
@@ -849,6 +911,121 @@ static uint32_t quantize_em_q4(float em_px) {
     return (uint32_t)q4;
 }
 
+// RaktUI: which font draws a unit of the text.
+enum { PICK_OWN, PICK_MORE, PICK_SYSTEM };
+
+static bool ensure_units(UiText *t, uint32_t need) {
+    if (need <= t->tx_cap) return true;
+    uint32_t cap = t->tx_cap ? t->tx_cap : 512u;
+    while (cap < need) {
+        if (cap > 0x200000u) return false;
+        cap *= 2u;
+    }
+    uint8_t *level = malloc(cap), *pick = malloc(cap);
+    UINT32 *cp = malloc((size_t)cap * sizeof(UINT32));
+    UINT16 *gid = malloc((size_t)cap * sizeof(UINT16));
+    if (!level || !pick || !cp || !gid) {
+        free(level);
+        free(pick);
+        free(cp);
+        free(gid);
+        return false;
+    }
+    free(t->tx_level);
+    free(t->tx_pick);
+    free(t->tx_cp);
+    free(t->tx_gid);
+    t->tx_level = level;
+    t->tx_pick = pick;
+    t->tx_cp = cp;
+    t->tx_gid = gid;
+    t->tx_cap = cap;
+    return true;
+}
+
+// Hebrew, Arabic and the scripts beside them, and their forms.
+static bool cp_turns(UINT32 c) {
+    return (c >= 0x0590u && c <= 0x08FFu) || (c >= 0xFB1Du && c <= 0xFDFFu) || (c >= 0xFE70u && c <= 0xFEFCu) ||
+        (c >= 0x10800u && c <= 0x10FFFu) || (c >= 0x1E800u && c <= 0x1EFFFu);
+}
+
+// Whether 'c' is drawn with what is before it, or only says how that is joined.
+static bool cp_leans(UINT32 c) {
+    return (c >= 0x0300u && c <= 0x036Fu) || (c >= 0x1AB0u && c <= 0x1AFFu) || (c >= 0x1DC0u && c <= 0x1DFFu) ||
+        (c >= 0x200Bu && c <= 0x200Fu) || (c >= 0x20D0u && c <= 0x20FFu) || (c >= 0xFE00u && c <= 0xFE0Fu);
+}
+
+static bool face_has(IDWriteFontFace *face, UINT32 c) {
+    UINT16 gid = 0u;
+    return SUCCEEDED(face->lpVtbl->GetGlyphIndices(face, &c, 1u, &gid)) && gid != 0u;
+}
+
+// Fills tx_level and tx_pick for the text, and says whether anything but the slot's own face from left to right is in it. The language
+// is the one whose forms of the characters China and Japan share are drawn.
+static bool read_units(UiText *t, const FaceSlot *slot, const WCHAR *wstr, uint32_t wlen, CTextSource *src) {
+    t->base = 0u;
+    t->turned = false;
+    uint32_t i = 0u;
+    while (i < wlen && wstr[i] < 0x80u) i++;
+    if (i == wlen || !ensure_units(t, wlen)) return false;
+    bool turns = false, kana = false, hangul = false;
+    for (i = 0u; i < wlen; i++) {
+        UINT32 c = wstr[i];
+        bool pair = c >= 0xD800u && c < 0xDC00u && i + 1u < wlen && wstr[i + 1u] >= 0xDC00u && wstr[i + 1u] < 0xE000u;
+        if (pair) c = 0x10000u + ((c - 0xD800u) << 10) + (wstr[i + 1u] - 0xDC00u);
+        t->tx_cp[i] = c;
+        if (pair) t->tx_cp[++i] = c;
+        turns = turns || cp_turns(c) || c == 0x200Fu;
+        kana = kana || (c >= 0x3040u && c <= 0x30FFu);
+        hangul = hangul || (c >= 0xAC00u && c <= 0xD7AFu);
+    }
+    if (kana) src->locale = L"ja-JP";
+    else if (hangul) src->locale = L"ko-KR";
+    memset(t->tx_level, 0, wlen);
+    if (turns) {
+        // A text runs the way its first letter does.
+        for (i = 0u; i < wlen; i++) {
+            UINT32 c = t->tx_cp[i];
+            bool digit = (c >= 0x0660u && c <= 0x066Cu) || (c >= 0x06F0u && c <= 0x06F9u), sign = c == 0x060Cu || c == 0x061Bu || c == 0x061Fu;
+            if (cp_turns(c) && !digit && !sign) { src->rtl = true; break; }
+            WORD kind = 0u;
+            if (GetStringTypeW(CT_CTYPE2, &wstr[i], 1, &kind) && kind == C2_LEFTTORIGHT) break;
+        }
+        CTextSink sink;
+        memset(&sink, 0, sizeof(sink));
+        sink.iface.lpVtbl = &g_sink_vtbl;
+        sink.levels = t->tx_level;
+        sink.level_n = wlen;
+        if (SUCCEEDED(t->analyzer->lpVtbl->AnalyzeBidi(t->analyzer, &src->iface, 0u, wlen, &sink.iface))) {
+            t->base = src->rtl ? 1u : 0u;
+            for (i = 0u; i < wlen && !t->turned; i++) t->turned = t->tx_level[i] != 0u;
+        } else {
+            memset(t->tx_level, 0, wlen);
+        }
+    }
+    memset(t->tx_pick, PICK_OWN, wlen);
+    if (!slot->more || FAILED(slot->face->lpVtbl->GetGlyphIndices(slot->face, t->tx_cp, wlen, t->tx_gid))) return false;
+    bool other = false;
+    for (i = 0u; i < wlen; i++) {
+        UINT32 c = t->tx_cp[i];
+        bool second = i > 0u && c >= 0x10000u && wstr[i] >= 0xDC00u && wstr[i] < 0xE000u;
+        if (second) { t->tx_pick[i] = t->tx_pick[i - 1u]; continue; }
+        if (i > 0u && cp_leans(c)) {
+            t->tx_pick[i] = t->tx_pick[i - 1u];
+            // An accent the cut lacks takes its letter with it to the rest of the family.
+            if (t->tx_pick[i] == PICK_OWN && t->tx_gid[i] == 0u && face_has(slot->more, c) && face_has(slot->more, t->tx_cp[i - 1u])) {
+                t->tx_pick[i] = t->tx_pick[i - 1u] = PICK_MORE;
+                other = true;
+            }
+            continue;
+        }
+        if (t->tx_gid[i] != 0u) continue;
+        t->tx_pick[i] = face_has(slot->more, c) ? PICK_MORE : PICK_SYSTEM;
+        other = true;
+    }
+    return other;
+}
+
 static uint32_t shape_utf16(
     UiText *t, const FaceSlot *slot, const WCHAR *wstr, uint32_t wlen,
     float base_em_px, bool intern_faces, float *out_width_px, bool *out_all_interned
@@ -864,6 +1041,7 @@ static uint32_t shape_utf16(
     uint32_t out_n = 0u;
     float total_w = 0.0f;
     bool all_interned = true;
+    bool picked = read_units(t, slot, wstr, wlen, &src);
 
     uint32_t pos = 0u;
     while (pos < wlen && out_n < SHAPE_CAP) {
@@ -872,12 +1050,23 @@ static uint32_t shape_utf16(
         FLOAT mapped_scale = 1.0f;
         IDWriteFontFace *run_face = NULL;
         bool release_run_face = false;
+        float track = 0.0f;
+        uint32_t reach = wlen - pos;
+        uint8_t pick = picked ? t->tx_pick[pos] : (uint8_t)PICK_SYSTEM;
+        if (picked) {
+            reach = 1u;
+            while (pos + reach < wlen && t->tx_pick[pos + reach] == pick) reach++;
+        }
 
-        if (base_family != NULL) {
+        if (pick != PICK_SYSTEM) {
+            run_face = pick == PICK_MORE ? slot->more : slot->face;
+            mapped_len = reach;
+            if (pick == PICK_MORE) track = (float)slot->track * base_em_px / 1000.0f;
+        } else if (base_family != NULL) {
             HRESULT hr = t->fallback->lpVtbl->MapCharacters(
-                t->fallback, &src.iface, pos, wlen - pos,
+                t->fallback, &src.iface, pos, reach,
                 base_col, base_family, slot->weight,
-                DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                slot->style, DWRITE_FONT_STRETCH_NORMAL,
                 &mapped_len, &mapped_font, &mapped_scale
             );
             if (SUCCEEDED(hr) && mapped_len > 0u) {
@@ -888,18 +1077,18 @@ static uint32_t shape_utf16(
                     DW_RELEASE(mapped_font);
                 }
             } else {
-                mapped_len = wlen - pos;
+                mapped_len = reach;
                 mapped_scale = 1.0f;
             }
         } else {
-            mapped_len = wlen - pos;
+            mapped_len = reach;
             mapped_scale = 1.0f;
         }
 
         if (!run_face) {
             run_face = slot->face;
             mapped_scale = 1.0f;
-            if (mapped_len == 0u) mapped_len = wlen - pos;
+            if (mapped_len == 0u) mapped_len = reach;
         }
 
         uint16_t run_face_id = intern_faces ? intern_face(t, run_face, NULL) : 0u;
@@ -939,11 +1128,20 @@ static uint32_t shape_utf16(
                 sink.runs[0] = (ScriptRun){ .start = seg_pos, .len = seg_end - seg_pos, .sa = { 0u, DWRITE_SCRIPT_SHAPES_DEFAULT } };
             }
 
-            for (uint32_t si = 0u; si < sink.count && out_n < SHAPE_CAP; si++) {
-                uint32_t rstart = sink.runs[si].start;
-                uint32_t rlen = sink.runs[si].len;
-                if (rlen == 0u || rstart >= wlen) continue;
+            uint32_t done = 0u; // RaktUI: of the script run, which is shaped level by level.
+            for (uint32_t si = 0u; si < sink.count && out_n < SHAPE_CAP;) {
+                uint32_t rstart = sink.runs[si].start + done;
+                uint32_t rlen = sink.runs[si].len - done;
+                if (rlen == 0u || rstart >= wlen) { si++; done = 0u; continue; }
                 if (rstart + rlen > wlen) rlen = wlen - rstart;
+                uint8_t level = t->turned ? t->tx_level[rstart] : 0u;
+                if (t->turned) {
+                    uint32_t same = 1u;
+                    while (same < rlen && t->tx_level[rstart + same] == level) same++;
+                    rlen = same;
+                }
+                done += rlen;
+                BOOL back = (level & 1u) != 0u;
 
                 uint32_t max_g = (rlen * 3u) / 2u + 16u;
                 if (max_g > SHAPE_CAP) max_g = SHAPE_CAP;
@@ -951,7 +1149,7 @@ static uint32_t shape_utf16(
                 if (ensure_shape_scratch(t, rlen, max_g)) {
                     UINT32 actual = 0u;
                     HRESULT hrg = t->analyzer->lpVtbl->GetGlyphs(
-                        t->analyzer, wstr + rstart, rlen, run_face, FALSE, FALSE,
+                        t->analyzer, wstr + rstart, rlen, run_face, FALSE, back,
                         &sink.runs[si].sa, L"", NULL, NULL, NULL, 0u,
                         max_g, t->sh_cmap, t->sh_tprops, t->sh_gids, t->sh_gprops, &actual
                     );
@@ -959,7 +1157,7 @@ static uint32_t shape_utf16(
                         HRESULT hrp = t->analyzer->lpVtbl->GetGlyphPlacements(
                             t->analyzer, wstr + rstart, t->sh_cmap, t->sh_tprops, rlen,
                             t->sh_gids, t->sh_gprops, actual, run_face, run_em_quant,
-                            FALSE, FALSE, &sink.runs[si].sa, L"", NULL, NULL, 0u,
+                            FALSE, back, &sink.runs[si].sa, L"", NULL, NULL, 0u,
                             t->sh_advs, t->sh_offs
                         );
                         if (SUCCEEDED(hrp)) {
@@ -975,7 +1173,8 @@ static uint32_t shape_utf16(
                             }
                             for (uint32_t gi = 0u; gi < ng; gi++) {
                                 uint32_t cl = glyph_cl[gi] != UINT32_MAX ? glyph_cl[gi] : rstart;
-                                uint32_t cl_tagged = (cl & ~UI_CLUSTER_SPACE)
+                                if (track != 0.0f && t->sh_advs[gi] > 0.0f) t->sh_advs[gi] = fmaxf(0.0f, t->sh_advs[gi] + track);
+                                uint32_t cl_tagged = (cl & UI_CLUSTER_PLACE) | ((uint32_t)(level & 0x7Fu) << UI_CLUSTER_LEVEL)
                                     | (wstr[cl] == L' ' ? UI_CLUSTER_SPACE : 0u);
                                 t->shaped[out_n++] = (ShapedGlyph){
                                     .face = run_face,
@@ -984,7 +1183,7 @@ static uint32_t shape_utf16(
                                     .em_q4 = run_em_q4,
                                     .u16_cluster = cl_tagged,
                                     .adv = t->sh_advs[gi],
-                                    .dx = t->sh_offs[gi].advanceOffset,
+                                    .dx = back ? -t->sh_offs[gi].advanceOffset : t->sh_offs[gi].advanceOffset,
                                     .dy = t->sh_offs[gi].ascenderOffset,
                                 };
                                 total_w += t->sh_advs[gi];
@@ -1021,6 +1220,8 @@ static uint32_t shape_cached(
 ) {
     *out_glyphs = t->shaped;
     *out_width_px = 0.0f;
+    t->base = 0u;
+    t->turned = false;
     if (!t || !utf8 || utf8_len == 0u || face_slot >= UI_FACE_SLOTS || !t->slots[face_slot].set) {
         return 0u;
     }
@@ -1041,6 +1242,8 @@ static uint32_t shape_cached(
             && e->em_q4 == em_q4 && e->text_len == utf8_len
             && memcmp(t->sc_text + e->text_off, utf8, utf8_len) == 0) {
             t->shape_cache_hits++;
+            t->base = e->base;
+            t->turned = e->turned;
             *out_glyphs = t->sc_glyphs + e->glyph_off;
             *out_width_px = e->width_px;
             return e->glyph_count;
@@ -1083,6 +1286,8 @@ static uint32_t shape_cached(
             .glyph_count = n,
             .width_px = tw,
             .used = true,
+            .base = t->base,
+            .turned = t->turned,
         };
         *out_glyphs = t->sc_glyphs + g_off;
     }
@@ -1121,10 +1326,42 @@ static void emit_glyph(UiText *t, EmitCtx *em, IDWriteFontFace *face, uint16_t f
     g->clip_ix = em->clip_ix;
 }
 
+// RaktUI: the order in which the glyphs [i0, i1) of one line stand from left to right (UAX #9, L1 and L2); spaces at the end of a line
+// run the way the text does.
+static void turn(UiText *t, const ShapedGlyph *glyphs, uint32_t i0, uint32_t i1) {
+    uint32_t tail = i1;
+    while (tail > i0 && (glyphs[tail - 1u].u16_cluster & UI_CLUSTER_SPACE) != 0u) tail--;
+#define LEVEL(i) ((i) >= tail ? t->base : (uint8_t)((glyphs[i].u16_cluster >> UI_CLUSTER_LEVEL) & 0x7Fu))
+    uint8_t top = 0u;
+    for (uint32_t i = i0; i < i1; i++) {
+        t->order[i] = (uint16_t)i;
+        if (LEVEL(i) > top) top = LEVEL(i);
+    }
+    for (uint8_t level = top; level > 0u; level--) {
+        for (uint32_t i = i0; i < i1;) {
+            if (LEVEL(t->order[i]) < level) { i++; continue; }
+            uint32_t j = i;
+            while (j < i1 && LEVEL(t->order[j]) >= level) j++;
+            for (uint32_t a = i, b = j - 1u; a < b; a++, b--) {
+                uint16_t held = t->order[a];
+                t->order[a] = t->order[b];
+                t->order[b] = held;
+            }
+            i = j;
+        }
+    }
+#undef LEVEL
+}
+
+static bool same_letter(const ShapedGlyph *a, const ShapedGlyph *b) {
+    return (a->u16_cluster & UI_CLUSTER_PLACE) == (b->u16_cluster & UI_CLUSTER_PLACE);
+}
+
 static void emit_range(UiText *t, EmitCtx *em, const ShapedGlyph *glyphs, uint32_t i0, uint32_t i1, float x_px, float base_px) {
     float pen = x_px;
+    if (t->turned) turn(t, glyphs, i0, i1);
     for (uint32_t i = i0; i < i1; i++) {
-        const ShapedGlyph *g = &glyphs[i];
+        const ShapedGlyph *g = &glyphs[t->turned ? t->order[i] : i];
         emit_glyph(t, em, g->face, g->face_id, g->em_q4, g->gid, pen + g->dx, base_px, g->dy);
         pen += g->adv;
     }
@@ -1148,7 +1385,7 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
     uint32_t n = shape_cached(t, fslot, utf8, utf8_len, em_px, &glyphs, &tw);
     uint32_t keep = n;
     UINT16 ell_gid = 0u;
-    float ell_adv = 0.0f;
+    float ell_adv = 0.0f, kept_px = tw;
     if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
         UINT32 cp = 0x2026u;
         if (SUCCEEDED(slot->face->lpVtbl->GetGlyphIndices(slot->face, &cp, 1u, &ell_gid)) && ell_gid != 0u) {
@@ -1162,6 +1399,9 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
         float w = 0.0f;
         keep = 0u;
         while (keep < n && w + glyphs[keep].adv <= box_w - ell_adv) w += glyphs[keep++].adv;
+        // RaktUI: a letter and its accents stay together.
+        while (keep > 0u && keep < n && same_letter(&glyphs[keep], &glyphs[keep - 1u])) w -= glyphs[--keep].adv;
+        kept_px = w;
         tw = w + ell_adv;
     }
     float ox = box_x;
@@ -1175,6 +1415,12 @@ static void emit_line(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *utf
         float du = slot->metrics.designUnitsPerEm > 0u ? (float)slot->metrics.designUnitsPerEm : 2048.0f;
         float cap = (float)slot->metrics.capHeight * (em_px / du);
         if (cap > 0.0f) base = tr->rect[1] * sc + (tr->rect[3] * sc + cap) * 0.5f;
+    }
+    // RaktUI: what is cut off a text that runs from right to left is at its left.
+    if (keep < n && ell_gid != 0u && t->base == 1u) {
+        emit_glyph(t, em, slot->face, slot->face_id, quantize_em_q4(em_px), ell_gid, ox, base, 0.0f);
+        emit_range(t, em, glyphs, 0u, keep, ox + tw - kept_px, base);
+        return;
     }
     emit_range(t, em, glyphs, 0u, keep, ox, base);
     if (keep < n && ell_gid != 0u) {
@@ -1208,11 +1454,20 @@ static void emit_wrapped(UiText *t, EmitCtx *em, uint32_t fslot, const uint8_t *
             uint32_t i = start, brk = UINT32_MAX;
             while (i < n) {
                 float a = glyphs[i].adv;
-                if (w + a > box_w && i > start) break;
-                if ((glyphs[i].u16_cluster & UI_CLUSTER_SPACE) != 0u) brk = i;
+                bool space = (glyphs[i].u16_cluster & UI_CLUSTER_SPACE) != 0u;
+                if (w + a > box_w && i > start) {
+                    // HostText.wrap consumes the first space if none in this run fit.
+                    if (space && brk != i - 1u) brk = i;
+                    break;
+                }
+                if (space) brk = i;
                 w += a;
                 i++;
             }
+            // RaktUI: a letter and its accents stay together.
+            uint32_t whole = i;
+            while (whole > start && whole < n && same_letter(&glyphs[whole], &glyphs[whole - 1u])) whole--;
+            if (whole > start) i = whole;
             uint32_t end = i, next = i;
             if (i < n && brk != UINT32_MAX && brk > start) { end = brk; next = brk + 1u; }
             // RaktUI: lines stand at the side, or in the middle, that the run asks for.
@@ -1302,7 +1557,10 @@ static uint32_t text_shape_impl(
         bool banded = clip_indexed && (tr->align & UI_RUN_BANDED) != 0u;
         ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
         bool has_ref = false;
-        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2], ch = tr->rect[3];
+        // RaktUI: a quarter of the size round the box is the letters' too: tails in lines lower than they are, and the last of letters set
+        // close together.
+        float over = (float)tr->size_milli / 256.0f, side = tr->rect[2] > 20.0f ? over : 0.0f;
+        float cx = tr->rect[0] + shift_x - side, cy = tr->rect[1] + shift_y - over, cw = tr->rect[2] + side * 2.0f, ch = tr->rect[3] + over * 2.0f;
         if (clip_indexed) {
             uint32_t ref_ix = 0u;
             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));
@@ -1464,7 +1722,7 @@ bool ui_text_font_metrics(UiText *t, float size_pt, uint32_t face, float out[4])
         long long rounded = llround((double)size_pt * 64.0);
         sm = (uint16_t)(rounded < 1 ? 1 : rounded);
     }
-    float pt = (float)sm / 16.0f;
+    float pt = (float)sm / 64.0f;
     if (pt < 6.0f) pt = 6.0f;
     face = ui_win_sanitize_caller_face(face);
     uint32_t fslot = (face < UI_FACE_SLOTS && t->slots[face].set) ? face : 0u;

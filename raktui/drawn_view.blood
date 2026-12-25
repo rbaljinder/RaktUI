@@ -88,7 +88,7 @@ fn drawn_keeps(mut v: ui.View<DrawnEvent>, t: raktui.Theme, a: DrawnAnswer, spec
         for k in spec.kept { if k.starts_with(text) { done = true } }
         v.row("keep-${b.name}", ui.Box { h: .Hug, gap: t.gap(.Sm), align: .Center }) { v =>
             if done { raktui.words(mut v, t, "kept", "Kept.", raktui.WordsSpec { size: .Sm, ink: .Muted, weight: .Semibold }) }
-            else { answer_act(mut v, t, "keep", raktui.icons.PUSH_PIN, false, "Keep this block", "Keep the block ${b.title()}", DrawnEvent { part: 0, act: .Keep(i) }) }
+            else { answer_act(mut v, t, "keep", raktui.icons.PUSH_PIN, false, "Keep this block", [], "Keep the block ${b.title()}", DrawnEvent { part: 0, act: .Keep(i) }) }
             v.stack("what", ui.Box { w: .Fill, h: .Hug }) { v => raktui.words(mut v, t, "said", "${b.title()}. ${b.said}", raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap }) }
         }
     }
@@ -186,7 +186,7 @@ fn drawn_stats(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, i: u64
         let change = x.say("change")
         let note = x.say("note")
         let toned = x.tone() is .Some(_) && change.len() == 0
-        all.push(raktui.Kpi { label: x.say("label"), value: x.say("value"), spec: raktui.StatSpec { delta: if toned { note.clone() } else { move change }, tone: x.tone(), hint: if toned { "" } else { note.clone() } } })
+        all.push(raktui.Kpi { label: x.say("label"), value: x.said_in(t), spec: raktui.StatSpec { delta: if toned { note.clone() } else { move change }, tone: x.tone(), hint: if toned { "" } else { note.clone() } } })
     }
     let most = if all.len() > 4 { 3 } else { all.len() }
     raktui.kpi_strip(mut v, t, "k", most, all) { _ => DrawnEvent { part: i, act: .Tab(0) } }
@@ -194,9 +194,26 @@ fn drawn_stats(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, i: u64
 
 fn drawn_series(p: DrawnPart) -> Vec<raktui.ChartSeries> {
     let sets = p.thing.things("series")
-    if sets.len() > 0 { return [raktui.ChartSeries { label: x.say("label"), values: x.figures("values") } for x in sets] }
+    let own = p.thing.many("times")
+    let timed = p.kind == .Lines && p.thing.timed()
     let title = p.thing.say("title")
-    [raktui.ChartSeries { label: if title.len() > 0 { move title } else { "Amount" }, values: p.thing.figures("values"), tones: p.thing.tones() }]
+    let out: Vec<raktui.ChartSeries> = if sets.len() > 0 { [raktui.ChartSeries { label: x.say("label"), values: x.figures("values") } for x in sets] } else { [raktui.ChartSeries { label: if title.len() > 0 { move title } else { "Amount" }, values: p.thing.figures("values"), tones: p.thing.tones() }] }
+    if !timed { return out }
+    for k in 0..out.len() {
+        let times = if k < sets.len() { sets[k].many("times") } else { [] }
+        if times.len() == 0 { times = own.clone() }
+        // A value whose time cannot be read has no place.
+        for i in 0..std.num.min(times.len(), out[k].values.len()) { if raktui.time_of(times[i]) is .None { out[k].values[i] = .None } }
+        out[k].times = raktui.times_of(times)
+    }
+    out
+}
+
+/// All the times it says, by whose clock its chart is ruled.
+fn drawn_times(p: DrawnPart) -> Vec<str> {
+    let out = p.thing.many("times")
+    for x in p.thing.things("series") { for at in x.many("times") { out.push(at.clone()) } }
+    out
 }
 
 /// What a chart says to someone who cannot see it.
@@ -205,13 +222,19 @@ fn drawn_name(p: DrawnPart) -> str {
     if title.len() > 0 { title } else { "Chart" }
 }
 
-fn drawn_chart_spec(p: DrawnPart, base: ui.Color) -> raktui.ChartSpec {
+/// How many decimals an answer asks for.
+pub fn drawn_places(x: Option<f64>) -> Option<u64> { match x { .Some(n) => if n >= 0.0 && n <= 6.0 { .Some(std.f64.floor(n).to_u64()) } else { .None }, .None => .None } }
+
+fn drawn_chart_spec(t: raktui.Theme, p: DrawnPart, base: ui.Color) -> raktui.ChartSpec {
     let labels = p.thing.many("labels")
     let across = p.thing.on("across")
-    let target: Vec<raktui.ChartReference> = match p.thing.figure("target") { .Some(x) => [raktui.ChartReference { value: x, label: p.thing.say("target_label") }], .None => [] }
+    let lines: Vec<raktui.ChartReference> = match p.thing.figure("target") { .Some(x) => [raktui.ChartReference { value: x, label: p.thing.say("target_label") }], .None => [] }
+    let marks = [raktui.ChartMoment { at: x.say("at"), label: x.say("label"), tone: x.tone() ?? .Neutral } for x in p.thing.things("marks")]
+    let timed = p.kind == .Lines && p.thing.timed()
+    lines = if timed { raktui.time_moments(t, marks, lines) } else { raktui.chart_moments(t, labels, marks, lines) }
     // Bars that run across need a row each, whatever the height of the others.
     let rows = labels.len().to_f32()
-    raktui.ChartSpec { height: if across { 48.0 + 34.0 * (if rows > 24.0 { 24.0 } else { rows }) } else { 220.0 }, across, stacked: p.thing.on("stacked"), legend: p.thing.things("series").len() > 1, references: move target, base: .Some(base) }
+    raktui.ChartSpec { height: if across { 48.0 + 34.0 * (if rows > 24.0 { 24.0 } else { rows }) } else { 220.0 }, across, stacked: p.thing.on("stacked"), legend: p.thing.things("series").len() > 1, references: move lines, unit: p.thing.say("unit"), decimals: drawn_places(p.thing.figure("decimals")), from_zero: !p.thing.off("from_zero"), zone: if timed { raktui.zone_of(drawn_times(p)) } else { raktui.ChartZone {} }, base: .Some(base) }
 }
 
 fn drawn_chart(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, s: DrawnState, i: u64, base: ui.Color) {
@@ -219,10 +242,10 @@ fn drawn_chart(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, s: Dra
     let now = s.chart(p)
     let labels = p.thing.many("labels")
     match p.kind {
-        .Bars => if p.thing.on("stacked") { raktui.stacked_bar_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
-            else { raktui.bar_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
-        .Lines => if p.thing.on("filled") { raktui.area_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
-            else { raktui.line_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+        .Bars => if p.thing.on("stacked") { raktui.stacked_bar_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+            else { raktui.bar_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+        .Lines => if p.thing.on("filled") { raktui.area_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
+            else { raktui.line_chart(mut v, t, "chart", name, labels, drawn_series(p), now, drawn_chart_spec(t, p, base)) { ev => DrawnEvent { part: i, act: .Chart(ev) } } }
         .Donut => {
             let slices = [raktui.Slice { label: x.say("label"), value: x.figure("value") ?? 0.0, tone: x.tone() } for x in p.thing.things("items")]
             raktui.donut_chart(mut v, t, "chart", name, slices, now.hover, raktui.DonutSpec { label: p.thing.say("label"), base: .Some(base) }) { ev => DrawnEvent { part: i, act: .Chart(ev) } }
@@ -345,7 +368,7 @@ fn drawn_asks(mut v: ui.View<DrawnEvent>, t: raktui.Theme, p: DrawnPart, s: Draw
     let around = raktui.ChoiceFrame { hint: if p.thing.say("hint").len() > 0 { p.thing.say("hint") } else { p.thing.say("text") }, problem: move problem, required: need, reserve: false }
     match p.kind {
         .Field => raktui.field(mut v, t, "field", frame) { v =>
-            let keys: ui.Keys = match p.thing.say("as") { "number" => .Number, "email" => .Email, "phone" => .Phone, _ => .Text }
+            let keys: raktui.Keys = match p.thing.say("as") { "number" => .Number, "email" => .Email, "phone" => .Phone, _ => .Text }
             raktui.input(mut v, t, "input", label, s.text(p), raktui.InputSpec { placeholder: p.thing.say("placeholder"), suffix: p.thing.say("unit"), framed: true, wrong: bad, disabled: spec.held, keys }) { move said => DrawnEvent { part: i, act: .Said(move said) } }
         }
         .Area => raktui.text_area(mut v, t, "area", frame, s.draft(p), raktui.TextAreaSpec { placeholder: p.thing.say("placeholder"), disabled: spec.held }) { move draft => DrawnEvent { part: i, act: .Long(move draft) } }

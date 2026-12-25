@@ -1,0 +1,274 @@
+/// A box that scrolls inside itself, down, across or both, with mistri's thumbs over its edges.
+namespace raktui
+
+/// How far a scroll area has gone, in points. The app keeps one and hands it each `ScrollAct`.
+@derive(Copy, Eq, Show)
+pub struct Scrolled { pub x: f32 = 0.0, pub y: f32 = 0.0, from_x: f32 = 0.0, from_y: f32 = 0.0, held: bool = false }
+
+@derive(Copy, Eq, Show)
+pub enum ScrollAct {
+    To { x: f32, y: f32 }
+    /// A thumb was dragged this far since it was taken hold of, counted in the content's points.
+    Drag { dx: f32, dy: f32 }
+    Drop { kept: bool }
+}
+
+/// The widget keeps what it asks for inside the content, and draws whatever it is given inside it too.
+pub fn Scrolled.take(mut s: Scrolled, act: ScrollAct) {
+    match act {
+        .To { x, y } => {
+            s.x = ui.nonneg_f32(x)
+            s.y = ui.nonneg_f32(y)
+        }
+        .Drag { dx, dy } => {
+            if !s.held {
+                s.held = true
+                s.from_x = s.x
+                s.from_y = s.y
+            }
+            s.x = ui.nonneg_f32(s.from_x + dx)
+            s.y = ui.nonneg_f32(s.from_y + dy)
+        }
+        .Drop { kept } => {
+            if !kept && s.held {
+                s.x = s.from_x
+                s.y = s.from_y
+            }
+            s.held = false
+        }
+    }
+}
+
+@derive(Copy)
+pub struct ScrollSpec {
+    /// The box's height; 0 to be as tall as its content.
+    pub h: f32 = 0.0
+    /// The content's width where it runs past the box; 0 to be as wide as the box.
+    pub wide: f32 = 0.0
+    /// Without the box's own line and padding, for content that has its own.
+    pub bare: bool = false
+}
+
+/// What there is to scroll: the view, the content, and how far the content can go.
+@derive(Copy)
+struct ScrollRoom { w: f32, h: f32, all_w: f32, all_h: f32, x: f32, y: f32 }
+
+fn ScrollRoom.most_x(r: ScrollRoom) -> f32 { ui.nonneg_f32(r.all_w - r.w) }
+fn ScrollRoom.most_y(r: ScrollRoom) -> f32 { ui.nonneg_f32(r.all_h - r.h) }
+
+fn ScrollRoom.go(r: ScrollRoom, x: f32, y: f32) -> ScrollAct { ScrollAct.To { x: scroll_in(x, r.most_x()), y: scroll_in(y, r.most_y()) } }
+
+fn scroll_in(x: f32, most: f32) -> f32 { if x < 0.0 { 0.0 } else if x > most { most } else { x } }
+
+/// A thumb of `room` points for a view of `view` in `all`, never shorter than its own width: where it starts and how
+/// long it is.
+pub fn scroll_thumb(room: f32, view: f32, all: f32, at: f32, least: f32) -> (f32, f32) {
+    if !(all > view) || !(room > 0.0) { return (0.0, ui.nonneg_f32(room)) }
+    let long = room * view / all
+    let size = if long < least { least } else { long }
+    (scroll_in(at / (all - view), 1.0) * ui.nonneg_f32(room - size), size)
+}
+
+/// Shows `body` through a box called `name`. The wheel, the thumbs, the arrows, Page Up and Down, Home and End move it,
+/// and the thumbs show while the pointer is over it. A list that only goes down and needs no thumb is the toolkit's own
+/// `v.scroll`. Give `body` a call to a function of yours: the compiler takes no closures inside this one.
+pub fn scroll_area<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, at: Scrolled, spec: ScrollSpec, on: |ScrollAct| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let d = scroll_open(mut v, t, key, name, at, spec)
+    body(mut v)
+    scroll_close(mut v, t, move d, on)
+}
+
+/// A scroll area with its content still to come: `scroll_area` for a body that needs what the compiler lets no closure keep.
+pub struct ScrollDrawn { hit: ui.Group, view_: ui.Group, up: ui.Group, left: ui.Group, all: ui.Group, rows: ui.Group, box: raktui.Drawn, frame: raktui.Part, id: ui.Id, room: ScrollRoom }
+
+/// Begins a box that scrolls; what is drawn until `scroll_close` stands in it.
+pub fn scroll_open<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, at: Scrolled, spec: ScrollSpec) -> ScrollDrawn {
+    let frame = if spec.bare { raktui.Part {} } else { t.part(raktui.parts.layout.SCROLL).to_owned() }
+    let id = v.scope_id().child(key)
+    let pad = if spec.bare { ui.Insets.zero() } else { t.part(raktui.parts.layout.SCROLL_BODY).pad }
+    let r = scroll_room(t, id, frame, pad, at, spec)
+    let hit = v.open_stack(key, ui.Box { h: if spec.h > 0.0 { .Fixed { pt: spec.h + frame.edge.top + frame.edge.bottom } } else { .Hug } })
+    v.describe(0u8, name)
+    let d = raktui.open(mut v, t, "box", frame, .Stack, ui.Box { h: if spec.h > 0.0 { .Fill } else { .Hug } }, raktui.Wear {})
+    let clip = v.style(ui.Style { clip_children: true, radius: ui.nonneg_f32(frame.radii.tl - frame.edge.top), squircle: frame.bends() })
+    let view_ = v.open_stack("view", ui.Box { style: clip, h: if spec.h > 0.0 { .Fill } else { .Hug } })
+    // A box short of the content by as much as has gone past, with the content against its far side.
+    let up = v.open_row("up", ui.Box { h: if r.y > 0.0 { .Fixed { pt: r.all_h - r.y } } else { .Hug }, align: if r.y > 0.0 { .End } else { .Start } })
+    let left = v.open_col("left", ui.Box { w: if r.x > 0.0 { .Fixed { pt: r.all_w - r.x } } else { .Fill }, h: if r.y > 0.0 { .Fixed { pt: r.all_h } } else { .Hug }, align: if r.x > 0.0 { .End } else { .Start } })
+    let all = v.open_stack("all", ui.Box { w: if spec.wide > 0.0 { .Fixed { pt: spec.wide + pad.left + pad.right } } else { .Fill } })
+    let rows = v.open_col("rows", ui.Box { pad })
+    ScrollDrawn { hit: move hit, view_: move view_, up: move up, left: move left, all: move all, rows: move rows, box: move d, frame: move frame, id, room: r }
+}
+
+/// Ends what `scroll_open` began.
+pub fn scroll_close<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move d: ScrollDrawn, on: |ScrollAct| -> Msg) {
+    let ScrollDrawn { hit, view_, up, left, all, rows, box, frame, id, room } = move d
+    v.end(move rows)
+    v.end(move all)
+    v.end(move left)
+    v.end(move up)
+    scroll_bars(mut v, t, id, room, on)
+    // mistri's ring stands outside a box that cuts it off, so nobody sees it. This one stands inside.
+    if t.state(mut v, id) == .Focus {
+        let p = t.part_in(raktui.parts.layout.SCROLL_VIEW, .Focus)
+        if p.ring is .Some(c) { inner_ring(mut v, 99, frame.radii, frame.bends(), ui.Insets.zero(), p.ring_w, c) }
+    }
+    v.end(move view_)
+    raktui.close(mut v, move box, frame, raktui.Wear {})
+    v.end(move hit)
+    scroll_moves(mut v, room, on)
+}
+
+struct PlainScroll { hit: ui.Group, up: ui.Group, all: ui.Group, id: ui.Id, room: ScrollRoom }
+
+/// Opens a box of `w` by `h` with nothing round it, showing `all_w` by `all_h` of content through it. What is declared until
+/// `scroll_shut` is the content.
+fn scroll_plain<Msg>(mut v: ui.View<Msg>, key: str, name: str, at: Scrolled, w: f32, h: f32, all_w: f32, all_h: f32) -> PlainScroll {
+    let id = v.scope_id().child(key)
+    let room = ScrollRoom { w, h, all_w, all_h, x: scroll_in(at.x, ui.nonneg_f32(all_w - w)), y: scroll_in(at.y, ui.nonneg_f32(all_h - h)) }
+    let clip = v.style(ui.Style { clip_children: true, bg: .Some(ui.Color.clear()) })
+    let hit = v.open_stack(key, ui.Box { style: clip, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    if name.len() > 0 { v.describe(0u8, name) }
+    let up = v.open_row("up", ui.Box { w: .Fixed { pt: all_w - room.x }, h: .Fixed { pt: all_h - room.y }, align: .End, justify: .End })
+    let all = v.open_stack("all", ui.Box { w: .Fixed { pt: all_w }, h: .Fixed { pt: all_h } })
+    PlainScroll { hit: move hit, up: move up, all: move all, id, room }
+}
+
+fn scroll_shut<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, move s: PlainScroll, on: |ScrollAct| -> Msg) {
+    let PlainScroll { hit, up, all, id, room } = move s
+    v.end(move all)
+    v.end(move up)
+    scroll_bars(mut v, t, id, room, on)
+    v.end(move hit)
+    scroll_moves(mut v, room, on)
+}
+
+/// The two boxes of the scroll area `i`: the one it shows its content through, and the content. None for anything else.
+fn scroll_boxes(d: ui.engine.Decl, i: u64) -> Option<(u64, u64)> {
+    let view_ = d.id[i].child("box").child("in").child("view")
+    if d.find(view_) is .Some(a) && d.find(view_.child("up").child("left").child("all")) is .Some(b) { return .Some((a.to_u64(), b.to_u64())) }
+    if d.find(d.id[i].child("up").child("all")) is .Some(b) { .Some((i, b.to_u64())) } else { .None }
+}
+
+fn scroll_room(t: raktui.Theme, id: ui.Id, frame: raktui.Part, pad: ui.Insets, at: Scrolled, spec: ScrollSpec) -> ScrollRoom {
+    let (w, h) = t.size_of(id) ?? (0.0, 0.0)
+    let view_w = ui.nonneg_f32(w - frame.edge.left - frame.edge.right)
+    let view_h = ui.nonneg_f32(h - frame.edge.top - frame.edge.bottom)
+    let (all_w, all_h) = t.size_of(id.child("box").child("in").child("view").child("up").child("left").child("all")) ?? (view_w, view_h)
+    let r = ScrollRoom { w: view_w, h: view_h, all_w: if spec.wide > 0.0 { all_w } else { view_w }, all_h, x: 0.0, y: 0.0 }
+    ScrollRoom { x: scroll_in(at.x, r.most_x()), y: scroll_in(at.y, r.most_y()), ..r }
+}
+
+/// The wheel and the keys, on the box itself. With nothing to scroll it is no stop for the keyboard.
+fn scroll_moves<Msg>(mut v: ui.View<Msg>, r: ScrollRoom, on: |ScrollAct| -> Msg) {
+    if !(r.most_x() > 1.0 || r.most_y() > 1.0) { return }
+    v.on_input { move ev =>
+        match ev.kind {
+            .Wheel { dx, dy, precise } => {
+                // A wheel has only the one way to turn; a finger has both.
+                let aside = ev.mods.shift || !(precise || r.most_y() > 1.0)
+                let to = if aside && dx == 0.0 { r.go(r.x + dy, r.y) } else { r.go(r.x + dx, r.y + dy) }
+                // At its end the wheel goes on to what is around it.
+                if to == r.go(r.x, r.y) { .Pass } else { .Send(on(to)) }
+            }
+            .Key { key, repeat: _ } => {
+                let to = match key {
+                    .Down => r.go(r.x, r.y + 40.0)
+                    .Up => r.go(r.x, r.y - 40.0)
+                    .Right => r.go(r.x + 40.0, r.y)
+                    .Left => r.go(r.x - 40.0, r.y)
+                    .PageDown => r.go(r.x, r.y + r.h * 0.9)
+                    .PageUp => r.go(r.x, r.y - r.h * 0.9)
+                    .Home => r.go(r.x, 0.0)
+                    .End => r.go(r.x, r.most_y())
+                    _ => return .Pass
+                }
+                if to == r.go(r.x, r.y) { .Take } else { .Send(on(to)) }
+            }
+            _ => .Pass
+        }
+    }
+}
+
+fn scroll_bars<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, id: ui.Id, r: ScrollRoom, on: |ScrollAct| -> Msg) {
+    if !v.hover_within(id) { return }
+    let tall = r.most_y() > 1.0
+    let wide = r.most_x() > 1.0
+    let bar = t.part(raktui.parts.layout.SCROLL_BAR)
+    let thumb = t.part(raktui.parts.layout.SCROLL_THUMB)
+    let inset = bar.pad.top
+    // Where both show, each ends short of the corner they would share.
+    if t.manner.scroll_way.len() > 0 { v.stack("way", ui.Box { h: .Fill }) { v => scroll_way(mut v, t, r, tall, wide, bar, thumb) } }
+    if tall {
+        let long = r.h - (if wide { bar.w } else { 0.0 }) - inset * 2.0
+        let (start, size) = scroll_thumb(long, r.h, r.all_h, r.y, thumb.w)
+        let per = if long > size { r.most_y() / (long - size) } else { 0.0 }
+        v.col("tall", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset + start, bottom: 0.0 } }) { v => scroll_grip(mut v, thumb, t.manner.scroll_way.len() > 0, thumb.w, size, 0.0, per, on) }
+    }
+    if wide {
+        let long = r.w - (if tall { bar.w } else { 0.0 }) - inset * 2.0
+        let (start, size) = scroll_thumb(long, r.w, r.all_w, r.x, thumb.w)
+        let per = if long > size { r.most_x() / (long - size) } else { 0.0 }
+        v.col("wide", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset + start, right: 0.0, top: 0.0, bottom: inset } }) { v => scroll_grip(mut v, thumb, t.manner.scroll_way.len() > 0, size, thumb.w, per, 0.0, on) }
+    }
+}
+
+/// The way of each bar in the shade a look writes it with.
+fn scroll_way<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, r: ScrollRoom, tall: bool, wide: bool, bar: raktui.Part, thumb: raktui.Part) {
+    let how: u32 = if t.manner.scroll_way == "▓" { 3 } else if t.manner.scroll_way == "▒" { 2 } else { 1 }
+    let inset = bar.pad.top
+    if tall { v.col("tall", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset, bottom: 0.0 } }) { v => raktui.shade_field(mut v, "s", thumb.w, r.h - inset * 2.0 - (if wide { bar.w } else { 0.0 }), how, thumb.fg) } }
+    if wide { v.col("wide", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset, right: 0.0, top: 0.0, bottom: inset } }) { v => raktui.shade_field(mut v, "s", r.w - inset * 2.0 - (if tall { bar.w } else { 0.0 }), thumb.w, how, thumb.fg) } }
+}
+
+fn scroll_grip<Msg>(mut v: ui.View<Msg>, p: raktui.Part, square: bool, w: f32, h: f32, per_x: f32, per_y: f32, on: |ScrollAct| -> Msg) {
+    let round = (if w < h { w } else { h }) / 2.0
+    let st = v.style(ui.Style { bg: p.bg, radius: if square { 0.0 } else { round } })
+    v.rect("thumb", ui.Box { style: st, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .None
+            .Move => .Some(on(ScrollAct.Drag { dx: ev.dx * per_x, dy: ev.dy * per_y }))
+            .End => .Some(on(ScrollAct.Drop { kept: true }))
+            .Cancel => .Some(on(ScrollAct.Drop { kept: false }))
+        }
+    }
+    raktui.grab(mut v, .Any)
+    v.decorative()
+}
+
+@derive(Copy, Eq, Show)
+pub enum ScrollStep { Back, On, Chosen }
+
+pub struct ScrollNav {
+    pub back: str = "Back"
+    pub forward: str = "Forward"
+    /// The words on the button that brings the chosen thing into view; empty for none.
+    pub chosen: str = ""
+}
+
+/// How far across a wide scroll area has gone, of 100: 0 and 100 only at the very ends.
+pub fn scroll_share(at: f32, view: f32, all: f32) -> u64 {
+    let most = all - view
+    if at < 1.0 || !(most > 0.0) { return 0 }
+    if at >= most - 1.0 { return 100 }
+    let n = (at * 100.0 / most).round().to_u64()
+    if n < 1 { 1 } else if n > 99 { 99 } else { n }
+}
+
+/// Where a step of the row of buttons takes a wide scroll area: four fifths of the view.
+pub fn scroll_page(at: f32, view: f32, all: f32, forward: bool) -> f32 { scroll_in(if forward { at + view * 0.8 } else { at - view * 0.8 }, ui.nonneg_f32(all - view)) }
+
+/// Buttons for a wide scroll area, over it: back, how far it is, forward, and one that shows the chosen thing.
+pub fn scroll_nav<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, share: u64, spec: ScrollNav, on: |ScrollStep| -> Msg) {
+    v.row(key, ui.Box { align: .Center, gap: t.part(raktui.parts.layout.SCROLL_NAV).gap }) { v =>
+        v.describe(0u8, name)
+        if spec.chosen.len() > 0 { raktui.button(mut v, t, "chosen", spec.chosen, raktui.ButtonSpec { variant: .Ghost, size: .Sm }, on(.Chosen)) }
+        raktui.button(mut v, t, "back", t.say(spec.back), raktui.ButtonSpec { variant: .Outline, size: .Sm, disabled: share == 0 }, on(.Back))
+        raktui.text(mut v, "share", t.part(raktui.parts.layout.SCROLL_NAV_SHARE), "$share%")
+        raktui.button(mut v, t, "on", t.say(spec.forward), raktui.ButtonSpec { variant: .Outline, size: .Sm, disabled: share == 100 }, on(.On))
+    }
+}
+
+/// How far down something scrolls that is `over` higher than its view: a browser stops at a whole pixel of a dense screen.
+pub fn scroll_end(over: f32) -> f32 { (ui.nonneg_f32(over) * 2.0 + 0.01).floor() / 2.0 }

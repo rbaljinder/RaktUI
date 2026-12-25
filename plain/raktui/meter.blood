@@ -1,0 +1,172 @@
+/// How full, how far, how much: one bar.
+namespace raktui
+
+pub struct MeterSpec {
+    pub min: f64 = 0.0
+    pub max: f64 = 100.0
+    pub tone: raktui.Tone = .Accent
+    pub size: raktui.ControlSize = .Md
+    pub label: str = ""
+    /// The figure at the right of the label, already in words: "62%", "8 of 12". With one, or while waiting, the label
+    /// stands above the bar; without, it stands after it.
+    pub shown: str = ""
+    /// How much is not known yet: a light runs along the bar.
+    pub waiting: bool = false
+    /// The figure under the label, as it also goes where both do not fit in one line: for meters side by side, so that all are alike.
+    pub stacked: bool = false
+}
+
+/// How much of the range `value` fills, 0 to 1.
+pub fn MeterSpec.share(s: MeterSpec, value: f64) -> f32 {
+    let span = s.max - s.min
+    if !(span > 0.0) || !(value > s.min) { return 0.0 }
+    if value >= s.max { 1.0 } else { ((value - s.min) / span).to_f32() }
+}
+
+/// What a meter shows of `value` in words: "8 of 12", or how much of a hundred where no `max` is given.
+pub fn meter_words(t: raktui.Theme, value: f64, max: Option<f64>) -> str {
+    match max {
+        .Some(most) => t.say_of("{n} of {all}", [("n", t.tongue.respelt(chart_exact(value))), ("all", t.tongue.respelt(chart_exact(most)))])
+        .None => t.tongue.respelt("${(MeterSpec {}.share(value) * 100.0 + 0.5).to_u64()}%")
+    }
+}
+
+/// How far something is along, or how full.
+pub fn meter<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, value: f64, spec: MeterSpec) {
+    let share = spec.share(value)
+    let said = if spec.waiting { t.say_of("{label}, working", [("label", "${spec.label}")]) } else if spec.shown.len() > 0 { "${spec.label} ${spec.shown}" } else { t.say_of("{label} {n} percent", [("label", spec.label.clone()), ("n", "${(share * 100.0 + 0.5).to_u64()}")]) }
+    if spec.waiting || spec.shown.len() > 0 {
+        let step = spec.size.ix() * 6
+        let room = t.size_of(v.scope_id().child(key))
+        let whole = v.open_stack(key, ui.Box { h: .Hug })
+        v.describe(0u8, said)
+        v.col("in", ui.Box { h: .Hug, gap: t.part(raktui.parts.feedback.GAUGE_XS.plus(step)).row_gap }) { v =>
+            if spec.label.len() + spec.shown.len() > 0 {
+                let head = t.part(raktui.parts.feedback.GAUGE_HEAD_XS.plus(step))
+                let (words, figure) = (t.part(raktui.parts.feedback.GAUGE_LABEL_XS.plus(step)), t.part(raktui.parts.feedback.GAUGE_VALUE_XS.plus(step)))
+                let both = spec.label.len() > 0 && spec.shown.len() > 0
+                let over = room is .Some(r) && r.0 > 0.0 && v.measure_text(spec.label, words.font()) + head.gap + v.measure_text(spec.shown, figure.font()) > r.0 + 0.5
+                // Not another box, or a new size would draw the words anew.
+                let d = if both && (spec.stacked || over) { v.open_col("head", ui.Box { h: .Hug }) }
+                    else { v.open_row("head", ui.Box { h: .Fixed { pt: head.h }, align: .Baseline, justify: .SpaceBetween, gap: head.gap }) }
+                if spec.label.len() > 0 { raktui.text(mut v, "label", words, spec.label) }
+                if spec.shown.len() > 0 { raktui.text(mut v, "shown", figure, spec.shown) }
+                v.end(move d)
+            }
+            let track = t.part(raktui.parts.feedback.GAUGE_TRACK_XS.plus(step))
+            let fill = t.part(raktui.parts.feedback.GAUGE_FILL_NEUTRAL.plus(spec.tone.ix()))
+            if spec.waiting { meter_wait(mut v, t, track, fill) } else { meter_bar(mut v, t, "bar", track, fill, .Fill, share) }
+        }
+        v.end(move whole)
+        return
+    }
+    let wrap = t.part(raktui.parts.feedback.METER_WRAP)
+    v.row(key, ui.Box { align: .Center, gap: wrap.gap }) { v =>
+        v.describe(0u8, said)
+        let track = t.part(raktui.parts.feedback.METER_SIZE_XS.plus(spec.size.ix() * 6))
+        let fill = t.part(raktui.parts.feedback.METER_FILL_NEUTRAL.plus(spec.tone.ix() * 2))
+        meter_bar(mut v, t, "bar", track, fill, .Fill, share)
+        if spec.label.len() > 0 { raktui.text(mut v, "label", t.part(raktui.parts.feedback.METER_WORD), spec.label) }
+    }
+}
+
+/// How far along a run of steps: "step 3 of 12". `label` empty hides it from assistive technology.
+pub fn progress_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, value: f64, max: f64, label: str) {
+    meter_bar(mut v, t, key, t.part(raktui.parts.feedback.PROGRESS), t.part(raktui.parts.feedback.PROGRESS_FILL), .Fill, MeterSpec { max }.share(value))
+    if label.len() > 0 { v.describe(0u8, label) } else { v.decorative() }
+}
+
+fn meter_round(t: raktui.Theme, p: raktui.Part, h: f32) -> f32 {
+    let round = std.f32.min(p.radii.tl, h / 2.0)
+    if t.manner.bar_round < 4.0 { std.f32.min(round, t.manner.bar_round) } else { round }
+}
+
+fn meter_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, track: raktui.Part, fill: raktui.Part, w: ui.Sizing, share: f32) {
+    if t.manner.meter_full.len() > 0 { return meter_written(mut v, t, key, track, fill, w, share) }
+    let share = v.spring("$key-share", share, raktui.EASE_POPOVER)
+    if t.manner.fire > 0.0 || t.manner.blocks > 0.0 { return meter_measured(mut v, t, key, track, fill, w, share) }
+    let st = v.style(ui.Style { bg: track.bg, radius: meter_round(t, track, track.h), clip_children: true })
+    let done = v.style(ui.Style { bg: fill.bg, gradient: fill.gradient, radius: meter_round(t, fill, track.h) })
+    v.grid(key, ui.Box { style: st, w, h: .Fixed { pt: track.h } }, [ui.GridTrack.Fr { n: share }, ui.GridTrack.Fr { n: 1.0 - share }]) { v =>
+        v.rect("done", ui.Box { style: if share > 0.0 { done } else { ui.StyleId.none() }, w: .Fill, h: .Fixed { pt: track.h } })
+        v.rect("left", ui.Box { w: .Fill, h: .Fixed { pt: track.h } })
+    }
+}
+
+/// The bar of a look that burns or that cuts it into blocks. It is a stack because only those are measured.
+fn meter_measured<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, track: raktui.Part, fill: raktui.Part, w: ui.Sizing, share: f32) {
+    let wide = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => 0.0 }
+    let st = v.style(ui.Style { bg: track.bg, radius: meter_round(t, track, track.h), clip_children: true })
+    v.stack(key, ui.Box { style: st, w, h: .Fixed { pt: track.h } }) { v =>
+        if t.manner.blocks > 0.0 { block_bar(mut v, t, 0.0, wide, track.h, share, fill.bg ?? fill.fg) }
+        else { burning_bar(mut v, t, wide, track.h, share, fill.bg ?? fill.fg, track.bg ?? t.surface()) }
+    }
+}
+
+/// The space between two blocks of a bar.
+const BLOCK_GAP: f32 = 2.0
+
+/// As much of a bar `w` wide as `share` says, in blocks. The last ends where the bar would, so that nothing is said that is not so.
+fn block_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, top: f32, w: f32, h: f32, share: f32, fill: ui.Color) {
+    let end = w * share
+    let n = (end / t.manner.blocks).ceil().to_u64()
+    for i in 0..n {
+        let x = i.to_f32() * t.manner.blocks
+        let wide = std.f32.min(t.manner.blocks - BLOCK_GAP, end - x)
+        if wide > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, top, wide, h), fill }) }
+    }
+}
+
+/// A bar of characters, one to a cell: as many full ones as its share comes to, but one as soon as there is any. It is a stack
+/// because only those are measured.
+fn meter_written<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, track: raktui.Part, fill: raktui.Part, w: ui.Sizing, share: f32) {
+    let m = t.manner
+    let id = v.scope_id().child(key)
+    let room = match t.size_of(id) { .Some(s) => m.cells(s.0), .None => 0 }
+    let ends = raktui.letters(m.meter_open) + raktui.letters(m.meter_close)
+    let n = if room > ends { room - ends } else { 0 }
+    if m.meter_fine {
+        // Drawn as shapes, so that the bar is one piece and ends at an eighth of a cell.
+        let share = v.spring("$key-share", share, raktui.EASE_POPOVER)
+        let ink = fill.bg ?? fill.fg
+        let done = raktui.eighths_of(share, n)
+        v.stack(key, ui.Box { w, h: .Fixed { pt: m.cell_h } }) { v =>
+            v.row("in", ui.Box { h: .Fill }) { v =>
+                if m.meter_open.len() > 0 { raktui.cells(mut v, t, "open", track, m.meter_open, track.fg) }
+                // What is left goes on under the bar's end, which may be within a cell.
+                v.stack("bar", ui.Box { w: .Hug, h: .Fill }) { v =>
+                    raktui.cells(mut v, t, "left", track, raktui.repeat(m.meter_left, n), track.fg)
+                    raktui.cells(mut v, t, "full", track, done, ink)
+                }
+                if m.meter_close.len() > 0 { raktui.cells(mut v, t, "close", track, m.meter_close, track.fg) }
+            }
+        }
+        return
+    }
+    let full = (n.to_f32() * share + 0.5).to_u64()
+    if full == 0 && share > 0.0 && n > 0 { full = 1 }
+    v.stack(key, ui.Box { w, h: .Fixed { pt: m.cell_h } }) { v =>
+        v.row("in", ui.Box { h: .Fill }) { v =>
+            if m.meter_open.len() > 0 { raktui.text_in(mut v, "open", track, m.meter_open, .Hug, track.fg) }
+            raktui.text_in(mut v, "full", track, raktui.repeat(m.meter_full, full), .Hug, fill.bg ?? fill.fg)
+            raktui.text_in(mut v, "left", track, raktui.repeat(m.meter_left, n - full), .Hug, track.fg)
+            if m.meter_close.len() > 0 { raktui.text_in(mut v, "close", track, m.meter_close, .Hug, track.fg) }
+        }
+    }
+}
+
+fn meter_wait<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, track: raktui.Part, fill: raktui.Part) {
+    let id = v.scope_id().child("bar")
+    let w = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
+    let st = v.style(ui.Style { bg: track.bg, radius: meter_round(t, track, track.h), clip_children: true })
+    v.stack("bar", ui.Box { style: st, h: .Fixed { pt: track.h } }) { v =>
+        if w > 0.0 {
+            let ink = fill.bg ?? fill.fg
+            let mid = track.h / 2.0
+            // 38% of the bar, from just before its start to just past its end.
+            v.canvas("run", ui.Size { w, h: track.h }) { c, _ =>
+                c.line(ui.canvas.Pt.new(0.0, mid), ui.canvas.Pt.new(w, mid), ui.canvas.StrokeStyle { width: track.h, ink, s0: 0.0, s1: 0.38, caps: 1u32, drift: ui.canvas.Drift.Slide { period_ns: 1350000000 } })
+            }
+        }
+    }
+}

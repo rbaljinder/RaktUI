@@ -54,9 +54,9 @@ const BAR_RIGHT: f64 = 18.0
 fn bar_layout(t: raktui.Theme, n: u64, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.ChartSpec, w: f64, h: f64) -> BarLayout {
     let shown: Vec<u64> = []
     for k in 0..series.len() { if state.shows(k) { shown.push(k) } }
-    let e = with_references(if spec.stacked { stack_extent(series, shown, n) } else { series_extent(series, shown) }, spec.references, true)
-    let y = value_scale(e.0, e.1, 4)
-    let gutter = value_gutter(y.levels, { x => spec.left_say(t, x) }, w)
+    let e = with_references(if spec.stacked { stack_extent(series, shown, n) } else { series_extent(series, shown) }, spec.references)
+    let y = spec.scale(e.0, e.1, true)
+    let gutter = value_gutter(y.levels, spec.levels_said(t, y), w)
     let left = if spec.across { 96.0 } else { gutter.pad }
     let wide = room_left(w, left + BAR_RIGHT)
     let tall = plot_tall(t, h, y)
@@ -134,6 +134,9 @@ fn overprinted(a: ui.Color, b: ui.Color) -> ui.Color {
 /// The ink that is printed beside `ink`: the second of the charts, or the first beside that one.
 fn second_ink(t: raktui.Theme, ink: ui.Color) -> ui.Color { if ink == t.series(1) { t.series(0) } else { t.series(1) } }
 
+/// The ink printed beside `ink` in a chart of `many` series: with others beside it a paler one of its own, or it would look like one of theirs.
+fn beside_ink(t: raktui.Theme, ink: ui.Color, many: u64, base: ui.Color) -> ui.Color { if many < 2 { second_ink(t, ink) } else { chart_blend(ink, 0.45, base) } }
+
 fn chart_rect(x: f64, y: f64, w: f64, h: f64) -> ui.Rect { ui.Rect.new(x.to_f32(), y.to_f32(), w.to_f32(), h.to_f32()) }
 
 /// From where to where a reference's line runs over bars.
@@ -154,7 +157,9 @@ fn bar_marks(t: raktui.Theme, run: BarLayout, labels: Vec<str>, series: Vec<rakt
     let bands = run.bands
     let across = spec.across
     if across { bar_rules(mut out, t, p, spec) } else { value_axis(mut out, t, p, run.words, [], spec, true, true) }
-    for r in spec.references { let (a, b) = bar_reference(p, r, across); reference_rule(mut out, t, r, a, b) }
+    let along: Vec<f64> = [bands.mid(i) for i in 0..n]
+    for r in spec.references { if !r.upright { let (a, b) = bar_reference(p, r, across); reference_rule(mut out, t, r, a, b) } }
+    moment_rules(mut out, t, p, spec.references, along, across)
     let shown: Vec<u64> = []
     for k in 0..series.len() { if state.shows(k) { shown.push(k) } }
     let count = if shown.len() > 0 { shown.len() } else { 1 }
@@ -176,7 +181,7 @@ fn bar_marks(t: raktui.Theme, run: BarLayout, labels: Vec<str>, series: Vec<rakt
             let x = series[k].at(i) ?? 0.0
             if x == 0.0 { continue }
             let solid = if t.manner.assorted && shown.len() == 1 && series[k].color is .None && series[k].tones.len() == 0 { t.series(i % 6) } else { bar_ink(t, k, series[k], i) }
-            let beside = second_ink(t, solid)
+            let beside = beside_ink(t, solid, shown.len(), base)
             let (ink, other) = if state.hover is .None || lit { (solid, beside) } else { (chart_blend(solid, 0.72, base), chart_blend(beside, 0.72, base)) }
             let start = bands.bar_start(i)
             if !spec.stacked {
@@ -198,7 +203,10 @@ fn bar_marks(t: raktui.Theme, run: BarLayout, labels: Vec<str>, series: Vec<rakt
         }
         if spec.stacked { stack_marks(mut out, t, parts, across, bands.bar_start(i), bands.bar, base, grid_ink(t, spec.base), if across { p.left + p.y.share(0.0) * p.wide } else { p.at(0.0) }) }
     }
-    for r in spec.references { let (a, b) = bar_reference(p, r, across); reference_words(mut out, t, r, a, b, .Some(base)) }
+    for r in spec.references { if !r.upright { let (a, b) = bar_reference(p, r, across); reference_words(mut out, t, r, a, b, .Some(base)) } }
+    let named: Vec<ChartMark> = []
+    moment_words(mut named, t, p, spec.references, along, across, out, base)
+    for m in move named { out.push(move m) }
     if across {
         for i in 0..n { axis_words(mut out, t, chart_cut(labels[i], 12), p.left - 8.0, bands.mid(i) + 4.0, .End) }
     } else {
@@ -261,7 +269,8 @@ fn bar_rules(mut out: Vec<ChartMark>, t: raktui.Theme, p: ChartPlot, spec: raktu
         let at = p.left + p.y.share(x) * p.wide
         if spec.grid { out.push(grid_line(t, ChartPt { x: at, y: CHART_TOP }, ChartPt { x: at, y: p.foot() }, x.abs() < 1.0e-9, spec.base)) }
     }
-    for x in p.y.levels { axis_words(mut out, t, spec.left_say(t, x), p.left + p.y.share(x) * p.wide, p.h - 6.0, .Middle) }
+    let words = spec.levels_said(t, p.y)
+    for i in 0..words.len() { axis_words(mut out, t, words[i].clone(), p.left + p.y.share(p.y.levels[i]) * p.wide, p.h - 6.0, .Middle) }
 }
 
 // Bars with a line
@@ -273,7 +282,7 @@ pub fn composed_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name:
     v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
         v.col("c", ui.Box {}) { v =>
             if spec.legend && series.len() > 1 { chart_legend(mut v, t, w, [s.label.clone() for s in series], series_inks(t, series), state, send) }
-            let run = run_layout(t, labels, series, state, spec, w.to_f64(), h.to_f64(), false, BAR_RIGHT)
+            let run = run_layout(t, labels, series, state, spec, w.to_f64(), h.to_f64(), false, BAR_RIGHT, .None)
             let now = chart_moving(mut v, t, v.scope_id().child("plot"), series, state, run.plot.y.ends(), run.plot.ends_right(), false)
             let sides = raktui.upright(mut v)
             v.stack("plot", ui.Box { style: sides, ..ui.Box.fixed(w, h) }) { v =>
@@ -293,6 +302,7 @@ fn composed_marks(t: raktui.Theme, run: RunLayout, labels: Vec<str>, series: Vec
     for r in spec.references { if !r.upright { let (a, b) = bar_reference(p, r, false); reference_rule(mut out, t, r, a, b) } }
     let bands = bands_along(n, p.left, p.wide, 0.64)
     let mids: Vec<f64> = [bands.mid(i) for i in 0..n]
+    moment_rules(mut out, t, p, spec.references, mids, false)
     for m in pick_axis_labels(labels, mids, 0.0, p.w) { label_mark(mut out, t, labels[m.index], mids[m.index], p.h - 6.0, m.anchor) }
     let bars: Vec<u64> = []
     for k in 0..series.len() { if state.shows(k) && !series[k].line { bars.push(k) } }
@@ -306,7 +316,7 @@ fn composed_marks(t: raktui.Theme, run: RunLayout, labels: Vec<str>, series: Vec
             let y1 = if s.right { p.at_right(x) } else { p.at(x) }
             let tall = (y1 - y0).abs()
             let ink = bar_ink(t, bars[j], s, i)
-            if tall > 0.0 && (t.manner.blocks > 0.0 || t.manner.overprint > 0.0 || t.manner.rimmed || t.manner.plot == "braille") { bar_block(mut out, t, bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall, if x < 0.0 { .Bottom } else { .Top }, ink, second_ink(t, ink)) }
+            if tall > 0.0 && (t.manner.blocks > 0.0 || t.manner.overprint > 0.0 || t.manner.rimmed || t.manner.plot == "braille") { bar_block(mut out, t, bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall, if x < 0.0 { .Bottom } else { .Top }, ink, beside_ink(t, ink, bars.len(), base)) }
             else if tall > 0.0 { out.push(ChartMark.Block { at: chart_rect(bands.bar_start(i) + j.to_f64() * (one + 3.0), std.f64.min(y0, y1), one, tall), ink, radius: std.f64.min(3.0, tall / 2.0).to_f32() }) }
         }
     }
@@ -319,6 +329,9 @@ fn composed_marks(t: raktui.Theme, run: RunLayout, labels: Vec<str>, series: Vec
         for q in pts { chart_dot(mut out, q.x, q.y, 3.25, t.surface(), ink, 1.75) }
     }
     for r in spec.references { if !r.upright { let (a, b) = bar_reference(p, r, false); reference_words(mut out, t, r, a, b, .Some(base)) } }
+    let named: Vec<ChartMark> = []
+    moment_words(mut named, t, p, spec.references, mids, false, out, base)
+    for m in move named { out.push(move m) }
     out
 }
 

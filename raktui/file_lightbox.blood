@@ -5,6 +5,9 @@ namespace raktui
 pub struct LightboxSpec {
     /// Beside the picture while two are compared; the next file without one.
     pub compare: Option<raktui.FileItem> = .None
+    /// The places that differ between the two that are compared, in their own pixels, from `raktui.changed_places`. Without it they are
+    /// shown side by side or one over the other, and not what changed.
+    pub changed: Option<Vec<ui.Rect>> = .None
     /// The current picture with `LightboxState.light` on it (`PictureLight.pixels`): the toolkit draws one only as it was
     /// given. Drawings need none.
     pub lit: Option<raktui.Picture> = .None
@@ -58,13 +61,20 @@ fn lightbox_box<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, 
     let own = std.f32.max(STAGE_LEAST, std.f32.min(most, inside + y * 2.0))
     let left = v.height() - (if full { 0.0 } else { MARGIN * 2.0 }) - p.edge.top - p.edge.bottom - above
     let (stage_h, strip_h) = lightbox_share(left, own, if many { least + t.part(raktui.parts.media.BOX_ITEM).h } else { 0.0 }, STAGE_LEAST, if many { least } else { 0.0 })
-    lightbox_stage(mut v, t, files, state, spec, StageRoom.of(wide, stage_h, inside, y), on)
-    if many { lightbox_strip(mut v, t, files, state, StageRoom.of(wide, strip_h, 0.0, y), on) }
-    lightbox_keys(mut v, state, many, on)
+    let (stage_most, _) = lightbox_share(left, std.f32.max(STAGE_LEAST, most), if many { least + t.part(raktui.parts.media.BOX_ITEM).h } else { 0.0 }, STAGE_LEAST, if many { least } else { 0.0 })
+    lightbox_stage(mut v, t, files, state, spec, StageRoom.of(wide, stage_h, inside, y, stage_most), on)
+    if many { lightbox_strip(mut v, t, files, state, StageRoom.of(wide, strip_h, 0.0, y, strip_h), on) }
+    lightbox_keys(mut v, state, many, f.is_picture() && lightbox_way(state, spec, files.len()) == .Some(.Slide), on)
     close_modal(mut v, t, move d, ModalSpec { close_label: "" }, .None)
 }
 
-fn lightbox_keys<Msg>(mut v: ui.View<Msg>, state: LightboxState, many: bool, on: |LightboxAct| -> Msg) {
+/// How two pictures are compared just now, if they are.
+fn lightbox_way(state: LightboxState, spec: LightboxSpec, count: u64) -> Option<raktui.CompareWay> {
+    if !state.compare || (spec.compare is .None && count < 2) { return .None }
+    .Some(if state.way == .Difference && spec.changed is .None { .Beside } else { state.way })
+}
+
+fn lightbox_keys<Msg>(mut v: ui.View<Msg>, state: LightboxState, many: bool, slides: bool, on: |LightboxAct| -> Msg) {
     let bare = ui.Mods {}
     let shift = ui.Mods { shift: true }
     v.key(.Char { ch: '+' }, bare, on(LightboxAct.Zoom { to: state.zoom + ZOOM_STEP }))
@@ -78,6 +88,13 @@ fn lightbox_keys<Msg>(mut v: ui.View<Msg>, state: LightboxState, many: bool, on:
         v.key(.Right, bare, on(LightboxAct.Pan { dx: 0.0 - PAN_STEP, dy: 0.0 }))
         v.key(.Up, bare, on(LightboxAct.Pan { dx: 0.0, dy: PAN_STEP }))
         v.key(.Down, bare, on(LightboxAct.Pan { dx: 0.0, dy: 0.0 - PAN_STEP }))
+    } else if slides {
+        // The files are still gone through with the two buttons.
+        for i in 0..2 {
+            let by = if i == 0 { LINE_STEP } else { LINE_LEAP }
+            v.key(.Left, ui.Mods { shift: i == 1 }, on(LightboxAct.Compared { act: .Step { by: 0.0 - by } }))
+            v.key(.Right, ui.Mods { shift: i == 1 }, on(LightboxAct.Compared { act: .Step { by } }))
+        }
     } else if many {
         v.key(.Left, bare, on(LightboxAct.Step { back: true }))
         v.key(.Right, bare, on(LightboxAct.Step { back: false }))
@@ -109,7 +126,8 @@ fn lightbox_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, f: raktui.FileItem,
             lightbox_tool(mut v, t, "in", t.say("Zoom in"), "+", "", 0u8, on(LightboxAct.Zoom { to: state.zoom + ZOOM_STEP }))
             if spec.compare is .Some(_) || count > 1 { lightbox_tool(mut v, t, "compare", t.say("Compare"), t.say("Compare"), "", if state.compare { ui.CHECKED } else { 0u8 }, on(LightboxAct.Compare)) }
             lightbox_tool(mut v, t, "adjust", t.say("Filters"), t.say("Filters"), "", if state.filters { ui.CHECKED } else { 0u8 }, on(LightboxAct.Filters))
-            lightbox_tool(mut v, t, "ruler", t.say("Ruler"), t.say("Ruler"), "", if state.ruler { ui.CHECKED } else { 0u8 }, on(LightboxAct.Ruler))
+            // Measured is one picture, or the first of two side by side.
+            if (lightbox_way(state, spec, count) ?? CompareWay.Beside) == .Beside { lightbox_tool(mut v, t, "ruler", t.say("Ruler"), t.say("Ruler"), "", if state.ruler { ui.CHECKED } else { 0u8 }, on(LightboxAct.Ruler)) }
         }
         if count > 1 {
             let q = t.part(raktui.parts.media.BOX_COUNT)
@@ -117,7 +135,8 @@ fn lightbox_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, f: raktui.FileItem,
         }
         if f.code.len() > 0 {
             let said = if state.copied { t.say("Copied") } else { t.say("Copy") }
-            lightbox_tool(mut v, t, "copy", said, said, if state.copied { raktui.icons.CHECK } else { raktui.icons.COPY }, 0u8, on(LightboxAct.Copy))
+            let pad = roomy(mut v, t.part(raktui.parts.media.BOX_TOOL), said, [t.say("Copied"), t.say("Copy")])
+            lightbox_tool(mut v, t, "copy", said, said, if state.copied { raktui.icons.CHECK } else { raktui.icons.COPY }, 0u8, on(LightboxAct.Copy), .Some(pad))
         }
         if spec.download { lightbox_tool(mut v, t, "get", t.say("Download"), t.say("Download"), raktui.icons.DOWNLOAD_SIMPLE, 0u8, on(LightboxAct.Download)) }
         let x = t.part(raktui.parts.media.BOX_CLOSE)
@@ -127,9 +146,9 @@ fn lightbox_tools<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, f: raktui.FileItem,
     }
 }
 
-fn lightbox_tool<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, words: str, glyph: str, flags: u8, move msg: Msg) {
+fn lightbox_tool<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, words: str, glyph: str, flags: u8, move msg: Msg, pad: Option<ui.Insets> = .None) {
     let skin = raktui.parts.media.BOX_TOOL
-    raktui.press(mut v, t, key, skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center }, name, flags, raktui.Wear { gives: .Some(true) }, move msg) { v, p, _ =>
+    raktui.press(mut v, t, key, skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: .Center, pad: pad ?? t.part(skin).insets() }, name, flags, raktui.Wear { gives: .Some(true), bg: if flags & ui.CHECKED != 0u8 { t.part(raktui.parts.media.BOX_ITEM_ON).bg } else { .None } }, move msg) { v, p, _ =>
         if glyph == raktui.icons.COPY { raktui.icon(mut v, "glyph", glyph, 13.0, p.fg) }
         else if glyph.len() > 0 { raktui.icon(mut v, "glyph", glyph, if glyph == raktui.icons.CHECK { 13.0 } else { 14.0 }, p.fg, .Bold) }
         raktui.text(mut v, "t", p, words)

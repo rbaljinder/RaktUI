@@ -1,0 +1,632 @@
+/// An answer made of parts. A model writes one JSON object a line, each a part of a screen, and the parts are drawn with the
+/// library's own components: `raktui.drawn_answer`. What comes from a model is not to be trusted, so everything here has a limit,
+/// and what cannot be read is counted and left out.
+namespace raktui
+
+/// How many parts an answer has at most, how long a line of it is, in bytes, and how deep parts stand in one another.
+const DRAWN_PARTS: u64 = 200
+const DRAWN_LINE: u64 = 65536
+const DRAWN_DEEP: u64 = 6
+const DRAWN_RAW: u64 = 1048576
+/// Bytes in one line of words and in a text, things in a list, sets in a chart, columns and rows in a table.
+const DRAWN_WORDS: u64 = 240
+const DRAWN_TEXT: u64 = 6000
+const DRAWN_THINGS: u64 = 60
+const DRAWN_SETS: u64 = 8
+const DRAWN_POINTS: u64 = 366
+const DRAWN_COLUMNS: u64 = 12
+const DRAWN_ROWS: u64 = 300
+/// A figure further from nought than this is no figure of an answer's: it is left out rather than drawn wrong.
+const DRAWN_FAR: f64 = 1.0e12
+
+/// One cell of a table. `figure` where it is a number, `tone` where it is to stand out.
+@derive(Eq)
+pub struct DrawnCell { pub said: str, pub figure: Option<f64> = .None, pub tone: Option<raktui.Tone> = .None }
+
+/// What a field of a part says, read and cut to size.
+@derive(Eq)
+pub enum DrawnValue {
+    Said(str)
+    Figure(f64)
+    On(bool)
+    Tone(raktui.Tone)
+    Tones(Vec<Option<raktui.Tone>>)
+    Many(Vec<str>)
+    Figures(Vec<Option<f64>>)
+    Rows(Vec<Vec<DrawnCell>>)
+    Things(Vec<DrawnThing>)
+}
+
+@derive(Eq)
+pub struct DrawnHas { pub name: str, pub value: DrawnValue }
+
+/// Something with named fields: one of a list's things.
+@derive(Eq)
+pub struct DrawnThing { pub has: Vec<DrawnHas> = [] }
+
+@derive(Eq)
+pub struct DrawnPart {
+    pub id: str
+    /// The part it stands in; empty for the answer itself.
+    pub within: str = ""
+    pub after: str = ""
+    pub kind: DrawnKind = .Words
+    /// The name of the app's own part, where it is one.
+    pub own: str = ""
+    pub thing: DrawnThing = DrawnThing {}
+    /// The line it was read from, for a kind that may come to mean something else: a block, or a name nobody knows yet.
+    wrote: str = ""
+    /// It may use the blocks numbered below this.
+    before: u64 = DRAWN_BLOCKS
+    /// Where it comes among those beside it, and whether it is there at all: what a block unfolded into can go again.
+    turn: u64 = 0
+    gone: bool = false
+    /// Why it cannot be drawn: an unknown kind, or a field that is missing. Empty when it can.
+    pub lacks: str = ""
+    /// The line it came in, and what was wrong with it: `DrawnAnswer.problems`.
+    line: u64 = 0
+    faults: Vec<str> = []
+}
+
+pub struct DrawnAnswer {
+    /// The app's own parts, which the reader knows beside the others, and what is wrong with them.
+    own: Vec<raktui.DrawnOwn> = []
+    /// The blocks it can use: those that were kept, and those it describes itself.
+    pub blocks: Vec<raktui.DrawnBlock> = []
+    wrong: str = ""
+    pub parts: Vec<DrawnPart> = []
+    /// Nothing more will come.
+    pub whole: bool = false
+    /// Lines that were no part and no words, and parts over the limit.
+    pub lost: u64 = 0
+    /// All that came, as it came: what a model is told it said. No more than `DRAWN_RAW` of it.
+    pub raw: str = ""
+    /// The half line that waits for the rest of itself.
+    rest: str = ""
+    /// The line being read is longer than a line may be.
+    skips: bool = false
+    /// The part that plain words are being added to.
+    plain: Option<u64> = .None
+    turns: u64 = 0
+    /// The line being read, the last that was no JSON, and what was wrong with those that became no part.
+    line: u64 = 0
+    split: u64 = 0
+    faults: Vec<DrawnProblem> = []
+    /// It was cut short: what it promised and did not send is no mistake.
+    cut: bool = false
+    /// The parts of the answer itself, and of each part, in the order they are drawn.
+    top: Vec<u64> = []
+    kids: Vec<Vec<u64>> = []
+}
+
+/// An empty answer that may hold parts of the app's own and blocks that were kept.
+pub fn DrawnAnswer.with(own: Vec<raktui.DrawnOwn>, kept: Vec<str>) -> DrawnAnswer {
+    let a = DrawnAnswer { own: own.clone(), wrong: drawn_wrong(own) }
+    a.learn(kept)
+    a
+}
+
+/// A whole answer at once.
+pub fn DrawnAnswer.of(lines: str) -> DrawnAnswer {
+    let a = DrawnAnswer {}
+    a.feed(lines)
+    a.end()
+    a
+}
+
+/// Takes the next piece of the answer, cut wherever it was. Every line that is whole now becomes a part; a half one waits.
+pub fn DrawnAnswer.feed(mut a: DrawnAnswer, piece: str) {
+    if a.raw.len() + piece.len() <= DRAWN_RAW { a.raw.push(piece) }
+    let changed = false
+    let from: u64 = 0
+    for i in 0..piece.len() {
+        if piece.byte(i) != '\n' { continue }
+        a.keep(piece[from..i])
+        from = i + 1
+        let line = std.mem.take(mut a.rest)
+        a.line += 1
+        if a.skips { a.too_long() } else if a.read(line) { changed = true }
+        a.skips = false
+    }
+    a.keep(piece[from..piece.len()])
+    if changed { a.arrange() }
+}
+
+/// Nothing more will come: the last line counts without its end, and parts whose place never came stand at the foot.
+pub fn DrawnAnswer.end(mut a: DrawnAnswer) {
+    let line = std.mem.take(mut a.rest)
+    a.line += 1
+    if a.skips { a.too_long() } else { let _ = a.read(line) }
+    a.skips = false
+    a.whole = true
+    a.arrange()
+}
+
+/// Nothing more will come because it was cut short, by whoever asked or by the line. What it was in the midst of is no fault of
+/// the answer's.
+pub fn DrawnAnswer.stop(mut a: DrawnAnswer) {
+    let lost = a.lost
+    let faults = a.faults.len()
+    a.cut = true
+    a.end()
+    a.lost = lost
+    a.faults.truncate(faults)
+}
+
+fn DrawnAnswer.too_long(mut a: DrawnAnswer) {
+    a.lost += 1
+    a.fault("the line is longer than $DRAWN_LINE bytes, so nothing of it was read: split it into several parts")
+}
+
+fn DrawnAnswer.keep(mut a: DrawnAnswer, some: str) {
+    if a.skips { return }
+    if a.rest.len() + some.len() > DRAWN_LINE {
+        a.rest = ""
+        a.skips = true
+    } else { a.rest.push(some) }
+}
+
+/// Whether anything can be seen of it.
+pub fn DrawnAnswer.is_empty(a: DrawnAnswer) -> bool { a.top.len() == 0 }
+
+pub fn DrawnAnswer.find(a: DrawnAnswer, id: str) -> Option<u64> {
+    for i in 0..a.parts.len() { if !a.parts[i].gone && a.parts[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// One line. True when it changed the answer.
+fn DrawnAnswer.read(mut a: DrawnAnswer, line: str) -> bool {
+    let said = line.trim()
+    // Some write a code fence or a list round the lines all the same.
+    if said.len() == 0 {
+        if a.plain is .Some(i) { a.parts[i].more("\n") }
+        return false
+    }
+    if said.starts_with("```") || said == "[" || said == "]" || said == "]," { return false }
+    let first = said.byte(0)
+    if first == '{' || first == '[' {
+        a.plain = .None
+        let body: view str = if said.ends_with(",") { said[0..said.len() - 1] } else { said }
+        let got = std.json.Value.parse(body.to_owned()) catch { _ => {
+            a.broken(said)
+            return false
+        } }
+        if got is .List { items } {
+            for i in 0..items.len() { a.take(items.get(i)) }
+        } else { a.take(got) }
+        return true
+    }
+    // A piece of an object that was broken over several lines says nothing to a reader.
+    if first == '"' || first == '}' || first == ']' {
+        a.broken(said)
+        return false
+    }
+    a.words(said)
+    true
+}
+
+/// A line that is no object is words, as part of the answer as anything.
+fn DrawnAnswer.words(mut a: DrawnAnswer, said: str) {
+    if a.plain is .Some(i) {
+        a.parts[i].more(said)
+        return
+    }
+    let turn = a.next()
+    a.plain = a.put(DrawnPart { id: "~${a.turns - 1}", turn, thing: DrawnThing { has: [DrawnHas { name: "text", value: .Said("${drawn_clean(said, DRAWN_TEXT, true)}\n") }] } })
+}
+
+fn DrawnPart.more(mut p: DrawnPart, said: str) {
+    let was = p.thing.say("text")
+    if was.len() + said.len() < DRAWN_TEXT { p.thing.has = [DrawnHas { name: "text", value: .Said("$was${drawn_clean(said, DRAWN_TEXT, true)}\n") }] }
+}
+
+/// Reads one object as a part, which takes the place of the one with its id.
+fn DrawnAnswer.take(mut a: DrawnAnswer, v: std.json.Value) {
+    if !v.is_object() {
+        a.lost += 1
+        a.fault("`${drawn_brief(v.encode())}` is no part: a part is an object with a `kind`")
+        return
+    }
+    if v.get_view("block") is .Some(_) && v.get_view("kind") is .None {
+        a.define(v, false)
+        return
+    }
+    let id = drawn_id(v, "id")
+    let turn = a.next()
+    let p = a.part_of(v, if id.len() > 0 { id } else { "~${a.turns - 1}" }, DRAWN_BLOCKS)
+    p.turn = turn
+    p.line = a.line
+    if a.find(p.id) is .Some(i) {
+        // One that does not say where it stands stays where it was.
+        if v.get_view("in") is .None { p.within = a.parts[i].within.clone() }
+        if v.get_view("after") is .None { p.after = a.parts[i].after.clone() }
+        p.turn = a.parts[i].turn
+    }
+    if a.put(move p) is .Some(i) { a.unfold_all(i) } else { a.fault("the answer has more than $DRAWN_PARTS parts, so ${if id.len() > 0 { "`${drawn_brief(id)}`" } else { "this one" }} was left out: say more with fewer, such as a table in place of many cards") }
+}
+
+/// The turn of the next part that is written. Those of a block count from nought, by themselves.
+fn DrawnAnswer.next(mut a: DrawnAnswer) -> u64 {
+    a.turns += 1
+    a.turns + DRAWN_BLOCK_PARTS
+}
+
+/// Puts a part where the one with its id is, or in a free place, and says where. A part keeps its number, so that what was
+/// pressed a moment ago is still that.
+fn DrawnAnswer.put(mut a: DrawnAnswer, move p: DrawnPart) -> Option<u64> {
+    let free: Option<u64> = .None
+    for i in 0..a.parts.len() {
+        if a.parts[i].id == p.id {
+            a.parts[i] = move p
+            return .Some(i)
+        }
+        if a.parts[i].gone && free is .None { free = .Some(i) }
+    }
+    if a.parts.len() < DRAWN_PARTS {
+        a.parts.push(move p)
+        return .Some(a.parts.len() - 1)
+    }
+    if free is .Some(i) { a.parts[i] = move p } else { a.lost += 1 }
+    free
+}
+
+/// An id as it was written. The parts a block unfolds into have a `/` in theirs, which no other can have.
+fn drawn_id(v: std.json.Value, name: str) -> str { drawn_word(v, name).replace("/", "-") }
+
+fn drawn_word(v: std.json.Value, name: str) -> str {
+    let .Some(x) = v.get_view(name) else { return "" }
+    match drawn_value(x, .Line, "") { .Some(.Said(s)) => s.clone(), _ => "" }
+}
+
+/// `before`: the first block it may not use.
+fn DrawnAnswer.part_of(a: DrawnAnswer, v: std.json.Value, id: str, before: u64) -> DrawnPart {
+    let within = drawn_id(v, "in")
+    let p = DrawnPart { id: id.clone(), within: if within == "root" { "" } else { within }, after: drawn_id(v, "after"), before }
+    let named = drawn_word(v, "kind")
+    let .Some(kind) = drawn_kind(named) else {
+        for x in a.own {
+            if x.name != named { continue }
+            p.kind = .Own
+            p.own = named.clone()
+            let (thing, lacks) = drawn_fields(v, x.takes)
+            p.thing = move thing
+            p.lacks = move lacks
+            p.faults = drawn_faults(v, x.takes, "`$named`", true)
+            return p
+        }
+        p.own = named.clone()
+        p.wrote = v.encode()
+        for i in 0..a.blocks.len() {
+            let b = a.blocks[i]
+            if b.name != named { continue }
+            if b.lacks.len() > 0 { 
+                p.lacks = b.lacks.clone()
+                p.faults = ["it uses the block `$named`, which cannot be used: ${b.lacks}"]
+            } else if i >= before {
+                p.lacks = "a block can only use blocks from before it"
+                p.faults = ["it uses the block `$named`, which was described after it: describe that one first"]
+            } else {
+                p.kind = .Made
+                let (thing, lacks) = drawn_fields(v, b.takes)
+                p.thing = move thing
+                p.lacks = move lacks
+                p.faults = drawn_faults(v, b.takes, "`$named`", true)
+            }
+            return p
+        }
+        p.lacks = if named.len() > 0 { "there is no kind `$named`" } else { "it does not say its kind" }
+        p.faults = ["${if named.len() > 0 { "there is no kind `${drawn_brief(named)}`" } else { "it does not say its `kind`" }}: use one of ${a.kinds_said(before)}"]
+        return p
+    }
+    p.kind = kind
+    let (thing, lacks) = drawn_fields(v, kind.takes())
+    p.thing = move thing
+    p.lacks = move lacks
+    p.faults = drawn_faults(v, kind.takes(), "`$named`", true)
+    if p.lacks.len() == 0 {
+        p.lacks = p.wrong()
+        if p.lacks.len() == 0 { for said in p.uneven() { p.faults.push(said.clone()) } }
+        let said = if p.lacks.len() == 0 { "" } else if kind == .Slider { "its `max` is not over its `min`: write the larger one as `max`" } else if v.get_view("values") is .None && v.get_view("series") is .None { "it has neither `values` nor `series`: write ${drawn_like(.Numbers, "")} as `values`" } else if p.lacks == "it has no `labels`" { "it has neither `labels` nor `times`: write ${drawn_like(.Lines, "")} as `labels`, or when each value was read as `times`" } else { "" }
+        if said.len() > 0 { p.faults.push(said) }
+    }
+    p
+}
+
+/// Whether its readings have times, its own or those of its series.
+fn DrawnThing.timed(x: DrawnThing) -> bool {
+    if x.many("times").len() > 0 { return true }
+    for one in x.things("series") { if one.many("times").len() > 0 { return true } }
+    false
+}
+
+/// What is wrong with a part that has every field it needs.
+fn DrawnPart.wrong(p: DrawnPart) -> str {
+    match p.kind {
+        .Bars | .Lines => if p.thing.figures("values").len() == 0 && p.thing.things("series").len() == 0 { "it has no `values`" } else if p.kind == .Lines && p.thing.many("labels").len() == 0 && !p.thing.timed() { "it has no `labels`" } else { "" }
+        .Slider => if (p.thing.figure("max") ?? 0.0) > (p.thing.figure("min") ?? 0.0) { "" } else { "its `max` is not over its `min`" }
+        _ => ""
+    }
+}
+
+/// The fields of `takes` in an object, and the first that is needed and not there.
+fn drawn_fields(v: std.json.Value, takes: Vec<DrawnTake>) -> (DrawnThing, str) {
+    let out = DrawnThing {}
+    let lacks = ""
+    for f in takes {
+        let got: Option<DrawnValue> = match v.get_view(f.name) { .Some(x) => drawn_value(x, f.takes, f.of), .None => .None }
+        match move got {
+            .Some(value) => out.has.push(DrawnHas { name: f.name.clone(), value: move value })
+            .None => if f.need && lacks.len() == 0 { lacks = "it has no `${f.name}`" }
+        }
+    }
+    (move out, move lacks)
+}
+
+/// A value as a field takes it, or nothing where it is something else.
+fn drawn_value(v: std.json.Value, takes: DrawnTakes, of: str) -> Option<DrawnValue> {
+    match takes {
+        .Line => drawn_said(v, false)
+        .Text => drawn_said(v, true)
+        .Number => match drawn_figure(v) { .Some(x) => .Some(.Figure(x)), .None => .None }
+        .Flag => match v { .Bool { value } => .Some(.On(value)), .Str { value } => if value == "true" { .Some(.On(true)) } else if value == "false" { .Some(.On(false)) } else { .None }, _ => .None }
+        .Day => match v { .Str { value } => match date_of(value.trim()) { .Some(n) => .Some(.Said(date_iso(n))), .None => .None }, _ => .None }
+        .Tone => match drawn_tone(v) { .Some(tone) => .Some(.Tone(tone)), .None => .None }
+        .Tones => {
+            let out: Vec<Option<raktui.Tone>> = []
+            let some = false
+            for i in 0..std.num.min(v.len(), DRAWN_POINTS) {
+                let .Some(one) = v.at_view(i) else { break }
+                let tone = drawn_tone(one)
+                if tone is .Some(_) { some = true }
+                out.push(tone)
+            }
+            if some { .Some(.Tones(move out)) } else { .None }
+        }
+        .Word => {
+            let .Str { value } = v else { return .None }
+            for one in of.split(" ") { if one == value { return .Some(.Said(one.clone())) } }
+            .None
+        }
+        .Lines => {
+            // One alone is a list of one.
+            if !v.is_array() { return match drawn_said(v, false) { .Some(.Said(s)) => .Some(.Many([s.clone()])), _ => .None } }
+            let out: Vec<str> = []
+            for i in 0..std.num.min(v.len(), DRAWN_POINTS) {
+                let .Some(one) = v.at_view(i) else { break }
+                out.push(match drawn_said(one, false) { .Some(.Said(s)) => s.clone(), _ => "" })
+            }
+            if out.len() > 0 { .Some(.Many(move out)) } else { .None }
+        }
+        .Numbers => {
+            let out: Vec<Option<f64>> = []
+            let some = false
+            for i in 0..std.num.min(v.len(), DRAWN_POINTS) {
+                let .Some(one) = v.at_view(i) else { break }
+                let x = drawn_figure(one)
+                if x is .Some(_) { some = true }
+                out.push(x)
+            }
+            if some { .Some(.Figures(move out)) } else { .None }
+        }
+        .Rows => {
+            if !v.is_array() { return .None }
+            let out: Vec<Vec<DrawnCell>> = []
+            for i in 0..std.num.min(v.len(), DRAWN_ROWS) {
+                let .Some(row) = v.at_view(i) else { break }
+                if !row.is_array() { continue }
+                let cells: Vec<DrawnCell> = []
+                for n in 0..std.num.min(row.len(), DRAWN_COLUMNS) { if row.at_view(n) is .Some(cell) { cells.push(drawn_cell(cell)) } }
+                out.push(move cells)
+            }
+            .Some(.Rows(move out))
+        }
+        .Things => {
+            if !v.is_array() { return .None }
+            let takes = drawn_thing(of)
+            let out: Vec<DrawnThing> = []
+            for i in 0..std.num.min(v.len(), if of == "series" { DRAWN_SETS } else { DRAWN_THINGS }) {
+                let .Some(one) = v.at_view(i) else { break }
+                if one.is_object() {
+                    let (thing, lacks) = drawn_fields(one, takes)
+                    if lacks.len() == 0 { out.push(move thing) }
+                } else if takes.len() > 0 && (takes.len() == 1 || !takes[1].need) && drawn_said(one, false) is .Some(said) { out.push(DrawnThing { has: [DrawnHas { name: takes[0].name.clone(), value: said.clone() }] }) }
+            }
+            if out.len() > 0 { .Some(.Things(move out)) } else { .None }
+        }
+    }
+}
+
+fn drawn_said(v: std.json.Value, long: bool) -> Option<DrawnValue> {
+    let said = match v {
+        .Str { value } => drawn_clean(value, if long { DRAWN_TEXT } else { DRAWN_WORDS }, long)
+        .Number { .. } => match drawn_figure(v) { .Some(x) => chart_exact(x), .None => "" }
+        .Bool { value } => if value { "Yes" } else { "No" }
+        // A list where words belong is read out.
+        .List { items } => {
+            let all: Vec<str> = []
+            for i in 0..std.num.min(items.len(), DRAWN_COLUMNS) { if !items[i].is_array() && drawn_said(items[i], false) is .Some(.Said(one)) { all.push(one.clone()) } }
+            drawn_clean(std.text.join(all, ", "), DRAWN_WORDS, false)
+        }
+        _ => ""
+    }
+    if said.len() > 0 { .Some(.Said(move said)) } else { .None }
+}
+
+fn drawn_figure(v: std.json.Value) -> Option<f64> {
+    let x: f64 = match v {
+        .Number { .. } => v.as_f64() ?? std.f64.INFINITY
+        .Str { value } => if value.len() > 24 { std.f64.INFINITY } else { std.num.parse_f64(value.trim()) ?? std.f64.INFINITY }
+        _ => std.f64.INFINITY
+    }
+    if std.f64.is_finite(x) && x.abs() <= DRAWN_FAR { .Some(x) } else { .None }
+}
+
+fn drawn_tone(v: std.json.Value) -> Option<raktui.Tone> {
+    let .Str { value } = v else { return .None }
+    match value {
+        "neutral" => .Some(.Neutral)
+        "info" => .Some(.Info)
+        "good" | "success" => .Some(.Good)
+        "warning" => .Some(.Warning)
+        "critical" | "danger" | "error" => .Some(.Critical)
+        "accent" => .Some(.Accent)
+        _ => .None
+    }
+}
+
+fn drawn_cell(v: std.json.Value) -> DrawnCell {
+    if v.is_object() {
+        let tone: Option<raktui.Tone> = match v.get_view("tone") { .Some(x) => drawn_tone(x), .None => .None }
+        let said = match v.get_view("text") { .Some(x) => drawn_cell_words(x), .None => "" }
+        return DrawnCell { said, tone, figure: match v.get_view("text") { .Some(x) if x.is_number() => drawn_figure(x), _ => .None } }
+    }
+    DrawnCell { said: drawn_cell_words(v), figure: if v.is_number() { drawn_figure(v) } else { .None } }
+}
+
+fn drawn_cell_words(v: std.json.Value) -> str {
+    match v {
+        .Bool { value } => if value { "Yes" } else { "No" }
+        _ => match drawn_said(v, false) { .Some(.Said(s)) => s.clone(), _ => "" }
+    }
+}
+
+/// Words fit to be drawn: at most `most` bytes, without control letters or the marks that turn the direction of what follows,
+/// with which words can be made to say something else than they are. On one line unless `long`.
+fn drawn_clean(said: str, most: u64, long: bool) -> str {
+    let out = ""
+    let from: u64 = 0
+    let at: u64 = 0
+    let end = said.len()
+    if end > most { end = said.floor_char_boundary(most) }
+    while at < end {
+        let d = std.text.decode_char(said, at)
+        let next = at + (if d.len > 0 { d.len } else { 1 })
+        let c = d.c
+        let bad = c < 32 || c == 127 || (c >= 0x202A && c <= 0x202E) || (c >= 0x2066 && c <= 0x2069) || c == 0x2028 || c == 0x2029
+        if bad && !(long && c == '\n') {
+            out.push(said[from..at])
+            if c == '\n' || c == '\t' { out.push(" ") }
+            from = next
+        }
+        at = next
+    }
+    out.push(said[from..end])
+    if said.len() > most { out.push("…") }
+    if long { out } else { out.trim() }
+}
+
+// What a part says
+
+fn DrawnThing.get(x: DrawnThing, name: str) -> Option<view DrawnValue> {
+    for i in 0..x.has.len() { if x.has[i].name == name { return .Some(x.has[i].value) } }
+    .None
+}
+
+pub fn DrawnThing.say(x: DrawnThing, name: str) -> str { match x.get(name) { .Some(.Said(s)) => s.clone(), _ => "" } }
+
+pub fn DrawnThing.figure(x: DrawnThing, name: str) -> Option<f64> { match x.get(name) { .Some(.Figure(n)) => .Some(n), _ => .None } }
+
+/// Whether it says no, which is not the same as saying nothing.
+fn DrawnThing.off(x: DrawnThing, name: str) -> bool { match x.get(name) { .Some(.On(b)) => !b, _ => false } }
+
+/// Its value as words, in the unit it says, where it is a number that has one.
+fn DrawnThing.said_in(x: DrawnThing, t: raktui.Theme) -> str {
+    let said = x.say("value")
+    let (unit, places) = (x.say("unit"), raktui.drawn_places(x.figure("decimals")))
+    if unit.len() == 0 && places is .None { return said }
+    match drawn_grouped(said) { .Some(n) => raktui.in_unit(t, n, unit, places), .None => said }
+}
+
+/// The number words say, its thousands apart or not.
+fn drawn_grouped(said: str) -> Option<f64> {
+    let plain = said.replace(",", "")
+    if plain.len() == said.len() || raktui.grouped(plain) == said { raktui.read_chart_value(plain).value } else { .None }
+}
+
+pub fn DrawnThing.on(x: DrawnThing, name: str) -> bool { match x.get(name) { .Some(.On(b)) => b, _ => false } }
+
+pub fn DrawnThing.tone(x: DrawnThing) -> Option<raktui.Tone> { match x.get("tone") { .Some(.Tone(tone)) => .Some(tone), _ => .None } }
+
+pub fn DrawnThing.many(x: DrawnThing, name: str) -> Vec<str> { match x.get(name) { .Some(.Many(all)) => all.clone(), _ => [] } }
+
+pub fn DrawnThing.figures(x: DrawnThing, name: str) -> Vec<Option<f64>> { match x.get(name) { .Some(.Figures(all)) => all.clone(), _ => [] } }
+
+fn DrawnThing.tones(x: DrawnThing) -> Vec<Option<raktui.Tone>> { match x.get("tones") { .Some(.Tones(all)) => all.clone(), _ => [] } }
+
+pub fn DrawnThing.rows(x: DrawnThing) -> Vec<Vec<DrawnCell>> { match x.get("rows") { .Some(.Rows(all)) => all.clone(), _ => [] } }
+
+pub fn DrawnThing.things(x: DrawnThing, name: str) -> Vec<DrawnThing> { match x.get(name) { .Some(.Things(all)) => all.clone(), _ => [] } }
+
+// Where the parts stand
+
+/// No part: the answer itself.
+const DRAWN_TOP: u64 = 4294967295
+/// The part it is to stand in has not come.
+const DRAWN_WAITS: u64 = 4294967294
+
+/// Works out who stands in whom, and in what order. Nobody is left out for a wrong place: a part in one that holds nothing
+/// stands beside that, one of a ring stands in the answer itself, and one too deep stands as deep as it may.
+fn DrawnAnswer.arrange(mut a: DrawnAnswer) {
+    let n = a.parts.len()
+    let up: Vec<u64> = []
+    for i in 0..n {
+        if a.parts[i].gone { up.push(DRAWN_WAITS) } else if a.parts[i].within.len() == 0 { up.push(DRAWN_TOP) } else { up.push(a.find(a.parts[i].within) ?? (if a.whole { DRAWN_TOP } else { DRAWN_WAITS })) }
+    }
+    for i in 0..n {
+        let steps: u64 = 0
+        while up[i] < n && !a.holds(up[i]) && steps <= n {
+            up[i] = up[up[i]]
+            steps += 1
+        }
+        if steps > n { up[i] = DRAWN_TOP }
+    }
+    for i in 0..n {
+        let at = up[i]
+        let steps: u64 = 0
+        while at < n && at != i && steps <= n {
+            at = up[at]
+            steps += 1
+        }
+        if at == i { up[i] = DRAWN_TOP }
+    }
+    for i in 0..n {
+        let way: Vec<u64> = []
+        let at = up[i]
+        while at < n && way.len() <= n {
+            way.push(at)
+            at = up[at]
+        }
+        if way.len() > DRAWN_DEEP { up[i] = way[way.len() - DRAWN_DEEP] }
+    }
+    let after = [if a.parts[i].after.len() == 0 { DRAWN_TOP } else { a.find(a.parts[i].after) ?? DRAWN_TOP } for i in 0..n]
+    let seq: Vec<u64> = [i for i in 0..n if !a.parts[i].gone]
+    seq.sort_by { x, y => if a.parts[x].turn == a.parts[y].turn { x.cmp(y) } else { a.parts[x].turn.cmp(a.parts[y].turn) } }
+    a.top = drawn_order(seq, up, after, DRAWN_TOP)
+    a.kids = [if a.holds(i) { drawn_order(seq, up, after, i) } else { [] } for i in 0..n]
+}
+
+fn DrawnAnswer.holds(a: DrawnAnswer, i: u64) -> bool { a.parts[i].kind.holds() && a.parts[i].lacks.len() == 0 }
+
+/// The parts in `of`, in the order of `seq`, but each that names one of the others right after that.
+fn drawn_order(seq: Vec<u64>, up: Vec<u64>, after: Vec<u64>, of: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let later: Vec<u64> = []
+    for i in seq {
+        if up[i] != of { continue }
+        if after[i] < up.len() && after[i] != i && up[after[i]] == of { later.push(i) } else { out.push(i) }
+    }
+    while later.len() > 0 {
+        let left: Vec<u64> = []
+        for i in later {
+            let at = out.find_index({ x => x == after[i] })
+            if at is .Some(k) { try { out.insert(k + 1, i)? } catch { _ => left.push(i) } } else { left.push(i) }
+        }
+        // Those that only name each other keep the order they came in.
+        if left.len() == later.len() {
+            for i in left { out.push(i) }
+            break
+        }
+        later = move left
+    }
+    out
+}

@@ -1,11 +1,13 @@
 // Draws site/pictures/share.png, the card a link to the site shows where it is shared: `node site/share.mjs`, after site/build.py.
 import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 const { chromium } = createRequire(import.meta.url)('playwright');
 const root = fileURLToPath(new URL('..', import.meta.url));
 const data = (path, type) => `data:${type};base64,${readFileSync(root + path).toString('base64')}`;
 const mark = readFileSync(root + 'site/brand/raktui-white.svg', 'utf8').replace('<svg ', '<svg height="64" ');
+execFileSync('python3', [`${root}tools/cuts.py`, 'barlowsc_600_-_0_0_-', 'barlow_500_-_0_0_-']);
 const face = (name, weight) => `@font-face{font-family:Barlow${weight};src:url(${data(`assets/fonts/${name}.ttf`, 'font/ttf')})}`;
 const window = name => `<img src="${data(`site/out/pictures/window/${name}.webp`, 'image/webp')}">`;
 const page = `<style>${face('barlowsc_600_-_0_0_-', 700)}${face('barlow_500_-_0_0_-', 500)}

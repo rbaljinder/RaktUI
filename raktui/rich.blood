@@ -20,6 +20,9 @@ pub struct Run {
     pub caret: bool = false
 }
 
+/// The key of the column its lines stand in.
+const RICH_LINES: str = "lines"
+
 /// A piece of one run on one line.
 struct RichBit { run: u64, said: str }
 
@@ -27,20 +30,19 @@ struct RichBit { run: u64, said: str }
 /// `p` gives the line height, which a taller chip stretches, and where the lines stand; every run should be of its size.
 pub fn rich<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, runs: Vec<Run>) {
     let room = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
-    let lines = rich_lines(runs, room) { said, i =>
-        let q = t.part(runs[i].part)
-        if runs[i].caret { return q.margin.left + q.w }
-        v.measure_text(said, q.font()) + (if runs[i].chip { q.margin.left + q.insets().left + q.insets().right + rich_dot(t, runs[i]) } else { 0.0 })
-    }
+    let lines = rich_lines(runs, room) { said, i => rich_width(mut v, t, runs[i], said) }
     let all = ""
     for r in runs { all.push(r.said) }
     // Words that run from left to right do so on a page read from the right too, from its own side.
-    let turned = v.is_read_from_right()
+    let turned = raktui.from_right(v)
     let against = words_against(v, all)
     let sides = if against { raktui.upright(mut v) } else { ui.StyleId.none() }
+    // What is drawn is turned over by the page or not at all.
+    let leftward = if turned { !against } else { rich_leftward(all) }
+    let flips = turned && !against
     v.stack(key, ui.Box {}) { v =>
         v.describe(0u8, all)
-        v.col("lines", ui.Box { style: sides }) { v =>
+        v.col(RICH_LINES, ui.Box { style: sides }) { v =>
             for n in 0..lines.len() {
                 let tall = p.line()
                 let hung = false
@@ -52,17 +54,27 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part,
                     if runs[bit.run].drop is .Some(_) { hung = true }
                 }
                 v.row_ix(n, ui.Box { h: .Fixed { pt: tall }, align: if hung { .Start } else { .Center }, justify: if p.center { .Center } else if against { .End } else { .Start } }) { v =>
+                    let hang: ui.Align = if hung { .Start } else { .Center }
+                    let line = rich_sides(lines[n], runs, leftward)
+                    if !flips && !line.find_index({ one => one.leftward }).is_none() {
+                        rich_mixed(mut v, t, p, line, runs, leftward, hang)
+                        return
+                    }
+                    if !flips {
+                        for i in 0..lines[n].len() { rich_bit(mut v, t, p, i, lines[n][i], runs[lines[n][i].run]) }
+                        return
+                    }
                     let i: u64 = 0
-                    while i < lines[n].len() {
+                    while i < line.len() {
                         // Latin words one after another in a line read from the right stand in their own order.
-                        let end = if turned && !against { rich_latin(lines[n], i) } else { i + 1 }
+                        let end = rich_group(line, i, true)
                         if end > i + 1 {
                             let from = i
                             let own = raktui.upright(mut v)
-                            v.row("latin$i", ui.Box { style: own, w: .Hug, h: .Fill, align: if hung { .Start } else { .Center } }) { v =>
-                                for at in from..end { rich_bit(mut v, t, p, at, lines[n][at], runs[lines[n][at].run]) }
+                            v.row("latin$i", ui.Box { style: own, w: .Hug, h: .Fill, align: hang }) { v =>
+                                for at in from..end { rich_bit(mut v, t, p, at, line[at].bit, runs[line[at].bit.run]) }
                             }
-                        } else { rich_bit(mut v, t, p, i, lines[n][i], runs[lines[n][i].run]) }
+                        } else { rich_bit(mut v, t, p, i, line[i].bit, runs[line[i].bit.run]) }
                         i = end
                     }
                 }
@@ -71,18 +83,126 @@ pub fn rich<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part,
     }
 }
 
-/// Where the Latin pieces of a line that begin with the one at `from` end; the next piece, if that is not Latin or stands alone.
-fn rich_latin(line: [RichBit], from: u64) -> u64 {
-    let end = from + 1
-    if line_leftward(line[from].said, Line { from: 0, to: line[from].said.len() }) != .Some(false) { return end }
-    for i in end..line.len() {
-        match line_leftward(line[i].said, Line { from: 0, to: line[i].said.len() }) {
-            .Some(false) => { end = i + 1 }
-            .Some(true) => { break }
-            .None => {}
+/// Whether a paragraph on a page read from the left is itself read from the right: it begins so, and most of its letters are. A sentence that only
+/// begins with a name from there is read as the page is.
+fn rich_leftward(said: str) -> bool {
+    if line_leftward(said, Line { from: 0, to: said.len() }) != .Some(true) { return false }
+    let owned = std.bytes.of_str(said)
+    let (left, right): (u64, u64) = (0, 0)
+    let at: u64 = 0
+    while at < said.len() {
+        let (c, step) = ui.utf8_scalar(owned.view_of(), at, said.len())
+        if step == 0 { break }
+        let kind = ui.bidi_class(c)
+        if kind == ui.tokens.BIDI_L { left += 1 }
+        if kind == ui.tokens.BIDI_R || kind == ui.tokens.BIDI_AL { right += 1 }
+        at += step
+    }
+    right > left
+}
+
+/// A piece of a line that runs one way, and whether from the right.
+struct RichSide { bit: RichBit, leftward: bool }
+
+/// The pieces of a line cut where the direction of its words changes, on a line that begins at the right where `leftward`: the Unicode rules in
+/// their simple form. Digits after words from the right go with those, signs and spaces between two pieces of one direction with them, and the
+/// others with the line. A chip is one thing.
+fn rich_sides(line: [RichBit], runs: [Run], leftward: bool) -> Vec<RichSide> {
+    let marks: Vec<RichMark> = []
+    let last = leftward
+    for i in 0..line.len() {
+        let said = line[i].said
+        if runs[line[i].run].chip || runs[line[i].run].caret {
+            let way = line_leftward(said, Line { from: 0, to: said.len() })
+            marks.push(RichMark { bit: i, from: 0, to: said.len(), way })
+            last = way ?? last
+            continue
+        }
+        let owned = std.bytes.of_str(said)
+        let at: u64 = 0
+        while at < said.len() {
+            let (c, step) = ui.utf8_scalar(owned.view_of(), at, said.len())
+            if step == 0 { break }
+            let kind = ui.bidi_class(c)
+            let way: Option<bool> = if kind == ui.tokens.BIDI_L { .Some(false) } else if kind == ui.tokens.BIDI_R || kind == ui.tokens.BIDI_AL { .Some(true) }
+                else if kind == ui.tokens.BIDI_EN { .Some(last) } else if kind == ui.tokens.BIDI_AN { .Some(true) }
+                // An accent is its letter's.
+                else if kind == ui.tokens.BIDI_NSM && marks.len() > 0 { marks[marks.len() - 1].way } else { .None }
+            if kind != ui.tokens.BIDI_EN && kind != ui.tokens.BIDI_AN { last = way ?? last }
+            marks.push(RichMark { bit: i, from: at, to: at + step, way })
+            at += step
         }
     }
+    let out: Vec<RichSide> = []
+    let before = leftward
+    let i: u64 = 0
+    while i < marks.len() {
+        let end = i
+        while end < marks.len() && marks[end].way is .None { end += 1 }
+        if end > i {
+            let after = if end < marks.len() { marks[end].way ?? leftward } else { leftward }
+            for k in i..end { marks[k].way = .Some(if before == after { before } else { leftward }) }
+            i = end
+            continue
+        }
+        before = marks[i].way ?? leftward
+        i += 1
+    }
+    for m in 0..marks.len() {
+        let one = marks[m]
+        let way = one.way ?? leftward
+        let said = line[one.bit].said[one.from..one.to].clone()
+        let n = out.len()
+        if n > 0 && marks[m - 1].bit == one.bit && out[n - 1].leftward == way { out[n - 1].bit.said.push(said) }
+        else { out.push(RichSide { bit: RichBit { run: line[one.bit].run, said }, leftward: way }) }
+    }
+    out
+}
+
+/// A letter of piece `bit`, or a chip whole, and which way it runs, if it says.
+@derive(Copy)
+struct RichMark { bit: u64, from: u64, to: u64, way: Option<bool> }
+
+/// Where the pieces that run against the line and begin with the one at `from` end; the next piece, if that one does not.
+fn rich_group(line: [RichSide], from: u64, leftward: bool) -> u64 {
+    let end = from + 1
+    if line[from].leftward == leftward { return end }
+    while end < line.len() && line[end].leftward != leftward { end += 1 }
     end
+}
+
+/// The pieces in the order they stand in from the left.
+fn rich_order(line: [RichSide], leftward: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i: u64 = 0
+    while i < line.len() {
+        let end = rich_group(line, i, leftward)
+        if leftward { for k in i..end { out.insert(k - i, k) ?? () } } else { for k in i..end { out.push(end - 1 - (k - i)) } }
+        i = end
+    }
+    out
+}
+
+/// A line with words of the other direction in it: its pieces are declared as they are read, and each stands where it belongs.
+fn rich_mixed<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, line: [RichSide], runs: [Run], leftward: bool, hang: ui.Align) {
+    let at: Vec<f32> = [0.0 for _ in 0..line.len()]
+    let x: f32 = 0.0
+    for i in rich_order(line, leftward) {
+        at[i] = x
+        x += rich_width(mut v, t, runs[line[i].bit.run], line[i].bit.said)
+    }
+    v.stack("mixed", ui.Box { w: .Fixed { pt: x }, h: .Fill }) { v =>
+        for i in 0..line.len() {
+            v.row("at$i", ui.Box { w: .Hug, h: .Fill, align: hang, pad: ui.Insets { left: at[i], top: 0.0, right: 0.0, bottom: 0.0 } }) { v => rich_bit(mut v, t, p, i, line[i].bit, runs[line[i].bit.run]) }
+        }
+    }
+}
+
+/// How wide `said` is as a piece of run `r`.
+fn rich_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, r: Run, said: str) -> f32 {
+    let q = t.part(r.part)
+    if r.caret { return q.margin.left + q.w }
+    v.measure_text(said, q.font()) + (if r.chip { q.margin.left + q.insets().left + q.insets().right + rich_dot(t, r) } else { 0.0 })
 }
 
 fn rich_bit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, i: u64, bit: RichBit, r: Run) {
@@ -111,7 +231,7 @@ fn rich_bit<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, i: u64, b
 fn rich_caret<Msg>(mut v: ui.View<Msg>, p: raktui.Part) {
     v.row("caret", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: p.margin.left, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
         v.canvas("mark", ui.Size { w: p.w, h: p.h }) { c, _ =>
-            c.line(ui.canvas.Pt.new(p.w / 2.0, 0.0), ui.canvas.Pt.new(p.w / 2.0, p.h), ui.canvas.StrokeStyle { width: p.w, ink: p.bg ?? p.fg, drift: ui.canvas.Drift.Blink { period_ns: 1_000_000_000 } })
+            c.line(ui.canvas.Pt.new(p.w / 2.0, 0.0), ui.canvas.Pt.new(p.w / 2.0, p.h), ui.canvas.StrokeStyle { width: p.w, ink: p.bg ?? p.fg, drift: raktui.blinking() })
         }
     }
     v.decorative()

@@ -1,0 +1,577 @@
+/// A day typed in a box or chosen from the month that opens under it: mistri's DateField, its DatePicker for a day or a
+/// range, and its DateTimePicker with a clock and a zone beside the day.
+namespace raktui
+
+/// What the app keeps of a date box. Start with `DateState {}`.
+@derive(Eq)
+pub struct DateState {
+    pub open: bool = false
+    /// What is being typed, for a range in the first and in the second box, until it is read as a day.
+    pub typed: Option<str> = .None
+    pub typed_end: Option<str> = .None
+    /// What was typed is no day that can be chosen.
+    pub bad: bool = false
+    pub calendar: raktui.CalendarState = raktui.CalendarState {}
+    pub time: raktui.TimeState = raktui.TimeState {}
+}
+
+/// What someone did: the state to keep, and the days when that changed them, each `2025-06-12`; none once cleared.
+pub struct DatePick { pub state: raktui.DateState, pub value: Option<Vec<str>> = .None }
+
+/// The one day of a box that holds one, `was` when nothing changed it.
+pub fn DatePick.day(p: DatePick, was: str) -> str {
+    match p.value { .Some(d) => if d.len() > 0 { d[0].clone() } else { "" }, .None => was.clone() }
+}
+
+/// The days of a range, `was` when nothing changed them.
+pub fn DatePick.days(p: DatePick, was: Vec<str>) -> Vec<str> { match p.value { .Some(d) => d.clone(), .None => was.clone() } }
+
+/// A day or a range to take in one press, beside the month.
+@derive(Eq)
+pub struct DatePreset { pub label: str, pub days: Vec<str> }
+
+/// Today, tomorrow, and a week and a month from now.
+pub fn date_presets(today: str) -> Vec<DatePreset> {
+    let n = date_of(today) ?? 0
+    [
+        DatePreset { label: "Today", days: [date_iso(n)] }
+        DatePreset { label: "Tomorrow", days: [date_iso(n + 1)] }
+        DatePreset { label: "In 7 days", days: [date_iso(n + 7)] }
+        DatePreset { label: "In 30 days", days: [date_iso(n + 30)] }
+    ]
+}
+
+/// The same for a range: up to today, and the whole month.
+pub fn range_presets(today: str) -> Vec<DatePreset> {
+    let n = date_of(today) ?? 0
+    let m = date_month(n)
+    [
+        DatePreset { label: "Today", days: [date_iso(n), date_iso(n)] }
+        DatePreset { label: "Last 7 days", days: [date_iso(n - 6), date_iso(n)] }
+        DatePreset { label: "Last 30 days", days: [date_iso(n - 29), date_iso(n)] }
+        DatePreset { label: "This month", days: [date_iso(month_start(m)), date_iso(month_start(m + 1) - 1)] }
+    ]
+}
+
+/// A box, the days in it and what may be chosen: what its keys, its month and its words go by.
+struct DateCtl {
+    value: Vec<str>
+    today: str
+    state: DateState
+    order: DateOrder
+    range: bool
+    month: CalendarSpec
+    /// The value has a time after its day.
+    timed: bool = false
+    /// Between the parts of a day.
+    mark: str = "/"
+}
+
+/// As `t` writes days, unless the app asked for another order.
+fn DateCtl.spoken(c: DateCtl, t: raktui.Tongue) -> DateCtl {
+    let c = c.clone()
+    if c.order == .MonthFirst { c.order = t.dates }
+    if c.order == t.dates { c.mark = t.date_mark.clone() }
+    if t.monday { c.month.monday_first = true }
+    c
+}
+
+/// What an empty box asks for, in the words of `t`.
+fn DateCtl.asks(c: DateCtl, t: raktui.Tongue) -> str {
+    match c.order { .MonthFirst => t.say("MM/DD/YYYY"), .DayFirst => t.say("DD/MM/YYYY"), .YearFirst => t.say("YYYY-MM-DD") }
+}
+
+fn DateCtl.cal(c: DateCtl) -> Cal { Cal.of(c.value, c.today, c.state.calendar, c.month) }
+
+fn DateCtl.just(c: DateCtl, state: DateState) -> DatePick { DatePick { state: state.clone() } }
+
+fn DateCtl.shut(c: DateCtl) -> DateState { DateState { open: false, calendar: CalendarState {}, ..c.state.clone() } }
+
+fn DateCtl.opened(c: DateCtl) -> DatePick { DatePick { state: DateState { open: true, calendar: CalendarState {}, ..c.state.clone() } } }
+
+fn DateCtl.toggled(c: DateCtl) -> DatePick { if c.state.open { DatePick { state: c.shut() } } else { c.opened() } }
+
+/// The answer with these days chosen and what was typed forgotten.
+fn DateCtl.chosen(c: DateCtl, days: Vec<str>, stay: bool) -> DatePick {
+    let s = if stay { c.state.clone() } else { c.shut() }
+    s.typed = .None
+    s.typed_end = .None
+    s.bad = false
+    DatePick { state: s, value: .Some(days.clone()) }
+}
+
+/// What a press or a key in the month does here: a choice shuts it.
+fn DateCtl.turned(c: DateCtl, p: CalendarPick) -> DatePick {
+    if p.value is .Some(days) { return c.chosen([c.with_time(d) for d in days], false) }
+    DatePick { state: DateState { calendar: p.state.clone(), ..c.state.clone() } }
+}
+
+/// The day `d` with the time the value has now.
+fn DateCtl.with_time(c: DateCtl, d: str) -> str { if c.timed && c.value.len() > 0 && c.value[0].len() > 10 && date_of(c.value[0]) is .Some(_) { "$d${c.value[0][10..c.value[0].len()]}" } else { d.clone() } }
+
+/// What box `end` says while nothing is typed in it.
+fn DateCtl.says(c: DateCtl, end: bool) -> str {
+    let i: u64 = if end { 1 } else { 0 }
+    let typed = if end { c.state.typed_end.clone() } else { c.state.typed.clone() }
+    if typed is .Some(w) { return w.clone() }
+    if c.value.len() <= i { return "" }
+    match date_of(c.value[i]) { .Some(n) => date_shown(n, c.order, c.mark), .None => c.value[i].clone() }
+}
+
+fn DateCtl.type_in(c: DateCtl, end: bool, text: str) -> DatePick {
+    let s = DateState { bad: false, ..c.state.clone() }
+    if end { s.typed_end = .Some(text.clone()) } else { s.typed = .Some(text.clone()) }
+    DatePick { state: s }
+}
+
+/// Reads what was typed, on Enter or as the box is left. A range waits for both of its days.
+fn DateCtl.read(c: DateCtl) -> DatePick {
+    let cal = c.cal()
+    let days: Vec<i64> = []
+    let empty: u64 = 0
+    let boxes: u64 = if c.range { 2 } else { 1 }
+    for i in 0..boxes {
+        let text = c.says(i == 1)
+        if text.trim().len() == 0 { empty += 1 } else {
+            let read = date_read(text, c.order)
+            if read is .Some(n) && cal.can(n) { days.push(n) } else { return DatePick { state: DateState { bad: true, ..c.state.clone() } } }
+        }
+    }
+    if empty == boxes { return c.chosen([], true) }
+    if days.len() < boxes { return c.just(c.state) }
+    if c.range && days[1] < days[0] { days = [days[1], days[0]] }
+    c.chosen([date_iso(n) for n in days], true)
+}
+
+fn DateCtl.typing(c: DateCtl) -> bool { c.state.typed is .Some(_) || c.state.typed_end is .Some(_) }
+
+/// The answer of a box to a key.
+fn DateCtl.key(c: DateCtl, e: ui.InputEvent) -> Option<DatePick> {
+    match e.kind {
+        .Key { key, repeat: _ } => match key {
+            .Down if e.mods.opt => .Some(c.opened())
+            .Enter if c.typing() => .Some(c.read())
+            .Escape if c.typing() => .Some(DatePick { state: DateState { typed: .None, typed_end: .None, bad: false, ..c.state.clone() } })
+            _ => .None
+        }
+        .Blur if c.typing() && !c.state.bad => .Some(c.read())
+        _ => .None
+    }
+}
+
+/// The words of a date box, keyed `key`, as high as the box has room for.
+fn date_entry(mut v: ui.View<DatePick>, key: str, label: str, c: DateCtl, end: bool, words: raktui.Part, ghost: raktui.Part, asks: str, tall: f32, held: bool) {
+    let pad = words.insets()
+    pad.top = ((tall - words.line()) / 2.0).floor()
+    pad.bottom = pad.top
+    let said = c.says(end)
+    v.stack(key, ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { v =>
+        if said.len() == 0 {
+            date_ghost(mut v, pad, ghost, asks)
+        }
+        if held {
+            field_still(mut v, "input", pad, words, said)
+            v.describe(ui.DISABLED, label)
+        } else {
+            raktui.typed(mut v, label, said, words, pad, false) { move text => c.type_in(end, text) }
+            v.on_input { move e => match c.key(e) { .Some(p) => .Send(move p), .None => .Pass } }
+        }
+    }
+}
+
+/// What an empty box asks for, cut off where its words would be.
+fn date_ghost(mut v: ui.View<DatePick>, pad: ui.Insets, p: raktui.Part, asks: str) {
+    let wide = v.measure_text(asks, p.font()).ceil()
+    v.row("ghost", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: pad.left, top: 0.0, right: pad.right, bottom: 0.0 } }) { v =>
+        v.row("room", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill, align: .Center }) { v =>
+            raktui.text_in(mut v, "words", p, asks, .Fixed { pt: wide }, p.fg)
+            v.decorative()
+        }
+    }
+}
+
+/// Opens the panel's layer: the month takes the keys wherever the focus is, but Enter is a button's while one has it.
+fn date_keys(mut v: ui.View<DatePick>, t: raktui.Theme, c: DateCtl) {
+    let cal = c.cal()
+    let none = ui.Mods {}
+    v.key(.Escape, none, if cal.state.anchor is .Some(_) { c.turned(calendar_just(CalendarState { anchor: .None, ..cal.state.clone() })) } else { DatePick { state: c.shut() } })
+    outside_press(mut v, DatePick { state: c.shut() })
+    // A list of months or years open over the month has its own keys.
+    if cal.state.list.open { return }
+    let keys: Vec<ui.KeyIn> = [.Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown]
+    if t.live.focus.is_none() {
+        keys.push(.Enter)
+        keys.push(.Space)
+    }
+    for k in keys {
+        if cal.key(k, none) is .Some(p) { v.key(k.clone(), none, c.turned(p)) }
+    }
+    let far = ui.Mods { shift: true }
+    for k in [ui.KeyIn.PageUp, ui.KeyIn.PageDown] {
+        if cal.key(k, far) is .Some(p) { v.key(k.clone(), far, c.turned(p)) }
+    }
+}
+
+pub struct DateFieldSpec {
+    /// Takes a time after the day, `2025-06-12 14:30`, and draws a clock for it.
+    pub with_time: bool = false
+    /// The first and the last day that can be chosen; empty for no bound.
+    pub min: str = ""
+    pub max: str = ""
+    pub order: raktui.DateOrder = .MonthFirst
+    /// Weeks start on Monday.
+    pub monday_first: bool = true
+    pub placeholder: str = ""
+    pub wrong: bool = false
+    pub disabled: bool = false
+    /// Stands in `raktui.field`, whose stylesheet gives the words more room.
+    pub framed: bool = false
+}
+
+/// The form's date. Its text is its value: what is no date yet is kept as typed, and drawn wrong.
+pub fn date_field<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, today: str, state: raktui.DateState, spec: DateFieldSpec,
+    send: |move raktui.DatePick| -> Msg,
+) {
+    let month = CalendarSpec { min: spec.min.clone(), max: spec.max.clone(), fixed_weeks: false, monday_first: spec.monday_first }
+    let one: Vec<str> = if value.len() > 0 { [value.clone()] } else { [] }
+    v.scope(key, { move p => send(move p) }) { v => date_box(mut v, t, label, DateCtl { value: one, today: today.clone(), state: state.clone(), order: spec.order, range: false, month, timed: spec.with_time }.spoken(t.tongue), spec) }
+}
+
+/// What a day, or a day and a time, typed in the box is as a value: the text itself while it is neither.
+fn date_value(text: str, order: DateOrder, timed: bool) -> str {
+    let s = text.trim()
+    if !timed { return match date_read(s, order) { .Some(n) => date_iso(n), .None => text.clone() } }
+    let cut = s.len()
+    for i in 0..s.len() { if s.byte(i) == ' ' || s.byte(i) == 'T' { cut = i } }
+    if cut == s.len() { return text.clone() }
+    let clock = s[cut + 1..s.len()].clone()
+    if clock_of(clock) is .None { return text.clone() }
+    match date_read(s[0..cut].clone(), order) { .Some(n) => "${date_iso(n)} ${if clock.byte(1) == ':' { "0$clock" } else { clock }}", .None => text.clone() }
+}
+
+/// The month on the button of a form's date, which mistri draws itself: a frame, two rings and a rule on a 24 point grid.
+fn date_glyph(mut v: ui.View<DatePick>, px: f32, ink: ui.Color) {
+    let k = px / 24.0
+    v.canvas("glyph", ui.Size { w: px, h: px }) { c, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.75 * k, ink }
+        let (l, r, top, foot, turn) = (3.0 * k, 21.0 * k, 5.0 * k, 21.0 * k, 2.0 * k)
+        let quarter: f32 = 1.5707964
+        c.line(ui.canvas.Pt.new(l + turn, top), ui.canvas.Pt.new(r - turn, top), st)
+        c.line(ui.canvas.Pt.new(l + turn, foot), ui.canvas.Pt.new(r - turn, foot), st)
+        c.line(ui.canvas.Pt.new(l, top + turn), ui.canvas.Pt.new(l, foot - turn), st)
+        c.line(ui.canvas.Pt.new(r, top + turn), ui.canvas.Pt.new(r, foot - turn), st)
+        c.arc(ui.canvas.Pt.new(r - turn, foot - turn), turn, 0.0, quarter, st)
+        c.arc(ui.canvas.Pt.new(l + turn, foot - turn), turn, quarter, quarter * 2.0, st)
+        c.arc(ui.canvas.Pt.new(l + turn, top + turn), turn, quarter * 2.0, quarter * 3.0, st)
+        c.arc(ui.canvas.Pt.new(r - turn, top + turn), turn, quarter * 3.0, quarter * 4.0, st)
+        for x in [8.0 * k, 16.0 * k] { c.line(ui.canvas.Pt.new(x, 3.0 * k), ui.canvas.Pt.new(x, 7.0 * k), st) }
+        c.line(ui.canvas.Pt.new(l, 10.0 * k), ui.canvas.Pt.new(r, 10.0 * k), st)
+    }
+}
+
+fn date_field_said(c: DateCtl) -> str {
+    let value = if c.value.len() > 0 { c.value[0].clone() } else { "" }
+    if c.state.typed is .Some(w) && date_value(w, c.order, c.timed) == value { return w.clone() }
+    let .Some(n) = date_of(value) else { return value }
+    if !c.timed { return if value.len() == 10 { date_shown(n, c.order, c.mark) } else { value } }
+    if value.len() > 11 { "${date_shown(n, c.order, c.mark)} ${value[11..value.len()]}" } else { value }
+}
+
+fn date_field_bad(c: DateCtl) -> bool {
+    if c.value.len() == 0 { return false }
+    let value = c.value[0].clone()
+    let .Some(n) = date_of(value) else { return true }
+    if c.timed && (value.len() < 12 || clock_of(value[11..value.len()].clone()) is .None) { return true }
+    (!c.timed && value.len() != 10) || !c.cal().within(n)
+}
+
+fn date_box(mut v: ui.View<DatePick>, t: raktui.Theme, label: str, c: DateCtl, spec: DateFieldSpec) {
+    v.stack("box", ui.Box { w: .Fill, h: .Hug }) { v =>
+        let id = v.scope_id().child("box")
+        let skin = if spec.disabled { raktui.parts.pickers.DATE_OFF } else if spec.wrong || date_field_bad(c) { raktui.parts.pickers.DATE_WRONG }
+            else if spec.framed { raktui.parts.pickers.DATE_FRAMED } else { raktui.parts.pickers.DATE }
+        let p = t.part_in(skin, if spec.disabled { .Rest } else { raktui.field_state(mut v, t, id, id.child("in").child("entry").child("input")) })
+        let button = t.part(raktui.parts.pickers.DATE_BUTTON)
+        let h = finger(mut v, t, p.h, false)
+        let room = h - p.edge.top - p.edge.bottom
+        let d = raktui.open(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: h }, align: .Center, pad: p.edge }, raktui.Wear {})
+        let words = t.part(if spec.disabled { raktui.parts.pickers.DATE_INPUT_OFF } else if spec.framed { raktui.parts.pickers.DATE_INPUT_FRAMED } else { raktui.parts.pickers.DATE_INPUT })
+        let ghost = t.part(raktui.parts.pickers.DATE_GHOST)
+        let asks = if spec.placeholder.len() > 0 { spec.placeholder.clone() } else if c.timed { "${c.asks(t.tongue)} HH:MM" } else { c.asks(t.tongue) }
+        date_words_in(mut v, label, c, words, ghost, asks, room, spec.disabled)
+        if c.timed { date_clock(mut v, t, label, c, spec) }
+        let px = t.part(raktui.parts.pickers.DATE_GLYPH).w
+        let b = ui.Box { w: .Fixed { pt: button.w }, h: .Fixed { pt: button.h }, align: .Center, justify: .Center }
+        let name = if label.len() > 0 { t.say_of("Choose date for {label}", [("label", "${label}")]) } else { t.say("Choose date") }
+        v.row("end", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: button.margin.right, bottom: 0.0 } }) { v =>
+            if spec.disabled { raktui.hold(mut v, t, "open", raktui.parts.pickers.DATE_BUTTON_OFF, b, name, raktui.Wear {}) { v, p => date_glyph(mut v, px, p.fg) } }
+            else { raktui.press(mut v, t, "open", raktui.parts.pickers.DATE_BUTTON, b, name, if c.state.open { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, c.toggled()) { v, p, _ => date_glyph(mut v, px, p.fg) } }
+        }
+        raktui.close(mut v, move d, p, raktui.Wear {})
+        if c.state.open && !spec.disabled { date_panel(mut v, t, id, c) }
+    }
+}
+
+/// The browser's own box for a day, as a view that has no other draws it: the words, and a month on a button that opens
+/// the calendar. What is typed is read on Enter or as the box is left, and Escape takes it back.
+fn date_native(mut v: ui.View<DatePick>, t: raktui.Theme, label: str, c: DateCtl, skin: raktui.PartId, w: ui.Sizing) {
+    v.stack("box", ui.Box { w: if w is .Fill { .Fill } else { .Hug }, h: .Hug }) { v =>
+        let id = v.scope_id().child("box")
+        let p = t.part_in(skin, raktui.field_state(mut v, t, id, id.child("in").child("entry").child("words").child("input")))
+        let h = finger(mut v, t, p.h, false)
+        let room = h - p.edge.top - p.edge.bottom
+        let d = raktui.open(mut v, t, "box", p, .Row, ui.Box { w, h: .Fixed { pt: h }, align: .Center, pad: p.edge }, raktui.Wear {})
+        // Each part of the date has a point before and after it.
+        let words = p.to_owned()
+        words.edge = ui.Insets.zero()
+        words.pad = ui.Insets { left: p.pad.left + 1.0, top: 0.0, right: 0.0, bottom: 0.0 }
+        v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: room } }) { v =>
+            let said = c.says(false)
+            // Until the keyboard is here the parts stand apart, as the browser sets them.
+            let apart = c.state.typed is .None && said.len() == 10 && t.live.focus != id.child("in").child("entry").child("words").child("input")
+            let hid = words.clone()
+            if apart { hid.fg = ui.Color.clear() }
+            date_entry(mut v, "words", label, c, false, hid, words, c.asks(t.tongue), room, false)
+            if apart {
+                v.stack("parts", ui.Box { h: .Fixed { pt: room } }) { v =>
+                    v.decorative()
+                    let x = words.pad.left
+                    let top = ((room - words.line()) / 2.0).floor()
+                    for cut in [(0u64, 2u64), (2, 3), (3, 5), (5, 6), (6, 10)] {
+                        let one = said[cut.0..cut.1].clone()
+                        let w = v.measure_text(one, words.font())
+                        let _ = v.paint_text(one, ui.PaintText { at: ui.Rect.new(x, top, w + 2.0, words.line()), color: words.fg, font: words.font() })
+                        x += w + 1.0
+                    }
+                }
+            }
+        }
+        let flags: u8 = if c.state.open { ui.EXPANDED } else { 0u8 }
+        // A box as wide as its form keeps its padding after the month, whose size goes with the text's.
+        let k = if w is .Fill { p.size / 12.923 } else { 1.0 }
+        let end = if w is .Fill { p.pad.right + 14.93 * k } else { p.size * 1.5 }
+        v.stack("open", ui.Box { w: .Fixed { pt: end }, h: .Fixed { pt: room } }) { v =>
+            v.on_click(c.toggled())
+            v.describe(flags, t.say_of("Choose date for {label}", [("label", "${label}")]))
+            native_month(mut v, room, p, k)
+        }
+        raktui.close(mut v, move d, p, raktui.Wear {})
+        if c.state.open { date_panel(mut v, t, id, c) }
+    }
+}
+
+/// Chromium's calendar: a solid head with two pins over an empty sheet, 12 points square at `k` 1.
+fn native_month(mut v: ui.View<DatePick>, room: f32, p: raktui.Part, k: f32) {
+    let ink = if p.bg is .Some(c) && c.r + c.g + c.b < 1.5 { ui.Color { r: 1.0, g: 1.0, b: 1.0, a: 1.0 } } else { ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 } }
+    let y = view_half((room - 13.0 * k) / 2.0)
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(2.0 * k, y + 1.5 * k, 10.0 * k, 10.0 * k), fill: ink, radius: k })
+    for x in [3.5f32, 9.5f32] { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x * k, y + 0.5 * k, k, 2.0 * k), fill: ink }) }
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(3.0 * k, y + 4.0 * k, 8.0 * k, 6.5 * k), fill: p.bg ?? ui.Color.clear() })
+}
+
+/// The form's text: every change of it is the value.
+fn date_words_in(mut v: ui.View<DatePick>, label: str, c: DateCtl, words: raktui.Part, ghost: raktui.Part, asks: str, tall: f32, held: bool) {
+    let pad = words.insets()
+    pad.top = ((tall - words.line()) / 2.0).floor()
+    pad.bottom = pad.top
+    let said = date_field_said(c)
+    v.stack("entry", ui.Box { w: .Fill, h: .Fixed { pt: tall } }) { v =>
+        if said.len() == 0 {
+            date_ghost(mut v, pad, ghost, asks)
+        }
+        if held {
+            field_still(mut v, "input", pad, words, said)
+            v.describe(ui.DISABLED, label)
+        } else {
+            raktui.typed(mut v, label, said, words, pad, false) { move text =>
+                let next = date_value(text, c.order, c.timed)
+                DatePick { state: DateState { typed: .Some(text), ..c.state.clone() }, value: .Some(if next.len() > 0 { [next] } else { [] }) }
+            }
+            v.on_input { move e => match e.kind {
+                .Key { key, repeat: _ } if key == .Down && e.mods.opt => .Send(c.opened())
+                .Blur if c.state.typed is .Some(_) => .Send(DatePick { state: DateState { typed: .None, ..c.state.clone() } })
+                _ => .Pass
+            } }
+        }
+    }
+}
+
+/// The browser's own clock beside the text.
+fn date_clock(mut v: ui.View<DatePick>, t: raktui.Theme, label: str, c: DateCtl, spec: DateFieldSpec) {
+    let value = if c.value.len() > 0 { c.value[0].clone() } else { "" }
+    let now = if value.len() > 11 && clock_of(value[11..value.len()].clone()) is .Some(_) { value[11..if value.len() > 16 { 16 } else { value.len() }].clone() } else { "" }
+    let day = if date_of(value) is .Some(n) { date_iso(n) } else { "" }
+    let skin = ClockSkin { box: raktui.parts.pickers.DATE_TIME, part: raktui.parts.pickers.DATE_TIME, ghost: raktui.parts.pickers.DATE_TIME, colon: raktui.parts.pickers.DATE_TIME, icon: false, disabled: spec.disabled, inner: true, native: true }
+    v.scope("clock", { move p: TimePick =>
+        // A clock without a day is today's.
+        let value: Option<Vec<str>> = match p.value {
+            .None => .None
+            .Some(w) => .Some(if w.len() == 0 { if day.len() > 0 { [day.clone()] } else { [] } } else { ["${if day.len() > 0 { day } else { c.today }} $w"] })
+        }
+        DatePick { state: DateState { time: p.state.clone(), typed: .None, ..c.state.clone() }, value }
+    }) { v => clock_box(mut v, t, "time", if label.len() > 0 { t.say_of("Time for {label}", [("label", "${label}")]) } else { t.say("Time") }, Clock.of(now, c.state.time, .Minute, true), skin) }
+}
+
+fn date_panel(mut v: ui.View<DatePick>, t: raktui.Theme, anchor: ui.Id, c: DateCtl) {
+    let p = t.part(raktui.parts.pickers.DATE_PANEL)
+    let foot = t.part(raktui.parts.pickers.DATE_FOOT)
+    let layer = raktui.open_layer(mut v, t, "month", true)
+    date_keys(mut v, t, c)
+    let held = open_spot(mut v, t, anchor, raktui.AnchorSpec { along: .End, gap: p.margin.top })
+    let cal = c.cal()
+    raktui.box(mut v, t, "panel", p, .Col, ui.Box { w: .Hug, h: .Hug, gap: 0.0 }) { v =>
+        v.scope("cal", { move a: CalendarPick => c.turned(a) }) { v => calendar_shell(mut v, t, "shell", t.say("Choose date"), cal, false, CalSkin { plain: true, popup: true }) }
+        v.col("feet", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 0.0, top: p.row_gap, right: 0.0, bottom: 0.0 } }) { v =>
+            raktui.box(mut v, t, "foot", foot, .Row, ui.Box { w: .Fill, h: .Fixed { pt: foot.h }, justify: .SpaceBetween }) { v =>
+                raktui.button(mut v, t, "clear", t.say("Clear"), raktui.ButtonSpec { variant: .Ghost, size: .Sm }, c.chosen([], false))
+                let now = date_of(c.today) ?? 0
+                raktui.button(mut v, t, "today", t.say("Today"), raktui.ButtonSpec { variant: .Ghost, size: .Sm, disabled: !cal.within(now) }, c.chosen([c.with_time(date_iso(now))], false))
+            }
+        }
+    }
+    close_spot(mut v, move held)
+    raktui.close_layer(mut v, move layer)
+}
+
+pub struct DatePickerSpec {
+    pub size: raktui.ControlSize = .Md
+    pub placeholder: str = "Select date"
+    /// What the second box of a range asks for; the first then asks for its start.
+    pub placeholder_end: str = "End date"
+    pub min: str = ""
+    pub max: str = ""
+    pub unavailable: Vec<str> = []
+    /// Months side by side; 0 for one, and two for a range.
+    pub months: u64 = 0
+    pub month_year: bool = false
+    pub monday_first: bool = false
+    pub order: raktui.DateOrder = .MonthFirst
+    /// Days to take in one press: `date_presets(today)`, `range_presets(today)` or your own.
+    pub presets: Vec<raktui.DatePreset> = []
+    pub presets_label: str = "Quick select"
+    /// A cross that lets the day go.
+    pub clearable: bool = true
+    pub wrong: bool = false
+    pub disabled: bool = false
+    /// Stands in a `raktui.field`, whose stylesheet makes the words larger.
+    pub framed: bool = false
+}
+
+/// A day, typed or chosen from a month. `value` is `2025-06-12`, or empty.
+pub fn date_picker<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: str, today: str, state: raktui.DateState, spec: DatePickerSpec,
+    send: |move raktui.DatePick| -> Msg,
+) {
+    let one: Vec<str> = if value.len() > 0 { [value.clone()] } else { [] }
+    v.scope(key, { move p => send(move p) }) { v => picker_box(mut v, t, label, picker_ctl(t, one, today, state, spec, false), spec) }
+}
+
+/// A first and a last day.
+pub fn date_range_picker<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: Vec<str>, today: str, state: raktui.DateState, spec: DatePickerSpec,
+    send: |move raktui.DatePick| -> Msg,
+) {
+    v.scope(key, { move p => send(move p) }) { v => picker_box(mut v, t, label, picker_ctl(t, value, today, state, spec, true), spec) }
+}
+
+fn picker_ctl(t: raktui.Theme, value: Vec<str>, today: str, state: DateState, spec: DatePickerSpec, range: bool) -> DateCtl {
+    let month = CalendarSpec {
+        mode: if range { .Range } else { .Single }, months: if spec.months > 0 { spec.months } else if range { 2 } else { 1 }
+        min: spec.min.clone(), max: spec.max.clone(), unavailable: spec.unavailable.clone(), monday_first: spec.monday_first
+    }
+    DateCtl { value: value.clone(), today: today.clone(), state: state.clone(), order: spec.order, range, month }.spoken(t.tongue)
+}
+
+/// The parts of a picker's line: the kit's at a size, or the ones it has inside a date and time.
+struct PickSkin { input: raktui.PartId, ghost: raktui.PartId, button: raktui.PartId, cross: raktui.PartId, glyph: f32, faint: Option<ui.Color>, more: f32 }
+
+fn picker_box(mut v: ui.View<DatePick>, t: raktui.Theme, label: str, c: DateCtl, spec: DatePickerSpec) {
+    let n = if spec.size.ix() == 0 { 0 } else { spec.size.ix() - 1 }
+    v.stack("box", ui.Box { w: .Fill, h: .Hug }) { v =>
+        let id = v.scope_id().child("box")
+        let line = id.child("in")
+        let skin = if spec.disabled { raktui.parts.pickers.PICK_OFF_SM.plus(n) } else if spec.wrong || c.state.bad { raktui.parts.pickers.PICK_WRONG_SM.plus(n) }
+            else if spec.framed { raktui.parts.pickers.PICK_FRAMED } else { raktui.parts.pickers.PICK_SM.plus(n) }
+        let at = if t.live.focus == line.child("entry-end").child("input") { line.child("entry-end").child("input") } else { line.child("entry").child("input") }
+        let p = t.part_in(skin, if spec.disabled { .Rest } else { raktui.field_state(mut v, t, id, at) })
+        let more = field_more(mut v, t, p.h)
+        let d = raktui.open(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h + more }, align: .Center }, raktui.Wear {})
+        let input = if c.range { raktui.parts.pickers.RANGE_INPUT } else if spec.framed { raktui.parts.pickers.PICK_INPUT_FRAMED } else { raktui.parts.pickers.PICK_INPUT_SM.plus(n) }
+        picker_line(mut v, t, label, c, spec, PickSkin {
+            more
+            input: if spec.disabled { raktui.parts.pickers.PICK_INPUT_OFF_SM.plus(n) } else { input }
+            ghost: raktui.parts.pickers.PICK_GHOST_SM.plus(n), button: raktui.parts.pickers.PICK_BUTTON_SM.plus(n), cross: raktui.parts.pickers.PICK_CROSS_SM.plus(n)
+            glyph: (if spec.framed { p } else { t.part(raktui.parts.pickers.PICK_BUTTON_SM.plus(n)) }).size * 1.1
+            faint: if spec.disabled { .Some(t.part(raktui.parts.pickers.PICK_INPUT_OFF_SM.plus(n)).fg) } else { .None }
+        })
+        raktui.close(mut v, move d, p, raktui.Wear {})
+        if c.state.open && !spec.disabled { picker_panel(mut v, t, id, c, spec) }
+    }
+}
+
+/// The button, the words and the cross, side by side in the scope of the box they stand in.
+fn picker_line(mut v: ui.View<DatePick>, t: raktui.Theme, label: str, c: DateCtl, spec: DatePickerSpec, skin: PickSkin) {
+    let button = t.part(skin.button)
+    let b = ui.Box { w: .Fixed { pt: button.w }, h: .Fixed { pt: button.h }, align: .Center, justify: .Center }
+    let name = if c.range { t.say("Choose date range") } else { t.say("Choose date") }
+    // A disabled button is fainter than its box: half of what the box already is, and without a ground of its own.
+    if skin.faint is .Some(ink) {
+        v.row("open", b) { v => raktui.icon(mut v, "glyph", raktui.icons.CALENDAR_BLANK, skin.glyph, ink) }
+        v.describe(ui.DISABLED, name)
+    }
+    else { raktui.press(mut v, t, "open", skin.button, b, name, if c.state.open { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, c.toggled()) { v, p, _ => raktui.icon(mut v, "glyph", raktui.icons.CALENDAR_BLANK, skin.glyph, p.fg) } }
+    let words = t.part(skin.input)
+    let ghost = t.part(skin.ghost)
+    let ghost = raktui.Part { size: words.size, lead: words.lead, ..ghost.to_owned() }
+    let asks = if c.range && spec.placeholder == "Select date" { t.say("Start date") } else { t.say(spec.placeholder) }
+    date_entry(mut v, "entry", label, c, false, words, ghost, asks, words.h + skin.more, spec.disabled)
+    if c.range {
+        let sep = t.part(raktui.parts.pickers.PICK_SEP)
+        raktui.icon(mut v, "sep", raktui.icons.ARROW_RIGHT, sep.w, if skin.faint is .Some(ink) { ink } else { sep.fg })
+        date_entry(mut v, "entry-end", t.say_of("{label}, end", [("label", "${label}")]), c, true, words, ghost, t.say(spec.placeholder_end), words.h + skin.more, spec.disabled)
+    }
+    let full = c.value.len() > 0 || c.typing()
+    if spec.clearable && !spec.disabled && full {
+        let x = t.part(skin.cross)
+        let b = ui.Box { w: .Fixed { pt: x.w }, h: .Fixed { pt: x.h }, align: .Center, justify: .Center }
+        v.row("end", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, top: 0.0, right: x.margin.right, bottom: 0.0 } }) { v =>
+            raktui.press(mut v, t, "clear", skin.cross, b, t.say("Clear date"), 0u8, raktui.Wear { skip: true }, c.chosen([], true)) { v, p, _ => raktui.icon(mut v, "glyph", raktui.icons.X, 16.0, p.fg, .Bold) }
+        }
+    }
+}
+
+fn picker_panel(mut v: ui.View<DatePick>, t: raktui.Theme, anchor: ui.Id, c: DateCtl, spec: DatePickerSpec) {
+    let p = t.part(raktui.parts.pickers.PICK_PANEL)
+    let layer = raktui.open_layer(mut v, t, "month", true)
+    date_keys(mut v, t, c)
+    let held = open_spot(mut v, t, anchor, raktui.AnchorSpec { gap: p.margin.top })
+    raktui.box(mut v, t, "panel", p, .Row, ui.Box { w: .Hug, h: .Hug, gap: t.part(raktui.parts.pickers.PICK_LAYOUT).gap }) { v =>
+        if spec.presets.len() > 0 { picker_presets(mut v, t, c, spec) }
+        v.scope("cal", { move a: CalendarPick => c.turned(a) }) { v => calendar_shell(mut v, t, "shell", if c.range { t.say("Choose date range") } else { t.say("Choose date") }, c.cal(), spec.month_year, CalSkin { popup: true }) }
+    }
+    close_spot(mut v, move held)
+    raktui.close_layer(mut v, move layer)
+}
+
+fn picker_presets(mut v: ui.View<DatePick>, t: raktui.Theme, c: DateCtl, spec: DatePickerSpec) {
+    let p = t.part(raktui.parts.pickers.PICK_PRESETS)
+    let item = t.part(raktui.parts.pickers.PICK_PRESET)
+    let head = t.part(raktui.parts.pickers.PICK_LABEL)
+    let wide = item.w
+    for q in spec.presets {
+        let w = v.measure_text(t.say(q.label), item.font()) + item.insets().left + item.insets().right
+        if w > wide { wide = w }
+    }
+    raktui.box(mut v, t, "presets", p, .Col, ui.Box { w: .Fixed { pt: wide + p.insets().left + p.insets().right }, h: .Fixed { pt: p.h }, gap: p.row_gap }) { v =>
+        v.row("name", ui.Box { w: .Fill, h: .Fixed { pt: head.h }, pad: head.insets() }) { v => raktui.text(mut v, "words", head, t.say(spec.presets_label)) }
+        for i in 0..spec.presets.len() {
+            let q = spec.presets[i]
+            let on = c.value == q.days
+            let skin = if on { raktui.parts.pickers.PICK_PRESET_ON } else { raktui.parts.pickers.PICK_PRESET }
+            v.col_ix(i, ui.Box { w: .Fill, h: .Hug }) { v =>
+                raktui.press(mut v, t, "preset", skin, ui.Box { w: .Fill, h: .Fixed { pt: item.h }, align: .Center }, t.say(q.label), if on { ui.SELECTED } else { 0u8 }, raktui.Wear {}, c.chosen(q.days, false)) { v, p, _ => raktui.text(mut v, "words", p, t.say(q.label)) }
+            }
+        }
+    }
+}

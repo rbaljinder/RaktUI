@@ -1,0 +1,297 @@
+/// What the behaviours are made of: the box that hears for all of a group, and the parts of it that the caller puts wherever
+/// it draws them. Nothing here draws anything.
+namespace raktui
+
+/// One of a group. `id` is the app's own number for it and stays the same from frame to frame; `name` is what typing finds
+/// and assistive technology says.
+pub struct Member { pub id: u64, pub name: str, pub disabled: bool = false }
+
+/// Which way the members follow one another on the screen: it says which arrows go on and back.
+@derive(Copy, Eq, Show)
+pub enum Way { Down, Across, Grid }
+
+/// What a change was made with.
+@derive(Copy, Eq, Show)
+pub enum By { Pointer, Keys }
+
+/// How a part of a group stands now, for whoever draws it.
+@derive(Copy, Eq)
+pub struct Stance { bits: u64 }
+
+const OVER: u64 = 1
+const FOCUSED: u64 = 2
+const CARRIED: u64 = 4
+const SHUT: u64 = 8
+const PICKED: u64 = 16
+const OPEN: u64 = 32
+const OUTSIDE: u64 = 64
+const TAKES: u64 = 128
+
+fn Stance.with(s: Stance, bit: u64, on: bool) -> Stance { if on { Stance { bits: s.bits | bit } } else { s } }
+
+/// The pointer is on it: on a column's edge, among `widths`.
+pub fn Stance.over(s: Stance) -> bool { (s.bits & OVER) != 0 }
+
+/// The keys are on it, and it needs a ring.
+pub fn Stance.focused(s: Stance) -> bool { (s.bits & FOCUSED) != 0 }
+
+/// It is on its way, or its edge is, and stands where it would be put down.
+pub fn Stance.carried(s: Stance) -> bool { (s.bits & CARRIED) != 0 }
+
+/// It cannot be pressed or changed; one on its way may not be put down where it is.
+pub fn Stance.shut(s: Stance) -> bool { (s.bits & SHUT) != 0 }
+
+/// It is what is picked.
+pub fn Stance.picked(s: Stance) -> bool { (s.bits & PICKED) != 0 }
+
+/// Its panel, or its field, is open.
+pub fn Stance.open(s: Stance) -> bool { (s.bits & OPEN) != 0 }
+
+/// It is a day of the month beside.
+pub fn Stance.outside(s: Stance) -> bool { (s.bits & OUTSIDE) != 0 }
+
+/// It is a list that takes what is on its way.
+pub fn Stance.takes(s: Stance) -> bool { (s.bits & TAKES) != 0 }
+
+/// The state to draw a part of the theme in: `t.part_in(skin, it.state())`.
+pub fn Stance.state(s: Stance) -> raktui.State { if s.carried() { .Press } else if s.focused() { .Focus } else if s.over() { .Hover } else { .Rest } }
+
+/// The state to draw a part in where a look may be asked for by name, as the gallery's pictures do.
+fn Theme.posed(t: raktui.Theme, it: Stance) -> raktui.State { t.live.pose ?? it.state() }
+
+fn standing(id: u64, at: Option<u64>, over: Option<u64>) -> Stance { Stance { bits: 0 }.with(OVER, over == .Some(id)).with(FOCUSED, at == .Some(id)) }
+
+fn Stance.flags(s: Stance) -> u8 { (if s.focused() || s.carried() || s.picked() { ui.SELECTED } else { 0u8 }) | (if s.shut() { ui.DISABLED } else { 0u8 }) }
+
+/// The pointer's hold on something.
+@derive(Copy, Eq)
+pub struct Hand {
+    /// Where the pointer is in the window, and where it went down.
+    pub x: f32
+    pub y: f32
+    pub from_x: f32
+    pub from_y: f32
+    /// Where what it holds stood then.
+    pub rect: ui.Rect
+    /// It has gone far enough to carry what it holds; until then letting go is a press.
+    pub far: bool = false
+}
+
+/// How far the pointer goes before a press is a drag.
+const HAND_SLACK: f32 = 4.0
+
+fn Hand.to(h: Hand, x: f32, y: f32) -> Hand {
+    let (dx, dy) = (x - h.from_x, y - h.from_y)
+    Hand { x, y, far: h.far || dx * dx + dy * dy > HAND_SLACK * HAND_SLACK, ..h }
+}
+
+/// The open box that hears for a group.
+struct Heard { box: ui.Group, node: u64 }
+
+fn group_open<Msg>(mut v: ui.View<Msg>, key: str, b: ui.Box, said: str, flags: u8) -> Heard {
+    let box = v.open_stack(key, b)
+    v.describe(flags, said)
+    Heard { box: move box, node: v.decl.len() - 1 }
+}
+
+/// Closes a group's box, a press on which by assistive technology sends `touch`. `v.on_input` comes next.
+fn group_close<Msg>(mut v: ui.View<Msg>, move h: Heard, move touch: Msg) {
+    let Heard { box, node } = move h
+    v.end(move box)
+    // As `v.on_click` does, which only knows the box declared last.
+    v.decl.msg[node] = .Some(v.msgs.len().to_u32())
+    v.msgs.push(move touch)
+    v.decl.has_routes = true
+}
+
+/// The id of a group's part. It depends on the group alone: a part keeps it, and with it the pointer and the keyboard, when it
+/// moves to another box, and the group finds it wherever it stands.
+fn part_id(root: ui.Id, name: str, id: u64) -> ui.Id { root.child(name).index(id) }
+
+fn part_open<Msg>(mut v: ui.View<Msg>, id: ui.Id, b: ui.Box, said: str, flags: u8) -> ui.Group {
+    let g = v.open_stack("part", b)
+    v.decl.id[v.decl.len() - 1] = id
+    v.describe(flags, said)
+    g
+}
+
+fn handle_open<Msg>(mut v: ui.View<Msg>, id: ui.Id, b: ui.Box) -> ui.Group {
+    let g = part_open(mut v, id, b, "", 0u8)
+    v.decorative()
+    g
+}
+
+/// The copy of a dragged member that goes with the pointer, over the whole page and as large as the member is: `body` draws it.
+/// Call it last in the group's box.
+@inline
+pub fn afloat<Msg>(mut v: ui.View<Msg>, live: raktui.Live, hand: Hand, body: |mut ui.View<Msg>| -> ()) {
+    let a = afloat_open(mut v, live, hand)
+    body(mut v)
+    afloat_close(mut v, move a)
+}
+
+struct Afloat { layer: Layer, at: ui.Group, one: ui.Group }
+
+fn afloat_open<Msg>(mut v: ui.View<Msg>, live: raktui.Live, hand: Hand) -> Afloat {
+    let layer = open_layer_in(mut v, live, "afloat", false)
+    let (left, top) = (ui.nonneg_f32(hand.rect.x + hand.x - hand.from_x), ui.nonneg_f32(hand.rect.y + hand.y - hand.from_y))
+    let at = v.open_stack("at", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } })
+    v.decorative()
+    let one = v.open_stack("one", ui.Box { w: .Fixed { pt: hand.rect.w }, h: .Fixed { pt: hand.rect.h } })
+    Afloat { layer: move layer, at: move at, one: move one }
+}
+
+fn afloat_close<Msg>(mut v: ui.View<Msg>, move a: Afloat) {
+    let Afloat { layer, at, one } = move a
+    v.end(move one)
+    v.end(move at)
+    close_layer(mut v, move layer)
+}
+
+fn answered<E, Msg>(move r: ui.Reply<E>, send: |move E| -> Msg) -> ui.Reply<Msg> {
+    raktui.passed_on(move r, send)
+}
+
+/// The part of the group under a point of the window.
+fn part_under(live: raktui.Live, root: ui.Id, name: str, ids: Vec<u64>, x: f32, y: f32) -> Option<u64> {
+    for id in ids { if live.place_of(part_id(root, name, id)) is .Some(r) && r.contains(x, y) { return .Some(id) } }
+    .None
+}
+
+/// Where among the parts `ids` one dropped at a point would go: after each whose middle the pointer has passed. The one that
+/// is carried is not among them.
+fn part_gap(live: raktui.Live, root: ui.Id, name: str, ids: Vec<u64>, way: Way, x: f32, y: f32) -> u64 {
+    let n: u64 = 0
+    for id in ids {
+        let .Some(r) = live.place_of(part_id(root, name, id)) else { continue }
+        let past = match way {
+            .Down => y > r.y + r.h / 2.0
+            .Across => x > r.x + r.w / 2.0
+            .Grid => y > r.y + r.h || (y >= r.y && x > r.x + r.w / 2.0)
+        }
+        if past { n += 1 }
+    }
+    n
+}
+
+/// How many parts stand in the first row of a grid.
+fn part_columns(live: raktui.Live, root: ui.Id, name: str, ids: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    let top: f32 = 0.0
+    for id in ids {
+        let .Some(r) = live.place_of(part_id(root, name, id)) else { continue }
+        if n == 0 { top = r.y } else if (r.y - top).abs() >= 1.0 { break }
+        n += 1
+    }
+    if n == 0 { 1 } else { n }
+}
+
+/// Where a key goes from the `at`th of `count` that follow one another `way`, `columns` to a row of a grid. A row that ends
+/// too soon is not gone to. None for a key that goes nowhere here.
+fn way_key(way: Way, key: ui.KeyIn, at: u64, count: u64, columns: u64) -> Option<u64> {
+    if count == 0 { return .None }
+    let by: i64 = match key {
+        .Home => return .Some(0)
+        .End => return .Some(count - 1)
+        .Up => if way == .Down { -1 } else if way == .Grid { 0 - columns.to_i64() } else { return .None }
+        .Down => if way == .Down { 1 } else if way == .Grid { columns.to_i64() } else { return .None }
+        .Left => if way == .Down { return .None } else { -1 }
+        .Right => if way == .Down { return .None } else { 1 }
+        _ => return .None
+    }
+    let to = at.to_i64() + by
+    .Some(if to < 0 || to >= count.to_i64() { at } else { to.to_u64() })
+}
+
+fn place_in(ids: Vec<u64>, id: u64) -> Option<u64> {
+    for i in 0..ids.len() { if ids[i] == id { return .Some(i) } }
+    .None
+}
+
+/// Takes the `from`th out of a list and puts it in again as the `to`th.
+pub fn moved<T>(mut list: Vec<T>, from: u64, to: u64) {
+    let i = from
+    while i < to {
+        list.swap(i, i + 1)
+        i += 1
+    }
+    while i > to {
+        list.swap(i, i - 1)
+        i -= 1
+    }
+}
+
+/// What has been typed to find a member by its name.
+@derive(Eq)
+pub struct Seek { said: str = "", at: u64 = 0 }
+
+/// Whether a letter now goes on with the word.
+fn Seek.going(s: Seek, now: u64) -> bool { s.said.len() > 0 && now >= s.at && now - s.at < SEEK_NS }
+
+/// The letters typed so far, with `text` after them if the word goes on.
+fn Seek.with(s: Seek, text: str, now: u64) -> str { if s.going(now) { "${s.said}$text" } else { text.clone() } }
+
+/// Which of `count` has a name that starts with what was typed, from the one the keys are on and round to it. The same letter
+/// again goes to the next one that has it.
+fn name_sought(count: u64, from: Option<u64>, said: str, starts: |u64, str| -> bool) -> Option<u64> {
+    if count == 0 || said.len() == 0 { return .None }
+    let want = said.lower()
+    let letter = want[0..match_letter_len(std.text.byte(want, 0))].clone()
+    let same = want.replace(letter, "").len() == 0
+    if same { want = letter }
+    let at = match from { .Some(i) => if same { i + 1 } else { i }, .None => 0 }
+    for k in 0..count { if starts((at + k) % count, want) { return .Some((at + k) % count) } }
+    .None
+}
+
+fn member_sought(members: Vec<Member>, from: u64, said: str) -> Option<u64> {
+    name_sought(members.len(), .Some(from), said) { i, want => !members[i].disabled && members[i].name.lower().starts_with(want) }
+}
+
+/// Where the keys go to, and the word they have typed.
+struct Walk { to: u64, said: str = "", time: u64 = 0 }
+
+/// The arrows, Home, End and letters of a group whose keys are on its `at`th.
+fn walked(e: ui.InputEvent, members: Vec<Member>, at: u64, way: Way, columns: u64, seek: Seek) -> ui.Reply<Walk> {
+    if members.len() == 0 { return .Pass }
+    if e.kind is .Key { key, .. } && way_key(way, key, at, members.len(), columns) is .Some(to) { return .Send(Walk { to }) }
+    let text = typed_text(e)
+    if text.len() == 0 { return .Pass }
+    let said = seek.with(text, e.time_ns)
+    match member_sought(members, at, said) { .Some(to) => .Send(Walk { to, said: move said, time: e.time_ns }), .None => .Take }
+}
+
+/// Whether Space is a letter of the name being typed now.
+fn spaces(e: ui.InputEvent, members: Vec<Member>, at: u64, seek: Seek) -> bool {
+    seek.going(e.time_ns) && member_sought(members, at, seek.with(" ", e.time_ns)) is .Some(_)
+}
+
+fn bare(m: ui.Mods) -> bool { !m.cmd && !m.ctrl && !m.opt }
+
+fn member_name(members: Vec<Member>, id: u64) -> str {
+    for m in members { if m.id == id { return m.name.clone() } }
+    ""
+}
+
+fn member_off(members: Vec<Member>, id: u64) -> bool {
+    for m in members { if m.id == id { return m.disabled } }
+    false
+}
+
+/// The place of the member the keys are on, the first's when they are on none that is left.
+fn member_at(members: Vec<Member>, at: Option<u64>) -> u64 {
+    for i in 0..members.len() { if at == .Some(members[i].id) { return i } }
+    0
+}
+
+/// The member the keys show on: none while the group has not the keyboard.
+fn member_lit(members: Vec<Member>, at: u64, lit: bool) -> Option<u64> { if lit && at < members.len() { .Some(members[at].id) } else { .None } }
+
+const NTH: str = "{name}: {member}, {n} of {all}"
+
+/// A group's words for assistive technology: its name and what the keys are on. `shape` is said round `{name}`, `{member}`, `{n}` and
+/// `{all}`.
+fn group_said(live: raktui.Live, shape: str, name: str, members: Vec<Member>, at: u64) -> str {
+    if at >= members.len() { return name.clone() }
+    live.tongue.say_of(shape, [("name", name.clone()), ("member", members[at].name.clone()), ("n", "${at + 1}"), ("all", "${members.len()}")])
+}

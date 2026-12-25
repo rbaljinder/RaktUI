@@ -346,7 +346,10 @@ fn board_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, foot: ui.Id, lane: Boar
     let tone = board_tone(lane, list.len())
     let p = t.part(l.part(raktui.parts.boards.KB_HEAD_NEUTRAL).plus(tone.ix() * 3))
     let pad = ui.Insets { bottom: p.insets().bottom - rise, ..p.insets() }
-    let d = raktui.open(mut v, t, "head", p, .Row, ui.Box { h: .Fixed { pt: p.h - rise }, align: .Center, justify: .SpaceBetween, pad }, raktui.Wear {})
+    // As high in every tone, for the cards of all lanes to begin at one height.
+    let tall = p.h
+    for i in 0..6 { tall = std.num.max<f32>(tall, t.part(l.part(raktui.parts.boards.KB_HEAD_NEUTRAL).plus(i * 3)).h) }
+    let d = raktui.open(mut v, t, "head", p, .Row, ui.Box { h: .Fixed { pt: tall - rise }, align: .Center, justify: .SpaceBetween, pad }, raktui.Wear {})
     let g = v.open_row("group", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(l.part(raktui.parts.boards.KB_GROUP)).gap })
     board_fold(mut v, t, l, lane, shut, send(.Fold { lane: ix }))
     board_named(mut v, t, l, lane, tone, list.len())
@@ -746,16 +749,17 @@ fn board_bottom<Msg>(
     let pad = ui.Insets { left: 0.0, right: 0.0, bottom: 0.0, top: p.margin.top }
     if l != .Compact { return board_facts(mut v, t, c, ix, l, p, pad, room, own) }
     let face = t.part(raktui.parts.boards.KB_AVATAR).w
+    let meta = if !c.meta { 0.0 } else { match t.size_of(v.scope_id().child("bottom").child("meta")) { .Some(s) => s.0 + p.gap, .None => 0.0 } }
     v.row("bottom", ui.Box { h: .Hug, align: .Center, gap: p.gap, pad, justify: .SpaceBetween }) { v =>
-        if some { board_tags(mut v, t, c, l, ui.nonneg_f32(room - (if c.who.len() > 0 { face + p.gap } else { 0.0 })), true) }
+        if some { board_tags(mut v, t, c, l, ui.nonneg_f32(room - meta - (if c.who.len() > 0 { face + p.gap } else { 0.0 })), true) }
         else { v.spacer("rest", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 }) }
-        if c.meta { v.row("meta", ui.Box { w: .Hug, h: .Hug, align: .Center }) { v => own(mut v, .Meta { card: ix }) } }
+        if c.meta { v.stack("meta", ui.Box { w: .Hug, h: .Hug }) { v => own(mut v, .Meta { card: ix }) } }
         if c.who.len() > 0 { board_face(mut v, t, c.who, l) }
     }
 }
 
 @derive(Copy, Eq)
-enum BoardFact { Who, Name, Facts }
+enum BoardFact { Who, Name, Facts, Figure, Due, Meta }
 
 fn board_facts<Msg>(
     mut v: ui.View<Msg>, t: raktui.Theme, c: BoardCard, ix: u64, l: BoardLayout, p: raktui.Part, pad: ui.Insets, room: f32, own: |mut ui.View<Msg>, move BoardPiece| -> (),
@@ -771,20 +775,34 @@ fn board_facts<Msg>(
             widths.push(board_wide(mut v, c.who, owner))
         }
     }
-    // The figure and the date keep together.
+    // The figure and the date keep together where a line has room for both.
     let (figure, inner) = (board_figure(c), t.part(l.part(raktui.parts.boards.KB_TAGS)).gap)
     let sum: f32 = 0.0
+    let first: f32 = 0.0
     if figure.len() > 0 {
         let q = t.part(l.part(raktui.parts.boards.KB_METRIC))
         sum += board_wide(mut v, figure, q) + q.insets().left + q.insets().right + (if c.due.len() > 0 { inner } else { 0.0 })
+        first = sum - (if c.due.len() > 0 { inner } else { 0.0 })
     }
     if c.due.len() > 0 {
         let q = t.part(board_due_part(c, l))
         sum += 12.0 + q.gap + board_wide(mut v, board_due_said(t, c), q)
     }
-    if sum > 0.0 {
+    if sum > room && figure.len() > 0 && c.due.len() > 0 {
+        list.push(.Figure)
+        widths.push(first)
+        list.push(.Due)
+        widths.push(sum - first - inner)
+    } else if sum > 0.0 {
         list.push(.Facts)
         widths.push(sum)
+    }
+    if c.meta {
+        list.push(.Meta)
+        // The app draws it: as wide as it was, on whichever line it stood.
+        let wide: f32 = 0.0
+        for r in 0..4 { if t.size_of(v.scope_id().child("bottom").child("line").index(r).child("meta")) is .Some(s) { wide = s.0 } }
+        widths.push(wide)
     }
     let starts = filter_lines(widths, p.gap, room)
     let all = v.open_col("bottom", ui.Box { h: .Hug, gap: p.row_gap, pad })
@@ -795,18 +813,20 @@ fn board_facts<Msg>(
             match list[i] {
                 .Who => board_face(mut v, t, c.who, l)
                 .Name => raktui.text(mut v, "who", owner, c.who)
+                .Figure => board_metric(mut v, t, figure, l)
+                .Due => board_due(mut v, t, c, l)
                 .Facts => {
                     let g = v.open_row("facts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: inner })
                     if figure.len() > 0 { board_metric(mut v, t, figure, l) }
                     if c.due.len() > 0 { board_due(mut v, t, c, l) }
                     v.end(move g)
                 }
+                .Meta => {
+                    let g = v.open_stack("meta", ui.Box { w: .Hug, h: .Hug })
+                    own(mut v, .Meta { card: ix })
+                    v.end(move g)
+                }
             }
-        }
-        if last && c.meta {
-            let g = v.open_row("meta", ui.Box { w: .Hug, h: .Hug, align: .Center })
-            own(mut v, .Meta { card: ix })
-            v.end(move g)
         }
         v.end(move row)
     }

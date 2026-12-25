@@ -1,0 +1,205 @@
+/// How wide each of a row of columns is: an edge is dragged, or the column the keys are on is made wider or narrower with Alt
+/// and an arrow, five times as far with Shift. A double press on the edge, or Alt with Backspace, gives a column its own width
+/// back, and Escape a dragged one the width it had. The row is one stop of the Tab key.
+namespace raktui
+
+pub struct WidthsColumn {
+    pub id: u64
+    pub name: str
+    /// What the reader made it; 0 for its own width.
+    pub w: f32 = 0.0
+}
+
+/// What the app keeps for the widths besides the widths.
+pub struct WidthsState {
+    /// The column the keys are on.
+    pub at: Option<u64> = .None
+    /// The column whose edge the pointer is on.
+    pub over: Option<u64> = .None
+    pub carry: Option<WidthsCarry> = .None
+}
+
+@derive(Copy, Eq)
+pub struct WidthsCarry { pub id: u64, pub w: f32, pub hand: Hand }
+
+@derive(Copy)
+pub struct WidthsSpec {
+    pub least: f32 = 64.0
+    pub most: f32 = 640.0
+    /// How far one key goes.
+    pub step: f32 = 16.0
+}
+
+pub enum WidthsEvent {
+    /// The keys go to a column.
+    At { id: u64 }
+    /// The pointer goes to a column's edge.
+    Over { id: Option<u64> }
+    /// An edge is taken hold of, its column being `w` wide.
+    Take { id: u64, w: f32, hand: Hand }
+    Carry { w: f32, hand: Hand }
+    Drop
+    Back
+    /// Made this wide at once, 0 for its own width.
+    Set { id: u64, w: f32, by: By }
+}
+
+@derive(Eq)
+pub enum WidthsChange {
+    /// `w` is what the column's `w` is to be: 0 for its own width.
+    Sized { id: u64, w: f32, by: By }
+}
+
+/// Follows an event and says what it asks of the app, which does it, does something else or leaves it.
+pub fn WidthsState.take(mut s: WidthsState, move ev: WidthsEvent) -> Option<WidthsChange> {
+    match move ev {
+        .At { id } => { s.at = .Some(id) }
+        .Over { id } => { s.over = id }
+        .Take { id, w, hand } => { s.carry = .Some(WidthsCarry { id, w, hand }) }
+        .Carry { w, hand } => { if s.carry is .Some(c) { s.carry = .Some(WidthsCarry { w, hand, ..c }) } }
+        .Drop => {
+            let .Some(c) = s.carry else { return .None }
+            s.carry = .None
+            if c.hand.far { return .Some(.Sized { id: c.id, w: c.w, by: .Pointer }) }
+        }
+        .Back => { s.carry = .None }
+        .Set { id, w, by } => {
+            s.carry = .None
+            return .Some(.Sized { id, w, by })
+        }
+    }
+    .None
+}
+
+/// The columns as they are to be drawn.
+pub struct WidthsGroup {
+    key: str
+    root: ui.Id
+    name: str
+    columns: Vec<WidthsColumn>
+    state: WidthsState
+    spec: WidthsSpec
+    /// How wide each is now, in the order given: as last drawn for one that has its own width, 0 before that.
+    pub widths: Vec<f32>
+    ix: u64
+    at: Option<u64>
+}
+
+/// The columns `key` of this scope. Draw their heads with `widths`.
+pub fn widths_group<Msg>(v: ui.View<Msg>, live: raktui.Live, key: str, name: str, columns: Vec<WidthsColumn>, state: WidthsState, spec: WidthsSpec) -> WidthsGroup {
+    let root = v.scope_id().child(key)
+    let g = WidthsGroup { key: key.clone(), root, name: name.clone(), columns: columns.clone(), state: state.clone(), spec, widths: [], ix: 0, at: .None }
+    for i in 0..columns.len() {
+        if state.at == .Some(columns[i].id) { g.ix = i }
+        let set = g.set(columns[i])
+        let (own, _) = live.size_of(part_id(root, "item", columns[i].id)) ?? (0.0, 0.0)
+        g.widths.push(if set > 0.0 { set } else { own })
+    }
+    if live.focus == root && columns.len() > 0 { g.at = .Some(columns[g.ix].id) }
+    g
+}
+
+pub fn WidthsGroup.stance(g: WidthsGroup, id: u64) -> Stance { standing(id, g.at, g.state.over).with(CARRIED, g.state.carry is .Some(c) && c.id == id) }
+
+/// How wide a column is now: for the cells below its head.
+pub fn WidthsGroup.width(g: WidthsGroup, id: u64) -> f32 {
+    for i in 0..g.columns.len() { if g.columns[i].id == id { return g.widths[i] } }
+    0.0
+}
+
+/// The width a column is set to now, 0 for its own.
+fn WidthsGroup.set(g: WidthsGroup, c: WidthsColumn) -> f32 { if g.state.carry is .Some(x) && x.id == c.id && x.hand.far { x.w } else { c.w } }
+
+/// `b` as wide as the column was made.
+fn WidthsGroup.box_of(g: WidthsGroup, id: u64, b: ui.Box) -> ui.Box {
+    for c in g.columns { if c.id == id && g.set(c) > 0.0 { return ui.Box { w: .Fixed { pt: g.set(c) }, ..b } } }
+    b
+}
+
+fn WidthsGroup.said(g: WidthsGroup, live: raktui.Live) -> str {
+    if g.columns.len() == 0 { return g.name.clone() }
+    live.tongue.say_of("{name}: {member}, {n} wide", [("name", g.name.clone()), ("member", g.columns[g.ix].name.clone()), ("n", "${g.widths[g.ix].round().to_i64()}")])
+}
+
+/// The box the columns' heads stand in. `body` draws each in a `widths_item`.
+@inline
+pub fn widths<Msg>(mut v: ui.View<Msg>, live: raktui.Live, g: WidthsGroup, b: ui.Box, send: |move WidthsEvent| -> Msg, body: |mut ui.View<Msg>| -> ()) {
+    let box = group_open(mut v, g.key, b, g.said(live), 0u8)
+    body(mut v)
+    widths_close(mut v, move box, live, g) { move ev => send(move ev) }
+}
+
+fn widths_close<Msg>(mut v: ui.View<Msg>, move box: Heard, live: raktui.Live, g: WidthsGroup, send: |move WidthsEvent| -> Msg) {
+    group_close(mut v, move box, send(if g.columns.len() > 0 { WidthsEvent.At { id: g.columns[g.ix].id } } else { WidthsEvent.Back }))
+    v.on_input { move e => answered(widths_heard(e, live, g), send) }
+}
+
+/// Draws a column's head, as wide as it was made or as `b` says. Its edge is the last of it and as much beyond.
+@inline
+pub fn widths_item<Msg>(mut v: ui.View<Msg>, g: WidthsGroup, id: u64, b: ui.Box, body: |mut ui.View<Msg>, Stance| -> ()) {
+    let it = g.stance(id)
+    let part = part_open(mut v, part_id(g.root, "item", id), g.box_of(id, b), "", it.flags())
+    body(mut v, it)
+    v.end(move part)
+}
+
+/// How near an edge the pointer takes hold of it.
+const WIDTHS_NEAR: f32 = 5.0
+
+fn widths_edge(live: raktui.Live, g: WidthsGroup, x: f32, y: f32) -> Option<(u64, f32)> {
+    for c in g.columns {
+        let .Some(r) = live.place_of(part_id(g.root, "item", c.id)) else { continue }
+        if (x - r.x - r.w).abs() <= WIDTHS_NEAR && y >= r.y && y < r.y + r.h { return .Some((c.id, r.w)) }
+    }
+    .None
+}
+
+fn WidthsSpec.held(spec: WidthsSpec, w: f32) -> f32 { between(w, spec.least, spec.most).round() }
+
+fn widths_heard(e: ui.InputEvent, live: raktui.Live, g: WidthsGroup) -> ui.Reply<WidthsEvent> {
+    let s = g.state
+    let (x, y) = (e.rect.x + e.x, e.rect.y + e.y)
+    match e.kind {
+        .Down { button, clicks } if button is .Left => {
+            if widths_edge(live, g, x, y) is .Some((id, w)) {
+                if clicks > 1u32 { return .Send(.Set { id, w: 0.0, by: .Pointer }) }
+                return .Send(.Take { id, w, hand: Hand { x, y, from_x: x, from_y: y, rect: ui.Rect { x: 0.0, y: 0.0, w, h: 0.0 } } })
+            }
+            let ids: Vec<u64> = [c.id for c in g.columns]
+            match part_under(live, g.root, "item", ids, x, y) { .Some(id) => .Send(.At { id }), .None => .Take }
+        }
+        .Move => {
+            if s.carry is .Some(c) {
+                let next = c.hand.to(x, y)
+                return if next.far { .Send(.Carry { w: g.spec.held(c.hand.rect.w + x - c.hand.from_x), hand: next }) } else { .Pass }
+            }
+            let over: Option<u64> = if widths_edge(live, g, x, y) is .Some((id, _)) { .Some(id) } else { .None }
+            if over == s.over { .Pass } else { .Send(.Over { id: over }) }
+        }
+        .Up { .. } => if s.carry is .Some(_) { .Send(.Drop) } else { .Pass }
+        .Cancel => if s.carry is .Some(_) { .Send(.Back) } else { .Pass }
+        .Leave => if s.over is .Some(_) { .Send(.Over { id: .None }) } else { .Pass }
+        .Key { key, .. } => widths_key(key, e, g)
+        _ => .Pass
+    }
+}
+
+fn widths_key(key: ui.KeyIn, e: ui.InputEvent, g: WidthsGroup) -> ui.Reply<WidthsEvent> {
+    let s = g.state
+    let columns = g.columns
+    let at = g.ix
+    if columns.len() == 0 || e.mods.cmd || e.mods.ctrl { return .Pass }
+    if s.carry is .Some(_) { return if key is .Escape { .Send(.Back) } else if key is .Tab { .Pass } else { .Take } }
+    let id = columns[at].id
+    if !e.mods.opt {
+        return match way_key(.Across, key, at, columns.len(), 1) { .Some(to) => .Send(.At { id: columns[to].id }), .None => .Pass }
+    }
+    let by = if e.mods.shift { g.spec.step * 5.0 } else { g.spec.step }
+    let to = match key {
+        .Left => g.spec.held(g.widths[at] - by)
+        .Right => g.spec.held(g.widths[at] + by)
+        .Backspace | .Delete => 0.0
+        _ => return .Pass
+    }
+    if to == columns[at].w { .Take } else { .Send(.Set { id, w: to, by: .Keys }) }
+}

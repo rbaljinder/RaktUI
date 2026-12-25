@@ -109,4 +109,5 @@ A message may mix both ways of writing. Give a name its own gap, and it stands w
 
 - Arabic words inside a page that is read from the left are drawn right, but a paragraph of several looks (`raktui.rich`) puts its
   pieces in the page's order.
-- Bloodpanel itself speaks English; only what it shows changes.
+- Bloodpanel speaks along with what it shows, but stays laid out from the left in Arabic, and the names of its stories and what is said about
+  them are English.

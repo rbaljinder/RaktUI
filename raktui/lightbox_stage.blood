@@ -10,12 +10,17 @@ struct StageRoom {
     view: f32
     /// The room above and below it.
     y: f32
+    /// The highest the stage can become in this window.
+    most: f32
 }
 
-fn StageRoom.of(w: f32, h: f32, inside: f32, y: f32) -> StageRoom {
+fn StageRoom.of(w: f32, h: f32, inside: f32, y: f32, most: f32) -> StageRoom {
     let view = w - STAGE_X * 2.0
-    StageRoom { w, h, inside, view: if view > VIEW_MOST { VIEW_MOST } else { view }, y }
+    StageRoom { w, h, inside, view: if view > VIEW_MOST { VIEW_MOST } else { view }, y, most }
 }
+
+/// How high a picture may stand on it with `over` more points of other things.
+fn StageRoom.picture(r: StageRoom, over: f32) -> f32 { std.f32.max(96.0, r.most - r.y * 2.0 - over) }
 
 /// What is too high for the stage is centred on it all the same: its head is cut off and only its foot can be reached.
 fn StageRoom.all(r: StageRoom) -> f32 {
@@ -39,7 +44,7 @@ fn stage_content<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.Fi
     let pad = ui.Insets { left: 0.0, right: 0.0, top: if over { 0.0 } else { r.y }, bottom: r.y }
     v.col("mid", ui.Box { h: .Fixed { pt: r.all() }, align: .Center, justify: if over { .End } else { .Center }, pad }) { v =>
         v.stack("inside", ui.Box { w: .Fixed { pt: r.view }, h: .Hug }) { v =>
-            if files[state.at].is_picture() { stage_pictures(mut v, t, files, state, spec, r.view, on) }
+            if files[state.at].is_picture() { stage_pictures(mut v, t, files, state, spec, r, on) }
             else if files[state.at].code.len() > 0 { stage_code(mut v, t, files[state.at], state, r.view, on) }
             else { stage_sheet(mut v, t, files[state.at], r.view) }
         }
@@ -67,24 +72,56 @@ fn stage_step<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, gl
     }
 }
 
-fn stage_pictures<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, state: LightboxState, spec: LightboxSpec, w: f32, on: |LightboxAct| -> Msg) {
+fn stage_pictures<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, state: LightboxState, spec: LightboxSpec, r: StageRoom, on: |LightboxAct| -> Msg) {
+    let w = r.view
     let f = files[state.at]
     let art = art_at(f.art, state.at)
     let picture = if !state.light.plain() && spec.lit is .Some(_) { spec.lit } else { f.picture }
+    // Under a picture stand its caption and what was measured.
+    let line = t.part(raktui.parts.media.BOX_CAPTION).line()
+    let under = (line + t.part(raktui.parts.media.BOX_FIGURE).row_gap) * (if state.measure is .Some(_) { 2.0 } else { 1.0 })
+    if lightbox_way(state, spec, files.len()) is .Some(way) { return stage_two(mut v, t, files, picture, art, way, state, spec, r, under, line, on) }
+    let alone = std.f32.min(w, r.picture(under) * 1.5)
+    v.row("alone", ui.Box { h: .Hug, justify: .Center }) { v => stage_figure(mut v, t, "one", f.name, f.caption, picture, art, state, spec, alone, true, on) }
+}
+
+/// Two pictures and the ways to compare them. `under`: what stands under one of them by itself; `line`: a line of words.
+fn stage_two<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, files: Vec<raktui.FileItem>, picture: Option<raktui.Picture>, art: u64, way: raktui.CompareWay, state: LightboxState, spec: LightboxSpec, r: StageRoom, under: f32, line: f32, on: |LightboxAct| -> Msg) {
+    let w = r.view
+    let f = files[state.at]
+    let o = if spec.compare is .Some(one) { one.clone() } else { files[(state.at + 1) % files.len()].clone() }
+    let other = if o.art > 0 { o.art } else { art }
     let gap = t.part(raktui.parts.media.BOX_GRID).gap
-    if !state.compare || (spec.compare is .None && files.len() < 2) {
-        stage_figure(mut v, t, "one", f.name, f.caption, picture, art, state, spec, w, true, on)
-        return
-    }
-    let half = (w - gap) / 2.0
-    v.row("two", ui.Box { h: .Hug, gap }) { v =>
-        stage_figure(mut v, t, "one", f.name, f.caption, picture, art, state, spec, half, true, on)
-        match spec.compare {
-            .Some(o) => stage_figure(mut v, t, "other", o.name, o.name, o.picture, if o.art > 0 { o.art } else { art }, state, spec, half, false, on)
-            .None => {
-                let o = files[(state.at + 1) % files.len()]
-                stage_figure(mut v, t, "other", o.name, o.name, o.picture, if o.art > 0 { o.art } else { art }, state, spec, half, false, on)
+    let tall = t.part(raktui.parts.media.BOX_ITEM).h
+    v.col("compared", ui.Box { h: .Hug, align: .Center, gap: 12.0 }) { v =>
+        v.row("ways", ui.Box { w: .Hug, h: .Hug, gap: t.part(raktui.parts.media.BOX_TOOLS).gap }) { v =>
+            let many: u64 = if spec.changed is .Some(_) { 3 } else { 2 }
+            for i in 0..many {
+                let one = COMPARE_WAYS[i]
+                let skin = if one == way { raktui.parts.media.BOX_ITEM_ON } else { raktui.parts.media.BOX_ITEM }
+                raktui.press(mut v, t, "way-$i", skin, ui.Box { w: .Hug, h: .Fixed { pt: tall }, align: .Center }, one.name(t), ui.SELECTABLE | (if one == way { ui.SELECTED } else { 0u8 }), raktui.Wear {}, on(LightboxAct.Compared { act: .Way { way: one } })) { v, q, _ => raktui.text(mut v, "t", q, one.name(t)) }
             }
+        }
+        if way == .Beside {
+            let half = std.f32.min((w - gap) / 2.0, r.picture(under + tall + 12.0) * 1.5)
+            v.row("two", ui.Box { h: .Hug, justify: .Center, gap }) { v =>
+                stage_figure(mut v, t, "one", f.name, f.caption, picture, art, state, spec, half, true, on)
+                stage_figure(mut v, t, "other", o.name, o.name, o.picture, other, state, spec, half, false, on)
+            }
+            return
+        }
+        let frame = t.part(raktui.parts.media.BOX_CANVAS)
+        let a = Compared { picture, art, label: f.name.clone() }
+        let b = Compared { picture: o.picture, art: other, label: o.name.clone() }
+        // No higher than a picture by itself: a tall one is then narrower.
+        let all = both_size(a, b)
+        let inner = w - frame.edge.left - frame.edge.right
+        let h = std.f32.min(inner * all.1 / all.0, std.f32.min(w * 2.0 / 3.0, r.picture(tall + 12.0 + (if way == .Difference { 12.0 + line } else { 0.0 }))) - frame.edge.top - frame.edge.bottom)
+        let c = CompareView { a, b, state: CompareState { way, ..state.compared() }, light: state.light, w: h * all.0 / all.1, h, boxed: true }
+        if way == .Slide { compare_slide(mut v, t, "slide", c, frame) { act => on(LightboxAct.Compared { act }) } }
+        else if spec.changed is .Some(places) {
+            compare_difference(mut v, t, "difference", c, places, frame) { act => on(LightboxAct.Compared { act }) }
+            raktui.text(mut v, "many", t.part(raktui.parts.media.BOX_CAPTION), compare_count(t, c.changes(places)))
         }
     }
 }
@@ -125,8 +162,8 @@ fn stage_moves<Msg>(mut v: ui.View<Msg>, state: LightboxState, on: |LightboxAct|
             _ => .Pass
         }
     }
-    v.tab_skip()
-    v.grab(.Any)
+    raktui.tab_skip(mut v)
+    raktui.grab(mut v, .Any)
 }
 
 /// The picture as wide as its frame and as high as that makes it, then nearer and to the side about its own middle.

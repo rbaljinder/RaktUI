@@ -24,6 +24,9 @@ By day the accent is the colour as you wrote it. By night it is lit until it rea
 press shades, tints, rings, links and a chart's first series follow. Nothing has to be built, so a customer's own colour can
 come out of a database and be worn a moment later.
 
+Where the accent is as red as an error, a field that is typed in is ringed in the colour of its text, so that red says only that
+something is wrong. Buttons and links keep the accent.
+
 What was picked by hand and not mixed, such as the later series of a chart, comes from the palette nearest to your colour. The
 library knows the difference from its tables: they hold every shade in 14 palettes, so how far a shade follows the accent can be
 read off them (`raktui/core/brand.blood`).
@@ -44,7 +47,7 @@ t.put_on(move worn)
 
 `raktui.dress` takes about 12 ms, so it can follow a slider. Words stay readable whatever the colour: `raktui.words_on` picks what is
 written on it, and `raktui.ink_on` darkens or lights it until it reads beside the paper. Letters are set in the nearest font files
-there are (`t.settle_for`) until `tools/fonts.py` has cut those of the look itself. `look.source("assets")` writes the file, and
+there are (`t.settle_for`, and then `t.cut_faces()`, which makes them) until `tools/fonts.py` has cut those of the look itself. `look.source("assets")` writes the file, and
 `look.words()` the few words for a link, which `raktui.Sketch.read` takes back.
 
 ## A look written in Blood
@@ -84,6 +87,9 @@ corners, heights, spaces, sizes, weights, families and shadows a look is made of
 rest. Every part of every component follows: a button's hover shade, the ring round a field, the lead of a table's row, in 5000
 parts and not only in those you thought of. Your own palettes come first; `like` names the one of the base's that yours is
 nearest to, for the few colours no token says. The fifteen others work too, and so does any "#2d4fd6".
+
+`d.smooth_corners = true` bends every corner in slowly, as those of macOS do, with its border, its focus ring and its shadow. It shows
+from a radius of about 10 on. For one part alone, set `p.smooth` in `parts`.
 
 **`parts`** runs after that, and changes single parts by name, those of `raktui.parts`:
 
@@ -212,6 +218,92 @@ and were measured in a browser once; `node tools/extract.mjs --roots --look parl
 area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood`,
 `looks/ichor.blood`, `looks/brimstone.blood` and the four above are whole looks made this way.
 
+## Make it look like what you have
+
+An app that has controls of its own can move to RaktUI without anybody noticing. `parts` sets every part by name, and `raktui.matches`
+says which are still off: it draws one component without a window and holds it against a picture of the control you have. For one button
+it goes like this; `examples/alike` is all of it, for a button drawn with plain `ui`.
+
+**1. Take the pictures.** One for each state, `rest`, `hover`, `pressed`, `focus` and `disabled`, by day and by night, with some of the page
+round the button. Twice as many pixels as points is best, since the colour of thin letters is hard to tell in fewer. A screenshot does, saved
+as PNG. On a Mac choose the display's sRGB profile for it, or its colours are not the ones you wrote down.
+
+**2. Draw the same with RaktUI.** The same page, the same place, the same words, and what is not the look's to say, such as a width:
+
+```blood
+fn draw(a: raktui.Dressed<bool>, mut v: ui.View<()>) {
+    let page = v.style(ui.Style { bg: .Some(a.theme.ground()) })
+    v.col("page", ui.Box { style: page, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+        v.row("room", ui.Box { w: .Fixed { pt: 136.0 }, h: .Hug }) { v =>
+            raktui.button(mut v, a.theme, "give", "Give blood", raktui.ButtonSpec { variant: .Primary, block: true, disabled: a.app }, ())
+        }
+    }
+}
+```
+
+**3. Write the look,** as far as you know it, and ask. The picture is 200 by 72 points here, and `false` is what `draw` gets as `a.app`:
+
+```blood
+let t = raktui.dress(Mine {}, "assets", "clay", .Light)?
+t.density = .Compact
+t.like_css()
+let off = raktui.matches("button-hover.png", 200.0, 72.0, mut t, false, raktui.MatchSpec { state: .Hover }, draw)?
+```
+
+`.Compact` makes a point a point: a look is drawn an eighth larger otherwise. `t.like_css()` stands words by their line, as a browser and
+plain `ui` do, where RaktUI has the capitals in the middle. An app that keeps its own controls says both when it starts, too.
+
+**4. Set what it names,** until `off.why()` is `.None`. Until then it reads like this, in points from the picture's corner:
+
+    off at 157.5, 16, 10.5 wide and 10.5 high
+        button.FACE_PRIMARY_MD: h 40, radius 10 11 10 10, padding 0 12, gap 6, bg #7a3b28, fg #fff8ef, letters 14, lines 20, inter 600, track -12
+
+The part that covers most of the place is first. To find out, each part is drawn in other colours and what changes is looked at, so what is named is
+what is seen there, whichever way the component draws it.
+
+**5. Keep it as a test,** and no newer RaktUI changes the look without your noticing: `assert off.why() == .None`. The package needs
+`caps: [.Env, .Fs, .Stdio]` and the test `provide { std.sys.Host, ui.WindowHost }`.
+
+What differs only by how the edges of letters are smoothed is left out. A browser smooths corners its own way as well: for a picture from one start
+from `raktui.MatchSpec.browser()`, which finds a corner a point off all the same. `off`, `shade` and `letters` say how far a colour may be off at an
+edge, on an even ground and in letters. With `phone: true` a control is as high as a finger needs it, as in a narrow window.
+
+## What an app ships
+
+A look is a folder of tables and letters, and there are two ways to give an app one. Neither writes anything beside the program.
+
+RaktUI's own `assets` is another matter. It holds letters once and not once for each spacing and height of a line, so an app that is told
+`"assets"` in RaktUI's folder makes the font files of a look there, 6 to 9 MB, the first time it wears it. Where that folder cannot be written to,
+make them beforehand, all of them or those named: `python3 tools/cuts.py`.
+
+**Beside the program.** `python3 tools/pack.py ../app/assets workshop` gathers the look into a folder, about 9 MB, and `Theme.load` is told
+where that is. Several looks can lie in it, to choose from while the app runs.
+
+**Inside the program.** `python3 tools/carry.py ../app workshop` writes the look down as `carried.blood`, a file of the app's own source, and
+the app says
+
+```blood
+let t = raktui.Theme.load(app.carried.folder()?, "workshop", "cobalt", .Light)?
+```
+
+with the app's name for `app` and `caps: [.Env, .Fs]` in its package. The program then runs from anywhere with nothing beside it, and draws
+the same to the pixel. Blood's toolkit opens letters from files, so `folder` lays them out once, in the reader's cache folder: `~/.cache/raktui`
+on Linux and `~/Library/Caches/raktui` on a Mac. That takes a moment the first time, and 0.04 s at every start after it.
+
+| inside the program | |
+| --- | --- |
+| Workshop, light and dark, every palette | 0.8 MB, 1.1 in the program |
+| Workshop in light only, `--mode light` | 0.7 MB |
+| Ichor, which is set in one family | 0.4 MB |
+| Lumen, the largest | 1.0 MB |
+| with the letters of Polish, Turkish, Russian and their like, `--more` | up to 0.4 MB more |
+| RaktUI's own words in other languages, `--words de,fr` | 0.01 MB each |
+| for a look of the app's own with `raktui.dress`, `lumen --base` | 1.2 MB |
+
+A program with a chart, a table and a drawn answer comes to 5.1 MB with its look, as `python3 tools/start.py ../my-app --from figures --inside`
+starts one. Only what an app draws is in it, so there is no smaller RaktUI to choose. What Blood fetches of RaktUI for an app is its
+source, 3 MB, and none of the assets.
+
 ## A theme file of mistri's
 
 If you have one already, it works as it is:
@@ -268,7 +360,8 @@ raktui.box(mut v, t, "note", card, .Col, ui.Box {}) { v => raktui.text(mut v, "s
 ```
 
 To build a component of your own, start from the behaviours, which bring the keyboard, the pointer and what a screen reader is
-told, and draw it as you like.
+told, and draw it as you like. What is more than a button says so: `v.stands_as(.Tab)`, `.TabList`, `.Menu` or `.MenuItem` after it is drawn, and
+`v.leads_to(address)` for a link.
 
 ## What does not carry over
 

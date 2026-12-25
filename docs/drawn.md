@@ -152,6 +152,56 @@ with everything else, and a test says when it no longer is what `source` writes.
 
 The app's own parts are left as a comment that says which stood there, as only the app can draw them.
 
+## Charts that say more
+
+```
+{"id":"p95","kind":"lines","title":"Time to sign in","labels":["09:30","09:45","10:00"],"values":[180,610,3400],"unit":"ms","marks":[{"at":"09:45","label":"Version 41","tone":"warning"}]}
+{"id":"up","kind":"lines","title":"Up","labels":["Mon","Tue","Wed"],"values":[99.99,99.95,99.93],"unit":"%","from_zero":false}
+```
+
+- `marks` in `bars` and `lines` say what happened at one of the labels. Each is a line there with its name, and names close to one another
+  move apart.
+- `unit` in `bars`, `lines` and the numbers of `stats` says what the figures are of: `%`, a currency's sign, `ms` and `bytes` in the size
+  that fits (3.4 s, 1.2 GB), or any word. The axis, the readout and what a screen reader hears all say it, as the language spoken writes it.
+  `decimals` is how many there always are.
+- `from_zero: false` in `lines` lets the axis begin near the lowest value. Its foot is broken then, so that nobody takes it for zero. Bars and
+  filled lines always begin at zero, because their length is what is read.
+- `times` in `lines` stands in place of `labels` for readings that don't come evenly: `["2026-03-02T09:30:00Z", …]`, one for each value, or in
+  each of the `series` its own. Every point stands where its time is, and the axis is ruled at round times by the clock the times are
+  written with. `at` in `marks` is a time then, too.
+
+In your own code these are `raktui.chart_moments`, and `unit`, `decimals` and `from_zero` in `raktui.ChartSpec`.
+
+## Charts over time
+
+```blood
+let fridge = raktui.ChartSeries { label: "Top shelf", values: read.degrees, times: read.times }   // milliseconds since 1970
+let spec = raktui.ChartSpec { unit: "°C", zone: raktui.ChartZone { ahead: 60 }, references: raktui.time_moments(t, happened) }
+raktui.line_chart(mut v, t, "fridge", "Temperature in fridge 2", [], [fridge], s.chart, spec) { e => .Chart(e) }
+```
+
+- `area_chart` takes `times` as well. Series may have different ones. `raktui.times_of` reads written times.
+- Where readings come evenly and some are missing, the line is left open there, or dashed with `bridged: true`. Where they come as they
+  will, `apart` says from how many milliseconds on something is missing.
+- The pointer and the keys go from reading to reading. `e.times(series)` gives the times a range was drawn between, or the one pressed.
+- `raktui.zone_of(written)` finds the clock times were written with. For a zone by name, load it with Blood's `time` package and give its
+  differences as `changes`.
+
+## Tell the model what was wrong
+
+`answer.problems()` lists what could not be read or drawn, or was changed: the line it came in, the part's id, and what to write instead.
+It is written for the model, in English. An app that asks by a tool call hands it back as the call's result, and the model sends those parts
+again with the same ids:
+
+```blood
+for p in answer.problems() { out.push("Line ${p.line} ${p.id}: ${p.said}\n") }
+```
+
+> Line 3 p95: It has 3 `labels` and 2 `values`: give one value for each label, null where there is none.
+
+`examples/ask` has no tool call and sends them along with the next question. A part put right by a later line is no problem any more, and where
+parts stand is only looked at once the answer is whole.
+
 ## What is refused
 
 Whatever comes, the app neither fails nor hangs. A part that cannot be drawn is a quiet line, "A part of this answer could not be
@@ -166,6 +216,6 @@ words, and a code fence is passed over.
 | a label, a text | 240 bytes, 6000 bytes |
 | things in a list, sets in a chart, points in a set | 60, 8, 366 |
 | a table | 300 rows of 12 columns |
-| blocks, parts in one, fields in one | 24, 40, 16 |
+| blocks, parts in one, fields in one | 24, 40, 20 |
 
 Addresses are shown as words and open nothing.

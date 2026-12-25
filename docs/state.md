@@ -242,11 +242,24 @@ the page's own: the file is in the page's memory, up to 256 MB in all, and nothi
 - `t.choose(id, ["csv"], false)` opens the dialog for that box. With `ui.Id.none()` the files come to `App.files`, as do those dropped
   where nothing takes them.
 - `t.save("donors.csv", bytes)` asks where to put a file, and in a browser downloads it.
+- `t.save_svg("donations", "donations.svg")` keeps a picture of what has the key `donations`, a chart or a card or a whole page, as an SVG file.
+  It is sharp at any size and its words are words: they name their fonts and do not bring them along, so where a font is missing the nearest is
+  taken, as wide as the words were. Pictures and emoji are left out. The icons need `assets/icons` of RaktUI beside the looks. `raktui.svg` gives
+  the text of such a file for any part of a window, and `raktui.picture` writes one when the file it is given ends in `.svg`.
+- `t.print(raktui.Pages { name: "Spring", count: 4 })` prints pages, or keeps them as a PDF, which the dialog of every browser offers. The app draws
+  each in `App.page(s, t, ix, v)`, as it draws its window, in a box of `width` by `height` points; `examples/deck` prints its slides so. A page in a
+  browser prints itself. A window writes the pages to a file with their fonts in it and has the reader's browser open it, which then prints. They are
+  made as an SVG is, so pictures and emoji are left out of them too. `raktui.paper` writes that file without a window. On Blood's own toolkit
+  `t.print` does nothing.
+- What is only read can be taken with the pointer and copied, without a line of the app's: two presses take a word, three all that stands
+  in one piece, and Shift goes on from where one began; a pull past the edge of a page that scrolls takes the page along. A finger that rests
+  on a word takes it: two handles then go further, and a small bar copies. A press on a button, a link or a field is theirs as ever. What stands side by side
+  is copied with a tab between, so that it falls into the cells of a sheet.
 - `t.clip(text)` copies. The button of a component that shows that text says "Copied" for a moment by itself; for a button of your own,
   `t.clipped(text)` is true for as long.
 
-On Linux the dialog is `zenity` or `kdialog`, whichever the desktop has; without either, `t.choose` does nothing. On Windows none of the
-file parts works yet.
+On Linux the dialog is `zenity` or `kdialog`, whichever the desktop has; without either, `t.choose` does nothing. On Windows it
+is the system's own.
 
 ## In a browser
 
@@ -255,7 +268,8 @@ a worker runs `work` in another. `raktui.page.http` sends requests as the browse
 WebAssembly, loaded only when it is first used. It keeps the database in the site's private files, where one tab at a time can have
 it open; a browser without such files keeps it in memory, and the app is told.
 
-A request under way in the worker cannot be broken off, and one thing is done at a time.
+A request under way in the worker cannot be broken off, and one thing is done at a time. The page can do the work itself instead, and
+tell the app of changes its server sends: see "With a server of its own" in [web](web.md).
 
 `python3 web/build.py records` builds it into `.artifacts/web`, and `node web/records/check.mjs` tries it in Chromium. Its API is
 `site/functions/api/orders`: made-up orders that are never stored, so an edit is accepted and then forgotten.

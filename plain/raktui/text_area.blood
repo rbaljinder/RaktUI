@@ -1,0 +1,724 @@
+/// Several lines of text. The toolkit's own editor only shows several lines: it draws no caret and takes no key or press, so
+/// this wraps, selects and edits by itself. The app keeps the `Draft` and gets it back whole after every key and press.
+namespace raktui
+
+/// The text with where the caret stands in it, in bytes. `anchor` is the selection's other end.
+@derive(Eq)
+pub struct Draft {
+    pub text: str = ""
+    pub anchor: u64 = 0
+    pub caret: u64 = 0
+    /// Lines scrolled off the top.
+    pub top: u64 = 0
+    /// Bring the caret's line into view; off while the wheel looks elsewhere.
+    pub follow: bool = false
+    /// The pointer is down and selecting.
+    pub held: bool = false
+    /// The height someone dragged the area to by its corner; 0 while it is `rows` lines.
+    pub tall: f32 = 0.0
+    /// The pointer has the corner.
+    pub sizing: bool = false
+    /// The word or line a double or triple press took, which a drag goes on from; empty after a single one.
+    pub took: Line = Line { from: 0, to: 0 }
+    /// How far along the line Up and Down aim, over shorter lines on the way; below 0 for where the caret stands.
+    pub aim: f32 = -1.0
+    /// What the wheel has turned that is not yet a whole line.
+    pub turned: f32 = 0.0
+    /// What an input method is composing in place of the selection, not yet in `text`, and the caret in it.
+    pub marked: str = ""
+    pub marked_caret: u64 = 0
+    pub past: DraftPast = DraftPast {}
+}
+
+/// What can be undone and done again, newest last.
+@derive(Eq)
+pub struct DraftPast { done: Vec<DraftStep> = [], undone: Vec<DraftStep> = [], run: DraftRun = .Once, at_ns: u64 = 0 }
+
+/// One change: `cut` stood at the byte `at` and `put` stands there now. `anchor` and `caret` are the selection before it.
+@derive(Eq)
+struct DraftStep { at: u64, cut: str, put: str, anchor: u64, caret: u64 }
+
+/// A change on its own, or one of a run that is undone at once.
+@derive(Copy, Eq)
+enum DraftRun { Once, Typing, Back, Ahead }
+
+const DRAFT_STEPS: u64 = 200
+const DRAFT_BYTES: u64 = 1000000
+/// A pause this long ends a run, as in the toolkit's one-line field.
+const DRAFT_PAUSE: u64 = 750000000
+
+pub fn Draft.of(text: str) -> Draft { Draft { text: text.clone(), anchor: text.len(), caret: text.len() } }
+
+fn Draft.from(d: Draft) -> u64 { if d.anchor < d.caret { d.anchor } else { d.caret } }
+fn Draft.to(d: Draft) -> u64 { if d.anchor < d.caret { d.caret } else { d.anchor } }
+
+/// The selected text.
+pub fn Draft.selected(d: Draft) -> str { d.text[d.from()..d.to()].clone() }
+
+/// Puts `words` where the selection was, the caret after them.
+pub fn Draft.insert(d: Draft, words: str) -> Draft { d.splice(d.from(), d.to(), words, .Once, 0) }
+
+/// The whole text rewritten, with the selection it then has, as one step to undo: for an indent, or a formatter.
+pub fn Draft.rewrite(d: Draft, text: str, anchor: u64, caret: u64) -> Draft {
+    let was = d.text.len()
+    let now = text.len()
+    let least = if was < now { was } else { now }
+    let head: u64 = 0
+    while head < least && d.text.byte(head) == text.byte(head) { head += 1 }
+    while !d.text.is_char_boundary(head) || !text.is_char_boundary(head) { head -= 1 }
+    let tail: u64 = 0
+    while tail < least - head && d.text.byte(was - tail - 1) == text.byte(now - tail - 1) { tail += 1 }
+    while !d.text.is_char_boundary(was - tail) || !text.is_char_boundary(now - tail) { tail -= 1 }
+    let out = d.splice(head, was - tail, text[head..now - tail].clone(), .Once, 0)
+    out.anchor = anchor
+    out.caret = caret
+    out
+}
+
+/// The bytes `from..to` replaced by `words`, the caret after them. A `run` goes on from the last step when it is of its kind,
+/// touches it and comes soon enough.
+fn Draft.splice(d: Draft, from: u64, to: u64, words: str, run: DraftRun, ns: u64) -> Draft {
+    let out = d.go(from + words.len(), false)
+    if from == to && words.len() == 0 { return out }
+    out.text = draft_with(d.text, from, to, words)
+    let cut = d.text[from..to]
+    let past = std.mem.replace(mut out.past, DraftPast {})
+    let n = past.done.len()
+    let on = run != .Once && d.past.run == run && d.anchor == d.caret && n > 0 && ns >= past.at_ns && ns - past.at_ns <= DRAFT_PAUSE
+    let grown = false
+    if on {
+        let last = past.done[n - 1].clone()
+        match run {
+            .Typing if last.at + last.put.len() == from => { last.put.push(words); grown = true }
+            .Back if to == last.at => { last.cut = "$cut${last.cut}"; last.at = from; grown = true }
+            .Ahead if from == last.at => { last.cut.push(cut); grown = true }
+            _ => ()
+        }
+        if grown { past.done[n - 1] = move last }
+    }
+    if !grown { past.done.push(DraftStep { at: from, cut: cut.clone(), put: words.clone(), anchor: d.anchor, caret: d.caret }) }
+    past.undone.clear()
+    past.run = run
+    past.at_ns = ns
+    let bytes: u64 = 0
+    for s in past.done { bytes += s.cut.len() + s.put.len() }
+    let spare: u64 = 0
+    while spare < past.done.len() && (past.done.len() - spare > DRAFT_STEPS || bytes > DRAFT_BYTES) {
+        bytes -= past.done[spare].cut.len() + past.done[spare].put.len()
+        spare += 1
+    }
+    past.done.drop_front(spare)
+    out.past = move past
+    out
+}
+
+fn draft_with(text: str, from: u64, to: u64, words: str) -> str {
+    let out = text[0..from].clone()
+    out.push(words)
+    out.push(text[to..text.len()])
+    out
+}
+
+/// The last step undone, or done `again`. Steps of a text the app has since replaced by hand are dropped.
+pub fn Draft.undo(d: Draft, again: bool = false) -> Draft {
+    let past = d.past.clone()
+    past.run = .Once
+    let step = try { if again { past.undone.pop()? } else { past.done.pop()? } } catch { NotFound { .. } => { return d.clone() } }
+    let there = if again { step.cut } else { step.put }
+    let end = step.at + there.len()
+    if end > d.text.len() || !d.text.is_char_boundary(step.at) || !d.text.is_char_boundary(end) || d.text[step.at..end] != there {
+        let out = d.clone()
+        out.past = DraftPast {}
+        return out
+    }
+    let out = d.go(if again { step.at + step.put.len() } else { step.caret }, false)
+    if !again { out.anchor = step.anchor }
+    out.text = draft_with(d.text, step.at, end, if again { step.put } else { step.cut })
+    if again { past.done.push(move step) } else { past.undone.push(move step) }
+    out.past = move past
+    out
+}
+
+fn Draft.go(d: Draft, to: u64, extend: bool) -> Draft {
+    let out = d.clone()
+    if !extend { out.anchor = to }
+    out.caret = to
+    out.follow = true
+    out.aim = -1.0
+    out.marked = ""
+    out.past.run = .Once
+    out
+}
+
+/// Where a byte of the text shown while composing is in the text itself.
+fn Draft.off_marked(d: Draft, at: u64) -> u64 {
+    let from = d.from()
+    if d.marked.len() == 0 || at <= from { at } else if at <= from + d.marked.len() { from } else { at - d.marked.len() + d.to() - from }
+}
+
+/// The text as shown while an input method composes: its words stand where the selection was.
+fn Draft.composed(d: Draft) -> Draft {
+    let from = d.from()
+    let at = from + (if d.marked_caret < d.marked.len() { d.marked_caret } else { d.marked.len() })
+    let out = d.clone()
+    out.text = draft_with(d.text, from, d.to(), d.marked)
+    out.anchor = at
+    out.caret = at
+    out
+}
+
+/// A line as wrapped: its bytes in the text, its newline left out.
+@derive(Copy, Eq)
+pub struct Line { pub from: u64, pub to: u64 }
+
+/// Whether a line may end inside a word, before the byte `at`: after a hyphen or a question mark, and before a bracket that
+/// opens after other punctuation. The rule for ASCII is the browser's, tried on every pair; other letters are kept together.
+fn wrap_inside(text: str, at: u64) -> bool {
+    let a = text.byte(at - 1)
+    let b = text.byte(at)
+    if a <= ' ' || a > '~' || b <= ' ' || b > '~' { return false }
+    let opens = b == '(' || b == '[' || b == '{' || b == '<'
+    let never = b == '!' || b == ')' || b == ',' || b == '.' || b == '/' || b == ':' || b == ';' || b == '?' || b == ']' || b == '}'
+    if a == '-' {
+        // A minus before a number stays with it.
+        if b >= '0' && b <= '9' { return at > 1 && wrap_letter(text.byte(at - 2)) }
+        return !never && b != '$'
+    }
+    if a == '?' { return !never && b != '"' && b != '\'' }
+    let shut = a == '$' || a == '\'' || a == '/' || a == '(' || a == '<' || a == '@' || a == '[' || a == '^' || a == '_' || a == '`' || a == '{'
+    opens && !shut && !wrap_letter(a)
+}
+
+fn wrap_letter(b: u8) -> bool { (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+
+/// Breaks `text` into lines no wider than `room` by the width `wide` gives a run: after spaces, where a browser would break
+/// a word, or anywhere in a piece that is itself too long. Spaces that end a line hang over its edge.
+pub fn wrap(text: str, room: f32, wide: |move str| -> f32) -> Vec<Line> {
+    let out: Vec<Line> = []
+    let owned = std.bytes.of_str(text)
+    let bytes = owned.view_of()
+    let n = text.len()
+    let from: u64 = 0
+    let at: u64 = 0
+    let x: f32 = 0.0
+    // Most lines of a long text are short: one that fits by the width of its letters alone need not be measured by its words.
+    let letters: Vec<f32> = [-1.0 for _ in 0..128]
+    while at < n {
+        if at == from {
+            let most: f32 = 2.0
+            let end = at
+            while end < n && text.byte(end) != '\n' && most <= room {
+                let i = text.byte(end).to_u64()
+                if i >= 128 { most = room + 1.0; break }
+                if letters[i] < 0.0 { letters[i] = wide(text[end..end + 1].clone()) }
+                most += letters[i] * 1.02
+                end += 1
+            }
+            if most <= room {
+                if end == n { break }
+                out.push(Line { from, to: end })
+                at = end + 1
+                from = at
+                continue
+            }
+        }
+        if text.byte(at) == '\n' {
+            out.push(Line { from, to: at })
+            at += 1
+            from = at
+            x = 0.0
+            continue
+        }
+        let word = at
+        while word < n && text.byte(word) != ' ' && text.byte(word) != '\n' && (word == at || !wrap_inside(text, word)) { word += 1 }
+        let w = wide(text[at..word].clone())
+        if x > 0.0 && x + w > room {
+            out.push(Line { from, to: at })
+            from = at
+            x = 0.0
+        }
+        if w > room && room > 0.0 {
+            while at < word {
+                let next = ui.next_utf8_cluster(bytes, at, word)
+                if at > from && wide(text[from..next].clone()) > room {
+                    out.push(Line { from, to: at })
+                    from = at
+                }
+                at = next
+            }
+            x = wide(text[from..word].clone())
+        } else {
+            x += w
+        }
+        at = word
+        let space = at
+        while space < n && text.byte(space) == ' ' { space += 1 }
+        if space > at && letters[32] < 0.0 { letters[32] = wide(" ") }
+        x += letters[32] * (space - at).to_f32()
+        at = space
+    }
+    out.push(Line { from, to: n })
+    out
+}
+
+/// The line the byte `at` is on. A caret at a wrap stands at the start of the next line.
+pub fn line_at(lines: Vec<Line>, at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..lines.len() { if lines[i].from <= at { n = i } }
+    n
+}
+
+pub struct TextAreaSpec {
+    pub placeholder: str = ""
+    pub rows: u64 = 3
+    pub mono: bool = false
+    pub disabled: bool = false
+    pub read_only: bool = false
+    /// Stands in a box of something else's: this part, measured in all states, gives its padding and its words' look.
+    pub bare: Option<raktui.PartId> = .None
+    /// A list is open beside it: Up, Down and Enter are the list's, and the area is drawn focused while the list is used.
+    pub yields: bool = false
+    /// As high as its lines are, its placeholder's too, whatever `rows` says.
+    pub grows: bool = false
+}
+
+/// The control inside the area keyed `key` in `scope`: what has the keyboard, for `cmds.focus`.
+pub fn area_input(scope: ui.Id, key: str) -> ui.Id { scope.child(key).child("in").child("input") }
+
+/// A place the caret can stand on a drawn line, and how far along the line it is.
+@derive(Copy)
+struct Stop { line: u64, at: u64, x: f32 }
+
+fn area_nearest(stops: Vec<Stop>, line: u64, x: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let off: f32 = 1000000.0
+    for i in 0..stops.len() {
+        if stops[i].line != line { continue }
+        let d = if stops[i].x > x { stops[i].x - x } else { x - stops[i].x }
+        if d < off {
+            off = d
+            best = .Some(stops[i].at)
+        }
+    }
+    best
+}
+
+/// Whether the words of a line are read from the right, by the first letter in it that says; none does where only digits and signs stand.
+fn line_leftward(text: str, l: Line) -> Option<bool> {
+    let owned = std.bytes.of_str(text)
+    let bytes = owned.view_of()
+    let at = l.from
+    while at < l.to {
+        let (c, step) = ui.utf8_scalar(bytes, at, l.to)
+        if step == 0 { break }
+        let kind = ui.bidi_class(c)
+        if kind == ui.tokens.BIDI_L { return .Some(false) }
+        if kind == ui.tokens.BIDI_R || kind == ui.tokens.BIDI_AL { return .Some(true) }
+        at += step
+    }
+    .None
+}
+
+/// Whether words in pieces run from left to right on a page that is read from the right: their box keeps its sides then.
+fn words_against<Msg>(v: ui.View<Msg>, words: str) -> bool {
+    raktui.from_right(v) && line_leftward(words, Line { from: 0, to: words.len() }) == .Some(false)
+}
+
+fn area_where(stops: Vec<Stop>, line: u64, at: u64) -> f32 {
+    for i in 0..stops.len() { if stops[i].line == line && stops[i].at == at { return stops[i].x } }
+    0.0
+}
+
+/// What a key does to the draft; nothing when it is not the area's.
+fn Draft.key(d: Draft, key: ui.KeyIn, mods: ui.Mods, read_only: bool, lines: Vec<Line>, stops: Vec<Stop>, rows: u64, ns: u64, back: bool = false) -> Option<Draft> {
+    let on = line_at(lines, d.caret)
+    match key {
+        ui.KeyIn.Up | ui.KeyIn.Down => {
+            let down = key == ui.KeyIn.Down
+            if !down && on == 0 { return .Some(d.go(0, mods.shift)) }
+            if down && on + 1 == lines.len() { return .Some(d.go(d.text.len(), mods.shift)) }
+            let next = if down { on + 1 } else { on - 1 }
+            let x = if d.aim < 0.0 { area_where(stops, on, d.caret) } else { d.aim }
+            let out = d.go(area_nearest(stops, next, x) ?? lines[next].from, mods.shift)
+            out.aim = x
+            return .Some(move out)
+        }
+        // A page is a line short of what is seen, so that one line stays to read on from.
+        ui.KeyIn.PageUp => {
+            let by = if rows > 1 { rows - 1 } else { 1 }
+            return .Some(d.go(if on > by { lines[on - by].from } else { 0 }, mods.shift))
+        }
+        ui.KeyIn.PageDown => {
+            let by = if rows > 1 { rows - 1 } else { 1 }
+            return .Some(d.go(if on + by < lines.len() { lines[on + by].from } else { d.text.len() }, mods.shift))
+        }
+        ui.KeyIn.Home if mods.cmd => { return .Some(d.go(0, mods.shift)) }
+        ui.KeyIn.End if mods.cmd => { return .Some(d.go(d.text.len(), mods.shift)) }
+        ui.KeyIn.Enter => { return if read_only || mods.cmd || mods.ctrl { .None } else { .Some(d.splice(d.from(), d.to(), "\n", .Typing, ns)) } }
+        // A space comes as a key, unlike the other letters.
+        ui.KeyIn.Space if !mods.cmd && !mods.ctrl => { return if read_only { .None } else { .Some(d.splice(d.from(), d.to(), " ", .Typing, ns)) } }
+        _ => ()
+    }
+    match ui.edit_key(key, mods) {
+        .Move { unit, right, extend } => {
+            // The arrows go where they point, so they step the other way through letters read from the right.
+            let right = right != (back && (key == ui.KeyIn.Left || key == ui.KeyIn.Right))
+            if !extend && d.anchor != d.caret && unit == .Grapheme { return .Some(d.go(if right { d.to() } else { d.from() }, false)) }
+            .Some(d.go(area_step(d.text, lines[on], d.caret, right, unit), extend))
+        }
+        .Delete { unit, right } => {
+            if read_only { return .None }
+            if d.anchor != d.caret { return .Some(d.insert("")) }
+            let to = area_step(d.text, lines[on], d.caret, right, unit)
+            // At a line's start, deleting the line takes the break before it.
+            let to = if to == d.caret { area_step(d.text, lines[on], d.caret, right, .Grapheme) } else { to }
+            let run: DraftRun = if unit != .Grapheme { .Once } else if right { .Ahead } else { .Back }
+            .Some(if right { d.splice(d.caret, to, "", run, ns) } else { d.splice(to, d.caret, "", run, ns) })
+        }
+        .Undo | .Redo if read_only => .None
+        .Undo => .Some(d.undo())
+        .Redo => .Some(d.undo(true))
+        .SelectAll => {
+            let out = d.go(d.text.len(), false)
+            out.anchor = 0
+            out.follow = d.follow
+            .Some(move out)
+        }
+        _ => .None
+    }
+}
+
+/// The pointer moved to the byte `hit` while down: from the letter pressed, or by whole words or lines after more presses.
+fn Draft.drag(d: Draft, hit: u64, lines: Vec<Line>) -> Draft {
+    if d.took.from == d.took.to { return d.go(hit, true) }
+    let text = std.bytes.of_str(d.text)
+    let word = ui.edit_run(text.view_of(), 0, d.text.len(), hit)
+    // What was taken is a line when it reaches from one line's start to its end.
+    let line = lines[line_at(lines, d.took.from)]
+    let run = if line == d.took { lines[line_at(lines, hit)] } else { Line { from: word.0, to: word.1 } }
+    let back = hit < d.took.from
+    let out = d.go(if back { run.from } else if run.to > d.took.to { run.to } else { d.took.to }, true)
+    out.anchor = if back { d.took.to } else { d.took.from }
+    out
+}
+
+fn area_step(text: str, line: Line, at: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    if unit == .Line { return if right { line.to } else { line.from } }
+    let bytes = std.bytes.of_str(text)
+    ui.edit_step(bytes.view_of(), 0, text.len(), at, right, unit)
+}
+
+/// The first line shown: `d.top`, moved as little as brings the caret's `line` among the `rows` when it is followed.
+fn Draft.first(d: Draft, line: u64, rows: u64, count: u64) -> u64 {
+    let top = d.top
+    if d.follow && line < top { top = line }
+    if d.follow && line >= top + rows { top = line + 1 - rows }
+    if top + rows <= count { top } else if count > rows { count - rows } else { 0 }
+}
+
+/// `d` as it goes back to the app, keeping the scroll it was drawn with.
+fn Draft.at_top(move d: Draft, top: u64) -> Draft {
+    let out = move d
+    out.top = top
+    out
+}
+
+/// A framed text area, `rows` lines high.
+pub fn text_area<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, frame: raktui.FieldFrame, value: Draft, spec: TextAreaSpec, send: |move Draft| -> Msg) {
+    let g = raktui.field_open(mut v, t, key, frame)
+    raktui.area(mut v, t, "area", frame.label, value, frame.problem.len() > 0, spec, send)
+    raktui.field_close(mut v, t, move g, frame)
+}
+
+/// The text area alone, without a frame.
+pub fn area<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: Draft, wrong: bool, spec: TextAreaSpec, send: |move Draft| -> Msg) {
+    let skin = match raktui.BoxLook.of(wrong, spec.disabled, spec.read_only) {
+        .Plain => raktui.parts.fields.AREA
+        .Wrong => raktui.parts.fields.AREA_WRONG
+        .Off => raktui.parts.fields.AREA_OFF
+        .Read => raktui.parts.fields.AREA_READ
+    }
+    let words = t.part(if spec.bare is .Some(own) { own } else if spec.disabled { raktui.parts.fields.AREA_TEXT_OFF } else if spec.mono { raktui.parts.fields.AREA_MONO } else if spec.read_only { raktui.parts.fields.AREA_TEXT_READ } else { raktui.parts.fields.AREA_TEXT })
+    let ghost = t.part(raktui.parts.fields.AREA_GHOST).to_owned()
+    if spec.bare is .Some(_) { ghost = raktui.Part { fg: ghost.fg, ..words.to_owned() } }
+    let _ = area_worn(mut v, t, key, label, value, AreaSkin { box: skin, words: words.to_owned(), ghost, faint: spec.disabled }, spec, send) { _ => .None }
+}
+
+/// How an area is dressed: its box, its text, its placeholder, whether its corner is as faint as a disabled one, and the least it
+/// is high. With `most` over 0 it is as high as its lines are, between the box's own height and that, and has no corner to drag.
+struct AreaSkin { box: raktui.PartId, words: raktui.Part, ghost: raktui.Part, faint: bool = false, least: f32 = 0.0, most: f32 = 0.0 }
+
+/// The area dressed as `skin`. `first` sees each event before it, for a control whose list has some of the keys. Gives back
+/// the first line it shows.
+fn area_worn<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: Draft, dress: AreaSkin, spec: TextAreaSpec, send: |move Draft| -> Msg,
+    first: |ui.InputEvent| -> Option<Msg>,
+) -> Vec<u64> {
+    if value.marked.len() > 0 { area_drawn(mut v, t, key, label, value, value.composed(), dress, spec, send, first) } else { area_drawn(mut v, t, key, label, value, value, dress, spec, send, first) }
+}
+
+/// The area of the draft `kept`, showing `value`: the same, or what it is while an input method composes in it.
+fn area_drawn<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, kept: Draft, value: Draft, dress: AreaSkin, spec: TextAreaSpec, send: |move Draft| -> Msg,
+    first: |ui.InputEvent| -> Option<Msg>,
+) -> Vec<u64> {
+    let skin = dress.box
+    let words = dress.words
+    let id = v.scope_id().child(key)
+    let input = area_input(v.scope_id(), key)
+    let focused = t.live.typing == input && !spec.disabled
+    let p = t.part_in(if spec.bare is .Some(own) { own } else { skin }, if spec.yields || focused { .Focus } else { raktui.field_state(mut v, t, id, input) })
+    let pad = p.insets()
+    let lead = words.line()
+    let room = (match t.size_of(id) { .Some(s) => s.0, .None => p.w }) - pad.left - pad.right
+    let lines = raktui.wrap(value.text, room) { move run => v.measure_text(run, words.font()) }
+    let shown = if spec.grows && value.text.len() == 0 { raktui.wrap(spec.placeholder, room) { move run => v.measure_text(run, dress.ghost.font()) }.len() } else { lines.len() }
+    let asked = lead * (if spec.grows { shown } else if spec.rows > 0 { spec.rows } else { 1 }).to_f32() + pad.top + pad.bottom
+    let least = if dress.least > asked { dress.least } else { asked }
+    let own = (lead * lines.len().to_f32() + pad.top + pad.bottom).round()
+    let tall = if dress.most > 0.0 { between(own, p.h, dress.most) } else if value.tall > least { value.tall } else { least }
+    let rows = ((tall - pad.top - pad.bottom) / lead + 0.01).floor().to_u64()
+    let caret = raktui.line_at(lines, value.caret)
+    let top = value.first(caret, rows, lines.len())
+    let end = if top + rows < lines.len() { top + rows } else { lines.len() }
+
+    // Every place the caret can stand on the lines shown, one beyond each edge, and the caret's own.
+    let stops: Vec<Stop> = []
+    let owned = std.bytes.of_str(value.text)
+    let bytes = owned.view_of()
+    if !spec.disabled {
+        for n in 0..lines.len() {
+            let near = n + 1 >= caret && n <= caret + 1
+            if !(n + 1 >= top && n <= end) && !(focused && near) { continue }
+            let at = lines[n].from
+            let start = at
+            let x: f32 = 0.0
+            stops.push(Stop { line: n, at, x })
+            while at < lines[n].to {
+                let next = ui.next_utf8_cluster(bytes, at, lines[n].to)
+                // Measured a word at a time: kerning stays inside one.
+                if value.text.byte(at) == ' ' {
+                    x += v.measure_text(value.text[start..at], words.font()) + v.measure_text(" ", words.font())
+                    start = next
+                    stops.push(Stop { line: n, at: next, x })
+                } else {
+                    stops.push(Stop { line: n, at: next, x: x + v.measure_text(value.text[start..next], words.font()) })
+                }
+                at = next
+            }
+        }
+    }
+    // Letters that run against the page begin at the far end of their line.
+    let page = raktui.from_right(v)
+    let back = Vec.new<bool>()
+    for l in lines { back.push(line_leftward(value.text, l) ?? page) }
+    let i: u64 = 0
+    while i < stops.len() {
+        let n = stops[i].line
+        let end = i
+        while end < stops.len() && stops[end].line == n { end += 1 }
+        if back[n] != page {
+            let wide: f32 = 0.0
+            for k in i..end { if stops[k].at == lines[n].from || value.text.byte(stops[k].at - 1) != ' ' { wide = stops[k].x } }
+            for k in i..end { stops[k].x = if stops[k].x < wide { wide - stops[k].x } else { 0.0 } }
+        }
+        i = end
+    }
+
+    let d = raktui.open(mut v, t, key, p, .Stack, ui.Box { w: .Fill, h: .Fixed { pt: tall }, pad: ui.Insets.zero() }, raktui.Wear { clip: true })
+    let from = value.from()
+    let to = value.to()
+    let select = (t.part_in(skin, .Focus).ring ?? words.fg).with_alpha(0.25)
+    v.stack("input", ui.Box { w: .Fill, h: .Fill, pad }) { v =>
+        v.describe(if spec.disabled { ui.DISABLED } else { 0u8 }, label)
+        if value.text.len() == 0 && spec.placeholder.len() > 0 {
+            raktui.prose(mut v, "ghost", dress.ghost, spec.placeholder)
+            v.decorative()
+        }
+        // The line after the last whole one shows as much of itself as there is room for, over the padding too.
+        let cut = end < lines.len() && pad.top + lead * (end - top).to_f32() < tall
+        for n in top..(if cut { end + 1 } else { end }) {
+            let y = lead * (n - top).to_f32()
+            let line = lines[n]
+            v.stack_ix(n, ui.Box { w: .Fill, h: .Fixed { pt: y + lead }, pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { v =>
+                if focused && to > from && from <= line.to && to > line.from {
+                    let a = area_where(stops, n, if from > line.from { from } else { line.from })
+                    let b = area_where(stops, n, if to < line.to { to } else { line.to })
+                    let (a, b) = if b < a { (b, a) } else { (a, b) }
+                    area_mark(mut v, "selection", a, if to > line.to { b - a + 4.0 } else { b - a }, select)
+                }
+                // Spaces that hang over the edge would have the line's last word cut short.
+                let drawn = line.to
+                while drawn > line.from && value.text.byte(drawn - 1) == ' ' { drawn -= 1 }
+                raktui.text_in(mut v, "words", words, value.text[line.from..drawn], .Fixed { pt: room }, words.fg)
+                if kept.marked.len() > 0 && kept.from() < line.to && kept.from() + kept.marked.len() > line.from {
+                    let a = area_where(stops, n, if kept.from() > line.from { kept.from() } else { line.from })
+                    let until = kept.from() + kept.marked.len()
+                    let b = area_where(stops, n, if until < line.to { until } else { line.to })
+                    area_mark(mut v, "composing", if b < a { b } else { a }, (b - a).abs(), words.fg, 1.0)
+                }
+                if focused && n == caret && !spec.read_only { area_mark(mut v, "caret", area_where(stops, n, value.caret), if t.manner.block_caret { t.manner.cell_w } else { 1.5 }, if t.manner.block_caret { ui.Color { a: 0.5, ..t.accent_ink() } } else { words.fg }) }
+            }
+        }
+    }
+    if !spec.disabled {
+        v.on_input { move e =>
+            if first(e) is .Some(msg) { return ui.Reply.Send(move msg) }
+            let hit = area_nearest(stops, raktui.area_row_under(e.y - pad.top, lead, top, end, lines.len()), e.x - pad.left) ?? value.text.len()
+            let ns = e.time_ns
+            if raktui.pasted(e.kind) is .Some(text) { return if spec.read_only { ui.Reply.Take } else { ui.Reply.Send(send(kept.insert(text.replace("\r\n", "\n").replace("\r", "\n")).at_top(top))) } }
+            match e.kind {
+                .Down { button, clicks } => {
+                    if button != .Left { return ui.Reply.Pass }
+                    let next = kept.go(kept.off_marked(hit), e.mods.shift)
+                    next.held = true
+                    next.took = Line { from: hit, to: hit }
+                    if clicks > 1 {
+                        let bytes = std.bytes.of_str(kept.text)
+                        let run = ui.edit_run(bytes.view_of(), 0, kept.text.len(), next.caret)
+                        next.took = if clicks == 2 { Line { from: run.0, to: run.1 } } else { lines[raktui.line_at(lines, next.caret)] }
+                        next.anchor = next.took.from
+                        next.caret = next.took.to
+                    }
+                    ui.Reply.Send(send(next.at_top(top)))
+                }
+                .Move => if value.held && hit != value.caret { ui.Reply.Send(send(kept.drag(hit, lines).at_top(top))) } else { ui.Reply.Pass }
+                .Up { .. } | .Cancel => {
+                    let next = kept.clone()
+                    next.held = false
+                    ui.Reply.Send(send(move next))
+                }
+                .Wheel { dy, .. } => {
+                    let next = kept.clone()
+                    let by = (kept.turned + dy) / lead
+                    let whole = if by < 0.0 { by.ceil() } else { by.floor() }
+                    next.follow = false
+                    next.top = if whole < 0.0 { top - std.num.min<u64>(top, (0.0 - whole).to_u64()) } else { std.num.min<u64>(top + whole.to_u64(), if lines.len() > rows { lines.len() - rows } else { 0 }) }
+                    next.turned = (by - whole) * lead
+                    // At an end the wheel turns the page.
+                    if next.top == top && (if dy < 0.0 { top == 0 } else { top + rows >= lines.len() }) { ui.Reply.Pass } else { ui.Reply.Send(send(move next)) }
+                }
+                .Key { key, .. } if spec.yields && (key == .Up || key == .Down || key == .Enter) => ui.Reply.Pass
+                .Key { key, .. } => {
+                    let does = ui.edit_key(key, e.mods)
+                    if (does == .Copy || does == .Cut) && kept.anchor != kept.caret {
+                        let cut = does == .Cut && !spec.read_only
+                        return raktui.copies(kept.selected(), if cut { .Some(send(kept.insert("").at_top(top))) } else { .None })
+                    }
+                    match kept.key(key, e.mods, spec.read_only, lines, stops, rows, ns, back[caret]) {
+                        .Some(next) => ui.Reply.Send(send(next.at_top(top)))
+                        .None => ui.Reply.Pass
+                    }
+                }
+                .Text { .. } | .Composing { .. } if spec.read_only => ui.Reply.Take
+                .Text { text } => ui.Reply.Send(send(kept.splice(kept.from(), kept.to(), text, if text.next_grapheme(0) < text.len() { .Once } else { .Typing }, ns).at_top(top)))
+                .Composing { text, caret } => {
+                    let next = kept.go(kept.caret, true)
+                    next.marked = text.clone()
+                    next.marked_caret = caret
+                    ui.Reply.Send(send(next.at_top(top)))
+                }
+                .Blur if kept.marked.len() > 0 || kept.held => {
+                    let next = kept.go(kept.caret, true)
+                    next.held = false
+                    ui.Reply.Send(send(next.at_top(top)))
+                }
+                _ => ui.Reply.Pass
+            }
+        }
+    }
+    if dress.most == 0.0 {
+        // The box's foot is drawn on a whole pixel, and the corner's lines are to stand on it.
+        let off: f32 = match t.place_of(id) { .Some(at) => ((at.y + tall) * t.live.dots).round() / t.live.dots - at.y - tall, .None => 0.0 }
+        area_drag(mut v, t, kept, p, tall, off, spec.disabled, dress.faint, send)
+    }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+    area_begins(value.text, lines, top, if end < lines.len() { end + 1 } else { end })
+}
+
+/// For each of the rows `from..to` which line of the text begins on it, counted from 1; 0 where a line only goes on.
+fn area_begins(text: str, rows: Vec<Line>, from: u64, to: u64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let line: u64 = 0
+    for n in 0..to {
+        let begins = n == 0 || text.byte(rows[n].from - 1) == '\n'
+        if begins { line += 1 }
+        if n >= from { out.push(if begins { line } else { 0 }) }
+    }
+    out
+}
+
+/// The corner that drags the area taller.
+fn area_drag<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, value: Draft, p: raktui.Part, tall: f32, off: f32, disabled: bool, faint: bool, send: |move Draft| -> Msg) {
+    v.col("corner", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: p.edge }) { v =>
+        area_grip(mut v, "grip", t.mode == .Dark, faint, off)
+        if disabled {
+            v.decorative()
+        } else {
+            v.on_input { move e =>
+                let next = value.clone()
+                next.follow = false
+                match e.kind {
+                    .Down { button, .. } => {
+                        if button != .Left { return ui.Reply.Pass }
+                        next.sizing = true
+                    }
+                    // The corner follows the pointer, so what it is off by is how far the edge has yet to go.
+                    .Move => {
+                        if !value.sizing { return ui.Reply.Pass }
+                        next.tall = tall + e.y - GRIP / 2.0
+                    }
+                    .Up { .. } | .Cancel => { next.sizing = false }
+                    _ => { return ui.Reply.Pass }
+                }
+                ui.Reply.Send(send(move next))
+            }
+            raktui.grab(mut v, .Any)
+            raktui.tab_skip(mut v)
+        }
+    }
+}
+
+const GRIP: f32 = 15.0
+
+/// The browser's own mark for a corner that can be dragged: two dark lines, and a light one beside each for dark grounds.
+/// It is cut in rows of half a point, as the browser draws it unsmoothed.
+fn area_grip<Msg>(mut v: ui.View<Msg>, key: str, dark: bool, faint: bool, off: f32) {
+    v.canvas(key, ui.Size { w: GRIP, h: GRIP }) { c, _ =>
+        for pass in 0..2 {
+            // 0.6 of black and then of white in the browser, 0.3 on a disabled area. It mixes by the numbers and the toolkit
+            // by the light, so the same mix has other alphas here.
+            let ink = if pass == 0 { ui.Color.from_rgb(0x000000, if faint { 0.545 } else { 0.867 }) }
+                else { ui.Color.from_rgb(0xffffff, if dark { if faint { 0.1 } else { 0.365 } } else if faint { 0.25 } else { 0.468 }) }
+            let st = ui.canvas.StrokeStyle { width: 0.5, ink }
+            for line in 0..2 {
+                let n: u64 = (if line == 0 { 15 } else { 8 }) - pass * 2
+                for i in 0..n {
+                    // Counted up from the foot, whose row is two pixels wide; the tip's is one.
+                    let k = i.to_f32() * 0.5
+                    let y = GRIP - 2.25 - k + off
+                    let x = GRIP - (if line == 0 { 9.0 } else { 5.5 }) + (if i == 0 { 0.0 } else { k - 0.5 }) + pass.to_f32()
+                    let w: f32 = if i == 0 { 1.0 } else if i + 1 == n { 0.5 } else { 1.5 }
+                    c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + w, y), st)
+                }
+            }
+        }
+    }
+}
+
+/// The line under `y`, of `count` with `top..end` shown. Over either edge it is the next line that way, so a drag scrolls.
+fn area_row_under(y: f32, lead: f32, top: u64, end: u64, count: u64) -> u64 {
+    if y < 0.0 { return if top > 0 { top - 1 } else { 0 } }
+    let n = if lead <= 0.0 { top } else { top + (y / lead).floor().to_u64() }
+    let n = if n > end { end } else { n }
+    if n < count { n } else { count - 1 }
+}
+
+/// A bar over the text from `x`, as high as the line, or `line` high at its foot. The caret's says where input methods open.
+fn area_mark<Msg>(mut v: ui.View<Msg>, key: str, x: f32, w: f32, color: ui.Color, line: f32 = 0.0) {
+    let st = v.style(ui.Style { bg: .Some(color) })
+    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+        v.rect("ink", ui.Box { w: .Fixed { pt: w }, h: if line > 0.0 { .Fixed { pt: line } } else { .Fill }, style: st })
+        if key == "caret" { raktui.input_caret(mut v) } else { v.decorative() }
+    }
+}

@@ -39,6 +39,11 @@ static NSAccessibilityRole ns_role_for(uint8_t role) {
         case UI_A11Y_ROLE_SWITCH:      return NSAccessibilityCheckBoxRole;
         case UI_A11Y_ROLE_DIALOG:      return NSAccessibilityGroupRole;
         case UI_A11Y_ROLE_EMBED:       return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_LINK:        return NSAccessibilityLinkRole;
+        case UI_A11Y_ROLE_TAB:         return NSAccessibilityRadioButtonRole;
+        case UI_A11Y_ROLE_TAB_LIST:    return NSAccessibilityTabGroupRole;
+        case UI_A11Y_ROLE_MENU:        return NSAccessibilityMenuRole;
+        case UI_A11Y_ROLE_MENU_ITEM:   return NSAccessibilityMenuItemRole;
         default:                       return NSAccessibilityGroupRole;
     }
 }
@@ -128,6 +133,9 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 - (NSAccessibilitySubrole)accessibilitySubrole {
     if (self.roleRaw == UI_A11Y_ROLE_LIST_ITEM) return NSAccessibilityTableRowSubrole;
     if (self.roleRaw == UI_A11Y_ROLE_DIALOG) return NSAccessibilityDialogSubrole;
+    if (self.roleRaw == UI_A11Y_ROLE_TAB) {
+        if (@available(macOS 10.13, *)) return NSAccessibilityTabButtonSubrole;
+    }
     return nil;
 }
 
@@ -145,7 +153,7 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 // labelText/valueText pairs are exposed only once.
 - (NSString *)accessibilityLabel {
     if (self.labelText.length == 0) return nil;
-    if (self.roleRaw == UI_A11Y_ROLE_BUTTON) return nil;
+    if (UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw)) return nil;
     // A switch speaks its label through accessibilityTitle and its state through the @0/@1 value.
     if (self.roleRaw == UI_A11Y_ROLE_SWITCH) return nil;
     if ((self.roleRaw == UI_A11Y_ROLE_LABEL || self.roleRaw == UI_A11Y_ROLE_HEADING) &&
@@ -157,7 +165,9 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 }
 
 - (NSString *)accessibilityTitle {
-    if ((self.roleRaw == UI_A11Y_ROLE_BUTTON || self.roleRaw == UI_A11Y_ROLE_SWITCH) &&
+    // A tab's value is whether it is open, so what it is described with is its name.
+    if (self.roleRaw == UI_A11Y_ROLE_TAB && self.labelText.length == 0 && self.valueText.length > 0) return self.valueText;
+    if ((UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) || self.roleRaw == UI_A11Y_ROLE_SWITCH) &&
         self.labelText.length > 0) {
         return self.labelText;
     }
@@ -171,8 +181,10 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
         if ([self.valueText isEqualToString:@"mixed"]) return @2;
         return @0;
     }
+    // So is a tab's: whether it is the open one.
+    if (self.roleRaw == UI_A11Y_ROLE_TAB) return (self.flagsRaw & (UI_A11Y_FLAG_CHECKED | UI_A11Y_FLAG_SELECTED)) != 0u ? @1 : @0;
     if (self.valueText.length > 0) {
-        if (self.roleRaw == UI_A11Y_ROLE_BUTTON && [self.valueText isEqualToString:self.labelText]) {
+        if (UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) && [self.valueText isEqualToString:self.labelText]) {
             return (self.flagsRaw & UI_A11Y_FLAG_CHECKED) != 0u ? @1 : nil;
         }
         return self.valueText;
@@ -645,7 +657,7 @@ bool ui_mac_a11y_update(
                     bool label_diff = ![el.labelText isEqualToString:next_label];
                     bool value_diff = ![el.valueText isEqualToString:next_value];
                     bool checked_diff = ((el.flagsRaw ^ n->flags) & UI_A11Y_FLAG_CHECKED) != 0u;
-                    if ((n->role == UI_A11Y_ROLE_BUTTON || n->role == UI_A11Y_ROLE_SWITCH) && label_diff) {
+                    if ((UI_A11Y_PRESSED_AS_BUTTON(n->role) || n->role == UI_A11Y_ROLE_SWITCH) && label_diff) {
                         if (!title_changed_els) title_changed_els = [NSMutableArray array];
                         [title_changed_els addObject:el];
                     }

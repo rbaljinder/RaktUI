@@ -4,7 +4,8 @@
 
 import { painter } from './draw.js'
 import { letters } from './text.js'
-import { reader } from './reader.js'
+import { print } from './print.js'
+import { reader, theirs } from './reader.js'
 import { touches } from './touch.js'
 
 const decoder = new TextDecoder(), encoder = new TextEncoder()
@@ -20,6 +21,8 @@ const F10 = 0xf70d
 // and what its Enter says.
 const BOARDS = [['text', 1], ['text'], ['email'], ['url'], ['tel'], ['numeric'], ['decimal'], ['search', 0, 'search'], ['text']]
 const RIGHT = 1 << 16, MIDDLE = 2 << 16
+// A press of a finger, and of one that has rested where it is: raktui/core/taken.blood reads them.
+const FINGER = 1 << 18, RESTS = 1 << 19
 const CURSORS = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize']
 // Triangles, a scale of its own, accessibility and input methods.
 const CAPS = 1n | 128n | 8192n | 16384n
@@ -28,7 +31,7 @@ const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
 
 // `embedded` is for an app that shares its page: the wheel is the page's until the app has the keyboard, and Escape, then
 // Tab, moves on out of it.
-export function host(canvas, { wake, quit = () => {}, embedded = false, hands = null, disk = null }) {
+export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '', hands = null, disk = null }) {
   const paint = painter(canvas)
   let memory = null, dpr = 1, cssW = 0, cssH = 0, queue = [], again = false, pictures = 1, lately = 0
   let clipboard = '', preedit = '', commits = [], ime = null, pressed = [0, 0], field = null, tree = null, opened = 1, brought = [], over = '', welcome = false
@@ -98,7 +101,12 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     set_theme: () => 1n,
     set_min_size: () => 1n,
     set_logical_size(handle, w, h) { const win = of(handle); if (win !== main) { win.w = Number(w); win.h = Number(h) } },
-    set_cursor(handle, kind) { if (of(handle) === main) canvas.style.cursor = CURSORS[kind] ?? 'default'; return 1n },
+    set_cursor(handle, kind) {
+      if (of(handle) !== main) return 1n
+      canvas.style.cursor = CURSORS[kind] ?? 'default'
+      if (tree) tree.style.cursor = canvas.style.cursor
+      return 1n
+    },
     set_overlay_hits: () => 1n,
     post_event(_, kind, mods, a, b) { push(Number(kind), Number(mods), Number(a), Number(b)); return 1n },
     poll: (_, wait, at, cap) => poll(at, cap),
@@ -189,6 +197,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     },
     files_welcome(_, yes) { welcome = !!yes; return 1n },
     save_file(_, name, n, at, len) {
+      if (said(name, n).endsWith('.print.html')) return print(said(at, len), text.cut) ? 1n : 0n
       const link = document.createElement('a')
       link.href = URL.createObjectURL(new Blob([bytes(at, len).slice()]))
       link.download = said(name, n)
@@ -330,11 +339,17 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     tree = reader(into, field, (id, what) => push(EV.action, what, Number(id & 0xffffffffn), Number(id >> 32n)))
     let composing = false, held = null, leaving = false
     const place = (x, y) => [sixteenths(x / main.ui), sixteenths(y / main.ui)]
-    const board = () => canvas.style.touchAction = embedded && document.activeElement !== field ? 'pan-y pinch-zoom' : 'pinch-zoom'
-    fingers = touches(canvas, {
-      press(kind, x, y, right) {
+    const board = () => canvas.style.touchAction = tree.style.touchAction = embedded && document.activeElement !== field ? 'pan-y pinch-zoom' : 'pinch-zoom'
+    // The links of the hidden tree lie over the canvas, and what happens on them happens on it.
+    const link = e => e.target?.closest?.('a[data-id]'), ours = e => e.target === canvas || (into.contains(e.target) && !!link(e))
+    const on = (kind, then, how) => into.addEventListener(kind, e => { if (ours(e)) then(e) }, how)
+    // A press on a link that the browser is to answer: for another tab, or the menu of links where the app has none of its own.
+    const left = e => link(e) && (theirs(e) || (e.button === 2 && !app.finger?.(...inside(e).map(at => at / main.ui))?.menus))
+    const inside = e => { const box = canvas.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top] }
+    fingers = touches(canvas, on, left, {
+      press(kind, x, y, how) {
         if (kind === 'down') pressed = [x, y]
-        push(EV[kind], right ? RIGHT : 0, ...place(x, y))
+        push(EV[kind], how === 'right' ? RIGHT : FINGER | (how === 'rests' ? RESTS : 0), ...place(x, y))
       },
       drop: () => push(EV.blur),
       under(x, y) {
@@ -352,33 +367,37 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       turn: () => app.turn?.(),
       tapped: type,
     })
-    canvas.addEventListener('mousedown', e => e.preventDefault())
-    canvas.addEventListener('pointerdown', e => {
-      if (e.pointerType === 'touch' || e.button > 2) return
+    on('mousedown', e => { if (!left(e)) e.preventDefault() })
+    on('pointerdown', e => {
+      if (e.pointerType === 'touch' || e.button > 2 || left(e)) return
       e.preventDefault()
       phone = false
       field.focus({ preventScroll: true })
-      pressed = [e.offsetX, e.offsetY]
+      // Finding in the page takes the caret out of a field that keeps the focus, and Safari then has nowhere to put an ñ.
+      if (!composing) field.setSelectionRange(field.value.length, field.value.length)
+      pressed = inside(e)
       push(EV.move, mods(e), ...point(e))
       if (held !== null) return
       held = e.pointerId
       canvas.setPointerCapture(e.pointerId)
       push(EV.down, mods(e) | [0, MIDDLE, RIGHT][e.button], ...point(e))
     })
-    canvas.addEventListener('pointermove', e => {
+    on('pointermove', e => {
       if (e.pointerType === 'touch') return
       // One place a frame is enough: the last.
       if (queue.at(-1)?.[0] === EV.move) queue.pop()
       push(EV.move, mods(e), ...point(e))
     })
-    canvas.addEventListener('pointerup', e => {
+    on('pointerup', e => {
       if (e.pointerId !== held) return
       held = null
       push(EV.up, mods(e) | [0, MIDDLE, RIGHT][e.button], ...point(e))
     })
-    canvas.addEventListener('pointercancel', e => { if (e.pointerId === held) { held = null; push(EV.blur) } })
-    canvas.addEventListener('pointerleave', e => { if (held === null && e.pointerType !== 'touch') push(EV.move, 0, -16, -16) })
-    canvas.addEventListener('wheel', e => {
+    on('pointercancel', e => { if (e.pointerId === held) { held = null; push(EV.blur) } })
+    into.addEventListener('pointerout', e => {
+      if (ours(e) && !(e.relatedTarget && ours({ target: e.relatedTarget })) && held === null && e.pointerType !== 'touch') push(EV.move, 0, -16, -16)
+    })
+    on('wheel', e => {
       if (e.ctrlKey || (embedded && document.activeElement !== field)) return
       e.preventDefault()
       const by = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? cssH : 1
@@ -392,6 +411,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       const m = mods(e) | (e.repeat ? MOD.repeat : 0) | (asks ? MOD.shift : 0), chord = m & (MOD.primary | MOD.control), code = asks ? F10 : KEYS[e.key]
       if (code) {
         if (e.key === 'Tab' && (chord || leaving)) return
+        // Back and forward. On a Mac these keys walk words, and it has others.
+        if (!MAC && e.altKey && !chord && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) return
         if (e.key !== 'Shift') leaving = embedded && e.key === 'Escape'
         e.preventDefault()
         // A typed space is text; the toolkit takes the key for it.
@@ -401,7 +422,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       } else if (chord) {
         const key = e.key.toLowerCase()
         // Paste comes as an event of its own, with the text. Reload, new tab and the like stay the browser's.
-        if ((key === 'v' && m & MOD.primary) || 'rtnwl0+-='.includes(key)) return
+        // So do finding in the page and printing it, unless the app has said that they are its own.
+        if ((key === 'v' && m & MOD.primary) || 'rtnwl0+-='.includes(key) || (m & MOD.primary && 'fp'.includes(key) && !keys.includes(key))) return
         if (!(key === 'i' && e.shiftKey)) e.preventDefault()
         push(EV.key, m, key.codePointAt(0))
       } else {
@@ -421,7 +443,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
     addEventListener('dragover', e => {
       if (!carries(e)) return
       e.preventDefault()
-      const at = e.target === canvas ? point(e) : [-16, -16]
+      const at = ours(e) ? point(e) : [-16, -16]
       if (at.join() !== over) push(EV.files, FILES.over, ...at)
       over = at.join()
       e.dataTransfer.dropEffect = welcome ? 'copy' : 'none'
@@ -437,7 +459,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, hands = 
       e.preventDefault()
       over = ''
       welcome = false
-      bring(FILES.dropped, e.dataTransfer.files, e.target === canvas ? point(e) : [-16, -16])
+      bring(FILES.dropped, e.dataTransfer.files, ours(e) ? point(e) : [-16, -16])
     })
     field.addEventListener('paste', e => {
       e.preventDefault()

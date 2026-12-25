@@ -1,0 +1,615 @@
+/// A queue of things to decide, one at a time: what is asked for, what would change, and the buttons and keys that settle it.
+namespace raktui
+
+/// The list goes over the card in a window this narrow, and the rows of changes come apart in a narrower one.
+const REVIEW_STACKED: f32 = 840.0
+const REVIEW_SMALL: f32 = 640.0
+/// How high the list and the card are at least, side by side, and the list at most, over the card.
+const REVIEW_TALL: f32 = 432.0
+const REVIEW_LIST_MOST: f32 = 224.0
+
+/// The name of the item in hand in the queue keyed `key` in `scope`: where the keyboard goes when it changes.
+pub fn review_name(scope: ui.Id, key: str) -> ui.Id { review_stage(scope.child(key)).child("head").child("in").child("name") }
+
+fn review_stage(queue: ui.Id) -> ui.Id { queue.child("in").child("split").child("stage") }
+
+/// What waits for a decision, one after another.
+pub fn review_queue<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: ReviewSpec, items: Vec<ReviewItem>, state: ReviewState, on: |move ReviewEvent| -> Msg) {
+    if items.len() == 0 {
+        raktui.empty_state(mut v, t, key, raktui.EmptyStateSpec { title: t.say(spec.empty), said: t.say(spec.empty_line), icon: raktui.icons.TRAY })
+        return
+    }
+    let p = t.part(if spec.framed { raktui.parts.ai.REVIEW_SHELL } else { raktui.parts.ai.REVIEW_UNFRAMED })
+    let id = v.scope_id().child(key)
+    let whole = inside_width(t, id, p, v.width())
+    let now = state.current(spec, items)
+    let left = state.left(spec, items).len()
+    let stacked = v.width() <= REVIEW_STACKED
+    if spec.keys && left > 0 && review_has(t, id, spec, items.len()) { review_bind(mut v, left > 1, on) }
+    let d = raktui.open(mut v, t, key, p, .Col, ui.Box { h: .Hug }, raktui.Wear { clip: true })
+    review_head(mut v, t, spec, items, state, now, whole, on)
+    let b = ui.Box { h: .Hug, min_h: if stacked { 0.0 } else { REVIEW_TALL } }
+    let split = if stacked { v.open_col("split", b) } else { v.open_row("split", b) }
+    review_side(mut v, t, spec, items, state, now, stacked, on)
+    let room = if stacked { whole } else { whole - t.part(raktui.parts.ai.REVIEW_SIDE).w }
+    let ground = v.style(ui.Style { bg: t.part(raktui.parts.ai.REVIEW_STAGE).bg })
+    let stage = v.open_col("stage", ui.Box { h: if stacked { .Hug } else { .Fill }, min_h: if stacked { 0.0 } else { REVIEW_TALL }, style: ground })
+    if now is .Some(ix) { review_card(mut v, t, spec, items[ix], state, left, room, on) } else { review_zero(mut v, t, spec, items, state, room, on) }
+    v.end(move stage)
+    v.end(move split)
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+}
+
+/// Whether the keyboard is on something of the queue other than the note, where letters are written.
+fn review_has(t: raktui.Theme, queue: ui.Id, spec: ReviewSpec, items: u64) -> bool {
+    let at = t.live.typing
+    let stage = review_stage(queue)
+    let foot = stage.child("foot").child("in").child("all")
+    if at == stage.child("head").child("in").child("name") || at == foot.child("skip") { return true }
+    let list = queue.child("in").child("split").child("side").child("in").child("list").child("in")
+    for i in 0..items { if at == list.child("i$i") { return true } }
+    let tabs = queue.child("in").child("head").child("in").child("queues").child("in").child("ends").child("tabs").child("row")
+    for l in 0..3 {
+        let verbs = foot.child("verbs").child("l$l")
+        if at == verbs.child("approve") || at == verbs.child("changes") || at == verbs.child("discard") { return true }
+        for i in 0..spec.queues.len() { if at == tabs.child("l$l").child("q$i") { return true } }
+    }
+    false
+}
+
+fn review_bind<Msg>(mut v: ui.View<Msg>, more: bool, on: |move ReviewEvent| -> Msg) {
+    for shift in [false, true] {
+        let mods = ui.Mods { shift }
+        v.key(.Char { ch: if shift { 65u32 } else { 97u32 } }, mods, on(.Decide(.Approved)))
+        v.key(.Char { ch: if shift { 82u32 } else { 114u32 } }, mods, on(.Decide(.ChangesRequested)))
+        if more { v.key(.Char { ch: if shift { 83u32 } else { 115u32 } }, mods, on(.Skip)) }
+    }
+}
+
+fn review_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, items: Vec<ReviewItem>, state: ReviewState, now: Option<u64>, whole: f32, on: |move ReviewEvent| -> Msg) {
+    let p = t.part(raktui.parts.ai.REVIEW_HEAD)
+    let room = whole - p.insets().left - p.insets().right
+    let all = state.scope(spec, items).len()
+    let done = all - state.left(spec, items).len()
+    let d = raktui.open(mut v, t, "head", p, .Col, ui.Box { h: .Hug, gap: p.row_gap }, raktui.Wear {})
+    if spec.queues.len() > 0 { review_queues(mut v, t, spec, items, state, room, on) }
+    review_status(mut v, t, spec, all, done, now is .Some(_), room)
+    meter_bar(mut v, t, "bar", t.part(raktui.parts.ai.REVIEW_TRACK), t.part(raktui.parts.ai.REVIEW_FILL), .Fill, if all > 0 { done.to_f32() / all.to_f32() } else { 1.0 })
+    v.describe(0u8, t.say_of("Queue review progress, {done} of {all}", [("done", "${done}"), ("all", "${all}")]))
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+/// Two things at the ends of a line, or the second under the first where they do not fit.
+fn review_ends<Msg>(mut v: ui.View<Msg>, key: str, beside: bool, gap: f32) -> ui.Group {
+    let b = ui.Box { h: .Hug, gap, align: if beside { .Center } else { .Start }, justify: if beside { .SpaceBetween } else { .Start } }
+    if beside { v.open_row(key, b) } else { v.open_col(key, b) }
+}
+
+fn review_sum(widths: Vec<f32>, gap: f32) -> f32 {
+    let all = gap * ui.nonneg_f32(widths.len().to_f32() - 1.0)
+    for w in widths { all += w }
+    all
+}
+
+fn review_queues<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, items: Vec<ReviewItem>, state: ReviewState, room: f32, on: |move ReviewEvent| -> Msg) {
+    let counts: Vec<u64> = []
+    let widths: Vec<f32> = []
+    let total: u64 = 0
+    let tab = t.part(raktui.parts.ai.REVIEW_TAB)
+    for q in spec.queues {
+        let own: u64 = 0
+        for one in items { if one.queue == q.id && !state.dealt(one.id) { own += 1 } }
+        let n = q.count ?? own
+        total += n
+        counts.push(n)
+        widths.push(tab.insets().left + tab.insets().right + counted_width(mut v, t, q.label, n, raktui.CountedSpec { tone: q.tone, like: .Some(raktui.parts.ai.REVIEW_TAB) }))
+    }
+    let shown = state.shown(spec)
+    let row = t.part(raktui.parts.ai.REVIEW_TABS_ROW)
+    let said = t.say_of("{n} total pending", [("n", "${total}")])
+    let tone = if total == 0 { raktui.Tone.Good } else { raktui.Tone.Accent }
+    let gap = t.part(raktui.parts.ai.REVIEW_TABS).gap
+    let all = review_sum(widths, gap)
+    let d = raktui.open(mut v, t, "queues", row, .Stack, ui.Box { h: .Hug }, raktui.Wear {})
+    let g = review_ends(mut v, "ends", all + row.gap + pill_width(mut v, t, said, tone) <= room, row.gap)
+    let tabs = v.open_stack("tabs", ui.Box { w: .Fixed { pt: if all < room { all } else { room } }, h: .Hug })
+    wrapped(mut v, "row", widths, room, Wrapped { gap, row_gap: gap }) { v, i => review_tab(mut v, t, i, spec.queues[i], counts[i], spec.queues[i].id == shown, on(.Queue(i))) }
+    v.end(move tabs)
+    raktui.badge(mut v, t, "total", said, raktui.BadgeSpec { tone, pill: true })
+    v.end(move g)
+    raktui.close(mut v, move d, row, raktui.Wear {})
+}
+
+fn review_tab<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, q: ReviewQueue, n: u64, chosen: bool, move msg: Msg) {
+    let skin = if chosen { raktui.parts.ai.REVIEW_TAB_ON } else { raktui.parts.ai.REVIEW_TAB }
+    let b = ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    raktui.press(mut v, t, "q$i", skin, b, q.label, if chosen { ui.SELECTED } else { 0u8 }, raktui.Wear {}, move msg) { v, _, _ => raktui.counted_label(mut v, t, "said", q.label, n, raktui.CountedSpec { tone: q.tone, like: .Some(skin) }) }
+}
+
+const REVIEW_KEYS: [str; 3] = ["A", "R", "S"]
+const REVIEW_VERBS: [str; 3] = ["Approve", "Request changes", "Skip"]
+
+/// The title, how far along it is, and the keys at the end.
+fn review_status<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, all: u64, done: u64, going: bool, room: f32) {
+    let left = all - done
+    let said = if going { t.say_of("Reviewing {done} of {all}", [("done", "${done + 1}"), ("all", "${all}")]) } else { t.say_of("{all} of {all} reviewed", [("all", "${all}")]) }
+    let pill = if left == 0 { t.say("Queue zero") } else { t.count("{n} remaining", "{n} remaining", left) }
+    let tone = if left == 0 { raktui.Tone.Good } else { raktui.Tone.Accent }
+    let title = t.part(raktui.parts.ai.REVIEW_TITLE)
+    let sep = t.part(raktui.parts.ai.REVIEW_SEP)
+    let counter = t.part(raktui.parts.ai.REVIEW_COUNTER)
+    let gap = t.part(raktui.parts.ai.REVIEW_STATUS).gap
+    let widths: Vec<f32> = [tag_width(mut v, title, t.say(spec.title)), tag_width(mut v, sep, "·"), tag_width(mut v, counter, said), pill_width(mut v, t, pill, tone)]
+    let own = review_sum(widths, gap)
+    let top = t.part(raktui.parts.ai.REVIEW_HEAD_TOP)
+    let keys = if spec.keys && v.width() > REVIEW_SMALL { review_keys_width(mut v, t) } else { 0.0 }
+    let g = review_ends(mut v, "status", keys > 0.0 && own + top.gap + keys <= room, top.gap)
+    let words = v.open_stack("words", ui.Box { w: .Fixed { pt: if own < room { own } else { room } }, h: .Hug })
+    wrapped(mut v, "row", widths, room, Wrapped { gap, row_gap: gap }) { v, i =>
+        match i {
+            0 => side_exact(mut v, "title", title, t.say(spec.title))
+            1 => side_exact(mut v, "sep", sep, "·")
+            2 => side_exact(mut v, "count", counter, said)
+            _ => raktui.badge(mut v, t, "left", pill, raktui.BadgeSpec { tone, pill: true })
+        }
+    }
+    v.end(move words)
+    if keys > 0.0 { review_keys(mut v, t) }
+    v.end(move g)
+}
+
+fn review_keys_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) -> f32 {
+    let words = t.part(raktui.parts.ai.REVIEW_KEYS)
+    let w = (words.gap * 2.0 + v.measure_text("·", words.font())) * 2.0
+    for i in 0..3 { w += cap_width(mut v, t.part(raktui.parts.ai.REVIEW_KEY), REVIEW_KEYS[i]) + t.part(raktui.parts.ai.REVIEW_KEY_ITEM).gap + v.measure_text(t.say(REVIEW_VERBS[i]), words.font()) }
+    w
+}
+
+fn review_keys<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) {
+    let words = t.part(raktui.parts.ai.REVIEW_KEYS)
+    let row = v.open_row("keys", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: words.gap })
+    for i in 0..3 {
+        if i > 0 { side_exact(mut v, "dot$i", t.part(raktui.parts.ai.REVIEW_KEY_DOT), "·") }
+        let one = v.open_row("k$i", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.ai.REVIEW_KEY_ITEM).gap })
+        cap(mut v, t, "key", t.part(raktui.parts.ai.REVIEW_KEY), REVIEW_KEYS[i])
+        side_exact(mut v, "verb", words, t.say(REVIEW_VERBS[i]))
+        v.end(move one)
+    }
+    v.end(move row)
+}
+
+fn review_side<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, items: Vec<ReviewItem>, state: ReviewState, now: Option<u64>, stacked: bool, on: |move ReviewEvent| -> Msg) {
+    let p = t.part(if stacked { raktui.parts.ai.REVIEW_SMALL_SIDE } else { raktui.parts.ai.REVIEW_SIDE })
+    let list = t.part(raktui.parts.ai.REVIEW_LIST)
+    let head = t.part(raktui.parts.ai.REVIEW_SIDE_HEAD)
+    let scope = state.scope(spec, items)
+    let rows = list.insets().top + list.insets().bottom + review_sum([t.part(raktui.parts.ai.REVIEW_ROW).h for _ in scope], list.row_gap)
+    let most = REVIEW_LIST_MOST - p.edge.bottom - head.h
+    let d = raktui.open(mut v, t, "side", p, .Col, if stacked { ui.Box { h: .Hug } } else { ui.Box { w: .Fixed { pt: p.w }, h: .Fill } }, raktui.Wear {})
+    v.describe(0u8, t.say("Queue overview"))
+    let top = raktui.open(mut v, t, "head", head, .Row, ui.Box { h: .Hug, align: .Center, justify: .SpaceBetween }, raktui.Wear {})
+    let (label, tally) = (t.part(raktui.parts.ai.REVIEW_SIDE_LABEL), t.part(raktui.parts.ai.REVIEW_TALLY))
+    let done = t.say_of("{done}/{all} done", [("done", "${scope.len() - state.left(spec, items).len()}"), ("all", "${scope.len()}")])
+    let wide = if stacked { v.measure_text(t.say("Queue items"), label.font()) } else {
+        std.f32.min(v.measure_text(t.say("Queue items"), label.font()), p.w - p.edge.right - head.insets().left - head.insets().right - v.measure_text(done, tally.font()) - 8.0)
+    }
+    raktui.text_in(mut v, "label", label, t.say("Queue items"), .Fixed { pt: wide }, label.fg)
+    side_exact(mut v, "tally", tally, done)
+    raktui.close(mut v, move top, head, raktui.Wear {})
+    let l = raktui.open(mut v, t, "list", list, .Scroll, ui.Box { h: if !stacked { .Fill } else if rows < most { .Hug } else { .Fixed { pt: most } }, gap: list.row_gap }, raktui.Wear {})
+    for n in 0..scope.len() { review_row(mut v, t, n, scope[n], items[scope[n]], state, now, on) }
+    raktui.close(mut v, move l, list, raktui.Wear {})
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn review_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, n: u64, ix: u64, x: ReviewItem, state: ReviewState, now: Option<u64>, on: |move ReviewEvent| -> Msg) {
+    let current = now is .Some(at) && at == ix
+    let verdict: Option<ReviewVerdict> = match state.record(x.id) { .Some(r) => .Some(r.verdict), .None => .None }
+    let skin = if current { raktui.parts.ai.REVIEW_ROW_ON } else { raktui.parts.ai.REVIEW_ROW }
+    let b = ui.Box { h: .Fixed { pt: t.part(skin).h }, align: .Center }
+    if state.dealt(x.id) {
+        let faint = v.open_stack("f$n", ui.Box { h: .Hug, style: v.style(ui.Style { opacity: faded(t.part(raktui.parts.ai.REVIEW_ROW_TITLE).fg, 0.62, t.part(raktui.parts.ai.REVIEW_SIDE).bg ?? t.raised()) }) })
+        raktui.hold(mut v, t, "row", skin, b, x.title, raktui.Wear {}) { v, _ => review_row_inside(mut v, t, n, x, false, true, verdict) }
+        v.end(move faint)
+    } else {
+        raktui.press(mut v, t, "i$ix", skin, b, x.title, if current { ui.SELECTED } else { 0u8 }, raktui.Wear {}, on(.Jump(ix))) { v, _, _ => review_row_inside(mut v, t, n, x, current, false, verdict) }
+    }
+}
+
+fn review_row_inside<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, n: u64, x: ReviewItem, current: bool, done: bool, verdict: Option<ReviewVerdict>) {
+    let icon = t.part(raktui.parts.ai.REVIEW_ICON)
+    let back = verdict is .Some(.ChangesRequested)
+    let slot = v.open_row("icon", ui.Box { w: .Fixed { pt: icon.w }, h: .Fixed { pt: icon.h }, align: .Center, justify: .Center })
+    if back { raktui.icon(mut v, "mark", raktui.icons.WARNING, 15.0, t.part(raktui.parts.ai.REVIEW_WARN).fg, .Bold) }
+    else if done { raktui.icon(mut v, "mark", raktui.icons.CHECK_CIRCLE, 15.0, t.part(raktui.parts.ai.REVIEW_GOOD).fg, .Bold) }
+    else if current { dot(mut v, "mark", t.part(raktui.parts.ai.REVIEW_DOT)) }
+    else { side_exact(mut v, "mark", t.part(raktui.parts.ai.REVIEW_INDEX), "${n + 1}") }
+    v.end(move slot)
+    let copy = v.open_col("copy", ui.Box { h: .Hug, gap: t.part(raktui.parts.ai.REVIEW_COPY).row_gap })
+    let top = v.open_row("top", ui.Box { h: .Hug, align: .Center, gap: t.part(raktui.parts.ai.REVIEW_ROW_TOP).gap })
+    if x.code.len() > 0 { side_exact(mut v, "code", t.part(raktui.parts.ai.REVIEW_CODE), x.code) }
+    let title = t.part(raktui.parts.ai.REVIEW_ROW_TITLE)
+    raktui.text_in(mut v, "title", title, x.title, .Fill, title.fg)
+    v.end(move top)
+    let sub = t.part(raktui.parts.ai.REVIEW_ROW_SUB)
+    raktui.text_in(mut v, "sub", sub, if x.category.len() > 0 { "${x.asker} · ${x.category}" } else { x.asker.clone() }, .Fill, sub.fg)
+    v.end(move copy)
+    if verdict is .Some(.Approved) { raktui.badge(mut v, t, "state", t.say("Approved"), raktui.BadgeSpec { tone: .Good }) }
+    else if back { raktui.badge(mut v, t, "state", t.say("Changes"), raktui.BadgeSpec { tone: .Warning }) }
+    else if current { tag(mut v, t, "state", t.part(raktui.parts.ai.REVIEW_ACTIVE), t.say("Active")) }
+}
+
+fn review_card<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, x: ReviewItem, state: ReviewState, left: u64, whole: f32, on: |move ReviewEvent| -> Msg) {
+    let head = t.part(raktui.parts.ai.REVIEW_CARD_HEAD)
+    let d = raktui.open(mut v, t, "head", head, .Col, ui.Box { h: .Hug, gap: head.row_gap }, raktui.Wear {})
+    review_card_head(mut v, t, x, whole - head.insets().left - head.insets().right)
+    raktui.close(mut v, move d, head, raktui.Wear {})
+    let body = t.part(raktui.parts.ai.REVIEW_BODY)
+    let d = raktui.open(mut v, t, "body", body, .Col, ui.Box { h: .Fill, gap: body.row_gap }, raktui.Wear {})
+    review_body(mut v, t, spec, x, state, whole - body.insets().left - body.insets().right, on)
+    raktui.close(mut v, move d, body, raktui.Wear {})
+    let foot = t.part(raktui.parts.ai.REVIEW_FOOT)
+    let d = raktui.open(mut v, t, "foot", foot, .Stack, ui.Box { h: .Hug }, raktui.Wear {})
+    review_verbs(mut v, t, spec, state.discarding, left, whole - foot.insets().left - foot.insets().right, on)
+    raktui.close(mut v, move d, foot, raktui.Wear {})
+}
+
+/// How wide what is in the card's first line is, by its kind: code, category, priority, time.
+fn review_mark_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: ReviewItem, kind: u64) -> f32 {
+    match kind {
+        0 => tag_width(mut v, t.part(raktui.parts.ai.REVIEW_ITEM_CODE), x.code)
+        1 => badge_width(mut v, t, x.category, raktui.BadgeSpec { tone: x.tone })
+        2 => match x.priority { .Some(p) => review_status_width(mut v, t, p), .None => 0.0 }
+        _ => REVIEW_CLOCK + t.part(raktui.parts.ai.REVIEW_TIME).gap + tag_width(mut v, t.part(raktui.parts.ai.REVIEW_TIME), x.at)
+    }
+}
+
+fn review_status_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: ReviewPriority) -> f32 {
+    let p = t.part(raktui.parts.display.STATUS_NEUTRAL.plus(x.tone().ix() * 2))
+    let led = t.part(raktui.parts.display.STATUS_DOT_NEUTRAL.plus(x.tone().ix() * 2))
+    tag_width(mut v, p, x.said()).ceil() + (if led.present { led.w + p.gap } else { 0.0 })
+}
+
+const REVIEW_CLOCK: f32 = 12.5
+
+fn review_mark<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: ReviewItem, kind: u64) {
+    match kind {
+        0 => tag(mut v, t, "code", t.part(raktui.parts.ai.REVIEW_ITEM_CODE), x.code)
+        1 => raktui.badge(mut v, t, "kind", x.category, raktui.BadgeSpec { tone: x.tone })
+        2 => if x.priority is .Some(p) { raktui.status_dot(mut v, t, "priority", t.say(p.said()), p.tone()) }
+        _ => {
+            let p = t.part(raktui.parts.ai.REVIEW_TIME)
+            let g = v.open_row("at", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .End, gap: p.gap })
+            raktui.icon(mut v, "clock", raktui.icons.CLOCK, REVIEW_CLOCK, p.fg)
+            side_exact(mut v, "t", p, x.at)
+            v.end(move g)
+        }
+    }
+}
+
+fn review_card_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: ReviewItem, room: f32) {
+    let gap = t.part(raktui.parts.ai.REVIEW_BADGES).gap
+    let has = [x.code.len() > 0, x.category.len() > 0, x.priority is .Some(_), x.at.len() > 0]
+    let kinds: Vec<u64> = [i for i in 0..4 if has[i]]
+    let widths: Vec<f32> = []
+    for k in kinds { widths.push(review_mark_width(mut v, t, x, k)) }
+    if kinds.len() > 0 {
+        // The time stands at the end of whichever line it is on.
+        wrapped(mut v, "marks", widths, room, Wrapped { gap, row_gap: gap }) { v, n => review_mark(mut v, t, x, kinds[n]) }
+    }
+    let look = t.part_in(raktui.parts.ai.REVIEW_NAME_FOCUS, t.state(mut v, v.scope_id().child("name")))
+    let stop = v.open_stack("name", ui.Box { h: .Hug })
+    v.describe(0u8, x.title)
+    let d = raktui.open(mut v, t, "in", raktui.Part { pad: ui.Insets.zero(), ..look.to_owned() }, .Stack, ui.Box { h: .Hug }, raktui.Wear {})
+    raktui.prose(mut v, "t", t.part(raktui.parts.ai.REVIEW_NAME), x.title)
+    raktui.close(mut v, move d, look, raktui.Wear {})
+    v.end(move stop)
+    v.on_input { move _e => ui.Reply.Pass }
+    let asker = v.open_row("asker", ui.Box { h: .Hug, pad: t.part(raktui.parts.ai.REVIEW_ASKER).pad })
+    raktui.person(mut v, t, "who", x.asker, raktui.PersonSpec { size: .Sm, second: x.asker_line.clone() })
+    v.end(move asker)
+}
+
+fn review_body<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, x: ReviewItem, state: ReviewState, room: f32, on: |move ReviewEvent| -> Msg) {
+    if !x.source.none() {
+        let around = v.open_col("source", ui.Box { h: .Hug, pad: t.part(raktui.parts.ai.REVIEW_SOURCE).margin })
+        raktui.provenance_bar(mut v, t, "bar", x.source)
+        v.end(move around)
+    }
+    raktui.prose(mut v, "summary", t.part(raktui.parts.ai.REVIEW_SUMMARY), x.summary)
+    let gap = t.part(raktui.parts.ai.REVIEW_SECTION).row_gap
+    let head = t.part(raktui.parts.ai.REVIEW_SECTION_TITLE)
+    if x.changes.len() > 0 {
+        let g = v.open_col("changes", ui.Box { h: .Hug, gap })
+        let row = v.open_row("title", ui.Box { h: .Hug, align: .Center, gap: head.gap })
+        raktui.icon(mut v, "icon", raktui.icons.GIT_DIFF, 14.0, head.fg)
+        side_exact(mut v, "said", head, t.say("Proposed field changes"))
+        raktui.badge(mut v, t, "n", "${x.changes.len()}", raktui.BadgeSpec { pill: true })
+        v.end(move row)
+        if v.width() <= REVIEW_SMALL { review_changes_small(mut v, t, x.changes, room) } else { review_changes(mut v, t, x.changes, room) }
+        v.end(move g)
+    }
+    if x.facts.len() > 0 {
+        let g = v.open_col("facts", ui.Box { h: .Hug, gap })
+        raktui.text(mut v, "title", head, t.say("Context and metadata"))
+        review_facts(mut v, t, x.facts, room)
+        v.end(move g)
+    }
+    if spec.notes {
+        let end = v.open_col("note", ui.Box { h: .Fill, justify: .End, pad: t.part(raktui.parts.ai.REVIEW_NOTE).pad })
+        raktui.text_area(mut v, t, "field", raktui.FieldFrame { label: t.say("Reviewer note"), optional: t.say("Optional") }, state.note(x.id), raktui.TextAreaSpec { placeholder: t.say(spec.note_hint), grows: true }) { move d => on(.Note(move d)) }
+        v.end(move end)
+    }
+}
+
+/// What would be there after a change. What goes is dressed as what was there before.
+fn review_after(t: raktui.Theme, kind: ReviewChangeKind) -> raktui.Part {
+    let p = t.part(if kind == .Added { raktui.parts.ai.REVIEW_ADDED } else { raktui.parts.ai.REVIEW_AFTER }).to_owned()
+    if kind != .Removed { return p }
+    let before = t.part(raktui.parts.ai.REVIEW_BEFORE)
+    raktui.Part { bg: before.bg, fg: before.fg, ..move p }
+}
+
+fn review_was_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: ReviewChange) -> f32 {
+    if c.was.len() > 0 { tag_width(mut v, t.part(raktui.parts.ai.REVIEW_BEFORE), c.was) } else { tag_width(mut v, t.part(raktui.parts.ai.REVIEW_NONE), "—") }
+}
+
+fn review_was<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: ReviewChange) {
+    if c.was.len() > 0 { review_low(mut v, t, raktui.parts.ai.REVIEW_BEFORE) { v => review_said(mut v, t, c) } } else { review_said(mut v, t, c) }
+}
+
+fn review_said<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: ReviewChange) {
+    if c.was.len() > 0 { tag(mut v, t, "was", t.part(raktui.parts.ai.REVIEW_BEFORE), c.was) } else { side_exact(mut v, "was", t.part(raktui.parts.ai.REVIEW_NONE), "—") }
+}
+
+const REVIEW_ARROW_PX: f32 = 12.0
+
+/// A browser's table: every column as wide as its longest cell, and what is over shared out by those widths.
+fn review_changes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, all: Vec<ReviewChange>, room: f32) {
+    let wrap = t.part(raktui.parts.ai.REVIEW_TABLE)
+    let th = t.part(raktui.parts.ai.REVIEW_TH)
+    let td = t.part(raktui.parts.ai.REVIEW_TD)
+    let names = [t.say("Field"), t.say("Current"), "", t.say("Proposed")]
+    let widths: Vec<f32> = []
+    for one in names { widths.push(tag_width(mut v, th, one)) }
+    let side = td.insets().left + td.insets().right
+    for c in all {
+        let cells = [v.measure_text(c.field, t.part(raktui.parts.ai.REVIEW_FIELD).font()), review_was_width(mut v, t, c), REVIEW_ARROW_PX, tag_width(mut v, review_after(t, c.kind), c.now)]
+        for i in 0..4 { if cells[i] + side > widths[i] { widths[i] = cells[i] + side } }
+    }
+    widths[2] = t.part(raktui.parts.ai.REVIEW_TH_ARROW).w
+    let grows = widths[0] + widths[1] + widths[3]
+    let over = ui.nonneg_f32(room - wrap.insets().left - wrap.insets().right - grows - widths[2])
+    for i in 0..4 { if i != 2 { widths[i] += over * widths[i] / grows } }
+    let d = raktui.open(mut v, t, "table", wrap, .Col, ui.Box { h: .Hug }, raktui.Wear { clip: true })
+    let row = v.open_row("head", ui.Box { h: .Hug })
+    let own = review_inside(th, 0.0)
+    for i in 0..4 { review_cell(mut v, t, "h$i", own, widths[i]) { v => raktui.text(mut v, "t", th, names[i]) } }
+    v.end(move row)
+    review_line(mut v, "head-line", th)
+    for n in 0..all.len() { review_change(mut v, t, n, all[n], widths, n + 1 == all.len()) }
+    raktui.close(mut v, move d, wrap, raktui.Wear { clip: true })
+}
+
+@inline
+fn review_cell<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, p: raktui.Part, w: f32, body: |mut ui.View<Msg>| -> ()) {
+    let d = raktui.open(mut v, t, key, p, .Row, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: p.h }, align: .Center }, raktui.Wear {})
+    body(mut v)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+/// The table's borders are collapsed: each line lies half in the row over it and half in the one under it. A cell without
+/// its halves, under a line of `above`.
+fn review_inside(p: raktui.Part, above: f32) -> raktui.Part {
+    raktui.Part { h: p.h - (above + p.edge.bottom) / 2.0, edge: ui.Insets.zero(), ..p.clone() }
+}
+
+fn review_line<Msg>(mut v: ui.View<Msg>, key: str, p: raktui.Part) {
+    v.rect(key, ui.Box { style: v.style(ui.Style { bg: p.ink[2] }), w: .Fill, h: .Fixed { pt: p.edge.bottom } })
+}
+
+fn review_change<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, n: u64, c: ReviewChange, widths: Vec<f32>, last: bool) {
+    let head = t.part(raktui.parts.ai.REVIEW_TH).edge.bottom
+    let line = t.part(if last { raktui.parts.ai.REVIEW_TD_LAST } else { raktui.parts.ai.REVIEW_TD })
+    let td = review_inside(line, if n == 0 { head } else { t.part(raktui.parts.ai.REVIEW_TD).edge.bottom })
+    let row = v.open_row("r$n", ui.Box { h: .Hug })
+    review_cell(mut v, t, "field", td, widths[0]) { v => side_exact(mut v, "t", t.part(raktui.parts.ai.REVIEW_FIELD), c.field) }
+    review_cell(mut v, t, "from", td, widths[1]) { v => review_was(mut v, t, c) }
+    review_cell(mut v, t, "arrow", td, widths[2]) { v => review_arrow(mut v, t) }
+    review_cell(mut v, t, "now", td, widths[3]) { v => review_low(mut v, t, raktui.parts.ai.REVIEW_BEFORE) { v => tag(mut v, t, "t", review_after(t, c.kind), c.now) } }
+    v.end(move row)
+    review_line(mut v, "l$n", line)
+}
+
+fn review_arrow<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) {
+    review_low(mut v, t, raktui.parts.ai.REVIEW_ARROW_MARK) { v => raktui.icon(mut v, "to", raktui.icons.ARROW_RIGHT, REVIEW_ARROW_PX, t.part(raktui.parts.ai.REVIEW_ARROW).fg) }
+}
+
+/// What stands on the letters of a line is a little under the middle of its cell. The marks were measured in the table's first
+/// row, half of the head's line over them.
+@inline
+fn review_low<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, of: raktui.PartId, body: |mut ui.View<Msg>| -> ()) {
+    let mark = t.part(of)
+    let head = t.part(raktui.parts.ai.REVIEW_TH).edge.bottom
+    let low = mark.y - head / 2.0 + mark.h / 2.0 - review_inside(t.part(raktui.parts.ai.REVIEW_TD), head).h / 2.0
+    let g = v.open_col("low", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 0.0, right: 0.0, top: ui.nonneg_f32(low * 2.0), bottom: 0.0 } })
+    body(mut v)
+    v.end(move g)
+}
+
+/// In a narrow window the field has a line of its own, over what it was and what it would be.
+fn review_changes_small<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, all: Vec<ReviewChange>, room: f32) {
+    let wrap = t.part(raktui.parts.ai.REVIEW_TABLE)
+    let d = raktui.open(mut v, t, "table", wrap, .Col, ui.Box { h: .Hug }, raktui.Wear { clip: true })
+    for n in 0..all.len() { review_change_small(mut v, t, n, all[n], n + 1 == all.len(), room - wrap.insets().left - wrap.insets().right) }
+    raktui.close(mut v, move d, wrap, raktui.Wear { clip: true })
+}
+
+fn review_change_small<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, n: u64, c: ReviewChange, last: bool, room: f32) {
+    let p = t.part(if last { raktui.parts.ai.REVIEW_SMALL_ROW_LAST } else { raktui.parts.ai.REVIEW_SMALL_ROW })
+    // The line under a row is the row's: its cells have none of the table's lines, nor the room over them.
+    let plain = t.part(raktui.parts.ai.REVIEW_FIELD).line()
+    let td = raktui.Part { edge: ui.Insets.zero(), pad: ui.Insets.zero(), h: review_after(t, c.kind).h, ..t.part(raktui.parts.ai.REVIEW_TD).to_owned() }
+    let widths: Vec<f32> = [review_was_width(mut v, t, c), REVIEW_ARROW_PX, tag_width(mut v, review_after(t, c.kind), c.now)]
+    let d = raktui.open(mut v, t, "r$n", p, .Col, ui.Box { h: .Hug, gap: p.row_gap }, raktui.Wear {})
+    review_cell(mut v, t, "field", raktui.Part { h: plain, ..td.clone() }, room - p.insets().left - p.insets().right) { v => side_exact(mut v, "t", t.part(raktui.parts.ai.REVIEW_FIELD), c.field) }
+    wrapped(mut v, "values", widths, room - p.insets().left - p.insets().right, Wrapped { gap: p.gap, row_gap: p.row_gap }) { v, i =>
+        match i {
+            0 => review_cell(mut v, t, "from", td, widths[0]) { v => review_said(mut v, t, c) }
+            1 => review_cell(mut v, t, "arrow", td, widths[1]) { v => review_arrow(mut v, t) }
+            _ => review_cell(mut v, t, "now", td, widths[2]) { v => tag(mut v, t, "t", review_after(t, c.kind), c.now) }
+        }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+/// As many columns of 160 points as fit, and no more than there are facts.
+fn review_facts<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, all: Vec<ReviewFact>, room: f32) {
+    let p = t.part(raktui.parts.ai.REVIEW_GRID)
+    let own = room - p.insets().left - p.insets().right
+    let fit = ((own + p.gap) / (160.0 + p.gap)).floor().to_u64()
+    let cols = if fit < 1 { 1 } else if fit > all.len() { all.len() } else { fit }
+    let w = (own - p.gap * (cols - 1).to_f32()) / cols.to_f32()
+    let d = raktui.open(mut v, t, "grid", p, .Col, ui.Box { h: .Hug }, raktui.Wear {})
+    wrapped(mut v, "cells", [w for _ in all], own + 0.5, Wrapped { gap: p.gap, row_gap: p.row_gap, align: .Start }) { v, i => review_fact(mut v, t, i, all[i], w) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn review_fact<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, f: ReviewFact, w: f32) {
+    let g = v.open_col("f$i", ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: t.part(raktui.parts.ai.REVIEW_CELL).row_gap })
+    let label = t.part(raktui.parts.ai.REVIEW_LABEL)
+    let value = t.part(raktui.parts.ai.REVIEW_VALUE)
+    raktui.text_in(mut v, "label", label, f.label, .Fill, label.fg)
+    raktui.text_in(mut v, "value", value, f.value, .Fill, value.fg)
+    v.end(move g)
+}
+
+const REVIEW_BUTTONS: [str; 3] = ["Approve", "Request changes", "Discard"]
+
+fn review_button(spec: ReviewSpec, n: u64) -> raktui.ButtonSpec {
+    match n {
+        0 => raktui.ButtonSpec { variant: .Primary, leading: raktui.icons.CHECK, icon_weight: .Bold, shortcut: if spec.keys { "A" } else { "" } }
+        1 => raktui.ButtonSpec { variant: .DangerSoft, leading: raktui.icons.ARROW_COUNTER_CLOCKWISE, icon_weight: .Bold, shortcut: if spec.keys { "R" } else { "" } }
+        _ => raktui.ButtonSpec { variant: .Outline, leading: raktui.icons.X, icon_weight: .Bold }
+    }
+}
+
+fn review_verbs<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, open: bool, left: u64, room: f32, on: |move ReviewEvent| -> Msg) {
+    let small = v.width() <= REVIEW_SMALL
+    let foot = t.part(if small { raktui.parts.ai.REVIEW_SMALL_FOOT } else { raktui.parts.ai.REVIEW_FOOT })
+    let gap = t.part(raktui.parts.ai.REVIEW_VERBS).gap
+    let widths: Vec<f32> = []
+    let count: u64 = if spec.reasons.len() > 0 { 3 } else { 2 }
+    for i in 0..count { widths.push(button_width(mut v, t, t.say(REVIEW_BUTTONS[i]), review_button(spec, i))) }
+    let all = review_sum(widths, gap)
+    let beside = !small && all + foot.gap + t.part(raktui.parts.ai.REVIEW_SKIP).w <= room
+    let g = review_ends(mut v, "all", beside, if small { foot.row_gap } else { foot.gap })
+    wrapped(mut v, "verbs", widths, if beside { all + 0.5 } else { room }, Wrapped { gap, row_gap: gap }) { v, i =>
+        match i {
+            0 => raktui.button(mut v, t, "approve", t.say(REVIEW_BUTTONS[0]), review_button(spec, 0), on(.Decide(.Approved)))
+            1 => raktui.button(mut v, t, "changes", t.say(REVIEW_BUTTONS[1]), review_button(spec, 1), on(.Decide(.ChangesRequested)))
+            _ => review_discard(mut v, t, spec, open, on)
+        }
+    }
+    let skin = raktui.parts.ai.REVIEW_SKIP
+    let face = ui.Box { w: if small { .Fill } else { .Hug }, h: .Fixed { pt: t.part(skin).h }, align: .Center, justify: if small { .Start } else { .Center } }
+    if left > 1 { raktui.press(mut v, t, "skip", skin, face, t.say("Skip"), 0u8, raktui.Wear { gives: .Some(true) }, on(.Skip)) { v, x, _ => review_skip(mut v, t, x, spec.keys) } }
+    else { raktui.hold(mut v, t, "skip", raktui.parts.ai.REVIEW_SKIP_OFF, face, t.say("Skip"), raktui.Wear {}) { v, x => review_skip(mut v, t, x, spec.keys) } }
+    v.end(move g)
+}
+
+fn review_skip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, keys: bool) {
+    raktui.icon(mut v, "icon", raktui.icons.SKIP_FORWARD, 14.0, p.fg, .Bold)
+    side_exact(mut v, "said", p, t.say("Skip"))
+    if keys { cap(mut v, t, "key", t.part(raktui.parts.ai.REVIEW_SKIP_KEY), "S") }
+}
+
+fn review_discard<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, open: bool, on: |move ReviewEvent| -> Msg) {
+    let id = v.scope_id().child("discard")
+    raktui.button(mut v, t, "discard", t.say(REVIEW_BUTTONS[2]), raktui.ButtonSpec { open, ..review_button(spec, 2) }, on(.Discarding(!open)))
+    if open {
+        raktui.popover(mut v, t, "reasons", t.say("Discard reasons"), id, raktui.popover_spec(), on(.Discarding(false))) { v => review_reasons(mut v, t, spec, on) }
+    }
+}
+
+fn review_reasons<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, on: |move ReviewEvent| -> Msg) {
+    let p = t.part(raktui.parts.ai.DISCARD_MENU)
+    let d = raktui.open(mut v, t, "list", p, .Col, ui.Box { h: .Hug, gap: p.row_gap }, raktui.Wear {})
+    for i in 0..spec.reasons.len() { review_reason(mut v, t, i, spec.reasons[i], on(.Discard(i))) }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn review_reason<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, r: DiscardReason, move msg: Msg) {
+    let p = t.part(raktui.parts.ai.DISCARD_OPTION)
+    raktui.press(mut v, t, "r$i", raktui.parts.ai.DISCARD_OPTION, ui.Box { h: .Hug }, r.label, 0u8, raktui.Wear {}, move msg) { v, _, _ =>
+        let g = v.open_col("words", ui.Box { h: .Hug, gap: p.row_gap })
+        raktui.text(mut v, "label", t.part(raktui.parts.ai.DISCARD_LABEL), r.label)
+        if r.detail.len() > 0 { raktui.prose(mut v, "detail", t.part(raktui.parts.ai.DISCARD_DETAIL), r.detail) }
+        v.end(move g)
+    }
+}
+
+/// Everything is decided: what was, and a way to begin again.
+fn review_zero<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: ReviewSpec, items: Vec<ReviewItem>, state: ReviewState, room: f32, on: |move ReviewEvent| -> Msg) {
+    let p = t.part(raktui.parts.ai.ZERO_BOX)
+    let own = room - p.insets().left - p.insets().right
+    let all = state.scope(spec, items).len()
+    let said = t.count("Every queued item has been triaged and recorded. You completed all {n} decision in this review session.", "Every queued item has been triaged and recorded. You completed all {n} decisions in this review session.", all)
+    let body = t.part(raktui.parts.ai.ZERO_BODY)
+    let d = raktui.open(mut v, t, "zero", p, .Col, ui.Box { h: .Fill, align: .Center, justify: .Center, gap: p.row_gap }, raktui.Wear {})
+    raktui.icon(mut v, "icon", raktui.icons.SPARKLE, 24.0, t.part(raktui.parts.ai.ZERO_ICON).fg, .Bold)
+    empty_prose(mut v, "title", t.part(raktui.parts.ai.ZERO_TITLE), t.say("Queue zero: all items reviewed"), own, true)
+    empty_prose(mut v, "said", body, said, own, false)
+    review_tally(mut v, t, state, all)
+    if state.records.len() > 0 { review_log(mut v, t, items, state, own) }
+    let again = v.open_row("again", ui.Box { w: .Hug, h: .Hug, pad: t.part(raktui.parts.ai.ZERO_ACTIONS).margin })
+    raktui.button(mut v, t, "reset", t.say("Reset queue"), raktui.ButtonSpec { leading: raktui.icons.ARROW_COUNTER_CLOCKWISE, icon_weight: .Bold }, on(.Reset))
+    v.end(move again)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}
+
+fn review_tally<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: ReviewState, all: u64) {
+    let good: u64 = 0
+    let back: u64 = 0
+    for one in state.records {
+        if one.verdict == .Approved { good += 1 }
+        if one.verdict == .ChangesRequested { back += 1 }
+    }
+    let row = v.open_row("tally", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.ai.ZERO_STATS).gap, pad: t.part(raktui.parts.ai.ZERO_STATS).margin })
+    raktui.badge(mut v, t, "good", if good + back > 0 { "$good approved" } else { "$all handled" }, raktui.BadgeSpec { tone: .Good, pill: true })
+    if good + back > 0 { raktui.badge(mut v, t, "back", t.say_of("{n} changes requested", [("n", "${back}")]), raktui.BadgeSpec { tone: .Warning, pill: true }) }
+    v.end(move row)
+}
+
+fn review_log<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, items: Vec<ReviewItem>, state: ReviewState, room: f32) {
+    let p = t.part(raktui.parts.ai.ZERO_LOG)
+    let g = v.open_stack("log", ui.Box { w: .Fixed { pt: if p.w < room { p.w } else { room } }, h: .Hug, pad: p.margin })
+    let d = raktui.open(mut v, t, "box", p, .Col, ui.Box { h: .Hug, gap: p.row_gap }, raktui.Wear { clip: true })
+    let n: u64 = 0
+    for one in items {
+        if state.record(one.id) is .Some(r) {
+            n += 1
+            review_log_row(mut v, t, one, r, n == state.records.len())
+        }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear { clip: true })
+    v.end(move g)
+}
+
+fn review_log_row<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, x: ReviewItem, r: ReviewRecord, last: bool) {
+    let p = t.part(if last { raktui.parts.ai.ZERO_ROW_LAST } else { raktui.parts.ai.ZERO_ROW })
+    let good = r.verdict == .Approved
+    let d = raktui.open(mut v, t, x.id, p, .Row, ui.Box { h: .Hug, align: .Center }, raktui.Wear {})
+    let main = v.open_row("main", ui.Box { h: .Hug, align: .Center, gap: t.part(raktui.parts.ai.ZERO_ROW_MAIN).gap })
+    if x.code.len() > 0 { side_exact(mut v, "code", t.part(raktui.parts.ai.REVIEW_CODE), x.code) }
+    let title = t.part(raktui.parts.ai.ZERO_ROW_TITLE)
+    raktui.text_in(mut v, "title", title, x.title, if r.note.len() > 0 { .Hug } else { .Fill }, title.fg)
+    let note = t.part(raktui.parts.ai.ZERO_NOTE)
+    if r.note.len() > 0 { raktui.text_in(mut v, "note", note, "“${r.note}”", .Fill, note.fg) }
+    v.end(move main)
+    let end = v.open_row("end", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.part(raktui.parts.ai.ZERO_ROW_META).gap })
+    raktui.badge(mut v, t, "verdict", if good { t.say("Approved") } else { t.say("Changes requested") }, raktui.BadgeSpec { tone: if good { .Good } else { .Warning } })
+    side_exact(mut v, "at", t.part(raktui.parts.ai.ZERO_TIME), r.at)
+    v.end(move end)
+    raktui.close(mut v, move d, p, raktui.Wear {})
+}

@@ -9,13 +9,13 @@ $SUDO apt-get install -y -qq --no-install-recommends clang-20 lld-20 curl unzip 
     python3-pil
 work=$(mktemp -d)
 cd "$work"
-if [ ! -x "$HOME/.blood/toolchains/v0.0.19/blood" ]; then
-    curl -fsSLO https://github.com/anomalyco/blood/raw/v0.0.19/tools/install/install.sh
-    sh install.sh --version 0.0.19
+if [ ! -x "$HOME/.blood/toolchains/v0.0.22/blood" ]; then
+    curl --retry 5 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh
+    sh install.sh --version 0.0.22
 fi
 if [ ! -e /usr/local/lib/libwgpu_native.so ]; then
     # The Python binding carries the library and its headers, built for Linux.
-    curl -fsSL -o wgpu.zip https://files.pythonhosted.org/packages/2b/c6/67fcf94c78fd6006529887b43ca99e6ecbdbfb6df100cd4d85b4627402ac/wgpu-0.33.0-py3-none-manylinux_2_28_x86_64.whl
+    curl --retry 5 --retry-all-errors -fsSL -o wgpu.zip https://files.pythonhosted.org/packages/2b/c6/67fcf94c78fd6006529887b43ca99e6ecbdbfb6df100cd4d85b4627402ac/wgpu-0.33.0-py3-none-manylinux_2_28_x86_64.whl
     echo "5e13ce9f94350f7c70de9edb0fd2843dd38f474fac5aaaca01611ef6dc011c96  wgpu.zip" | sha256sum -c -
     unzip -q wgpu.zip 'wgpu/resources/*'
     $SUDO mkdir -p /usr/local/include/webgpu

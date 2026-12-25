@@ -131,6 +131,13 @@
 #define UI_A11Y_ROLE_SWITCH      9u
 #define UI_A11Y_ROLE_DIALOG      10u
 #define UI_A11Y_ROLE_EMBED       11u
+// RaktUI: named by View.stands_as and View.leads_to. All but the lists of them are pressed as a button is.
+#define UI_A11Y_ROLE_LINK        12u
+#define UI_A11Y_ROLE_TAB         13u
+#define UI_A11Y_ROLE_TAB_LIST    14u
+#define UI_A11Y_ROLE_MENU        15u
+#define UI_A11Y_ROLE_MENU_ITEM   16u
+#define UI_A11Y_PRESSED_AS_BUTTON(role) ((role) == UI_A11Y_ROLE_BUTTON || (role) == UI_A11Y_ROLE_LINK || (role) == UI_A11Y_ROLE_TAB || (role) == UI_A11Y_ROLE_MENU_ITEM)
 // UiA11yNode.flags bits matching pkg/ui/a11y.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY.
 #define UI_A11Y_FLAG_CHECKED  1u
 #define UI_A11Y_FLAG_EXPANDED 2u
@@ -241,8 +248,8 @@
 // - blood_ui_font_metrics: out[0..4] = ascent, descent (positive), leading, cap height in points;
 //   returns slots written, 0 if none.
 // - blood_ui_gpu_fence: pending token or zero if complete; zero selects the most recent submission.
-// - blood_ui_watch_fd: registers a one-shot read-readiness watcher (macOS GCD dispatch source;
-//   returns 0 when unsupported, e.g. Linux/Windows, or on invalid host/fd/capacity).
+// - blood_ui_watch_fd: registers a one-shot read-readiness watcher (macOS GCD dispatch source, Linux poll;
+//   returns 0 when unsupported, e.g. Windows, or on invalid host/fd/capacity).
 // - blood_ui_font_features: sets comma-separated OpenType features on face (0..255; empty clears); returns 1 on success, 0 on invalid syntax or when unsupported (Linux/Windows).
 // - blood_ui_wait: waits up to wait_ms (capped at 2000 ms per call) for app-level wakeups when
 //   zero windows are open; returns immediately on wait_ms == 0, inside a live-poll callback, in

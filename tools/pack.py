@@ -5,10 +5,12 @@
     python3 tools/pack.py ../app/assets workshop parlor
     python3 tools/pack.py ../app/assets workshop --mode light
 
-All the looks together are 80 MB; one is a few. The folder is what the app hands to `raktui.Theme.load`. Files already in it
+All the looks together are 70 MB, and 100 more once every cut of a letter is made (tools/cuts.py); one is a few. To have one inside the program instead: tools/carry.py. The folder is what the app hands to `raktui.Theme.load`. Files already in it
 stay, so a second look can be added later.
 """
 import argparse, os, shutil, sys
+
+import cuts
 
 ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 LOOKS = sorted({name.rsplit("-", 1)[0] for name in os.listdir(f"{ASSETS}/themes")})
@@ -23,8 +25,31 @@ def faces(folder):
     return out
 
 
+def more(faces):
+    """The files with the rest of their letters, those of Polish, Turkish, Russian and their like: a host looks for them in `fonts/more`."""
+    out = set()
+    for name in faces:
+        parts = name[:-4].split("_")
+        if len(parts) == 6:
+            forms = "alt" if parts[0] == "inter" and "cv11" in parts[2] else "-"
+            out.add(f"more/{parts[0]}_{parts[1]}_{forms}_{parts[5]}.ttf")
+    return {name for name in out if os.path.exists(f"{ASSETS}/fonts/{name}")}
+
+
 def face(spec):
-    return spec.replace("/", "_").replace("sys.", "sys-").replace("+", "") + ".ttf"
+    return cuts.file_name(spec) + ".ttf"
+
+
+HAVE = cuts.Cuts(f"{ASSETS}/fonts")
+
+
+def there(name):
+    return HAVE.has(name[:-4])
+
+
+def read(name):
+    """The bytes of a font file, which may have to be made first."""
+    return HAVE.read(name[:-4])
 
 
 def main():
@@ -39,16 +64,19 @@ def main():
             folder = f"{ASSETS}/themes/{look}-{mode}"
             shutil.copytree(folder, f"{want.to}/themes/{look}-{mode}", dirs_exist_ok=True)
             fonts |= faces(folder)
-    os.makedirs(f"{want.to}/fonts", exist_ok=True)
-    missing = [name for name in sorted(fonts) if not os.path.exists(f"{ASSETS}/fonts/{name}")]
+    fonts |= more(fonts)
+    os.makedirs(f"{want.to}/fonts/more", exist_ok=True)
+    missing = [name for name in sorted(fonts) if not there(name)]
     if missing:
         sys.exit(f"not cut yet, run tools/fonts.py: {', '.join(missing[:5])}")
     for name in fonts:
-        shutil.copyfile(f"{ASSETS}/fonts/{name}", f"{want.to}/fonts/{name}")
+        with open(f"{want.to}/fonts/{name}", "wb") as f:
+            f.write(read(name))
     shutil.copytree(f"{ASSETS}/fonts/licenses", f"{want.to}/fonts/licenses", dirs_exist_ok=True)
     shutil.copyfile(f"{ASSETS}/emoji.rgba", f"{want.to}/emoji.rgba")
     size = sum(os.path.getsize(os.path.join(root, name)) for root, _, names in os.walk(want.to) for name in names)
     print(f"{want.to}: {len(fonts)} faces, {size / 1e6:.1f} MB")
 
 
-main()
+if __name__ == "__main__":
+    main()
