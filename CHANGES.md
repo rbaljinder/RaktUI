@@ -13,7 +13,8 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 - `raktui.markdown`: a text in Markdown in the look, finished or still being written, with tables, notes, ticked boxes, folds and diagrams.
 - `raktui.diagram_frame`: diagrams written in Mermaid's language, 13 kinds, in the look's colours; a press opens one over the window to zoom and keep.
 - `raktui.whiteboard`: shapes, arrows that hold on to them, a pen, words, sticky notes and pictures, by hand or with a ruler, with undo, copying, groups, locking,
-  a small map, boxes shown as slides, boards to begin with, the next box beside one with one press, rows made even, and a language for a model to draw in. `raktui.easel` is the board without a look. See [text, diagrams and a whiteboard](docs/writing-and-drawing.md).
+  a small map, boxes shown as slides, boards to begin with, the next box beside one with one press, rows made even, shapes turned to any angle with their words, and a language for a model to draw in. `raktui.easel` is the board without a look. See [text, diagrams and a whiteboard](docs/writing-and-drawing.md).
+- `Theme.save_board("plan.png", sheet)` keeps a whiteboard as a PNG picture, sharp whatever the zoom, and the board has a button for it beside the one for SVG.
 - `Theme.keeps_pictures`: drawings that are kept and pages that are printed have the app's pictures in them. `Pixels.png` writes a PNG file.
 - A `Rich` run can be a link, underlined or struck out, and a text area can stand without its box.
 - `blood`, a look after blood-lang.org: one typewriter face, one red with torn edges, and charts in dots. There are 24 looks now.

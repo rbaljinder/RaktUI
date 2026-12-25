@@ -45,6 +45,7 @@ controls at the top left. The board takes the room it is given.
 | Connect | an arrow let go on a shape holds on to it and follows; pull its middle to bend it |
 | Go on | the dots beside a shape that is picked put the next one there, with an arrow to it, or pulled at, draw one; <kbd>⌘</kbd> and an arrow key does the same |
 | Tidy up | <kbd>Y</kbd> puts what is picked in even rows and columns, as it lies already |
+| Turn | the round grip at the upper right of what is picked, with <kbd>Shift</kbd> in steps of 15 degrees, and twice on it to stand it upright; <kbd>,</kbd> and <kbd>.</kbd> do it from the keyboard. Pictures stay upright |
 | Dress | colour, fill, thickness, dashes, opacity, in front or behind, locked, in a group |
 | Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel, <kbd>+</kbd> and <kbd>-</kbd> to zoom, <kbd>0</kbd> for full size, <kbd>Shift</kbd> <kbd>1</kbd> for all of it; a small map shows while part of the board is out of sight |
 | Present | every box with something in it is a slide, from left to right and row by row; the screen button at the top, then the arrow keys |
@@ -54,9 +55,16 @@ controls at the top left. The board takes the room it is given.
 **Keeping one.** `s.board.easel.sheet.written()` is JSON, and `raktui.easel.read(text)` is the sheet again, or `.None`. `s.board.easel.turn` goes
 up with every change, which tells an app when to save.
 
+**Taking a copy.** The buttons at the top right keep all of the board as a PNG picture, two dots to a point however near the reader has gone, or as
+an SVG drawing; a small window has the first only. `t.save_board("plan.png", s.board.easel.sheet)` does it from the app's own button.
+`WhiteboardSpec { saves: false }` leaves both out.
+
+**Slanted words.** Blood's toolkit sets text level only, so the words of a shape that is turned are drawn from the outlines of their letters, in
+`assets/letters`: Latin with its accents in the font of every look, and Greek and Cyrillic where the font has them. Words in other scripts stay level.
+
 **Pictures.** `t.keep_picture("hall", w, h, rgba)` gives the theme the pixels, `s.board.picture(t, "hall", "The hall from above")` puts them on the
 board. The sheet keeps only the name, so an app keeps the pixels and hands them over again before it shows a board it has read.
-`raktui.Pixels.read(bytes)` opens a PNG file. With `t.keeps_pictures` a board that is downloaded has them in it.
+`raktui.Pixels.read(bytes)` opens a PNG file. With `t.keeps_pictures` a board that is kept as a PNG or an SVG has them in it.
 
 **Boards to begin with.** An empty board offers five: looking back, tasks, two by two, an idea map and steps, in the app's language. A press puts
 one on the board, and one undo takes it away. `WhiteboardSpec { begins: false }` leaves them out, and `raktui.easel.ready_boards()` lists them for a
@@ -71,6 +79,7 @@ The board moves from one to the next, or jumps where the reader wants less movem
 box 1 "Drop Inn" at 0,0 size 160x90
 oval 2 "Van" at 300,0 size 150x90 orange hatched
 arrow 3 1 -> 2 "twice a day"
+note 4 "Ask about Friday" at 60,160 size 150x130 yellow turned 354
 ```
 
 `raktui.easel.GRAMMAR` explains those lines to a model, and `s.board.hear(lines)` draws what it answers, as one step to take back. Shapes

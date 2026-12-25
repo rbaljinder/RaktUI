@@ -201,7 +201,7 @@ def around(out, given=ASSETS):
     for base in sorted((ASSETS / "roots").glob("lumen-*")):
         pack(base, assets / "looks" / f"roots-{base.name}.txt")
     shutil.copy(ASSETS / "emoji.rgba", assets)
-    for more in ("samples", "words", "icons"):
+    for more in ("samples", "words", "icons", "letters"):
         if (ASSETS / more).exists():
             shutil.copytree(ASSETS / more, assets / more, dirs_exist_ok=True)
     fonts(assets / "fonts", ROOT / ".artifacts/web-fonts" if given != ROOT / "assets" else out.parent / "web-fonts")

@@ -251,6 +251,21 @@ await expect('a drawing is kept', 'trial.svg', () => drawing.suggestedFilename()
 const drawn = await (async () => { let said = ''; for await (const part of await drawing.createReadStream()) said += part; return said })()
 await expect('its words are words', true, () => /<text [^>]*>Words that are only there to be read\.<\/text>/.test(drawn))
 await expect('its icon is a shape', true, () => /<path transform="translate[^>]* d="M/.test(drawn))
+// A board as a picture, drawn in a window nobody sees, with words that stand slanted.
+const [snapped] = await Promise.all([page.waitForEvent('download'), click('Board')])
+await expect('a board is kept as a picture', 'trial.png', () => snapped.suggestedFilename())
+const snap = await (async () => { const all = []; for await (const part of await snapped.createReadStream()) all.push(part); return Buffer.concat(all).toString('base64') })()
+await expect('sharp, all of it, and its words are turned', '828x528 red written downwards', () => page.evaluate(async said => {
+  const picture = await createImageBitmap(await (await fetch(`data:image/png;base64,${said}`)).blob())
+  const paper = new OffscreenCanvas(picture.width, picture.height).getContext('2d')
+  paper.drawImage(picture, 0, 0)
+  const at = (x, y, w, h) => paper.getImageData(x, y, w, h).data
+  const [r, g] = at(700, 264, 1, 1), ground = at(4, 4, 1, 1)
+  // Where dots differ from the ground in the middle of the first box: a word that is turned is taller than it is wide.
+  const rows = new Set(), columns = new Set(), within = at(94, 94, 140, 340)
+  for (let i = 0; i < within.length; i += 4) if (Math.abs(within[i] - ground[0]) > 60) { rows.add(Math.floor(i / 4 / 140)); columns.add(i / 4 % 140) }
+  return `${picture.width}x${picture.height} ${r > g ? 'red' : 'not red'} ${rows.size > 2 * columns.size && columns.size > 5 ? 'written downwards' : `${rows.size} by ${columns.size}`}`
+}, snap))
 // Two pages for the printer, which is not asked here: they are written in fonts the page has, and are not to be seen on it.
 await page.evaluate(() => { window.print = () => { window.printed = document.title } })
 await click('Print')

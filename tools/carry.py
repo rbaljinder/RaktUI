@@ -53,6 +53,8 @@ def files(want):
         if not file.exists():
             sys.exit(f"RaktUI has no words in {code}.")
         out[f"words/{file.name}"] = [(b"words", file.read_bytes())]
+    for name in pack.slanted(faces):
+        out[f"letters/{name}"] = [(b"letters", (ASSETS / "letters" / name).read_bytes())]
     out["emoji.rgba"] = [(b"emoji", (ASSETS / "emoji.rgba").read_bytes())]
     for file in sorted((ASSETS / "fonts/licenses").iterdir()):
         out[f"fonts/licenses/{file.name}"] = [(b"licence", file.read_bytes())]

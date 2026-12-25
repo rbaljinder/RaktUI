@@ -1,0 +1,158 @@
+/// Words that stand slanted. The toolkit sets text level only, so these are drawn from the outlines of their letters, as `tools/letters.py`
+/// writes them to `assets/letters`: Latin in every font a look writes in, and what else it has. They have no kerning.
+namespace raktui
+
+/// One font's letters, for as long as they are needed the text of their file.
+struct Letters { name: str, text: str = "", rows: Map<u64, (u64, u64)> = Map.new() }
+
+/// The fonts there are such letters of.
+const SLANTED: [str; 15] = [
+    "hand", "barlow_500", "bricolage_600", "chakra_600", "geist_500", "inter_500", "manrope_500", "nunito_700", "onest_500", "plexmono_500", "saira_400"
+    "sys-helvetica_400", "sys-helvetica_500", "sys-mono_400", "sys-sans_500"
+]
+
+/// The keys of an empty box that says slanted words are wanted: in handwriting, or in the look's own font.
+const SLANT_KEYS: [str; 2] = ["slanted", "slanted-own"]
+
+/// What a letter's file is written with begins here.
+const FIRST_SIGN: u64 = 33
+const SIGNS: u64 = 94
+
+fn Letters.of(name: str, move text: str) -> Letters {
+    let l = Letters { name: name.clone() }
+    let (from, i): (u64, u64) = (0, 0)
+    while i < text.len() {
+        if text.byte(i) == '\n' {
+            let (n, at) = number_at(text, from)
+            if at < i { l.rows.insert(n, (at + 1, i)) }
+            from = i + 1
+        }
+        i += 1
+    }
+    l.text = move text
+    l
+}
+
+/// The number written from `at` on, and where it ends.
+fn number_at(text: str, at: u64) -> (u64, u64) {
+    let (n, i): (u64, u64) = (0, at)
+    while i < text.len() && text.byte(i) >= '0' && text.byte(i) <= '9' { n = n * 10 + (text.byte(i) - '0').to_u64(); i += 1 }
+    (n, i)
+}
+
+fn sign_at(text: str, at: u64) -> u64 { let b = text.byte(at).to_u64(); if b >= FIRST_SIGN { b - FIRST_SIGN } else { 0 } }
+
+/// How wide `said` is, `size` points high. Nothing if a letter of it is not there.
+fn Letters.wide(l: Letters, said: str, size: f32) -> Option<f32> {
+    let all: u64 = 0
+    for c in std.text.chars(said) {
+        let .Some(row) = l.rows.get_view(if c == '\t' { 32 } else { c.to_u64() }) else { return .None }
+        all += number_at(l.text, row.0).0
+    }
+    .Some(all.to_f32() * size / 1000.0)
+}
+
+/// Whether the edge of a triangle comes out as stairs: some systems smooth it by themselves, and others leave it to `soft_side`.
+fn stairs() -> bool { std.os.target() is .Linux | .Wasm }
+
+/// Marks a triangle that is there only to smooth a side, for drawings, which need none.
+const SOFT_SIDE: u32 = 0x1000000
+
+/// The half dot outside the side from `a` to `b` of a triangle whose third corner is `in`, fading out: what a smooth edge has there. `dot` is one
+/// dot of the screen in points.
+fn soft_side(mut mesh: Vec<ui.engine.TriInst>, a: (f32, f32), b: (f32, f32), inner: (f32, f32), ink: ui.Color, dot: f32) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1)
+    let long = std.f32.sqrt(dx * dx + dy * dy)
+    if long < 0.01 { return }
+    let side: f32 = if dx * (inner.1 - a.1) - dy * (inner.0 - a.0) > 0.0 { 0.5 } else { -0.5 }
+    let (ox, oy) = (dy / long * side * dot, 0.0 - dx / long * side * dot)
+    let (near, far) = (ink.with_alpha(ink.a * 0.5), ink.with_alpha(0.0))
+    mesh.push(ui.engine.tri_inst(a.0, a.1, b.0, b.1, b.0 + ox, b.1 + oy, near, near, far, 1.0, ui.engine.NO_CLIP, SOFT_SIDE))
+    mesh.push(ui.engine.tri_inst(a.0, a.1, b.0 + ox, b.1 + oy, a.0 + ox, a.1 + oy, near, far, far, 1.0, ui.engine.NO_CLIP, SOFT_SIDE))
+}
+
+/// Adds the letters of `said`, `size` points high, to `mesh`: from `x`, `y` on their line, all of it turned about `mid` by an angle with the cosine
+/// `c` and the sine `s`. With a `dot` above 0, one dot of the screen in points, their edges are smoothed here.
+fn Letters.write(l: Letters, mut mesh: Vec<ui.engine.TriInst>, said: str, x: f32, y: f32, size: f32, mid: (f32, f32), c: f32, s: f32, ink: ui.Color, dot: f32) {
+    let k = size / 1000.0
+    let pen = x
+    for letter in std.text.chars(said) {
+        let .Some(row) = l.rows.get_view(if letter == '\t' { 32 } else { letter.to_u64() }) else { continue }
+        let (wide, at) = number_at(l.text, row.0)
+        at += 1
+        let points: Vec<(f32, f32)> = []
+        while at + 3 < row.1 && l.text.byte(at) != ' ' {
+            let px = (sign_at(l.text, at) * SIGNS + sign_at(l.text, at + 1)).to_f32() - 1000.0
+            let py = (sign_at(l.text, at + 2) * SIGNS + sign_at(l.text, at + 3)).to_f32() - 1000.0
+            let (dx, dy) = (pen + px * k - mid.0, y + py * k - mid.1)
+            points.push((mid.0 + dx * c - dy * s, mid.1 + dx * s + dy * c))
+            at += 4
+        }
+        at += 1
+        let long: u64 = if at < row.1 && l.text.byte(at) == '2' { 2 } else { 1 }
+        at += 1
+        while at + 3 * long < row.1 {
+            let n: [u64; 3] = [0, 0, 0]
+            for i in 0u64..3u64 { n[i] = if long == 1 { sign_at(l.text, at + i) } else { sign_at(l.text, at + 2 * i) * SIGNS + sign_at(l.text, at + 2 * i + 1) } }
+            let inner = (l.text.byte(at + 3 * long) - '0').to_u32()
+            at += 3 * long + 1
+            if n[0] >= points.len() || n[1] >= points.len() || n[2] >= points.len() { continue }
+            let (a, b, d) = (points[n[0]], points[n[1]], points[n[2]])
+            // Two that meet leave no light between them: `TRI_SHARP_AB` and the next two bits.
+            mesh.push(ui.engine.tri_inst(a.0, a.1, b.0, b.1, d.0, d.1, ink, ink, ink, 1.0, ui.engine.NO_CLIP, inner * ui.engine.TRI_SHARP_AB))
+            if dot > 0.0 {
+                if inner & 1 == 0 { soft_side(mut mesh, a, b, d, ink, dot) }
+                if inner & 2 == 0 { soft_side(mut mesh, b, d, a, ink, dot) }
+                if inner & 4 == 0 { soft_side(mut mesh, d, a, b, ink, dot) }
+            }
+        }
+        pen += wide.to_f32() * k
+    }
+}
+
+/// How many triangles a window may have before no more words are slanted, and with the edges smoothed here. See `most_fire`.
+const SLANTED_MOST: u64 = 8192
+const SMOOTHED_MOST: u64 = 32768
+
+/// What the letters are called that stand for handwriting, or for the font the look writes with.
+fn Theme.slanted_name(t: Theme, own: bool) -> str { if own { slanted_like(t.face_name(t.text(.Base, .Medium).face)) } else { "hand" } }
+
+/// The letters of the font cut as `spec`, or plain ones.
+fn slanted_like(spec: str) -> str {
+    let parts = spec.split("/")
+    let name = if parts.len() > 1 { "${parts[0].replace("sys.", "sys-")}_${parts[1]}" } else { "" }
+    for x in SLANTED { if x == name { return name } }
+    // Another weight of it is nearer than another font.
+    let family = "${name.split("_")[0]}_"
+    for x in SLANTED { if x.starts_with(family) { return x.clone() } }
+    "sys-sans_500"
+}
+
+fn Theme.slanted(t: Theme, own: bool) -> Option<view Letters> from { t } {
+    let name = t.slanted_name(own)
+    for i in 0..t.letters.len() { if t.letters[i].name == name { return .Some(t.letters[i]) } }
+    .None
+}
+
+/// So many frames a page waits for them.
+const LETTER_PATIENCE: u64 = 900
+
+/// Fetches the letters that the last frame had slanted words of, and had not: true once they are there. `raktui.run` does it by itself.
+pub fn Theme.learn_slanted(mut t: Theme) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let any = false
+    for i in 0u64..2u64 {
+        if !t.live.slants[i] { continue }
+        let name = t.slanted_name(i == 1)
+        if t.slanted(i == 1) is .None {
+            let path = "${t.assets}/letters/$name.txt"
+            if std.sys.Fs.exists(path)? { t.letters.push(Letters.of(name, std.sys.Fs.read_text(path)?)) }
+            // In a page they come a moment later.
+            else if std.os.target() is .Wasm && t.letter_waits < LETTER_PATIENCE { t.letter_waits += 1; continue }
+            // An app that ships none has its words level.
+            else { t.letters.push(Letters.of(name, "")) }
+        }
+        t.live.slants[i] = false
+        any = true
+    }
+    any
+}

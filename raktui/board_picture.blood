@@ -1,0 +1,94 @@
+/// A whiteboard as a picture: a PNG file of all that is on it, drawn in a window nobody sees, so it is sharp however near the reader has gone.
+namespace raktui
+
+/// Asked for by `Theme.save_board`.
+struct BoardAsked { name: str, sheet: raktui.easel.Sheet }
+
+/// Has the reader keep all that is on `sheet` as the PNG file `name`, from inside an app's `on`: `t.save_board("plan.png", state.easel.sheet)`. The
+/// button of a board does the same. It has the look's colours, two dots to a point where that is not too large, and the app's pictures where the
+/// theme `keeps_pictures`; for others there is an empty sheet. Nothing is kept of an empty board.
+pub fn Theme.save_board(mut t: Theme, name: str, sheet: raktui.easel.Sheet) {
+    t.boards.push(BoardAsked { name: name.clone(), sheet: sheet.clone_sheet() })
+}
+
+/// What stays free around it, in points.
+const BOARD_RIM: f32 = 32.0
+/// How large a picture gets at most, a side and in all, in points of two dots.
+const BOARD_SIDE: f32 = 4000.0
+const BOARD_AREA: f32 = 4.0e6
+/// So many frames a page waits for its letters.
+const BOARD_PATIENCE: u64 = 120
+
+/// Draws the boards asked for since the last time, for `Theme.kept`: `Theme.reach` does it too.
+pub fn Theme.paint_boards(mut t: Theme) needs { ui.WindowHost } {
+    if t.boards.len() == 0 { return }
+    let waits = t.board_waits < BOARD_PATIENCE
+    for ask in std.mem.take(mut t.boards) {
+        let .Some(a) = ask.sheet.around([]) else { continue }
+        // Words that stand slanted want their letters, and a page its fonts: until they are there it is asked for again.
+        if !(waits && t.wants_slanted(ask.sheet)) {
+            let made = t.board_pixels(ask.sheet, a)
+            if made.w > 0 { t.saves.push((ask.name.clone(), made.png())); t.board_waits = 0; continue }
+            if !(std.os.target() is .Wasm) || !waits { t.board_waits = 0; continue }
+        }
+        t.board_waits += 1
+        t.boards.push(BoardAsked { name: ask.name.clone(), sheet: ask.sheet.clone_sheet() })
+    }
+}
+
+/// Whether letters of `sheet` are still to be fetched, which is then asked for.
+fn Theme.wants_slanted(mut t: Theme, sheet: raktui.easel.Sheet) -> bool {
+    if t.slanted(sheet.neat) is .Some(_) { return false }
+    for x in sheet.shapes { if x.turned != 0.0 && x.text.len() > 0 { let which: u64 = if sheet.neat { 1 } else { 0 }; t.live.slants[which] = true; return true } }
+    false
+}
+
+fn Theme.board_pixels(mut t: Theme, sheet: raktui.easel.Sheet, a: raktui.easel.Area) -> Pixels needs { ui.WindowHost } {
+    let (w, h) = (a.w + 2.0 * BOARD_RIM, a.h + 2.0 * BOARD_RIM)
+    let near = std.f32.min(std.f32.min(1.0, BOARD_SIDE / std.f32.max(w, h)), std.f32.sqrt(BOARD_AREA / (w * h)))
+    let room = raktui.easel.Pt { x: std.f32.ceil(w * near), y: std.f32.ceil(h * near) }
+    let e = raktui.easel.Easel.of(sheet.clone_sheet())
+    e.room = room
+    e.zoom = near
+    e.at = raktui.easel.Pt { x: a.x - BOARD_RIM, y: a.y - BOARD_RIM }
+    let sh = ui.Window.open(room.x, room.y, "board", tone(t), .Headless { scale: .Retina2x })
+    if !sh.is_open() { return Pixels { w: 0, h: 0, rgba: [] } }
+    defer sh.close()
+    let held: Vec<ui.ImageId> = [p.picture.id for p in t.pictures]
+    for i in 0..t.pictures.len() {
+        // This window has none of them yet.
+        if t.pictures[i].file.len() == 0 { t.pictures[i].picture.id = ui.ImageId.none(); continue }
+        let shown = false
+        for x in sheet.shapes { if x.kind == .Picture && x.picture == t.pictures[i].name { shown = true } }
+        if !shown { continue }
+        let p = Pixels.read(t.pictures[i].file) catch { _ => continue }
+        t.pictures[i].picture.id = sh.replace_image(ui.ImageId.none(), p.rgba[..], p.w, p.h)
+    }
+    // What the app's own window knows of its controls stays as it is.
+    let a = Dressed { app: move e, theme: std.mem.replace(mut t, raktui.Theme.empty("")) }
+    let live = std.mem.replace(mut a.theme.live, Live.new())
+    a.theme.register(mut sh)
+    let scene = ui.Scene.new<u8>(room.x, room.y)
+    scene.prefer(.Instant)
+    let kind = ui.engine.FrameKind.Idle
+    for _ in 0..2 {
+        scene.invalidate()
+        let now = scene.step_host_with(a, mut sh, draw_board)
+        if !(now is ui.engine.FrameKind.Idle) { kind = now }
+    }
+    let _ = sh.present_offscreen(mut scene, kind, false)
+    let out = pixels_of(sh)
+    for i in 0..held.len() {
+        if a.theme.pictures[i].picture.id != held[i] && !a.theme.pictures[i].picture.id.is_none() { sh.release_image(a.theme.pictures[i].picture.id) }
+        a.theme.pictures[i].picture.id = held[i]
+    }
+    a.theme.live = move live
+    std.mem.swap(mut t, mut a.theme)
+    out
+}
+
+fn draw_board(d: Dressed<raktui.easel.Easel>, mut v: ui.View<u8>) {
+    let ground = d.theme.ground()
+    let style = v.style(ui.Style { bg: .Some(ground), clip_children: true })
+    v.stack("board", ui.Box { style, w: .Fill, h: .Fill }) { v => easel_shapes(mut v, d.theme, d.app, d.app.room, ground) }
+}

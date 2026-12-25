@@ -23,6 +23,9 @@ pub struct Shape {
     y: f32 = 0.0
     w: f32 = 0.0
     h: f32 = 0.0
+    /// How far it is turned about its middle, in degrees clockwise from 0 to 360. Where it is and how large is said as if it were not. A picture, an
+    /// arrow and a line are not turned.
+    turned: f32 = 0.0
     /// The way of a pen, each as seen from `x`, `y`.
     points: Vec<Pt> = []
     text: str = ""
@@ -56,6 +59,8 @@ pub struct Sheet {
     neat: bool = false
 }
 
+pub fn Sheet.clone_sheet(s: Sheet) -> Sheet { Sheet { name: s.name.clone(), shapes: [copy(x) for x in s.shapes], neat: s.neat } }
+
 @derive(Copy, Eq, Show)
 pub struct Area { x: f32, y: f32, w: f32, h: f32 }
 
@@ -82,6 +87,33 @@ pub fn between(a: Pt, b: Pt) -> Area { Area { x: less(a.x, b.x), y: less(a.y, b.
 pub fn Kind.reaches(k: Kind) -> bool { k == .Arrow || k == .Line }
 /// Whether an arrow can hold on to it.
 pub fn Kind.holds(k: Kind) -> bool { !k.reaches() && k != .Pen }
+/// Whether it can stand slanted.
+pub fn Kind.turns(k: Kind) -> bool { !k.reaches() && k != .Picture }
+
+/// `p` turned about `mid` by `by` degrees, clockwise.
+pub fn twist(p: Pt, mid: Pt, by: f32) -> Pt {
+    if by == 0.0 { return p }
+    let (c, s) = turn_of(by / 360.0)
+    let (x, y) = (p.x - mid.x, p.y - mid.y)
+    Pt { x: mid.x + x * c - y * s, y: mid.y + x * s + y * c }
+}
+/// Degrees from 0 to 360, to a tenth.
+fn full_turn(by: f32) -> f32 {
+    let n = std.f32.round((by - std.f32.floor(by / 360.0) * 360.0) * 10.0) / 10.0
+    if n >= 360.0 { 0.0 } else { n }
+}
+/// Where `p` of the sheet is for `x` as if it were not turned, and the other way round.
+pub fn Shape.level(x: Shape, p: Pt) -> Pt { if x.turned == 0.0 { p } else { twist(p, x.area().middle(), 0.0 - x.turned) } }
+pub fn Shape.slanted(x: Shape, p: Pt) -> Pt { if x.turned == 0.0 { p } else { twist(p, x.area().middle(), x.turned) } }
+/// Makes it as large as `w` by `h`, with the corner its words begin at staying where it is.
+fn Shape.grow(mut x: Shape, w: f32, h: f32) {
+    let was = x.slanted(Pt { x: x.x, y: x.y })
+    x.w = w
+    x.h = h
+    let now = x.slanted(Pt { x: x.x, y: x.y })
+    x.x += was.x - now.x
+    x.y += was.y - now.y
+}
 
 pub fn Sheet.find(s: Sheet, id: u64) -> Option<u64> {
     if id == 0 { return .None }
@@ -97,7 +129,8 @@ fn Sheet.fresh(s: Sheet) -> u64 {
 /// The point on the edge of `x` where a line from its middle to `out` leaves it, and a little further.
 fn edge_of(x: Shape, out: Pt) -> Pt {
     let mid = Pt { x: x.x + x.w / 2.0, y: x.y + x.h / 2.0 }
-    let (dx, dy) = (out.x - mid.x, out.y - mid.y)
+    let to = x.level(out)
+    let (dx, dy) = (to.x - mid.x, to.y - mid.y)
     let way = std.f32.sqrt(dx * dx + dy * dy)
     if way < 0.01 { return mid }
     let (a, b) = (more(x.w / 2.0, 1.0), more(x.h / 2.0, 1.0))
@@ -107,12 +140,12 @@ fn edge_of(x: Shape, out: Pt) -> Pt {
         _ => less(if std.f32.abs(dx) > 0.01 { a / std.f32.abs(dx) } else { 1.0e9 }, if std.f32.abs(dy) > 0.01 { b / std.f32.abs(dy) } else { 1.0e9 })
     }
     let on = share + GAP / way
-    Pt { x: mid.x + dx * on, y: mid.y + dy * on }
+    x.slanted(Pt { x: mid.x + dx * on, y: mid.y + dy * on })
 }
 
 /// The point beside `x` where an elbow leaves it on its way to `out`: the middle of a side.
 fn side_of(x: Shape, out: Pt, level: bool) -> Pt {
-    let a = x.area()
+    let a = x.room()
     let m = a.middle()
     if level { Pt { x: if out.x >= m.x { a.x + a.w + GAP } else { a.x - GAP }, y: m.y } } else { Pt { x: m.x, y: if out.y >= m.y { a.y + a.h + GAP } else { a.y - GAP } } }
 }
@@ -139,7 +172,7 @@ fn lies(s: Sheet, from: Option<u64>, to: Option<u64>, start: Pt, end: Pt) -> boo
     let a = match from { .Some(i) => s.shapes[i].area().middle(), .None => start }
     let b = match to { .Some(i) => s.shapes[i].area().middle(), .None => end }
     let (dx, dy) = (std.f32.abs(b.x - a.x), std.f32.abs(b.y - a.y))
-    for one in [from, to] { if one is .Some(i) { dx -= std.f32.abs(s.shapes[i].w) / 2.0; dy -= std.f32.abs(s.shapes[i].h) / 2.0 } }
+    for one in [from, to] { if one is .Some(i) { let a = s.shapes[i].room(); dx -= a.w / 2.0; dy -= a.h / 2.0 } }
     dx >= dy
 }
 /// The point that bends an arc from `a` to `b` so that its middle is `bow` of its length aside.
@@ -197,11 +230,22 @@ fn Sheet.bow_at(s: Sheet, x: Shape, p: Pt) -> f32 {
     less(more(off, -1.5), 1.5)
 }
 
-/// The room a shape takes. For arrows that hold on to something, `Sheet.area` knows better.
+/// The room a shape takes before it is turned. `Sheet.area` knows of that, and of what an arrow holds on to.
 pub fn Shape.area(x: Shape) -> Area { Area { x: less(x.x, x.x + x.w), y: less(x.y, x.y + x.h), w: std.f32.abs(x.w), h: std.f32.abs(x.h) } }
-pub fn Sheet.area(s: Sheet, x: Shape) -> Area {
-    if !x.kind.reaches() { return x.area() }
-    let all = s.pieces(x)
+/// The same as it stands, turned. Not for one that reaches.
+fn Shape.room(x: Shape) -> Area {
+    if x.turned == 0.0 { return x.area() }
+    if x.kind == .Oval {
+        let m = x.area().middle()
+        let (c, s) = turn_of(x.turned / 360.0)
+        let (a, b) = (x.w / 2.0, x.h / 2.0)
+        let (w, h) = (std.f32.sqrt(a * a * c * c + b * b * s * s), std.f32.sqrt(a * a * s * s + b * b * c * c))
+        return Area { x: m.x - w, y: m.y - h, w: 2.0 * w, h: 2.0 * h }
+    }
+    around_all(if x.kind == .Pen && x.points.len() > 0 { [x.slanted(Pt { x: x.x + q.x, y: x.y + q.y }) for q in x.points] } else { corners(x) })
+}
+pub fn Sheet.area(s: Sheet, x: Shape) -> Area { if x.kind.reaches() { around_all(s.pieces(x)) } else { x.room() } }
+fn around_all(all: Vec<Pt>) -> Area {
     let (l, t, r, b) = (all[0].x, all[0].y, all[0].x, all[0].y)
     for q in all { l = less(l, q.x); t = less(t, q.y); r = more(r, q.x); b = more(b, q.y) }
     Area { x: l, y: t, w: r - l, h: b - t }
@@ -224,15 +268,18 @@ fn off_line(p: Pt, a: Pt, b: Pt) -> f32 {
     let t = less(more(((p.x - a.x) * (b.x - a.x) + (p.y - a.y) * (b.y - a.y)) / long, 0.0), 1.0)
     far(p, Pt { x: a.x + t * (b.x - a.x), y: a.y + t * (b.y - a.y) })
 }
-/// The corners of what isn't round.
-fn corners(x: Shape) -> Vec<Pt> {
+/// The corners of what isn't round, where they are.
+fn corners(x: Shape) -> Vec<Pt> { [x.slanted(q) for q in level_corners(x)] }
+/// The same as if it were not turned.
+fn level_corners(x: Shape) -> Vec<Pt> {
     let (l, t, r, b) = (x.x, x.y, x.x + x.w, x.y + x.h)
     if x.kind == .Diamond { [Pt { x: (l + r) / 2.0, y: t }, Pt { x: r, y: (t + b) / 2.0 }, Pt { x: (l + r) / 2.0, y: b }, Pt { x: l, y: (t + b) / 2.0 }] }
     else { [Pt { x: l, y: t }, Pt { x: r, y: t }, Pt { x: r, y: b }, Pt { x: l, y: b }] }
 }
 
 /// How well `p` meets shape `x`: 2 on its line or something solid, 1 inside of it, and 0 not at all.
-fn Sheet.meets(s: Sheet, x: Shape, p: Pt, slack: f32) -> u64 {
+fn Sheet.meets(s: Sheet, x: Shape, at: Pt, slack: f32) -> u64 {
+    let p = if x.kind.reaches() { at } else { x.level(at) }
     if x.kind.reaches() {
         let all = s.pieces(x)
         for i in 1..all.len() { if off_line(p, all[i - 1], all[i]) <= slack { return 2 } }
@@ -252,7 +299,7 @@ fn Sheet.meets(s: Sheet, x: Shape, p: Pt, slack: f32) -> u64 {
         let r = std.f32.sqrt(dx * dx + dy * dy)
         return if std.f32.abs(r - 1.0) * less(a, b) <= slack { 2 } else if r < 1.0 { 1 } else { 0 }
     }
-    let all = corners(x)
+    let all = level_corners(x)
     for i in 0..4 { if off_line(p, all[i], all[(i + 1) % 4]) <= slack { return 2 } }
     if inside(x, p) { 1 } else { 0 }
 }
@@ -283,9 +330,15 @@ pub fn Sheet.hold_at(s: Sheet, p: Pt, slack: f32, not: u64) -> u64 {
     for x in s.shapes {
         if !x.kind.holds() || x.id == not { continue }
         let wide = Area { x: x.x - slack, y: x.y - slack, w: x.w + 2.0 * slack, h: x.h + 2.0 * slack }
-        if wide.holds(p) && (best == 0 || x.w * x.h <= least) { best = x.id; least = x.w * x.h }
+        if wide.holds(x.level(p)) && (best == 0 || x.w * x.h <= least) { best = x.id; least = x.w * x.h }
     }
     best
+}
+/// Whether all of `a` lies in the room of `x`.
+fn Shape.goes_round(x: Shape, a: Area) -> bool {
+    if x.turned == 0.0 { return a.within(x.area()) }
+    for q in [Pt { x: a.x, y: a.y }, Pt { x: a.x + a.w, y: a.y }, Pt { x: a.x + a.w, y: a.y + a.h }, Pt { x: a.x, y: a.y + a.h }] { if !x.area().holds(x.level(q)) { return false } }
+    true
 }
 /// The box that `x` lies in, if any: the smallest.
 pub fn Sheet.frame_of(s: Sheet, x: Shape) -> u64 {
@@ -293,7 +346,7 @@ pub fn Sheet.frame_of(s: Sheet, x: Shape) -> u64 {
     let least: f32 = 0.0
     let mine = s.area(x)
     for y in s.shapes {
-        if y.id == x.id || (y.kind != .Box && y.kind != .Oval) || y.w * y.h <= mine.w * mine.h || !mine.within(y.area()) { continue }
+        if y.id == x.id || (y.kind != .Box && y.kind != .Oval) || y.w * y.h <= mine.w * mine.h || !y.goes_round(mine) { continue }
         if best == 0 || y.w * y.h < least { best = y.id; least = y.w * y.h }
     }
     best
@@ -318,7 +371,7 @@ pub fn Sheet.frames(s: Sheet) -> Vec<u64> {
 /// other.
 pub fn Sheet.slides(s: Sheet) -> Vec<u64> {
     let around = s.frames()
-    let left = [(x.id, x.area()) for x in s.shapes if x.kind == .Box && around.contains(x.id) && s.frame_of(x) == 0]
+    let left = [(x.id, x.room()) for x in s.shapes if x.kind == .Box && around.contains(x.id) && s.frame_of(x) == 0]
     let out: Vec<u64> = []
     while left.len() > 0 {
         // The highest begins a row, with all that begin above its middle.

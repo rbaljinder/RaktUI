@@ -123,6 +123,11 @@ await visit('Talk to it yourself', 'clinic', [340, 385], 100);
   const [file] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }).catch(() => null), page.mouse.click(1241, 85)]);
   const kept = file ? readFileSync(await file.path(), 'utf8') : '';
   if (!kept.includes('<svg') || !kept.includes('@font-face')) faults.push(`whiteboard: ${file ? 'what is kept is not the board' : 'nothing is kept'}`);
+  // And as a picture: all of the board, two dots to a point.
+  const [snap] = await Promise.all([page.waitForEvent('download', { timeout: 30000 }).catch(() => null), page.mouse.click(1205, 85)]);
+  const dots = snap ? readFileSync(await snap.path()) : Buffer.alloc(0), sharp = dots.toString('latin1', 1, 4) === 'PNG';
+  if (!sharp || dots.readUInt32BE(16) < 1500 || (await look(dots)).colours < 100) faults.push(`whiteboard: ${snap ? 'the picture is not the board' : 'no picture is kept'}`);
+  else console.log(`whiteboard: kept as ${snap.suggestedFilename()}, ${dots.readUInt32BE(16)} by ${dots.readUInt32BE(20)}`);
   await page.screenshot({ path: `${folder}/whiteboard.png` });
   console.log(`whiteboard: ${drew ? 'takes a line' : 'takes no line'}, ${file ? `kept as ${file.suggestedFilename()}, ${(kept.length / 1024).toFixed(0)} KB` : 'not kept'}`);
   await page.close();

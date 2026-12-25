@@ -40,6 +40,13 @@ def face(spec):
     return cuts.file_name(spec) + ".ttf"
 
 
+def slanted(faces):
+    """The files with the letters a whiteboard draws slanted: in handwriting, and in the fonts of a look, at any weight there is."""
+    have = sorted(os.listdir(f"{ASSETS}/letters"))
+    families = {name.split("_")[0] + "_" for name in faces if not name.startswith("rakt-")}
+    return ["hand.txt", *[name for name in have if any(name.startswith(family) for family in families)]]
+
+
 HAVE = cuts.Cuts(f"{ASSETS}/fonts")
 
 
@@ -72,6 +79,9 @@ def main():
     for name in fonts:
         with open(f"{want.to}/fonts/{name}", "wb") as f:
             f.write(read(name))
+    os.makedirs(f"{want.to}/letters", exist_ok=True)
+    for name in slanted(fonts):
+        shutil.copyfile(f"{ASSETS}/letters/{name}", f"{want.to}/letters/{name}")
     shutil.copytree(f"{ASSETS}/fonts/licenses", f"{want.to}/fonts/licenses", dirs_exist_ok=True)
     shutil.copyfile(f"{ASSETS}/emoji.rgba", f"{want.to}/emoji.rgba")
     size = sum(os.path.getsize(os.path.join(root, name)) for root, _, names in os.walk(want.to) for name in names)
