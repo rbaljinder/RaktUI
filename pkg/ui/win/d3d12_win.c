@@ -40,12 +40,12 @@
 #define SWAPCHAIN_BUFFERS     3u
 #define SWAPCHAIN_MAX_LATENCY 1u
 #define FRAME_LATENCY_WAIT_MS 100u
-#define MAX_QUADS          4096u
-#define MAX_TRIS           4096u
+#define MAX_QUADS          16384u
+#define MAX_TRIS           16384u
 #define MAX_GLYPHS         32768u
 #define MAX_CLIPS          16384u
 _Static_assert(MAX_CLIPS == UI_CLIP_CAP, "MAX_CLIPS must match ui_clips.h UI_CLIP_CAP");
-#define MAX_STROKES        4096u
+#define MAX_STROKES        16384u
 #define MAX_IMAGE_INSTS    1024u
 #define MAX_IMAGES         256u
 #define MAX_IMAGE_DIM      16384u

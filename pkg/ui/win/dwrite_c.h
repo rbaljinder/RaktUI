@@ -325,7 +325,7 @@ struct IDWriteTextAnalysisSink { const IDWriteTextAnalysisSinkVtbl *lpVtbl; };
 typedef struct IDWriteTextAnalyzerVtbl {
     DW_IUNKNOWN_VTBL(IDWriteTextAnalyzer);
     HRESULT (STDMETHODCALLTYPE *AnalyzeScript)(IDWriteTextAnalyzer *This, IDWriteTextAnalysisSource *src, UINT32 pos, UINT32 len, IDWriteTextAnalysisSink *sink); // 3
-    void   *AnalyzeBidi_reserved;                                                                      // 4
+    HRESULT (STDMETHODCALLTYPE *AnalyzeBidi)(IDWriteTextAnalyzer *This, IDWriteTextAnalysisSource *src, UINT32 pos, UINT32 len, IDWriteTextAnalysisSink *sink); // 4
     void   *AnalyzeNumberSubstitution_reserved;                                                        // 5
     void   *AnalyzeLineBreakpoints_reserved;                                                           // 6
     HRESULT (STDMETHODCALLTYPE *GetGlyphs)(
