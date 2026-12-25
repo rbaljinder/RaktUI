@@ -1557,7 +1557,10 @@ static uint32_t text_shape_impl(
         bool banded = clip_indexed && (tr->align & UI_RUN_BANDED) != 0u;
         ClipRect ref_clip = { { 0.0f, 0.0f, 0.0f, 0.0f }, { 0.0f, 0.0f, 0.0f, 0.0f } };
         bool has_ref = false;
-        float cx = tr->rect[0] + shift_x, cy = tr->rect[1] + shift_y, cw = tr->rect[2], ch = tr->rect[3];
+        // RaktUI: a quarter of the size round the box is the letters' too: tails in lines lower than they are, and the last of letters set
+        // close together.
+        float over = (float)tr->size_milli / 256.0f, side = tr->rect[2] > 20.0f ? over : 0.0f;
+        float cx = tr->rect[0] + shift_x - side, cy = tr->rect[1] + shift_y - over, cw = tr->rect[2] + side * 2.0f, ch = tr->rect[3] + over * 2.0f;
         if (clip_indexed) {
             uint32_t ref_ix = 0u;
             memcpy(&ref_ix, &tr->clip, sizeof(ref_ix));

@@ -1958,11 +1958,12 @@ static bool read_rows(UiGpu *g, uint8_t *dst, uint32_t y, uint32_t rows) {
 }
 
 uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
-    if (!g || !g->device || is_device_lost(g) || !g->headless || !g->target_tex || g->px_w == 0 || g->px_h == 0) return 0uLL;
+    if (!g || !g->device || is_device_lost(g) || g->px_w == 0 || g->px_h == 0) return 0uLL;
+    // RaktUI: a window on the screen says its size too, not only one that is a picture.
     if (dst_cap == 0uLL) {
         return ((uint64_t)g->px_w << 32) | (uint64_t)g->px_h;
     }
-    if (!dst) return 0uLL;
+    if (!dst || !g->headless || !g->target_tex) return 0uLL;
     uint64_t tight_bpr = (uint64_t)g->px_w * 4uLL;
     if ((uint64_t)g->px_h > UINT64_MAX / tight_bpr) return 0uLL;
     uint64_t tight_total = tight_bpr * (uint64_t)g->px_h;
