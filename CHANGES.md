@@ -17,6 +17,9 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 - `Theme.save_board("plan.png", sheet)` keeps a whiteboard as a PNG picture, sharp whatever the zoom, and the board has a button for it beside the one for SVG.
 - Pictures can be dropped on a whiteboard, chosen with a button or <kbd>I</kbd>, and in a browser pasted: PNG and JPEG. `WhiteboardState.brought` names
   those that came, and `Theme.picture_file` has the file of each, for an app that keeps them. `Theme.open_picture(name, bytes)` shows a picture's file anywhere else.
+- Comments on a whiteboard: `WhiteboardSpec { me: "Sunita Rao", now: "9:41", names }` lets somebody pin them on a shape, answer, call others with an `@` and
+  mark them as resolved, on a board to look at too. They are in `sheet.comments` and in its file, and `WhiteboardState.news` says what is new.
+- `TalkSpec { tight: true }`: a discussion for a card, with quiet buttons and a lower box to write in.
 - `Pixels.open` reads JPEG as well as PNG, smaller if you say so and upright however the camera was held; `Pixels.size_in` only says how large a picture is.
 - Sixteen stickers for a whiteboard, in a tray of their own, drawn sharp at any size: `raktui.easel.STICKERS`, and `sticker 5 "fire" at 0,0` for a model.
 - `Theme.keeps_pictures`: drawings that are kept and pages that are printed have the app's pictures in them. `Pixels.png` writes a PNG file.

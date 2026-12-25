@@ -525,3 +525,93 @@ test "a sticker is put down, keeps its shape, turns, and is told to an assistant
 test "the lines an assistant is told of name every sticker" {
     for one in raktui.easel.STICKERS { assert raktui.easel.GRAMMAR.contains(one.0) && raktui.easel.sticker_layers(one.0).len() > 1 }
 }
+
+test "a comment goes along with the shape it is on, and stays where that was when it is gone" {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    let _ = e.sheet.take("box 1 at 0,0 size 200x100 red filled\nbox 2 at 400,0 size 200x100\narrow 3 1 -> 2")
+    e.act(.Use(.Comment))
+    e.act(.Down { at: e.on_screen(raktui.easel.Pt { x: 150.0, y: 25.0 }), clicks: 1, shift: false, opt: false, hand: false })
+    e.act(.Up)
+    let id = e.reading
+    assert id == 1 && e.tool == .Pick && e.sheet.comments[0].on == 1 && !e.can_undo()
+    let before = e.turn
+    e.say("Maya", "9:12", "Is this red?")
+    assert e.turn == before + 1
+    // It moves, grows and turns with it.
+    e.picked = [1]
+    e.act(.Nudge { dx: 10.0, dy: 20.0 })
+    assert e.sheet.pin(e.sheet.comments[0]) == (raktui.easel.Pt { x: 160.0, y: 45.0 })
+    e.sheet.shapes[0].w = 400.0
+    assert e.sheet.pin(e.sheet.comments[0]).x == 310.0
+    e.act(.Turn(180.0))
+    let p = e.sheet.pin(e.sheet.comments[0])
+    assert std.f32.abs(p.x - 110.0) < 0.1 && std.f32.abs(p.y - 95.0) < 0.1
+    // Without the shape it stays, no new shape gets it, and with the shape back it is on that again.
+    e.act(.Drop)
+    let q = e.sheet.pin(e.sheet.comments[0])
+    assert e.sheet.shapes.len() == 1 || e.sheet.find(1) is .None
+    assert std.f32.abs(q.x - p.x) < 0.1 && std.f32.abs(q.y - p.y) < 0.1
+    e.act(.Undo)
+    e.sheet.shapes[0].x += 5.0
+    assert std.f32.abs(e.sheet.pin(e.sheet.comments[0]).x - p.x - 5.0) < 0.1
+    // Taking back steps takes back no words.
+    e.act(.Undo)
+    e.act(.Undo)
+    assert e.sheet.comments[0].said.len() == 1
+}
+
+test "a comment on what is gone is not on the next shape that is drawn" {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    let _ = e.sheet.take("box 1 at 0,0 size 200x100 filled")
+    e.comment_at(raktui.easel.Pt { x: 100.0, y: 50.0 })
+    e.say("Maya", "", "Why?")
+    e.picked = [1]
+    e.act(.Drop)
+    let _ = e.sheet.take("box 9 at 500,500 size 100x100")
+    assert e.sheet.shapes.len() == 1 && e.sheet.shapes[0].id != 1
+    assert e.sheet.pin(e.sheet.comments[0]) == (raktui.easel.Pt { x: 100.0, y: 50.0 })
+}
+
+test "comments are answered, settled, gone through and taken back" {
+    let e = raktui.easel.Easel.of(raktui.easel.Sheet {})
+    for i in 0..3u64 { e.comment_at(raktui.easel.Pt { x: i.to_f32() * 50.0, y: 0.0 }); e.say("Maya", "", "Number $i") }
+    // One that nothing was said in is not kept.
+    e.comment_at(raktui.easel.Pt { x: 300.0, y: 0.0 })
+    assert e.sheet.comments.len() == 4 && e.beside(true) == .Some(1)
+    e.read(2)
+    assert e.sheet.comments.len() == 3 && e.beside(true) == .Some(3) && e.beside(false) == .Some(1)
+    e.settles(true)
+    assert e.reading == 0 && e.sheet.comments[1].done && !e.pinned(e.sheet.comments[1])
+    e.read(1)
+    assert e.beside(true) == .Some(3)
+    e.settled = true
+    assert e.beside(true) == .Some(2) && e.pinned(e.sheet.comments[1])
+    // An answer opens it again.
+    e.read(2)
+    e.say("Theo", "", "Not yet")
+    assert !e.sheet.comments[1].done && e.sheet.comments[1].said.len() == 2
+    e.unsay(1)
+    assert e.sheet.comments[1].said.len() == 1 && e.reading == 2
+    e.unsay(0)
+    assert e.sheet.comments.len() == 2 && e.reading == 0
+}
+
+test "comments are kept in the file and told to an assistant, and an older file has none" {
+    let s = raktui.easel.Sheet {}
+    let _ = s.take("oval 1 \"Van\" at 0,0 size 100x80\nline 2 0,200 -> 300,200")
+    s.comments = [
+        raktui.easel.Comment { id: 4, on: 1, across: 0.5, down: 0.125, said: [raktui.easel.Remark { who: "Maya", when: "9:12", text: "A \"new\" tyre?\nOr two" }, raktui.easel.Remark { who: "Theo", text: "Two" }] }
+        raktui.easel.Comment { id: 5, on: 2, across: 10.0, down: -4.0, done: true, said: [raktui.easel.Remark { who: "Theo", text: "Straight on" }] }
+        raktui.easel.Comment { id: 6, x: 7.0, y: 8.0 }
+    ]
+    assert s.pin(s.comments[1]) == (raktui.easel.Pt { x: 160.0, y: 196.0 })
+    let .Some(back) = raktui.easel.read(s.written()) else { assert false; return }
+    assert back.comments.len() == 2 && back.comments[0].said == s.comments[0].said && back.comments[0].on == 1 && back.comments[0].down == 0.125
+    assert back.comments[1].done && back.pin(back.comments[1]) == s.pin(s.comments[1])
+    assert s.told().contains("comment 4 on 1 by \"Maya\" \"A \\\"new\\\" tyre?\\nOr two\"") && s.told().contains("\"Straight on\" settled")
+    // An assistant that sends them back draws nothing with them.
+    assert back.take("comment 4 on 1 by \"Maya\" \"Hm\"") == 0
+    let bare = raktui.easel.Sheet {}
+    let _ = bare.take("box 1 at 0,0 size 10x10")
+    assert !bare.written().contains("comments") && bare.clone_sheet().comments.len() == 0 && s.clone_sheet().comments.len() == 3
+}

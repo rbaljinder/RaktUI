@@ -50,6 +50,7 @@ controls at the top left. The board takes the room it is given.
 | Dress | colour, fill, thickness, dashes, opacity, in front or behind, locked, in a group |
 | Move about | the wheel or two fingers, the space bar and a drag, <kbd>H</kbd>; <kbd>⌘</kbd> and the wheel, <kbd>+</kbd> and <kbd>-</kbd> to zoom, <kbd>0</kbd> for full size, <kbd>Shift</kbd> <kbd>1</kbd> for all of it; a small map shows while part of the board is out of sight |
 | Present | every box with something in it is a slide, from left to right and row by row; the screen button at the top, then the arrow keys |
+| Comment | <kbd>C</kbd> or the button at the top, then a press where it belongs, or <kbd>Enter</kbd> for what is picked; once the app says who is at the board |
 | Take along | copy and paste between boards; words pasted become words, and a flowchart in Mermaid becomes shapes to move |
 | By hand or with a ruler | `sheet.neat` |
 
@@ -87,6 +88,31 @@ stays small. To keep the pictures too, take them off `brought` after `take`, and
 .Kept(name, bytes) => { let _ = t.open_picture(name, bytes) }
 ```
 
+**Comments.** Say who is at the board, and they can pin comments on it, answer them and mark them as resolved:
+
+```blood
+let spec = raktui.WhiteboardSpec { me: "Sunita Rao", now: "9:41", names: people }
+```
+
+`now` is the time as it is to stand beside what is written, and `names` are those who can be called with an `@`. With `read_only: true` somebody can
+comment and not draw. Without `me` the comments that are there can be read. A comment on a shape goes along with it when that is moved, pulled larger or
+turned, and stays where the shape was if it is taken away. Undo leaves comments alone, and pictures, drawings and slides of the board are without them.
+
+They are kept in the sheet, as `sheet.comments`, and `written()` has them too. What happened since the app last looked is in `news`, to send it to a
+server or tell who was called:
+
+```blood
+.Board(act) => {
+    s.board.take(mut t, act)
+    for one in std.mem.take(mut s.board.news) {
+        // `said` has the words and the names called, or is `.None` when a comment was marked or taken back.
+        if one.said is .Some(x) { tell(x.mentions, x.text) }
+    }
+}
+```
+
+The board only knows a name. Whether somebody is who they say is for the app and its server to see to.
+
 **Boards to begin with.** An empty board offers five: looking back, tasks, two by two, an idea map and steps, in the app's language. A press puts
 one on the board, and one undo takes it away. `WhiteboardSpec { begins: false }` leaves them out, and `raktui.easel.ready_boards()` lists them for a
 menu of your own.
@@ -110,4 +136,4 @@ without a place are put where there is room, by what points at what. `hear` take
 **A board with controls of its own.** `raktui.easel` has no look and draws nothing: `Easel.act` answers a press, a drag or a key, and
 `Sheet.ink` says which strokes a shape is made of.
 
-What it does not do yet: comments, and several people at one board.
+What it does not do yet: several people at one board at the same time.

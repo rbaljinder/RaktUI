@@ -489,3 +489,135 @@ test "pictures are asked for from the tray and with a key, but not by a board to
         assert s.board.easel.sheet.shapes.len() == 1 && s.t.pictures.len() == 0
     }
 }
+
+const ASKED: str = "box 1 at 0,0 size 300x160 red filled\nbox 2 at 500,0 size 200x160 filled"
+
+fn desk_of(name: str, read_only: bool) -> Desk needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let s = desk(ASKED)?
+    s.spec = raktui.WhiteboardSpec { me: name.clone(), now: "9:41", names: ["Theo Lindqvist"], read_only }
+    s
+}
+fn on_sheet(s: Desk, x: f32, y: f32) -> (f32, f32) { let p = s.board.easel.on_screen(raktui.easel.Pt { x, y }); (p.x, p.y) }
+
+test "a comment is pinned with the pointer, written, answered and taken back" {
+    provide { std.sys.Host } {
+        let s = desk_of("Maya Okafor", false)?
+        let a = stand(mut s)
+        press(mut a, mut s, 20.0, 300.0)
+        key(mut a, mut s, letter('c'))
+        assert s.board.easel.tool == .Comment
+        let at = on_sheet(s, 150.0, 80.0)
+        press(mut a, mut s, at.0, at.1)
+        assert s.board.easel.reading == 1 && s.board.easel.tool == .Pick
+        // Its card has the keyboard at once.
+        give(mut a, mut s, .Commit { text: "Who painted this? @Th" })
+        key(mut a, mut s, .Enter)
+        assert s.board.talk.draft.text == "Who painted this? @Theo Lindqvist "
+        key(mut a, mut s, .Enter, true)
+        assert s.board.easel.sheet.comments[0].said.len() == 1 && s.board.easel.sheet.comments[0].on == 1
+        assert s.board.easel.sheet.comments[0].said[0].when == "9:41" && s.board.easel.sheet.comments[0].said[0].who == "Maya Okafor"
+        assert s.board.news.len() == 1 && (s.board.news[0].said is .Some(x) && x.mentions == ["Theo Lindqvist"])
+        give(mut a, mut s, .Commit { text: "Never mind" })
+        // A press beside it closes it, and what was begun is still there when it is opened again.
+        press(mut a, mut s, 20.0, 620.0)
+        assert s.board.easel.reading == 0 && s.board.talk.draft.text == ""
+        let pin = middle_of(a, "pin")
+        press(mut a, mut s, pin.0, pin.1)
+        assert s.board.easel.reading == 1 && s.board.talk.draft.text == "Never mind"
+        key(mut a, mut s, .Enter, true)
+        assert s.board.easel.sheet.comments[0].said.len() == 2 && s.board.talk.draft.text == ""
+        // Its own words are only taken back when it is meant.
+        let gone = middle_of(a, "act0")
+        press(mut a, mut s, gone.0, gone.1)
+        assert s.board.easel.sheet.comments.len() == 1 && s.board.sure == .Some(0)
+        let sure = middle_of(a, "act0")
+        press(mut a, mut s, sure.0, sure.1)
+        assert s.board.easel.sheet.comments.len() == 0 && s.board.easel.reading == 0
+        // The keys are the board's again.
+        key(mut a, mut s, letter('r'))
+        assert s.board.easel.tool == .Box
+    }
+}
+
+test "somebody who may not draw can comment, and who has no name can only read" {
+    provide { std.sys.Host } {
+        let s = desk_of("Maya Okafor", true)?
+        let a = stand(mut s)
+        press(mut a, mut s, 20.0, 300.0)
+        key(mut a, mut s, letter('r'))
+        assert s.board.easel.tool == .Pick
+        key(mut a, mut s, letter('c'))
+        // Without a pointer it begins in the middle of the window.
+        key(mut a, mut s, .Enter)
+        assert s.board.easel.reading == 1
+        give(mut a, mut s, .Commit { text: "Looks right" })
+        key(mut a, mut s, .Enter, true)
+        key(mut a, mut s, .Escape)
+        assert s.board.easel.reading == 0 && s.board.easel.sheet.comments[0].said[0].text == "Looks right" && s.board.easel.sheet.shapes.len() == 2
+        key(mut a, mut s, letter('c'))
+        key(mut a, mut s, .Escape)
+        assert s.board.easel.tool == .Pick
+        s.spec.me = ""
+        settle(mut a, mut s)
+        key(mut a, mut s, letter('c'))
+        assert s.board.easel.tool == .Pick
+        let pin = middle_of(a, "pin")
+        press(mut a, mut s, pin.0, pin.1)
+        assert s.board.easel.reading == 1 && middle_of(a, "act0") == (0.0, 0.0) && middle_of(a, "settle") == (0.0, 0.0) && middle_of(a, "form") == (0.0, 0.0)
+        key(mut a, mut s, .Escape)
+        assert s.board.easel.reading == 0
+    }
+}
+
+test "a comment is settled from its card, and shown again to who asks" {
+    provide { std.sys.Host } {
+        let s = desk_of("Maya Okafor", false)?
+        s.board.easel.sheet.comments = [raktui.easel.Comment { id: 1, on: 1, across: 0.5, down: 0.5, said: [raktui.easel.Remark { who: "Theo", text: "Hm" }] }, raktui.easel.Comment { id: 2, on: 2, across: 0.5, down: 0.5, said: [raktui.easel.Remark { who: "Theo", text: "Ah" }] }]
+        let a = stand(mut s)
+        let pin = middle_of(a, "pin")
+        press(mut a, mut s, pin.0, pin.1)
+        assert s.board.easel.reading == 1
+        let next = middle_of(a, "next")
+        press(mut a, mut s, next.0, next.1)
+        assert s.board.easel.reading == 2
+        let done = middle_of(a, "settle")
+        press(mut a, mut s, done.0, done.1)
+        assert s.board.easel.reading == 0 && s.board.easel.sheet.comments[1].done && s.board.news.len() == 1
+        assert !s.board.easel.pinned(s.board.easel.sheet.comments[1])
+        // The welcome, slides and a pen leave the pins alone.
+        key(mut a, mut s, letter('c'))
+        let all = middle_of(a, "settled")
+        press(mut a, mut s, all.0, all.1)
+        assert s.board.easel.settled && s.board.easel.tool == .Comment
+        // While drawing, a press on a pin draws.
+        key(mut a, mut s, letter('p'))
+        let there = middle_of(a, "pin")
+        pull(mut a, mut s, there.0, there.1, there.0 + 60.0, there.1 + 40.0)
+        assert s.board.easel.reading == 0 && s.board.easel.sheet.shapes.len() == 3
+    }
+}
+
+test "on a phone the card of a comment lies inside the window, wherever its pin is" {
+    provide { std.sys.Host } {
+        for x in [30.0f32, 180.0, 380.0] {
+            for y in [180.0f32, 420.0, 560.0] {
+                let s = desk_of("Maya Okafor", false)?
+                let a = stand(mut s, 390.0, 780.0)
+                press(mut a, mut s, 20.0, 150.0)
+                key(mut a, mut s, letter('c'))
+                press(mut a, mut s, x, y)
+                assert s.board.easel.reading == 1
+                let d = a.w.slab.v.decl
+                let seen: u64 = 0
+                for i in 0..d.len() {
+                    if !raktui.keyed(d, i, "talk") && !raktui.keyed(d, i, "foot") { continue }
+                    let r = raktui.plain_place(a.w, i)
+                    if r.w < 200.0 { continue }
+                    seen += 1
+                    assert r.x >= 8.0 && r.x + r.w <= 382.0 && r.y >= 8.0 && r.y + r.h <= 772.0
+                }
+                assert seen > 0
+            }
+        }
+    }
+}

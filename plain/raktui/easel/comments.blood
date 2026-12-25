@@ -1,0 +1,123 @@
+/// What people say to each other about a board: where each comment is pinned, and what was said there. Comments are not part of the drawing: taking a
+/// step back leaves them as they are, and a picture of the board and its slides are without them.
+namespace raktui.easel
+
+/// One thing that somebody said. `when` is as the app wrote it, and shown so.
+@derive(Eq)
+pub struct Remark { who: str, when: str = "", text: str }
+
+@derive(Eq)
+pub struct Comment {
+    id: u64
+    /// Where its pin is, unless it is on a shape.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// The shape it goes along with, or 0, and how far across and down on that, as shares of its size. On an arrow or a line it is so many points from
+    /// its middle.
+    on: u64 = 0
+    across: f32 = 0.0
+    down: f32 = 0.0
+    /// Settled: its pin is only shown to those who ask for it.
+    done: bool = false
+    /// The first began it, the others answer. Empty while the first is being written.
+    said: Vec<Remark> = []
+}
+
+pub fn Comment.clone_comment(c: Comment) -> Comment { Comment { id: c.id, x: c.x, y: c.y, on: c.on, across: c.across, down: c.down, done: c.done, said: [r.clone() for r in c.said] } }
+
+/// Where on the sheet its pin is.
+pub fn Sheet.pin(s: Sheet, c: Comment) -> Pt {
+    let .Some(i) = s.find(c.on) else { return Pt { x: c.x, y: c.y } }
+    let x: view Shape = s.shapes[i]
+    if x.kind.reaches() { let mid = s.half(x); return Pt { x: mid.x + c.across, y: mid.y + c.down } }
+    let a = x.area()
+    x.slanted(Pt { x: a.x + a.w * c.across, y: a.y + a.h * c.down })
+}
+pub fn Sheet.comment(s: Sheet, id: u64) -> Option<u64> {
+    if id == 0 { return .None }
+    for i in 0..s.comments.len() { if s.comments[i].id == id { return .Some(i) } }
+    .None
+}
+/// Pins a comment at `p`, on the shape there if there is one. Returns its id.
+pub fn Sheet.pin_at(mut s: Sheet, p: Pt, slack: f32) -> u64 {
+    let id: u64 = 1
+    for c in s.comments { id = std.num.max(id, c.id + 1) }
+    let c = Comment { id, x: p.x, y: p.y }
+    if s.under(p, slack) is .Some(on) {
+        if s.find(on) is .Some(i) {
+            c.on = on
+            let x: view Shape = s.shapes[i]
+            if x.kind.reaches() { let mid = s.half(x); c.across = p.x - mid.x; c.down = p.y - mid.y } else {
+                let (a, q) = (x.area(), x.level(p))
+                c.across = if a.w > 0.0 { (q.x - a.x) / a.w } else { 0.0 }
+                c.down = if a.h > 0.0 { (q.y - a.y) / a.h } else { 0.0 }
+            }
+        }
+    }
+    s.comments.push(c)
+    id
+}
+/// Remembers where the pins are, for when the shapes they are on are taken away.
+fn Sheet.hold_pins(mut s: Sheet) {
+    for i in 0..s.comments.len() {
+        if s.find(s.comments[i].on) is .None { continue }
+        let p = s.pin(s.comments[i])
+        s.comments[i].x = p.x
+        s.comments[i].y = p.y
+    }
+}
+
+/// Whether its pin is shown now: settled ones only to who asked for them.
+pub fn Easel.pinned(e: Easel, c: Comment) -> bool { !c.done || e.settled || c.id == e.reading }
+/// Begins a comment at this place of the sheet, and opens it.
+pub fn Easel.comment_at(mut e: Easel, p: Pt) {
+    e.shut()
+    e.reading = e.sheet.pin_at(p, e.reach / e.zoom)
+    e.tool = .Pick
+    e.doing = .Nothing
+}
+/// Opens a comment, with its pin in the window.
+pub fn Easel.read(mut e: Easel, id: u64) {
+    let .Some(i) = e.sheet.comment(id) else { return }
+    if e.reading != id { e.shut() }
+    e.reading = id
+    e.tool = .Pick
+    // Closing one that nothing was said in moved the others up.
+    let p = e.sheet.pin(e.sheet.comments[e.sheet.comment(id) ?? i])
+    e.see(Area { x: p.x, y: p.y, w: 0.0, h: 0.0 })
+}
+/// Closes the comment that is open. One that nothing was said in is gone.
+pub fn Easel.shut(mut e: Easel) {
+    e.reading = 0
+    e.sheet.comments = [c.clone_comment() for c in e.sheet.comments if c.said.len() > 0]
+}
+/// The comment before or after the one that is open, among those that show, around the end. Without an open one the first or the last.
+pub fn Easel.beside(e: Easel, next: bool) -> Option<u64> {
+    let all: Vec<u64> = [c.id for c in e.sheet.comments if e.pinned(c) && c.said.len() > 0]
+    if all.len() == 0 { return .None }
+    for i in 0..all.len() { if all[i] == e.reading { return .Some(all[if next { (i + 1) % all.len() } else { (i + all.len() - 1) % all.len() }]) } }
+    .Some(all[if next { 0 } else { all.len() - 1 }])
+}
+/// Adds to the comment that is open.
+pub fn Easel.say(mut e: Easel, who: str, when: str, text: str) {
+    let .Some(i) = e.sheet.comment(e.reading) else { return }
+    e.sheet.comments[i].said.push(Remark { who: who.clone(), when: when.clone(), text: text.clone() })
+    // Who answers a settled one opens it again.
+    e.sheet.comments[i].done = false
+    e.turn += 1
+}
+/// Takes back what was said, and all of the comment with what began it.
+pub fn Easel.unsay(mut e: Easel, ix: u64) {
+    let .Some(i) = e.sheet.comment(e.reading) else { return }
+    if ix >= e.sheet.comments[i].said.len() { return }
+    if ix == 0 { e.sheet.comments[i].said = []; e.shut() } else { let _ = e.sheet.comments[i].said.remove(ix) catch { _ => return } }
+    e.turn += 1
+}
+/// Settles the comment that is open, which closes it, or opens it up again.
+pub fn Easel.settles(mut e: Easel, done: bool) {
+    let .Some(i) = e.sheet.comment(e.reading) else { return }
+    if e.sheet.comments[i].said.len() == 0 { return }
+    e.sheet.comments[i].done = done
+    e.turn += 1
+    if done { e.shut() }
+}

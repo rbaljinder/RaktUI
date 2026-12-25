@@ -24,6 +24,20 @@ pub struct WhiteboardState {
     spot: Option<raktui.easel.Pt> = .None
     /// Why a file was not put on it, until something else is done.
     why: str = ""
+    /// What happened to its comments since the app last looked, the oldest first: to send on, and to tell those who were called by name.
+    pub news: Vec<WhiteboardNews> = []
+    /// What is being written to the comment that is open, and to others that were closed meanwhile, by their numbers.
+    talk: raktui.TalkState = raktui.TalkState {}
+    left: Vec<(u64, raktui.TalkState)> = []
+    /// What of the open comment is taken back with one more press.
+    sure: Option<u64> = .None
+}
+
+/// Something that happened to a comment. `easel.sheet.comment(id)` has its place in `easel.sheet.comments`, or nothing if it is gone.
+pub struct WhiteboardNews {
+    pub id: u64
+    /// What was said now, and who was called in it. Nothing if it was settled, opened up again, or something was taken back.
+    pub said: Option<raktui.TalkSent> = .None
 }
 
 /// A board with `sheet` on it, all of it in sight.
@@ -72,6 +86,24 @@ pub enum WhiteboardAct {
     Slide { ix: Option<u64>, at: EaselPlace }
     /// Begins with one of `raktui.easel.ready_boards()`.
     Begin { ix: u64, at: EaselPlace }
+    Talk { what: EaselTalk, at: EaselPlace }
+}
+
+/// What someone does with the comments on a board.
+@derive(Show)
+pub enum EaselTalk {
+    /// Begins one on what is picked, or in the middle of the window.
+    Here
+    Open(u64)
+    Shut
+    /// The one before or after.
+    Beside { next: bool }
+    /// Settles the open one, or opens it up again.
+    Settle(bool)
+    /// Whether settled ones show too.
+    Settled(bool)
+    /// What is written to the open one, by whom and when.
+    Write { ev: TalkEvent, who: str, when: str, names: Vec<str> }
 }
 
 /// Does what someone did, from inside an app's `on`.
@@ -83,7 +115,10 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             if s.easel.writing != 0 && !passing { s.easel.wrote(s.draft.text.clone(), at.said.x, at.said.y) }
             if !passing { s.why = "" }
             let was = s.easel.writing
+            let read = s.easel.reading
             s.easel.act(move what)
+            // The card that opens for a new comment takes the keyboard by itself.
+            if s.easel.reading != read { s.opened(); return }
             if s.easel.writing != 0 && s.easel.writing != was {
                 let text = match s.easel.sheet.find(s.easel.writing) { .Some(i) => s.easel.sheet.shapes[i].text.clone(), .None => "" }
                 s.draft = raktui.Draft.of(text)
@@ -136,6 +171,13 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             s.easel.act(.Use(.Pick))
             t.aim(at.root)
         }
+        .Talk { what, at } => {
+            s.settle(at)
+            s.why = ""
+            if s.easel.writing != 0 { s.easel.wrote(s.draft.text.clone(), at.said.x, at.said.y) }
+            s.talks(what)
+            if s.easel.reading == 0 { t.aim(at.root) }
+        }
         .Save { at } => {
             s.settle(at)
             s.easel.picked = []
@@ -147,6 +189,66 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             s.settle(at)
             t.save_board("${s.file()}.png", s.easel.sheet)
             t.aim(at.root)
+        }
+    }
+}
+
+/// Begins to write to the comment that is open, where it was left.
+fn WhiteboardState.opened(mut s: WhiteboardState) {
+    s.sure = .None
+    s.talk = TalkState {}
+    for i in 0..s.left.len() { if s.left[i].0 == s.easel.reading { s.talk = (s.left.remove(i) catch { _ => return }).1; return } }
+}
+/// Closes the open comment. What was begun to be written to it is kept, so that a press beside it loses nothing.
+fn WhiteboardState.leaves(mut s: WhiteboardState) {
+    let id = s.easel.reading
+    let new = match s.easel.sheet.comment(id) { .Some(i) => s.easel.sheet.comments[i].said.len() == 0, .None => return }
+    let talk = std.mem.replace(mut s.talk, TalkState {})
+    if talk.draft.text.trim().len() > 0 && !new { s.left.push((id, talk)) }
+    s.easel.shut()
+    s.sure = .None
+}
+fn WhiteboardState.talks(mut s: WhiteboardState, what: EaselTalk) {
+    let id = s.easel.reading
+    match what {
+        .Here => {
+            let p = s.easel.on_sheet(raktui.easel.Pt { x: s.easel.room.x / 2.0, y: s.easel.room.y / 2.0 })
+            if s.easel.only() is .Some(i) { let a = s.easel.sheet.area(s.easel.sheet.shapes[i]); p = raktui.easel.Pt { x: a.x + a.w, y: a.y } }
+            s.leaves()
+            s.easel.comment_at(p)
+            s.opened()
+        }
+        .Open(other) => { if other != id { s.leaves(); s.easel.read(other); s.opened() } }
+        .Shut => s.leaves()
+        .Beside { next } => {
+            let .Some(other) = s.easel.beside(next) else { return }
+            if other == id { return }
+            s.leaves()
+            s.easel.read(other)
+            s.opened()
+        }
+        .Settle(done) => {
+            if s.easel.sheet.comment(id) is .None { return }
+            s.leaves()
+            s.easel.read(id)
+            s.easel.settles(done)
+            s.opened()
+            s.news.push(WhiteboardNews { id })
+        }
+        .Settled(on) => { s.easel.settled = on }
+        .Write { ev, who, when, names } => {
+            if ev is .Act { message, .. } {
+                if s.sure != .Some(message) { s.sure = .Some(message); return }
+                s.sure = .None
+                s.easel.unsay(message)
+                s.news.push(WhiteboardNews { id })
+                return
+            }
+            s.sure = .None
+            let .Some(sent) = s.talk.take(names, ev) else { return }
+            s.easel.say(who, when, sent.text)
+            s.talk.answer(true)
+            s.news.push(WhiteboardNews { id, said: .Some(sent) })
         }
     }
 }
@@ -211,6 +313,12 @@ pub struct WhiteboardSpec {
     pub hint: str = ""
     /// Whether an empty board offers some to begin with.
     pub begins: bool = true
+    /// Who is at the board. With a name they can comment on it, also where it is only to look at.
+    pub me: str = ""
+    /// What the time is, as it stands beside a comment written now.
+    pub now: str = ""
+    /// Who can be called by name in a comment, with an `@`.
+    pub names: Vec<str> = []
 }
 
 const EASEL_SHEET: str = "board-sheet"
@@ -251,6 +359,9 @@ pub fn whiteboard<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str
         // Until something is done to it, all of it shows.
         let whole = raktui.easel.Easel.of(raktui.easel.Sheet { shapes: [raktui.easel.copy(x) for x in state.easel.sheet.shapes], neat: state.easel.sheet.neat })
         whole.picked = state.easel.picked.clone()
+        whole.sheet.comments = [c.clone_comment() for c in state.easel.sheet.comments]
+        whole.reading = state.easel.reading
+        whole.settled = state.easel.settled
         whole.tool = state.easel.tool
         whole.hue = state.easel.hue
         whole.room = room
@@ -282,9 +393,11 @@ fn easel_all<Msg: std.Clone>(
     raktui.grab(mut v, .Any)
     if e.sheet.shapes.len() == 0 && e.writing == 0 && e.doing is .Nothing && !spec.read_only { easel_empty(mut v, t, spec, spec.begins && (e.tool == .Pick || e.tool == .Hand), at, on) }
     if shown is .Some((ix, _)) { easel_showing(mut v, t, ix, state.easel.sheet.slides().len(), at, on) } else {
+        easel_pins(mut v, t, e, spec, at, on)
         easel_head(mut v, t, e, spec, at, on, above)
         if t.live.held == at.root { easel_welcome(mut v, t, at.room) }
         easel_foot(mut v, t, state, e, spec, at, on)
+        easel_card(mut v, t, state, e, spec, at, on)
     }
     v.end(move all)
 }
@@ -797,7 +910,7 @@ fn easel_heard<Msg>(state: WhiteboardState, spec: WhiteboardSpec, place: EaselPl
     let at = raktui.easel.Pt { x: ev.x, y: ev.y }
     let m = ev.mods
     let act: Option<raktui.easel.Act> = match ev.kind {
-        .Down { button, clicks } => if button == .Left || button == .Middle { .Some(.Down { at, clicks: clicks.to_u64(), shift: m.shift, opt: m.opt, hand: state.held || spec.read_only || button == .Middle }) } else { .None }
+        .Down { button, clicks } => if button == .Left || button == .Middle { .Some(.Down { at, clicks: clicks.to_u64(), shift: m.shift, opt: m.opt, hand: state.held || (if e.tool == .Comment { spec.me.len() == 0 } else { spec.read_only }) || button == .Middle }) } else { .None }
         .Move => {
             // Nothing is drawn anew as long as the pointer only passes.
             let still = e.doing is .Nothing && ((e.tool != .Arrow && e.tool != .Line) || e.sheet.hold_at(e.on_sheet(at), place.reach / e.zoom, 0) == e.near)
@@ -815,10 +928,12 @@ fn easel_heard<Msg>(state: WhiteboardState, spec: WhiteboardSpec, place: EaselPl
                 let told = raktui.easel.Sheet { shapes: e.taken() }.told()
                 return raktui.copies(told, .Some(on(WhiteboardAct.Took { told: told.clone(), cut: does == .Cut && !spec.read_only })))
             }
+            if !m.cmd && !m.opt && !m.ctrl && easel_talk_key(e, spec, key) is .Some(does) { return .Send(on(if does is .Here { WhiteboardAct.Talk { what: .Here, at: place } } else { WhiteboardAct.Do { what: .Use(if e.tool == .Comment { .Pick } else { .Comment }), at: place } })) }
             if !m.cmd && !m.opt && !m.ctrl && key == (ui.KeyIn.Char { ch: 'i' }) && !spec.read_only { return .Send(on(WhiteboardAct.Choose { at: place })) }
             easel_key(e, key, m, spec.read_only)
         }
         .Text { text } => {
+            if text == "c" && spec.me.len() > 0 { return .Send(on(WhiteboardAct.Do { what: .Use(if e.tool == .Comment { .Pick } else { .Comment }), at: place })) }
             if text == "i" && !spec.read_only { return .Send(on(WhiteboardAct.Choose { at: place })) }
             let found: Option<raktui.easel.Act> = .None
             for ch in text.chars() { found = easel_key(e, .Char { ch }, ui.Mods {}, spec.read_only) }
@@ -937,10 +1052,19 @@ fn easel_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, 
     v.space()
     let steps = at.room.x <= EASEL_NARROW && !spec.read_only
     let slides = e.sheet.slides().len() > 0
-    if (e.sheet.shapes.len() > 0 || e.can_undo()) && (!spec.read_only || spec.saves || slides) {
+    let talks = spec.me.len() > 0 || e.sheet.comments.len() > 0
+    if (e.sheet.shapes.len() > 0 || e.can_undo() || e.sheet.comments.len() > 0) && (!spec.read_only || spec.saves || slides || talks) {
+        // The app's own controls beside it get shorter before these do.
+        let many: u64 = (if steps { 2 } else { 0 }) + (if spec.read_only { 0 } else { 1 }) + (if talks { 1 } else { 0 }) + (if slides { 1 } else { 0 }) + (if !spec.saves { 0 } else if at.room.x > EASEL_NARROW { 2 } else { 1 })
+        let p = easel_bar_part(t)
+        let held = v.open_row("held", ui.Box { w: .Hug, h: .Hug, min_w: many.to_f32() * 36.0 - 2.0 + p.insets().left + p.insets().right })
         let bar = easel_bar_open(mut v, t, "ways", t.say("Board"))
         if steps { easel_steps(mut v, t, e, at, on) }
         if !spec.read_only { easel_button(mut v, t, "neat", if e.sheet.neat { t.say("Draw it by hand") } else { t.say("Draw it with a ruler") }, "", raktui.icons.SCRIBBLE, !e.sheet.neat, 0.0, on(WhiteboardAct.Do { what: .Neat(!e.sheet.neat), at })) }
+        if talks {
+            let on_it = e.tool == .Comment
+            easel_button(mut v, t, "comment", t.say("Comments"), if spec.me.len() > 0 { "C" } else { "" }, raktui.icons.CHAT_CIRCLE, on_it, 0.0, on(WhiteboardAct.Do { what: .Use(if on_it { .Pick } else { .Comment }), at }))
+        }
         if slides { easel_button(mut v, t, "present", t.say("Present"), "", raktui.icons.MONITOR, false, 0.0, on(WhiteboardAct.Slide { ix: .Some(0), at })) }
         if spec.saves {
             easel_button(mut v, t, "snap", t.say("Download as PNG"), "", raktui.icons.DOWNLOAD_SIMPLE, false, 0.0, on(WhiteboardAct.Snap { at }))
@@ -948,6 +1072,7 @@ fn easel_head<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, 
             if at.room.x > EASEL_NARROW { easel_button(mut v, t, "save", t.say("Download as SVG"), "", raktui.icons.SHAPES, false, 0.0, on(WhiteboardAct.Save { at })) }
         }
         easel_bar_close(mut v, t, move bar)
+        v.end(move held)
     }
     v.end(move row)
 }
@@ -960,11 +1085,11 @@ fn easel_steps<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel,
 fn easel_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: WhiteboardState, e: raktui.easel.Easel, spec: WhiteboardSpec, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
     let wide = at.room.x > EASEL_NARROW
     let foot: f32 = if wide { 16.0 } else { 10.0 }
-    if !spec.read_only {
+    if !spec.read_only || e.tool == .Comment {
         let col = v.open_col("below", ui.Box { w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .End, pad: ui.Insets { left: 0.0, right: 0.0, top: 0.0, bottom: foot } })
         easel_why(mut v, t, state.why)
-        easel_looks(mut v, t, e, at, on)
-        easel_tools(mut v, t, e.tool, at, on)
+        if e.tool == .Comment { easel_talks(mut v, t, e, spec, at, on) } else { easel_looks(mut v, t, e, at, on) }
+        if !spec.read_only { easel_tools(mut v, t, e.tool, at, on) }
         v.end(move col)
     }
     // In a small window they make way for the tools.
@@ -1228,4 +1353,121 @@ fn easel_acts<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, held: bool, one: Option
     easel_button(mut v, t, "double", t.say("Duplicate"), t.chord("mod+d"), raktui.icons.COPY, false, 30.0, on(WhiteboardAct.Do { what: .Double, at }))
     easel_button(mut v, t, "fix", t.say("Lock"), "", raktui.icons.LOCK_SIMPLE_OPEN, false, 30.0, on(WhiteboardAct.Do { what: .Fix(true), at }))
     easel_button(mut v, t, "drop", t.say("Delete"), t.chord("backspace"), raktui.icons.TRASH, false, 30.0, on(WhiteboardAct.Do { what: .Drop, at }))
+}
+
+// Comments
+
+/// What a key does for the comments: C takes their tool or puts it away, and with it Enter begins one without a pointer.
+fn easel_talk_key(e: raktui.easel.Easel, spec: WhiteboardSpec, key: ui.KeyIn) -> Option<EaselTalk> {
+    let mine = spec.me.len() > 0
+    if e.tool == .Comment && key == .Enter && mine { return .Some(.Here) }
+    if (e.tool == .Comment && key == .Escape) || (mine && key == (ui.KeyIn.Char { ch: 'c' })) { return .Some(.Shut) }
+    .None
+}
+
+/// How high a pin is.
+fn easel_pin_size(at: EaselPlace) -> f32 { if at.reach > 10.0 { 34.0 } else { 28.0 } }
+
+/// The pins of the comments, each a drop with its tip at what it is about. While something is drawn they are only to see.
+fn easel_pins<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, spec: WhiteboardSpec, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    if e.sheet.comments.len() == 0 { return }
+    let tall = easel_pin_size(at)
+    let sides = raktui.upright(mut v)
+    let live = e.tool == .Pick || e.tool == .Hand || e.tool == .Comment
+    let all = v.open_stack("pins", ui.Box { style: sides, w: .Fill, h: .Fill })
+    for c in e.sheet.comments {
+        if !e.pinned(c) { continue }
+        let q = e.on_screen(e.sheet.pin(c))
+        if q.x < 0.0 || q.y < 4.0 || q.x > at.room.x - 4.0 || q.y > at.room.y + tall { continue }
+        let spot = v.open_col("at${c.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: q.x, top: ui.nonneg_f32(q.y - tall), right: 0.0, bottom: 0.0 } })
+        easel_pin(mut v, t, c, spec, tall, c.id == e.reading, live, on(WhiteboardAct.Talk { what: .Open(c.id), at }))
+        v.end(move spot)
+    }
+    v.end(move all)
+}
+fn easel_pin<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: raktui.easel.Comment, spec: WhiteboardSpec, tall: f32, open: bool, live: bool, move msg: Msg) {
+    let who = if c.said.len() > 0 { c.said[0].who.clone() } else { spec.me.clone() }
+    let skin = if c.done { raktui.parts.button.FACE_SECONDARY_MD } else { raktui.parts.button.FACE_PRIMARY_MD }
+    let p = t.part(skin)
+    // Where a look's buttons have square corners, so do its pins.
+    let round = if p.radii.tl > 0.0 { tall / 2.0 } else { 0.0 }
+    let wear = raktui.Wear { radii: .Some(ui.CornerRadii { tl: round, tr: round, br: round, bl: 0.0 }), gives: .Some(false) }
+    let words = raktui.Part { fg: p.fg, ..t.text(.Xs, .Semibold).to_owned() }
+    let more = c.said.len() > 1
+    let b = ui.Box { w: .Hug, min_w: tall, h: .Fixed { pt: tall }, align: .Center, justify: .Center, gap: 5.0, pad: ui.Insets.xy(if more { 9.0 } else { 0.0 }, 0.0) }
+    let (first, count) = (raktui.initials(who), if more { "${c.said.len()}" } else { "" })
+    if !live {
+        raktui.hold(mut v, t, "pin", skin, b, "", wear) { v, _ => easel_pin_words(mut v, words, first, count) }
+        v.decorative()
+        return
+    }
+    let name = if c.said.len() > 0 { t.say_of("Comment by {name}: {text}", [("name", who.clone()), ("text", c.said[0].text.clone())]) } else { t.say("New comment") }
+    raktui.press(mut v, t, "pin", skin, b, name, if open { ui.SELECTED } else { 0u8 }, wear, move msg) { v, _, _ => easel_pin_words(mut v, words, first, count) }
+}
+fn easel_pin_words<Msg>(mut v: ui.View<Msg>, words: raktui.Part, who: str, count: str) {
+    raktui.text(mut v, "who", words, who)
+    if count.len() > 0 { raktui.text(mut v, "count", words, count) }
+}
+
+/// Over the tools while someone looks for a place for a comment: what to do, the way through those there are, and whether settled ones show.
+fn easel_talks<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, spec: WhiteboardSpec, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    let words = if spec.me.len() > 0 { t.say("Press where the comment belongs") } else { t.count("{n} comment", "{n} comments", e.sheet.comments.len()) }
+    let d = easel_bar_open(mut v, t, "talks", t.say("Comments"))
+    v.row("hint", ui.Box { w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(8.0, 5.0) }) { v => raktui.text_in(mut v, "text", t.text(.Sm, .Regular), words, .Hug, t.ink()) }
+    let done = e.sheet.comments.any({ c => c.done })
+    let some = e.beside(true) is .Some(_)
+    if some || done { easel_rule(mut v, t, "rule") }
+    if some { easel_ways(mut v, t, at, on) }
+    if done { easel_button(mut v, t, "settled", t.say("Show resolved comments"), "", raktui.icons.CHECK_CIRCLE, e.settled, 0.0, on(WhiteboardAct.Talk { what: .Settled(!e.settled), at })) }
+    easel_bar_close(mut v, t, move d)
+}
+fn easel_ways<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    easel_button(mut v, t, "last", t.say("Previous comment"), "", raktui.icons.CARET_LEFT, false, 0.0, on(WhiteboardAct.Talk { what: .Beside { next: false }, at }))
+    easel_button(mut v, t, "next", t.say("Next comment"), "", raktui.icons.CARET_RIGHT, false, 0.0, on(WhiteboardAct.Talk { what: .Beside { next: true }, at }))
+}
+
+/// Who can be called in a comment: those the app names, and all who wrote in it.
+fn easel_names(c: raktui.easel.Comment, names: Vec<str>) -> Vec<str> {
+    let all = names.clone()
+    for r in c.said { if !all.contains(r.who) { all.push(r.who.clone()) } }
+    all
+}
+
+/// The comment that is open, beside its pin: what was said, and a box to answer in.
+fn easel_card<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, state: WhiteboardState, e: raktui.easel.Easel, spec: WhiteboardSpec, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    let .Some(i) = e.sheet.comment(e.reading) else { return }
+    let c: view raktui.easel.Comment = e.sheet.comments[i]
+    let mine = spec.me.len() > 0
+    if !mine && c.said.len() == 0 { return }
+    let anchor = v.scope_id().child("pins").child("at${c.id}").child("pin")
+    let name = if c.said.len() == 0 { t.say("New comment") } else { t.count("{n} comment", "{n} comments", c.said.len()) }
+    let wide = std.f32.min(320.0, v.width() - 16.0)
+    let shut = on(WhiteboardAct.Talk { what: .Shut, at })
+    // Under the pin where neither side of it has the room.
+    let narrow = v.width() < 2.0 * wide + 100.0
+    let place = raktui.AnchorSpec { side: if narrow { .Bottom } else { .Right }, along: .Start, gap: 8.0, min_w: wide, max_w: wide }
+    raktui.popover(mut v, t, "card", name, anchor, place, shut.clone()) { v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 2.0 }) { v =>
+            // Some looks have a panel's name in its frame.
+            if raktui.titled(t, t.part(raktui.parts.overlays.POPOVER)) { v.space() } else { raktui.text_in(mut v, "name", t.text(.Sm, .Semibold), name, .Fill, t.ink()) }
+            if e.sheet.comments.len() > 1 && c.said.len() > 0 { easel_ways(mut v, t, at, on) }
+            if mine && c.said.len() > 0 {
+                easel_button(mut v, t, "settle", if c.done { t.say("Open again") } else { t.say("Mark as resolved") }, "", raktui.icons.CHECK_CIRCLE, c.done, 0.0, on(WhiteboardAct.Talk { what: .Settle(!c.done), at }))
+            }
+            easel_button(mut v, t, "shut", t.say("Close"), "", raktui.icons.X, false, 0.0, shut.clone())
+        }
+        let rows: Vec<raktui.TalkMessage> = []
+        for j in 0..c.said.len() {
+            let r = c.said[j]
+            let acts: Vec<str> = if mine && r.who == spec.me { [if state.sure == .Some(j) { t.say("Delete for good?") } else { t.say("Delete") }] } else { [] }
+            rows.push(raktui.TalkMessage { id: "$j", author: r.who.clone(), time: r.when.clone(), text: r.text.clone(), acts })
+        }
+        let names = easel_names(c, spec.names)
+        let words = if c.said.len() == 0 { raktui.TalkWords {} } else { raktui.TalkWords { placeholder: t.say("Reply or @mention a teammate"), submit: t.say("Reply"), input: t.say("Reply") } }
+        if spec.names.len() == 0 { words.placeholder = words.input.clone() }
+        let more = raktui.TalkSpec { name: name.clone(), headless: true, faces: true, tight: true, composer_only: c.said.len() == 0, read_only: !mine, words }
+        v.scope("said", { move ev: TalkEvent => on(WhiteboardAct.Talk { what: .Write { ev: move ev, who: spec.me.clone(), when: spec.now.clone(), names: names.clone() }, at }) }) { v =>
+            raktui.discussion(mut v, t, "talk", rows, names, state.talk, more) { move ev => move ev }
+        }
+    }
 }
