@@ -52,6 +52,16 @@ const box = name => page.evaluate(name => {
 }, name)
 const click = async name => page.mouse.click(...await box(name))
 
+// Who asked for each drawing, for one that nobody should have.
+await page.addInitScript(() => {
+  const ask = window.requestAnimationFrame
+  window.asked = []
+  for (const kind of ['pointermove', 'pointerout', 'focusin', 'focusout', 'resize', 'keyup', 'message']) addEventListener(kind, e => asked.push(`${Math.round(performance.now())} ${kind} ${e.clientX ?? ''} ${e.clientY ?? ''} ${e.target?.getAttribute?.('aria-label') ?? e.target?.nodeName ?? ''}`), true)
+  window.requestAnimationFrame = f => {
+    if (f.name === 'turn') asked.push(`${Math.round(performance.now())} after drawing ${window.app?.view?.stats.frames} ${new Error().stack.replace(/https?:\S*\//g, '').replace(/\s+/g, ' ')}`)
+    return ask.call(window, f)
+  }
+})
 await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial&mode=light`)
 await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
 await expect('starts empty', 'Name ; notes ; ticks 0; found 0', label)
@@ -172,7 +182,9 @@ const frames = () => page.evaluate(() => app.view.stats.frames)
 await page.waitForFunction(() => !app.busy)
 const before = await frames()
 await page.waitForTimeout(700)
+const still = failed
 await expect('no frames while nothing moves', before, frames)
+if (failed > still) console.log(await page.evaluate(() => asked.slice(-14).join('\n')))
 
 const opened = []
 page.context().on('page', other => opened.push(other))

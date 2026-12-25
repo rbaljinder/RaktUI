@@ -261,24 +261,37 @@ fn board_columns(mut v: ui.View<SchedulePick>, t: raktui.Theme, b: Board, name: 
         }
         // Those at the same time stand side by side.
         let lanes = span_lanes([s.stretch() for s in g.spans])
+        let places: Vec<ui.Rect> = []
+        for i in 0..g.spans.len() {
+            let c = g.spans[i].track
+            let x = view_half((each + gap) * c.to_f32())
+            let w = view_half((each + gap) * c.to_f32() + each) - x
+            places.push(board_place(t, g, g.spans[i], x + p.edge.left, w - p.edge.left - p.edge.right, lanes[i], p.edge.top + schedule_head_tall(t, b.columns[c]), tall))
+        }
         for late in [false, true] {
-            for i in 0..g.spans.len() {
-                if g.stance(g.spans[i].id).carried() != late { continue }
-                let c = g.spans[i].track
-                let x = view_half((each + gap) * c.to_f32())
-                let w = view_half((each + gap) * c.to_f32() + each) - x
-                board_job(mut v, t, g, g.spans[i], b.jobs[b.of[i]], x + p.edge.left, w - p.edge.left - p.edge.right, lanes[i], p.edge.top + schedule_head_tall(t, b.columns[c]), tall)
-            }
+            for i in 0..g.spans.len() { if g.stance(g.spans[i].id).carried() == late { board_job(mut v, t, g, g.spans[i], b.jobs[b.of[i]], places[i]) } }
         }
         if spec.now is .Some(m) && m >= b.from && m <= b.to {
             let q = t.part(raktui.parts.schedule.BOARD_NOW)
+            let time = t.part(raktui.parts.schedule.BOARD_EVENT_TIME).font()
+            let title = t.part(raktui.parts.schedule.BOARD_EVENT_TITLE).font()
+            let note = t.part(raktui.parts.schedule.BOARD_EVENT_SUB).font()
+            let said: Vec<(ui.Rect, [f32; 3])> = []
+            for i in 0..g.spans.len() {
+                let j = b.jobs[b.of[i]]
+                said.push((places[i], [v.measure_text(board_hours(g.spans[i]), time), v.measure_text(j.title, title), v.measure_text(j.note, note)]))
+            }
             v.stack("now", ui.Box.fixed(room, head + tall + over)) { v =>
                 v.decorative()
                 for i in 0..n {
                     let x = view_half((each + gap) * i.to_f32())
                     let w = view_half((each + gap) * i.to_f32() + each) - x
                     let y = p.edge.top + schedule_head_tall(t, b.columns[i]) + tall * (m - b.from).to_f32() / (b.to - b.from).to_f32()
-                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x + p.edge.left, view_half(y), w - p.edge.left - p.edge.right, q.h), fill: q.bg ?? ui.Color.clear() })
+                    // It does not strike out what a job says.
+                    let own = [said[k] for k in 0..said.len() if g.spans[k].track == i]
+                    for (a, z) in board_now_cuts(t, own, x + p.edge.left, x + w - p.edge.right, view_half(y), q.h) {
+                        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a, view_half(y), z - a, q.h), fill: q.bg ?? ui.Color.clear() })
+                    }
                 }
             }
         }
@@ -349,7 +362,8 @@ fn board_free(mut v: ui.View<SchedulePick>, t: raktui.Theme, b: Board, i: u64, w
     }
 }
 
-fn board_job(mut v: ui.View<SchedulePick>, t: raktui.Theme, g: raktui.SpansGroup, at: SpansSpan, j: ScheduleJob, x: f32, w: f32, lane: SpanLane, head: f32, tall: f32) {
+/// Where a job stands on the board, in the lane of its column that begins at `x` and is `w` across.
+fn board_place(t: raktui.Theme, g: raktui.SpansGroup, at: SpansSpan, x: f32, w: f32, lane: SpanLane, head: f32, tall: f32) -> ui.Rect {
     let r = g.range
     let from = span_most(r.min, at.start)
     let to = span_least(r.max, at.end)
@@ -362,8 +376,42 @@ fn board_job(mut v: ui.View<SchedulePick>, t: raktui.Theme, g: raktui.SpansGroup
     let one = (w - side * (n + 1.0)) / n
     let left = view_half(x + side + (one + side) * lane.lane.to_f32())
     let right = view_half(x + side + (one + side) * lane.lane.to_f32() + one)
-    v.col("at-${j.id}", ui.Box { h: .Hug, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { v =>
-        raktui.spans_part(mut v, g, at.id, ui.Box.fixed(right - left, foot - top)) { v, it =>
+    ui.Rect.new(left, top, right - left, foot - top)
+}
+
+const BOARD_NOW_LEAST: f32 = 6.0
+
+/// The parts of a line at `y` from `x` to `end` that no job's words are in the way of. What a job says is `said`: where it stands, and
+/// how wide each line of it is.
+fn board_now_cuts(t: raktui.Theme, said: Vec<(ui.Rect, [f32; 3])>, x: f32, end: f32, y: f32, h: f32) -> Vec<(f32, f32)> {
+    let p = t.part(raktui.parts.schedule.BOARD_EVENT)
+    let room = p.insets()
+    let lines = [t.part(raktui.parts.schedule.BOARD_EVENT_TIME).line(), t.part(raktui.parts.schedule.BOARD_EVENT_TITLE).line(), t.part(raktui.parts.schedule.BOARD_EVENT_SUB).line()]
+    let gone: Vec<(f32, f32)> = []
+    for (at, wide) in said {
+        let top = at.y + room.top
+        for i in 0..3 {
+            let foot = top + lines[i]
+            let over = wide[i] > 0.0 && y + h > top && y < foot && y >= at.y && y < at.y + at.h
+            if over { gone.push((at.x, std.f32.min(at.x + room.left + wide[i] + room.left, at.x + at.w))) }
+            top = foot + p.gap
+        }
+    }
+    gone.sort_by_key { g => g.0 }
+    let left: Vec<(f32, f32)> = []
+    let from = x
+    for (a, b) in gone {
+        // A stub beside a job would look like a mistake.
+        if a - from >= BOARD_NOW_LEAST { left.push((from, a)) }
+        from = std.f32.max(from, b)
+    }
+    if end - from >= BOARD_NOW_LEAST { left.push((from, end)) }
+    left
+}
+
+fn board_job(mut v: ui.View<SchedulePick>, t: raktui.Theme, g: raktui.SpansGroup, at: SpansSpan, j: ScheduleJob, place: ui.Rect) {
+    v.col("at-${j.id}", ui.Box { h: .Hug, pad: ui.Insets { left: place.x, top: place.y, right: 0.0, bottom: 0.0 } }) { v =>
+        raktui.spans_part(mut v, g, at.id, ui.Box.fixed(place.w, place.h)) { v, it =>
             let p = t.part_in(raktui.parts.schedule.BOARD_EVENT, t.posed(it)).to_owned()
             if it.carried() { p.shadows = t.lift(.Pop).shadows.clone() }
             let wear = raktui.Wear { clip: true, radii: .Some(board_round(p.radii)) }

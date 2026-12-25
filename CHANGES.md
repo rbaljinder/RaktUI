@@ -4,7 +4,20 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
 commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `6d937369`
+## Next, after `4c8cadf3`
+
+**New**
+
+- A `bloodpanel.Story` that scrolls can say so with `scrolls: true`. In the full view it then goes to the window's edges, and is not cut above them.
+
+**Looks different**
+
+- The arrow of a combobox stands right under that of a select, points up while its list is open, and in Ichor both are made of squares.
+- The line that says what time it is on a schedule board does not strike out what a job says, and in a look with wide letters the board's date
+  does not run into its calendar.
+- In Ichor a job on a schedule board has room around its words and beside it.
+
+## `4c8cadf3`, 25 December 2026, after `6d937369`
 
 **New**
 
