@@ -8,6 +8,8 @@ pub enum TableCell {
     Status { said: str, tone: raktui.Tone }
     Badge { said: str, tone: raktui.Tone }
     Own { w: f32 }
+    /// Not here yet: a placeholder.
+    Waiting
 }
 
 /// What the app draws itself.
@@ -74,6 +76,7 @@ fn table_cell_width<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, c
             table_label_width(mut v, q, t.part(raktui.parts.display.BADGE_LED_NEUTRAL.plus(tone.ix())), q.gap, said)
         }
         .Own { w } => w
+        .Waiting => 0.0
     }
 }
 
@@ -119,7 +122,7 @@ fn table_geo<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn
     // Rows from all over speak for a long table, the same ones however it is sorted, so that its columns keep their widths.
     let n = state.lines.len()
     let long = n > TABLE_SAMPLE && spec.total == 0
-    let speak = if long { [i * state.picked.len() / TABLE_SAMPLE for i in 0..TABLE_SAMPLE] } else { state.standing() }
+    let speak = if spec.flows { [i for i in 0..std.num.min(state.picked.len(), TABLE_SAMPLE)] } else if long { [i * state.picked.len() / TABLE_SAMPLE for i in 0..TABLE_SAMPLE] } else { state.standing() }
     let own: Vec<bool> = []
     let auto: f32 = 0.0
     let set: f32 = 0.0
@@ -564,6 +567,7 @@ fn table_expand<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, touch: TableTouch, sk
 /// What stands in a cell, in the middle of its line and cut short where the column ends.
 fn table_said<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, align: TableAlign, cell: TableCell, picked: bool = false) {
     match cell {
+        .Waiting => ()
         .Text(said) => {
             let q = p.clone()
             q.center = align == .Center
@@ -657,6 +661,7 @@ fn table_row_said(t: raktui.Theme, columns: Vec<TableColumn>, g: Vec<u64>, row: 
             .Status { said, .. } => return said
             .Badge { said, .. } => return said
             .Own { .. } => continue
+            .Waiting => return t.say("Loading")
         }
     }
     t.say_of("Row {n} of {all} columns", [("n", "${row + 1}"), ("all", "${columns.len()}")])
@@ -718,7 +723,7 @@ fn table_cell<Msg>(
     let said = cell(row, col)
     let touch = g.touch(.Some(.Row { row }), .Cell { col })
     let box = v.open_row("in", ui.Box { h: .Fill, align: .Center, pad: table_cell_pad(q) })
-    if said is .Own { .. } { own(mut v, .Cell { row, col }) } else if c.editable {
+    if said is .Own { .. } { own(mut v, .Cell { row, col }) } else if said is .Waiting { table_bone(mut v, t, spec, g.w[i], (row + i) % 3) } else if c.editable {
         table_editable(mut v, t, q, touch, columns, state, g.cols, row, col, c.align, cell, send)
     } else { table_said(mut v, t, q, c.align, said, state.is_picked(row)) }
     v.end(move box)
@@ -866,12 +871,19 @@ fn table_extra<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, row: u64, seam: TableS
 
 /// Lines that keep the table's shape until its rows arrive.
 fn table_waiting<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo) {
-    let n: u64 = if spec.page_size > 0 && spec.page_size < 5 { spec.page_size } else { 5 }
+    let n: u64 = if spec.flows { table_fill_lines(t, spec) } else if spec.page_size > 0 && spec.page_size < 5 { spec.page_size } else { 5 }
     let rule = t.part(raktui.parts.tables.ROW_ODD).ink[2]
     for at in 0..n {
         let seam = table_seam_of(t, if at == 0 { .None } else { rule }, if at + 1 == n { .None } else { rule })
         table_waiting_line(mut v, t, columns, spec, g, at, seam)
     }
+}
+
+/// How many lines fill a table that is as high as it may be.
+fn table_fill_lines(t: raktui.Theme, spec: TableSpec) -> u64 {
+    let d = spec.density.ix()
+    let n = (spec.tall - t.part(raktui.parts.tables.TH_COMPACT.plus(d)).h) / t.part(raktui.parts.tables.TR_COMPACT.plus(d)).h
+    if n < 1.0 { 1 } else { n.floor().to_u64() }
 }
 
 fn table_waiting_line<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo, at: u64, seam: TableSeam) {
@@ -972,6 +984,22 @@ fn table_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, spec
     }
 }
 
+/// The line under rows that come as they are scrolled to: which of them are in sight, and of how many.
+fn table_in_sight<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState) {
+    let p = t.part(raktui.parts.tables.FOOT)
+    let all = state.rows.len()
+    let first: u64 = 1
+    let last = all
+    if state.list.len() > 0 {
+        let off = state.list[0].offset()
+        let from = state.list[0].rows.seek(off).row
+        let to = state.list[0].rows.seek(off + state.list[0].view - 1).row
+        first = state.row_near(from) + 1
+        last = state.row_near(to) + 1
+    }
+    raktui.box(mut v, t, "foot", p, .Row, ui.Box { h: .Fixed { pt: p.h }, align: .Center }) { v => table_range(mut v, t, first, last, all) }
+}
+
 fn table_range<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, first: u64, last: u64, all: u64) {
     let p = t.part(raktui.parts.tables.FOOT_SAID)
     let q = t.part(raktui.parts.tables.FOOT_COUNT)
@@ -979,10 +1007,10 @@ fn table_range<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, first: u64, last: u64,
         let words = t.tongue.pieces("Showing {first}–{last} of {all}")
         for i in 0..words.len() {
             let said = words[i].1
-            if words[i].0 { raktui.text(mut v, said, q, match said { "first" => "$first", "last" => "$last", _ => "$all" }) } else { raktui.text(mut v, "p$i", p, said) }
+            if words[i].0 { raktui.text(mut v, said, q, t.tongue.number(match said { "first" => "$first", "last" => "$last", _ => "$all" })) } else { raktui.text(mut v, "p$i", p, said) }
         }
     }
-    v.describe(0u8, t.say_of("Showing {first} to {last} of {all}", [("first", "${first}"), ("last", "${last}"), ("all", "${all}")]))
+    v.describe(0u8, t.say_of("Showing {first} to {last} of {all}", [("first", t.tongue.number("$first")), ("last", t.tongue.number("$last")), ("all", t.tongue.number("$all"))]))
 }
 
 /// The buttons to the page before and the one after, with where that is between them.
@@ -1244,6 +1272,7 @@ fn table_card_cell<Msg>(
     let g = v.open_row_at("value", col, ui.Box { w: if fill { .Fill } else { .Hug }, h: .Hug, align: .Center })
     match said {
         .Own { .. } => own(mut v, .Cell { row, col })
+        .Waiting => ()
         .Text(words) => {
             if v.measure_text(words, p.font()) > room {
                 let q = if head { t.part(if c.mono { raktui.parts.tables.CARD_FIRST_WORDS } else { raktui.parts.tables.CARD_HEAD_WORDS }) } else { t.part(raktui.parts.tables.CARD_WORDS) }
@@ -1466,7 +1495,7 @@ pub fn data_table<Msg: std.Clone>(
 ) {
     let id = v.scope_id().child(key)
     let wide = match t.size_of(id) { .Some(s) => s.0, .None => 0.0 }
-    let cards = !spec.scrolls && wide > 0.0 && wide <= TABLE_NARROW
+    let cards = !spec.scrolls && !spec.flows && wide > 0.0 && wide <= TABLE_NARROW
     let spot = ui.Id.none()
     let chooser = ui.Id.none()
     v.stack(key, ui.Box { h: .Hug }) { v =>
@@ -1479,6 +1508,7 @@ pub fn data_table<Msg: std.Clone>(
             else { table_grid(mut v, t, columns, state, spec, room, mut spot, cell, send, own) }
             let n = state.count()
             if spec.selectable && n > 0 && (spec.bar == .Always || (spec.bar == .WithActions && spec.bulk.len() > 0)) { table_bulk(mut v, t, spec, n, !cards && state.list.len() > 0 && spec.summary.len() == 0, send) }
+            if spec.flows && state.lines.len() > 0 { table_in_sight(mut v, t, state) }
             if spec.page_size > 0 { table_foot(mut v, t, state, spec, cards && room <= 416.0, send) }
             raktui.close(mut v, move d, p, raktui.Wear { clip: true })
         }

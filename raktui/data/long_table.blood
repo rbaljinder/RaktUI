@@ -1,0 +1,352 @@
+/// A data table as long as its source, whose rows come as they are scrolled to. It holds the stretches of them that were in sight
+/// lately and says which it needs next.
+namespace raktui
+
+/// Rows asked for at a time, when `TableSpec.page_size` does not say.
+const LONG_STRETCH: u64 = 100
+
+/// How many stretches are kept: what was seen last is there at once when it is scrolled back to.
+const LONG_KEPT: u64 = 24
+
+/// A stretch is asked for once it has been in sight this long, so that a drag down the bar does not ask for all it goes past.
+const LONG_PAUSE_MS: i64 = 40
+
+/// Rows that stand together, `at` stretches from the first.
+struct LongRows<T> { at: u64, rows: Vec<T>, old: bool = false }
+
+/// What is ticked in a list of which only some is here: the records with these keys, or all of the list but those.
+@derive(Eq, Show, std.Json)
+pub struct LongPicks { pub all: bool = false, pub keys: Vec<str> = [] }
+
+pub struct LongTable<T> {
+    pub table: raktui.TableState = raktui.TableState {}
+    /// What the source calls the field of each column; empty for a column it cannot sort by.
+    pub fields: Vec<str>
+    pub search: str = ""
+    pub only: Vec<PageOnly> = []
+    pub edits: Edits<T>
+    /// How many rows there are, once the source has said.
+    pub total: Option<u64> = .None
+    /// Why the last answer was a refusal, if it was.
+    pub trouble: Option<str> = .None
+    here: Vec<LongRows<T>> = []
+    /// How many rows make a stretch of what is here.
+    size: u64 = LONG_STRETCH
+    /// The list that is asked for, from its first page. What is here may still be of the one before, until this begins to come.
+    asked: Option<PageAsk> = .None
+    fresh: bool = false
+    /// Stretches on their way, and those the source refused.
+    going: Vec<u64> = []
+    refused: Vec<u64> = []
+    ticked: Map<str, bool>
+    but: bool = false
+}
+
+pub fn LongTable.new<T>(move fields: Vec<str>) -> LongTable<T> { LongTable { fields: move fields, edits: Edits {}, ticked: Map.new() } }
+
+fn long_size(spec: raktui.TableSpec) -> u64 { if spec.page_size == 0 { LONG_STRETCH } else { spec.page_size } }
+
+/// Rows to be read: what the read goes by, the page, and how long to hold it back.
+pub struct LongAsk { pub key: str, pub ask: PageAsk, pub after: std.time.Duration }
+
+/// The pages that are in sight and not here or on their way. Give each to `wants.read` at the end of `on`. The reads go by `key`
+/// and a number, and those for rows that were scrolled past are given up.
+pub fn LongTable.due<T, W: std.Clone>(mut s: LongTable<T>, mut wants: Wants<W>, key: str, spec: raktui.TableSpec) -> Vec<LongAsk> {
+    let size = long_size(spec)
+    let ask = PageAsk { size, search: s.search.clone(), only: s.only.clone() }
+    if s.table.sort is .Some(by) && by.col < s.fields.len() {
+        ask.sort = s.fields[by.col].clone()
+        ask.down = by.down
+    }
+    let typed = false
+    let same = false
+    let other = false
+    if s.asked is .Some(old) {
+        same = old == ask
+        typed = old.search != ask.search
+        other = typed || old.only != ask.only
+    }
+    // What is ticked was ticked in the list there was. In another order that is the same list.
+    if other {
+        s.but = false
+        s.ticked.clear()
+    }
+    if !same {
+        for at in s.going { wants.forget(long_key(key, at)) }
+        s.going = []
+        s.refused = []
+        s.trouble = .None
+        s.fresh = true
+        s.asked = .Some(ask.clone())
+    }
+    let need = s.needed()
+    let past = [at for at in s.going if !table_has(need, at)]
+    for at in past { wants.forget(long_key(key, at)) }
+    s.going.retain { at => table_has(need, at) }
+    // One that was refused is asked for again when it is come back to.
+    s.refused.retain { at => table_has(need, at) }
+    let out: Vec<LongAsk> = []
+    for at in need {
+        if table_has(s.going, at) || table_has(s.refused, at) || s.has(at) { continue }
+        s.going.push(at)
+        let after = if typed { SEARCH_PAUSE_MS } else if s.fresh || s.stretch(at) is .Some(_) { 0 } else { LONG_PAUSE_MS }
+        out.push(LongAsk { key: long_key(key, at), ask: PageAsk { page: at, ..ask.clone() }, after: std.time.millis(after) })
+    }
+    out
+}
+
+fn long_key(key: str, at: u64) -> str { "$key $at" }
+
+/// The stretches that are in sight or half of one away from it, and the first, which the columns are measured by.
+fn LongTable.needed<T>(s: LongTable<T>) -> Vec<u64> {
+    let out: Vec<u64> = [0]
+    let .Some(total) = s.total else { return out }
+    if s.fresh || total == 0 { return out }
+    let first: u64 = 0
+    let end = total
+    if s.table.list.len() > 0 {
+        let at = s.table.list[0].shown()
+        first = s.table.row_near(at.first)
+        end = s.table.row_near(if at.end > 0 { at.end - 1 } else { 0 }) + 1
+    }
+    let ahead = s.size / 2
+    let from = (if first > ahead { first - ahead } else { 0 }) / s.size
+    let to = (std.num.min(end + ahead, total) - 1) / s.size
+    for at in from..to + 1 { if at > 0 { out.push(at) } }
+    out
+}
+
+/// The row line `ix` is of.
+fn TableState.row_near(s: TableState, ix: u64) -> u64 {
+    if ix >= s.lines.len() { return ix }
+    match s.lines[ix] { .Row { row } => row, .Extra { row } => row, .Group { .. } => ix }
+}
+
+fn LongTable.stretch<T>(s: LongTable<T>, at: u64) -> Option<u64> {
+    for i in 0..s.here.len() { if s.here[i].at == at { return .Some(i) } }
+    .None
+}
+
+/// Whether a stretch is here and as good as new. While a cell is being edited an old one will do: the rows keep still under it.
+fn LongTable.has<T>(s: LongTable<T>, at: u64) -> bool {
+    if s.fresh { return false }
+    if s.stretch(at) is .Some(i) { !s.here[i].old || s.table.editing is .Some(_) } else { false }
+}
+
+/// Where a row is: its stretch among those here, and its place in that.
+fn LongTable.place<T>(s: LongTable<T>, row: u64) -> Option<(u64, u64)> {
+    if s.stretch(row / s.size) is .Some(i) && row % s.size < s.here[i].rows.len() { .Some((i, row % s.size)) } else { .None }
+}
+
+/// The record in a row, with the changes that wait, if it is here.
+pub fn LongTable.row<T: Keyed>(s: LongTable<T>, row: u64) -> Option<view T> from { s } {
+    match s.place(row) { .Some(at) => .Some(s.edits.over(Keyed.key(s.here[at.0].rows[at.1]), s.here[at.0].rows[at.1])), .None => .None }
+}
+
+/// What a cell shows: `draw` of its record, or a placeholder until that is here.
+pub fn LongTable.cell<T: Keyed>(s: LongTable<T>, row: u64, draw: |T| -> raktui.TableCell) -> raktui.TableCell {
+    match s.row(row) { .Some(r) => draw(r), .None => .Waiting }
+}
+
+/// Takes a page from the source, or why there is none; `ask` is the one it was asked for with. What is ticked stays so by its
+/// record, and what is open or being edited is let go when its record is no longer here.
+pub fn LongTable.got<T: Keyed>(mut s: LongTable<T>, t: raktui.Theme, spec: raktui.TableSpec, ask: PageAsk, move answer: Result<Page<T>, str>) {
+    let .Some(now) = s.asked else { return }
+    let list = PageAsk { page: 0, ..ask.clone() }
+    if list != now { return }
+    s.going.retain { at => at != ask.page }
+    match move answer {
+        .Ok(page) => {
+            s.trouble = .None
+            if s.fresh { s.begin(ask.size) }
+            s.lay(ask.page, move page)
+        }
+        .Err(why) => {
+            s.trouble = .Some(move why)
+            s.refused.push(ask.page)
+        }
+    }
+    s.arrange(t, spec)
+    s.show_ticks()
+    s.let_go()
+}
+
+/// The first of another list is here: the one before goes, and this is read from its start.
+fn LongTable.begin<T>(mut s: LongTable<T>, size: u64) {
+    s.fresh = false
+    s.here = []
+    s.size = size
+    s.total = .None
+    s.table.open = []
+    s.table.editing = .None
+    s.table.menu = .None
+    s.table.anchor = .None
+    s.table.list = []
+    if s.table.at is .Some(at) && at.line is .Some(_) { s.table.at = .Some(TableAt { line: .Some(.Row { row: 0 }), stop: at.stop }) }
+    s.table.stale = true
+}
+
+fn LongTable.lay<T: Keyed>(mut s: LongTable<T>, at: u64, move page: Page<T>) {
+    // Another number of rows than before: those in the other stretches may not be where they were.
+    if s.total is .Some(n) && n != page.total { for one in mut s.here { one.old = true } }
+    let total = page.total
+    s.total = .Some(total)
+    let now = LongRows { at, rows: move page.rows }
+    if s.stretch(at) is .Some(i) {
+        let was = [Keyed.key(r) for r in s.here[i].rows]
+        let keys = [Keyed.key(r) for r in now.rows]
+        s.here[i] = move now
+        s.follow(at * s.size, was, keys)
+    } else { s.here.push(move now) }
+    s.here.retain { one => one.at * s.size < total }
+}
+
+/// Where `row` is once the rows `was`, from row `from` on, are `keys`.
+fn long_after(from: u64, was: Vec<str>, keys: Vec<str>, row: u64) -> Option<u64> {
+    if row < from || row >= from + was.len() { return .Some(row) }
+    if row_of(keys, was[row - from]) is .Some(n) { .Some(from + n) } else { .None }
+}
+
+/// Rows `was` from row `from` on are now `keys`: what is open, edited or under the keys goes with its record.
+fn LongTable.follow<T>(mut s: LongTable<T>, from: u64, was: Vec<str>, keys: Vec<str>) {
+    if was == keys { return }
+    s.table.open = [n for row in s.table.open if long_after(from, was, keys, row) is .Some(n)]
+    if s.table.editing is .Some((row, col)) { s.table.editing = if long_after(from, was, keys, row) is .Some(n) { .Some((n, col)) } else { .None } }
+    if s.table.at is .Some(at) && at.line is .Some(.Row { row }) && long_after(from, was, keys, row) is .Some(n) { s.table.at = .Some(TableAt { line: .Some(.Row { row: n }), stop: at.stop }) }
+    if s.table.menu is .Some(.Row { .. }) { s.table.menu = .None }
+    s.table.anchor = .None
+    s.table.stale = true
+}
+
+/// Lets go of the stretches furthest from what is in sight, when there are too many.
+fn LongTable.let_go<T>(mut s: LongTable<T>) {
+    let need = s.needed()
+    if s.table.editing is .Some(at) { need.push(at.0 / s.size) }
+    if s.table.menu is .Some(.Row { row }) { need.push(row / s.size) }
+    let mid = need[need.len() / 2]
+    while s.here.len() > LONG_KEPT {
+        let far: Option<u64> = .None
+        let most: u64 = 0
+        for i in 0..s.here.len() {
+            let at = s.here[i].at
+            let off = if at > mid { at - mid } else { mid - at }
+            if !table_has(need, at) && (far is .None || off > most) {
+                far = .Some(i)
+                most = off
+            }
+        }
+        let .Some(i) = far else { return }
+        let _ = s.here.remove(i) catch { std.NotFound { .. } => return }
+    }
+}
+
+/// Takes an event of the table; what it returns is the app's to see to, and is always of a row that is here.
+pub fn LongTable.take<T: Keyed>(mut s: LongTable<T>, t: raktui.Theme, columns: Vec<raktui.TableColumn>, spec: raktui.TableSpec, move ev: raktui.TableEvent) -> raktui.TableAsk {
+    let row: Option<u64> = match ev {
+        .Tick { row, .. } => .Some(row)
+        .Open { row } => .Some(row)
+        .Expand { row } => .Some(row)
+        .Edit { row, .. } => .Some(row)
+        .MenuOf { of: .Row { row }, .. } => .Some(row)
+        _ => .None
+    }
+    if row is .Some(r) && s.place(r) is .None { return .Nothing }
+    let ticks = ev is .Tick { .. } | .At { reach: true, .. }
+    if ev is .TickAll | .Untick {
+        s.but = ev is .TickAll && !(s.table.all() is .On)
+        s.ticked.clear()
+        s.table.anchor = .None
+        s.show_ticks()
+        return .Nothing
+    }
+    let full = s.spec(spec)
+    let ask = s.table.take(columns, full, move ev)
+    s.arrange(t, spec)
+    if ticks {
+        s.hear_ticks()
+        s.show_ticks()
+    }
+    ask
+}
+
+/// Writes down by their keys which of the rows here are ticked.
+fn LongTable.hear_ticks<T: Keyed>(mut s: LongTable<T>) {
+    for one in s.here {
+        for i in 0..one.rows.len() {
+            let key = Keyed.key(one.rows[i])
+            if s.table.is_picked(one.at * s.size + i) == s.but { let _ = s.ticked.remove(key) } else { let _ = s.ticked.insert(move key, true) }
+        }
+    }
+}
+
+/// Ticks the rows here by what is written down, and the rest as all of them are.
+fn LongTable.show_ticks<T: Keyed>(mut s: LongTable<T>) {
+    let total = s.total ?? 0
+    s.table.picked = [s.but for _ in 0..total]
+    if s.ticked.len() > 0 {
+        for one in s.here {
+            for i in 0..one.rows.len() { if s.ticked.contains(Keyed.key(one.rows[i])) { s.table.picked[one.at * s.size + i] = !s.but } }
+        }
+    }
+    let n = std.num.min(s.ticked.len(), total)
+    if s.but { n = total - n }
+    s.table.ticks = TableTicks { all: n, here: n, rows: total }
+}
+
+/// What is ticked, for a source to act on: most of it need not be here.
+pub fn LongTable.picks<T>(s: LongTable<T>) -> LongPicks { LongPicks { all: s.but, keys: s.ticked.keys() } }
+
+fn LongTable.arrange<T>(mut s: LongTable<T>, t: raktui.Theme, spec: raktui.TableSpec) {
+    let full = s.spec(spec)
+    let count = s.total ?? 0
+    s.table.arrange(t, count, full, { _, _ => .None }) { _ => "" }
+}
+
+/// Everything here is due again: what is in sight now, the rest when it is come back to. Rows stand until newer ones are here.
+pub fn LongTable.refresh<T>(mut s: LongTable<T>) {
+    for one in mut s.here { one.old = true }
+    s.refused = []
+    s.trouble = .None
+}
+
+/// It was refused, and there are no older rows to show in its place.
+pub fn LongTable.lost<T>(s: LongTable<T>) -> bool { s.total is .None && s.trouble is .Some(_) }
+
+/// Shows a change at once. The app asks the source for it with `wants.write`, and tells the table the answer with `saved`.
+pub fn LongTable.edit<T: Keyed>(mut s: LongTable<T>, move now: T) { s.edits.put(move now) }
+
+/// The answer to the oldest change to the record that has `of`'s key: the record as the source has it now, or none, and what it
+/// was before shows again. Every row is due again either way.
+pub fn LongTable.saved<T: Keyed>(mut s: LongTable<T>, of: T, move now: Option<T>) {
+    s.edits.answered(Keyed.key(of))
+    if move now is .Some(new) { let _ = s.put(move new) }
+    s.refresh()
+}
+
+/// Puts a record in the place of the one with its key, for a source that tells of its changes. False when that is not here.
+pub fn LongTable.put<T: Keyed>(mut s: LongTable<T>, move now: T) -> bool {
+    let key = Keyed.key(now)
+    for one in mut s.here {
+        for i in 0..one.rows.len() {
+            if Keyed.key(one.rows[i]) == key {
+                one.rows[i] = move now
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// `spec` as the table is to be drawn now: its rows sorted at the source and scrolled in one piece, and what it says where there
+/// are none.
+pub fn LongTable.spec<T>(s: LongTable<T>, spec: raktui.TableSpec) -> raktui.TableSpec {
+    let out = spec.clone()
+    out.sorted = true
+    out.flows = true
+    out.page_size = 0
+    out.total = 0
+    if out.tall <= 0.0 { out.tall = raktui.TableSpec {}.tall }
+    out.loading = s.total is .None && s.trouble is .None
+    if s.total is .None && s.trouble is .Some(why) { out.empty = raktui.EmptyStateSpec { title: "This could not be loaded", said: why.clone(), icon: raktui.icons.WARNING } }
+    out
+}

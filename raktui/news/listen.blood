@@ -1,0 +1,63 @@
+/// Listens to a stream of server-sent events for as long as it is let, and comes back to a server that went away, as a browser's
+/// `EventSource` does on a page.
+namespace raktui.news
+
+/// What there is to hear.
+@derive(std.Eq, std.Show)
+pub enum Heard {
+    /// The server answers. What it sent before this was missed, so whatever is shown is to be asked for again.
+    Open
+    /// It said something: `what` is the event's name, "message" when it has none.
+    Said { what: str, said: str }
+    /// It is not there, or went away. It is tried again by itself.
+    Lost
+}
+
+/// Longest pause between two tries, in seconds.
+const LONGEST: u64 = 30
+
+/// Hears the server at `ask`'s address, a GET with whatever headers it needs, and gives what it hears to `heard`, which returns
+/// false to stop. Returns then, when the scope it runs in is cancelled, or when the server says with a 204 that there is nothing
+/// to listen for. Between tries it waits a second, and twice as long after each that failed; a server may ask for another pause
+/// with `retry`.
+pub fn listen(ask: http.ClientRequest, config: http.StreamConfig, heard: |Heard| -> bool)
+    needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } {
+    let last = ""
+    let pause: u64 = 1000
+    let missed: u64 = 0
+    while !std.tasks.scope_cancelled() {
+        match provide { http.tls.Live } { once(ask, config, mut last, mut pause, mut missed, heard) } {
+            .Stopped => return
+            .Over => {}
+        }
+        if std.tasks.scope_cancelled() || !heard(.Lost) { return }
+        let wait = pause
+        for _ in 0..std.num.min(missed, 5) { wait = wait * 2 }
+        missed += 1
+        std.tasks.sleep(std.time.millis(std.num.min(wait, LONGEST * 1000).to_i64())) catch { _ => return }
+    }
+}
+
+enum End { Stopped, Over }
+
+/// One connection, from its start to its end.
+fn once(ask: http.ClientRequest, config: http.StreamConfig, mut last: str, mut pause: u64, mut missed: u64, heard: |Heard| -> bool) -> End
+    needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let headers = ask.headers.clone()
+    headers.set("Accept", "text/event-stream") catch { _ => return .Stopped }
+    if last.len() > 0 { headers.set("Last-Event-ID", last) catch { _ => {} } }
+    let s: http.HttpStream = http.HttpStream.open(http.ClientRequest { headers: move headers, timeout: http.ClientTimeout.streaming(), ..ask.clone() }, config) catch { _ => return .Over }
+    defer http.HttpStream.close(move s)
+    if s.status() == 204u16 { return .Stopped }
+    if s.status() != 200u16 { return .Over }
+    missed = 0
+    if !heard(.Open) { return .Stopped }
+    let parser = http.SseParser.new()
+    loop {
+        let next = s.next_sse(mut parser) catch { _ => break .Over }
+        let .Some(ev) = next else { break .Over }
+        last = ev.id.clone()
+        if ev.retry is .Some(ms) { pause = std.num.clamp(ms, 100, LONGEST * 1000) }
+        if !heard(.Said { what: ev.event.clone(), said: ev.data.clone() }) { break .Stopped }
+    }
+}

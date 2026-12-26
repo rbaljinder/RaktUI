@@ -1,0 +1,119 @@
+/// A table whose rows are somewhere else: the source is made up and slow, and can be cut off.
+namespace showcase.tables
+
+impl raktui.Keyed for showcase.Drive { fn key(d: showcase.Drive) -> str { "${d.no}" } }
+
+/// How many drives the source has.
+const FAR_ALL: u64 = 10000
+const FAR_FIELDS: Vec<str> = ["${CODE}", "${TITLE}", "${PLACE}", "${LEAD}", "${STAGE}", "${GOAL}", "${DAY}"]
+
+pub struct Far {
+    /// The source. The table is given nothing of it but the pages it asks for.
+    theirs: Vec<showcase.Drive> = []
+    list: raktui.LongTable<showcase.Drive> = far_list()
+    unsent: raktui.Outbox<showcase.Drive> = raktui.Outbox.new()
+    /// An app gives this to `raktui.live.run`. Here nobody works on it: the answers are made up below.
+    wants: raktui.Wants<()> = raktui.Wants {}
+}
+
+fn far_list() -> raktui.LongTable<showcase.Drive> { raktui.LongTable.new(FAR_FIELDS.clone()) }
+
+@derive(Show)
+pub enum FarMsg {
+    Table(raktui.TableEvent)
+    /// A page that was asked for a while ago is here, or a change that was sent has been looked at.
+    Page { ask: raktui.PageAsk }
+    Sent { no: u64, drive: showcase.Drive }
+    Again
+}
+
+fn far_spec() -> raktui.TableSpec { raktui.TableSpec { label: "Every drive there was", density: .Compact, tall: 372.0 } }
+
+fn far_columns() -> Vec<raktui.TableColumn> {
+    let all = columns()
+    all[TITLE].editable = true
+    all
+}
+
+fn far_column(field: str) -> u64 { FAR_FIELDS.find_index({ x => x == field }) ?? 0 }
+
+fn Far.page(f: Far, ask: raktui.PageAsk) -> raktui.Page<showcase.Drive> {
+    ask.of(f.theirs, { d, field => value(d, far_column(field)) }) { d, said => d.title.contains(said) }
+}
+
+/// The first page is here from the start, so that the story does not begin with nothing.
+fn Far.open(mut f: Far, t: raktui.Theme) {
+    f = Far { theirs: showcase.drives(FAR_ALL) }
+    f.unsent.open(.None)
+    for due in f.list.due(mut f.wants, "drives", far_spec()) {
+        let page = f.page(due.ask)
+        f.list.got(t, far_spec(), due.ask, .Ok(move page))
+    }
+}
+
+fn Far.on(mut f: Far, t: raktui.Theme, now: bloodpanel.Values, msg: FarMsg, mut cmds: ui.Cmds<Msg>) {
+    let there = now.on("connected")
+    match msg {
+        .Table(ev) => if f.list.take(t, far_columns(), far_spec(), ev.clone()) is .Edit { row, said, .. } && f.drive(row) is .Some(was) {
+            f.unsent.put(showcase.Drive { title: said, ..was.to_owned() })
+        }
+        .Page { ask } => {
+            let page = f.page(ask)
+            f.list.got(t, far_spec(), ask, if there { .Ok(move page) } else { .Err("There is no connection.") })
+        }
+        .Sent { no, drive } => {
+            if there {
+                for i in 0..f.theirs.len() { if f.theirs[i].no == drive.no { f.theirs[i] = drive.clone() } }
+                let _ = f.list.put(drive.clone())
+            }
+            f.unsent.heard<showcase.Drive, showcase.Drive>(no, if there { .Taken { now: drive.clone() } } else { .Away { why: "There is no connection." } })
+        }
+        .Again => {
+            if f.list.trouble is .Some(_) { f.list.refresh() }
+            f.unsent.again()
+        }
+    }
+    let slow = if now.on("slow") { std.time.millis(1500) } else { std.time.millis(250) }
+    for due in f.list.due(mut f.wants, "drives", far_spec()) { cmds.after(slow, .Far(.Page { ask: due.ask.clone() })) }
+    if f.unsent.due() is .Some(one) { cmds.after(slow, .Far(.Sent { no: one.no, drive: one.change })) }
+    if f.unsent.pause() is .Some(wait) { cmds.after(wait, .Far(.Again)) }
+}
+
+/// The drive in a row, with what was changed here and not sent yet.
+fn Far.drive(f: Far, row: u64) -> Option<view showcase.Drive> from { f } {
+    let d = f.list.row(row)?
+    .Some(f.unsent.over("${d.no}", d))
+}
+
+fn far(mut v: ui.View<Msg>, t: raktui.Theme, f: Far) {
+    v.col("far", ui.Box { gap: 12.0 }) { v =>
+        raktui.unsent_notice(mut v, t, "unsent", f.unsent, .Far(.Again))
+        if f.list.lost() || f.unsent.away is .None { raktui.trouble(mut v, t, "trouble", f.list.trouble, .Far(.Again)) }
+        if !f.list.lost() {
+            on_sheet(mut v, t) { v =>
+                raktui.data_table(mut v, t, "drives", far_columns(), f.list.table, f.list.spec(far_spec()), { row, col => match f.drive(row) { .Some(d) => cell(d, col), .None => .Waiting } }, { move ev => .Far(.Table(move ev)) }) { _, move _ => }
+            }
+        }
+    }
+}
+
+fn far_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "tables/rows-as-they-come"
+        title: "Rows as they come"
+        about: "A table as long as its source, which is asked only for what is scrolled to."
+        w: 900.0
+        h: 540.0
+        controls: [bloodpanel.toggle("connected", true), bloodpanel.toggle("slow", false)]
+        source: """
+            // s.drives is a raktui.LongTable, s.unsent a raktui.Outbox. A row that is not here yet is .Waiting.
+            raktui.unsent_notice(mut v, t, "unsent", s.unsent, .Again)
+            raktui.data_table(mut v, t, "drives", columns(), s.drives.table, s.drives.spec(spec()), { row, col => match s.drive(row) { .Some(d) => cell(d, col), .None => .Waiting } }, { move ev => .Table(move ev) }) { _, move _ => }
+
+            // At the end of `on`: what is to be read, and what is to be sent.
+            for due in s.drives.due(mut wants, "drives", spec()) { wants.read(due.key, .Page { ask: due.ask.clone() }, due.after) }
+            if s.unsent.due() is .Some(one) { wants.write("drive", .Save { no: one.no, drive: one.change }) }
+            """
+        notes: "Here are ten thousand drives at a source that takes its time. The table asks for a hundred at once, those in sight and the ones just before and after, and keeps the last few hundreds it saw. Until rows are here lines stand in for them. Sorting is done by the source.\n\nTurn `connected` off and change a name. It shows at once, waits, and is sent by itself a while after there is a connection again. An app keeps what waits on the device too, so that it may be closed in between: `examples/records` does.\n\nWhere the rows come from is the app's affair: a database, an API or a file. The chapter State and data of the documentation goes through it."
+    }
+}

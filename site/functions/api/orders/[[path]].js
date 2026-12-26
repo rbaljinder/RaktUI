@@ -2,6 +2,7 @@
 //
 //     GET /api/orders?page=0&size=10&sort=total&down=true&search=oslo      { rows, total }
 //     PUT /api/orders/1001                                                 the order as it would be kept
+//     GET /api/orders/news                                                 nothing, and no need to ask again: a 204
 //
 // The orders are made up, by the same rule as in examples/records/orders.blood, and nothing is stored: an edit is checked and
 // answered, and forgotten.
@@ -44,6 +45,8 @@ async function save(id, request) {
 export async function onRequest({ request, params }) {
   const path = params.path ?? []
   if (request.method === 'GET' && !path.length) return list(new URL(request.url).searchParams)
+  // Nothing is stored, so there is no news of it. `records serve` of examples/records sends it.
+  if (request.method === 'GET' && path.length === 1 && path[0] === 'news') return new Response(null, { status: 204 })
   if (request.method === 'PUT' && path.length === 1) return save(whole(path[0], 1e9), request)
   return answer(path.length > 1 ? 404 : 405, { why: 'Only GET /api/orders and PUT /api/orders/<id>.' })
 }

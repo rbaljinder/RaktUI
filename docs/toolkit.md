@@ -46,7 +46,7 @@ different:
 | Icons made of blocks, as in Ichor and Vein | are drawn as lines |
 | Fingers | press and scroll as the toolkit has it |
 
-`raktui.live` and `raktui.sql` are for RaktUI's own toolkit for now.
+`raktui.live`, `raktui.news` and `raktui.sql` are for RaktUI's own toolkit for now.
 
 **On Linux**, Blood 0.0.22 does not compile its own `ui` as a fetched package where the development files of Wayland or X11 are installed: it
 turns inline assembly off for fetched packages, and `ui` uses some there. Without those files it builds, and opens no window. To have

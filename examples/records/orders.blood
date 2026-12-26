@@ -7,8 +7,9 @@ pub struct Order { pub id: i64, pub customer: str, pub city: str, pub status: st
 
 impl raktui.Keyed for Order { fn key(o: Order) -> str { "${o.id}" } }
 
-/// Why a source did not do what it was asked, in words for the reader.
-pub struct Refused { pub why: str }
+/// Why a source did not do what it was asked, in words for the reader. `away` when it was not reached, or was busy: asked again, it
+/// may do it yet.
+pub struct Refused { pub why: str, pub away: bool = false }
 
 pub fn Order.check(o: Order) fails { Refused } { if o.customer.trim().len() == 0 { fail Refused { why: "An order needs a customer." } } }
 
@@ -46,7 +47,7 @@ pub fn fill() needs { sql.Db } fails { sql.Error } {
     }?
 }
 
-pub fn refused(e: sql.Error) -> Refused { Refused { why: match e { .Busy => "The database is busy.", .NotFound => "The order is gone.", _ => "The database answered $e." } } }
+pub fn refused(e: sql.Error) -> Refused { Refused { why: match e { .Busy => "The database is busy.", .NotFound => "The order is gone.", _ => "The database answered $e." }, away: e is .Busy } }
 
 // The same over HTTP: the API as a server serves it and the client calls it.
 
@@ -82,7 +83,51 @@ pub layer Orders.Http(base: str): Orders needs { http.Call } {
 }
 
 fn unanswered(e: http.ClientError) -> Refused {
-    Refused { why: if e is .Response { status: 422u16, .. } { "The server does not accept this." } else { "The server cannot be reached." } }
+    if e is .Response { status: 422u16, .. } { Refused { why: "The server does not accept this." } } else { Refused { why: "The server cannot be reached.", away: true } }
+}
+
+// What others change: the API sends every order that is saved to whoever listens.
+
+/// The source there is, and word of what is saved in it.
+pub layer Orders.Told: Orders needs { Orders, http.SseHub } {
+    fn page(ask: raktui.PageAsk) -> raktui.Page<Order> fails { Refused } { Orders.page(ask)? }
+    fn save(order: Order) -> Order fails { Refused } {
+        let now = Orders.save(order)?
+        let _ = http.SseHub.publish(NEWS, http.SseFrame { event: "order", data: std.json.encode<Order>(now) })
+        now
+    }
+    fn note() -> str { Orders.note() }
+}
+
+const NEWS: str = "/orders/news"
+const NEWS_ROUTE: u32 = 900000u32
+
+/// The API with `GET /orders/news` beside it, a stream of server-sent events. It says something now and then even when there is no
+/// news, or whoever listens would take it for gone.
+pub layer ApiWithNews: http.Exchange needs { http.App, http.SseHub } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        http.App.routes(mut b)?
+        b.add_stream(.Get, NEWS, NEWS_ROUTE)?
+    }
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if req.route_id != NEWS_ROUTE { return .Reply(http.App.handle(mut req)) }
+        let _ = http.SseHub.subscribe(meta.conn_id, NEWS)
+        .Sse { head: http.ResponseHead.sse(), config: http.SseConfig { heartbeat_ms: 15000 } }
+    }
+}
+
+pub enum News { Open, Order { order: Order } }
+
+/// What the server at `base` sends, for as long as `say` wants to know.
+pub fn news(base: str, say: |move News| -> bool) needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks } {
+    raktui.news.listen(http.ClientRequest.get("$base$NEWS"), http.StreamConfig { allow_http: true, allow_private_ips: true }) { heard => match heard {
+        .Open => say(.Open)
+        .Said { what: "order", said } => {
+            let order = std.json.decode<Order>(said) catch { _ => return true }
+            say(.Order { order })
+        }
+        _ => true
+    } }
 }
 
 // Memory, for tests and to try things with.

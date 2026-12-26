@@ -1,0 +1,108 @@
+/// Changes that wait for their source, in their order, over a restart and an evening without a connection.
+namespace raktui.outbox_tests
+
+@derive(Eq, Show, std.Json)
+struct Note { id: u64, said: str }
+
+impl raktui.Keyed for Note { fn key(n: Note) -> str { "${n.id}" } }
+
+fn note(id: u64, said: str) -> Note { Note { id, said: said.clone() } }
+
+fn open() -> raktui.Outbox<Note> {
+    let o: raktui.Outbox<Note> = raktui.Outbox.new()
+    o.open(.None)
+    o
+}
+
+/// What is sent next, as `number id said`, or "-".
+fn sends(mut o: raktui.Outbox<Note>) -> str { if o.due() is .Some(one) { "${one.no} ${one.change.id} ${one.change.said}" } else { "-" } }
+
+fn away() -> raktui.Sent<Note> { .Away { why: "No line." } }
+
+fn taken() -> raktui.Sent<Note> { .Taken { now: note(0, "") } }
+
+test "changes are sent one after another, in the order they were made" {
+    let o = open()
+    assert sends(mut o) == "-"
+    o.put(note(1, "a"))
+    o.put(note(2, "b"))
+    assert sends(mut o) == "1 1 a" && sends(mut o) == "-"
+    o.heard(1, taken())
+    assert sends(mut o) == "2 2 b" && o.len() == 1
+    o.heard(2, taken())
+    assert o.len() == 0 && sends(mut o) == "-"
+}
+
+test "a newer change to a record takes the place of one that is not on its way" {
+    let o = open()
+    o.put(note(1, "a"))
+    assert sends(mut o) == "1 1 a"
+    o.put(note(1, "b"))
+    o.put(note(1, "c"))
+    assert o.len() == 2 && o.over("1", note(1, "")).said == "c" && o.over("2", note(2, "x")).said == "x"
+    o.heard(1, taken())
+    assert sends(mut o) == "3 1 c"
+    // Refused: what the source has shows again.
+    o.heard(3, raktui.Sent<Note>.Refused { why: "No." })
+    assert o.over("1", note(1, "a")).said == "a" && !o.waits("1")
+}
+
+test "while the source is away changes wait, longer each time" {
+    let o = open()
+    o.put(note(1, "a"))
+    let waits: Vec<i64> = []
+    for _ in 0..7 {
+        assert sends(mut o) == "1 1 a"
+        o.heard(1, away())
+        assert o.away == .Some("No line.") && sends(mut o) == "-"
+        if o.pause() is .Some(d) { waits.push(d.ns / 1000000000) }
+        assert o.pause() is .None
+        o.again()
+    }
+    assert waits == [2, 4, 8, 16, 32, 60, 60]
+    assert sends(mut o) == "1 1 a"
+    o.heard(1, taken())
+    assert o.away is .None && o.pause() is .None
+}
+
+test "a change made while it waits is tried at once" {
+    let o = open()
+    o.put(note(1, "a"))
+    let _ = sends(mut o)
+    o.heard(1, away())
+    o.put(note(2, "b"))
+    assert sends(mut o) == "1 1 a"
+}
+
+test "what was kept comes back, before what was made since" {
+    let o = open()
+    o.put(note(1, "a"))
+    o.put(note(2, "b"))
+    let _ = sends(mut o)
+    let kept = o.to_keep() ?? raktui.OutboxKept<Note> {}
+    assert o.to_keep() is .None
+    let text = std.json.encode<raktui.OutboxKept<Note>>(kept)
+    let later: raktui.Outbox<Note> = raktui.Outbox.new()
+    later.put(note(3, "c"))
+    // Nothing goes, or is written over what was kept, until that is here.
+    assert sends(mut later) == "-" && later.to_keep() is .None && later.len() == 1
+    let back = std.json.decode<raktui.OutboxKept<Note>>(text)?
+    later.open(.Some(back))
+    assert later.len() == 3 && sends(mut later) == "1 1 a"
+    later.heard(1, taken())
+    assert sends(mut later) == "2 2 b"
+    later.heard(2, taken())
+    assert sends(mut later) == "3 3 c"
+    assert later.to_keep() is .Some(_)
+}
+
+test "an answer that comes twice is heard once" {
+    let o = open()
+    o.put(note(1, "a"))
+    o.put(note(2, "b"))
+    let _ = sends(mut o)
+    o.heard(1, taken())
+    o.heard(1, taken())
+    assert o.len() == 1 && sends(mut o) == "2 2 b"
+    assert o.to_keep() is .Some(_)
+}

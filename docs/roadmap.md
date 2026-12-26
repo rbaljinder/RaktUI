@@ -29,6 +29,8 @@ anything new. What is known to be off stands in [status](status.md).
   still off.
 - **Smaller downloads.** Bloodpanel comes to a browser in 2.1 MB instead of 4.9, Drop Inn in 0.7 instead of 1.1.
 - **Text, diagrams and a whiteboard.** Markdown as it is written, Mermaid's diagrams in the look, and a board to draw on, for people and models.
+- **Data that lasts.** Tables read their rows as they are scrolled to, changes made without a connection are kept and sent later, and a desktop
+  app hears what others change as one in a browser does. See [state and data](state.md#a-table-at-its-source).
 
 ## Now
 
@@ -41,7 +43,6 @@ anything new. What is known to be off stands in [status](status.md).
 
 - **Windows and Linux as good as the Mac.** Windows is drawn and used on GitHub's machines: a graphics card, a screen with small dots, typing with an input
   method and a screen reader are still to be tried there. Wayland, input methods and pointer shapes on Linux.
-- **Data that lasts.** Pages of rows as they are scrolled to, changes made offline and sent later, and live updates on the desktop as in the browser.
 - **Names that stay.** Public names settle, and versions are tagged. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
   check sees to it that no public name goes or changes without being in there.
 

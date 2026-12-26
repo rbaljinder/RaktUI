@@ -16,19 +16,30 @@ if (shots) mkdirSync(shots, { recursive: true })
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm' }
 let away = false, slow = 0
-const asked = []
+const asked = [], ears = new Set()
+// What the site's API forgets at once is kept here, so that another window's change can be told and found.
+const saved = new Map()
+const tell = order => { saved.set(order.id, order); for (const ear of ears) ear.write(`event: order\ndata: ${JSON.stringify(order)}\n\n`) }
 const server = createServer(async (ask, answer) => {
   const url = new URL(ask.url, 'http://127.0.0.1')
   asked.push(`${ask.method} ${url.pathname}${url.search}`)
   if (url.pathname.startsWith('/api/orders')) {
     if (away) return ask.socket.destroy()
+    if (url.pathname === '/api/orders/news') {
+      answer.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' }).write('retry: 300\n\n')
+      ears.add(answer)
+      return ask.on('close', () => ears.delete(answer))
+    }
     const parts = []
     for await (const part of ask) parts.push(part)
     const request = new Request(url, { method: ask.method, headers: ask.headers, body: parts.length ? Buffer.concat(parts) : undefined })
     const path = url.pathname.split('/').slice(3)
     const got = await onRequest({ request, params: path.length ? { path } : {} })
     if (slow) await new Promise(done => setTimeout(done, slow))
-    return answer.writeHead(got.status, Object.fromEntries(got.headers)).end(await got.text())
+    let said = await got.json()
+    if (got.ok && ask.method === 'PUT') tell(said)
+    if (said.rows) said = { ...said, rows: said.rows.map(o => saved.get(o.id) ?? o) }
+    return answer.writeHead(got.status, Object.fromEntries(got.headers)).end(JSON.stringify(said))
   }
   const file = join(root, normalize(decodeURIComponent(url.pathname)))
   if (!existsSync(file) || statSync(file).isDirectory()) return answer.writeHead(404).end()
@@ -82,7 +93,7 @@ await expect(page, 'an edit shows', w => w.includes('Nora Quist'))
 await page.waitForTimeout(1000)
 await page.reload()
 await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
-await expect(page, 'an edit is there after a reload', w => w.includes('Nora Quist') && !w.includes('Ada Berg'))
+await expect(page, 'an edit is there after a reload', w => w.includes('#1001Nora Quist'))
 await shot(page, 'sqlite-reloaded')
 await rename(page, 'Nora Quist', ' ')
 await expect(page, 'a refused edit goes back and is told', w => w.includes('Nora Quist') && w.includes('An order needs a customer.'))
@@ -108,15 +119,51 @@ await page.keyboard.type('bergen', { delay: 30 })
 await expect(page, 'the last search is shown', w => w.includes('Bergen') && !w.includes('Molde'))
 console.log('     asked', asked.join(', '))
 slow = 0
+
+// What another window changes shows here by itself.
+await press(page, 'Search orders')
+await page.keyboard.press('Control+a')
+await page.keyboard.press('Delete')
+await expect(page, 'all of them again', w => w.includes('Ada Berg') && w.includes('Molde'))
+tell({ id: 1001, customer: 'Yrsa Lund', city: 'Oslo', status: 'Paid', total: 0 })
+await expect(page, 'a change made elsewhere shows by itself', w => w.includes('Yrsa Lund'))
+await shot(page, 'told')
+
+// A long way down: only what is in sight is read.
+asked.length = 0
+await page.mouse.move(500, 500)
+await page.mouse.wheel(0, 60000)
+await expect(page, 'rows far down are read when they are scrolled to', w => Number(/Showing (\d+)/.exec(w)?.[1]) > 500 && /#1[5-9]\d\d[A-Z]/.test(w) && !w.includes('Yrsa Lund'))
+const pages = asked.filter(a => a.startsWith('GET /api/orders?')).length
+if (pages > 8) { failed++; console.log('FAIL', `${pages} pages were read on the way`) } else console.log('ok  ', `${pages} pages were read on the way`)
+await shot(page, 'far-down')
+await page.mouse.wheel(0, -90000)
+await expect(page, 'and the top is back', w => w.includes('Yrsa Lund'))
+
+// Without a connection: changes show, wait, and are sent.
 away = true
+for (const ear of ears) ear.destroy()
+await rename(page, 'Yrsa Lund', 'Signe Rud')
+await expect(page, 'a change made without a connection shows, and that it waits', w => w.includes('Signe Rud') && w.includes('1 change is kept'))
+await shot(page, 'offline')
+await page.waitForTimeout(500)
+await page.reload()
+await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
+await expect(page, 'the page opens again', w => w.includes('Nora Quist'))
+away = false
+await press(page, 'API')
+await expect(page, 'what was changed before the reload is sent', w => w.includes('Signe Rud') && !w.includes('is kept on this device'))
+if (saved.get(1001)?.customer === 'Signe Rud') console.log('ok  ', 'the server has it'); else { failed++; console.log('FAIL', 'the server has', saved.get(1001)) }
+
+away = true
+for (const ear of ears) ear.destroy()
 await press(page, 'Memory')
 await expect(page, 'memory again', w => w.includes('Kept until'))
 await press(page, 'API')
 await expect(page, 'an API that is away is told', w => w.includes('cannot be reached') && w.includes('Try again'))
 await shot(page, 'away')
 away = false
-await press(page, 'Try again')
-await expect(page, 'and answers when asked again', w => w.includes('Ada Berg'))
+await expect(page, 'and it is asked again once it is back', w => w.includes('Signe Rud') && !w.includes('cannot be reached'))
 
 await page.close()
 const without = async (file, answer) => { await context.route(`**/${file}`, answer); return open() }

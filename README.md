@@ -12,7 +12,8 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 - **Your own theme**: a small file with your colours, type and shapes, or just one brand colour. See `docs/theming.md`.
 - **Layouts** for the page round the components, and five whole pages made of them. See `docs/layouts.md`.
 - **State and data in one way**: the app holds its values and gets messages. What it wants from an API or a database it asks for
-  by name, a Blood service answers, and the answer comes back as a message. `examples/records` is a table kept in SQLite.
+  by name, a Blood service answers, and the answer comes back as a message. Tables read rows as they are scrolled to, changes made without a
+  connection are kept and sent later, and a desktop app hears what others change. `examples/records` does all of it. See `docs/state.md`.
 
 ## Try it
 
@@ -115,7 +116,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | --- | --- |
 | `raktui/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
 | `raktui/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
-| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `alike`, an app's own button and a look in which RaktUI's is the same; `figures`, a chart, a table and an answer from a model; `deck`, slides to present and to print; `centre`, a blood donation centre and its drives, one short file a page; `records`, a table kept in SQLite, behind an API or in memory; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key, with a clinic for developers beside it (`--talk transfusion`); `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
+| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `alike`, an app's own button and a look in which RaktUI's is the same; `figures`, a chart, a table and an answer from a model; `deck`, slides to present and to print; `centre`, a blood donation centre and its drives, one short file a page; `records`, one long table kept in SQLite, behind an API or in memory, which works on without a connection; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key, with a clinic for developers beside it (`--talk transfusion`); `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
 | `web/` | the build for the browser |
 | `gallery/` | every component on show, and the headless renderer the comparison uses |
 | `bloodpanel/` | a showcase window for any library built on Blood's `ui`; knows nothing of RaktUI |

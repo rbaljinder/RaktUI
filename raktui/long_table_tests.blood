@@ -1,0 +1,260 @@
+/// A long table reads the rows that are in sight, and only those.
+namespace raktui.long_table_tests
+
+struct Site { id: u64, name: str }
+
+impl raktui.Keyed for Site { fn key(s: Site) -> str { "${s.id}" } }
+
+enum Want { List { ask: raktui.PageAsk }, Save { site: Site } }
+
+enum Got { Listed { page: raktui.Page<Site> }, Saved { site: Site } }
+
+enum Msg {
+    Look
+    Search { said: str }
+    Table { ev: raktui.TableEvent }
+    Rename { row: u64, name: str }
+    Refresh
+    Came { want: Want, got: Result<Got, str> }
+}
+
+struct Sites { list: raktui.LongTable<Site> }
+
+fn columns() -> Vec<raktui.TableColumn> { [raktui.TableColumn { label: "Name", sortable: true, editable: true }] }
+
+fn spec() -> raktui.TableSpec { raktui.TableSpec { selectable: true, expandable: true, page_size: 50, tall: 400.0 } }
+
+impl raktui.LiveApp<Msg, Want, Got> for Sites {
+    fn draw(_s: Sites, _t: raktui.Theme, mut _v: ui.View<Msg>) {}
+    fn on(mut s: Sites, mut t: raktui.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>, mut wants: raktui.Wants<Want>) {
+        match msg {
+            .Look => {}
+            .Refresh => s.list.refresh()
+            .Search { said } => { s.list.search = said.clone() }
+            .Table { ev } => { let _ = s.list.take(t, columns(), spec(), ev.clone()) }
+            .Rename { row, name } => if s.list.row(row) is .Some(was) {
+                let now = Site { name: name.clone(), id: was.id }
+                wants.write("site ${now.id}", .Save { site: now.clone() })
+                s.list.edit(move now)
+            }
+            .Came { want, got } => match want {
+                .List { ask } => s.list.got(t, spec(), ask, match got { .Ok(.Listed { page }) => .Ok(page.clone()), .Err(why) => .Err(why.clone()), _ => .Err("?") })
+                .Save { site } => s.list.saved(site, if got is .Ok(.Saved { site: kept }) { .Some(kept.clone()) } else { .None })
+            }
+        }
+        for due in s.list.due(mut wants, "list", spec()) { wants.read(due.key, .List { ask: due.ask.clone() }, due.after) }
+    }
+    fn came(want: Want, got: Result<Got, str>) -> Msg { .Came { want: want.clone(), got: got.clone() } }
+}
+
+fn trial() -> raktui.Trial<Sites, Want, Got> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    raktui.Trial.new(Sites { list: raktui.LongTable.new(["name"]) }, raktui.Theme.load("assets", "workshop", "cobalt", .Light)?)
+}
+
+fn sites(n: u64) -> Vec<Site> { [Site { id: i, name: if i % 2 == 0 { "Oslo $i" } else { "Bergen $i" } } for i in 0..n] }
+
+fn page(ask: raktui.PageAsk, all: Vec<Site>) -> raktui.Page<Site> {
+    ask.of(all, { s, _ => .Text(s.name.clone()) }) { s, said => s.name.contains(said) }
+}
+
+fn asks(w: Want) -> u64 { match w { .List { ask } => ask.page, .Save { .. } => 999 } }
+
+fn due(x: raktui.Trial<Sites, Want, Got>) -> Vec<u64> { [asks(a.want) for a in x.asked] }
+
+/// Answers all that is asked for, and what is asked for then.
+fn serve(mut x: raktui.Trial<Sites, Want, Got>, all: Vec<Site>) {
+    x.pass(std.time.millis(300))
+    while x.asked.len() > 0 {
+        let no = x.asked[0].no
+        let got: Result<Got, str> = match x.asked[0].want { .List { ask } => .Ok(Got.Listed { page: page(ask, all) }), .Save { site } => .Ok(Got.Saved { site: site.clone() }) }
+        let _ = x.answer(no, got)
+        x.pass(std.time.millis(300))
+    }
+}
+
+fn scroll(mut x: raktui.Trial<Sites, Want, Got>, dy: f32) { x.send(Msg.Table { ev: .Scroll { dx: 0.0, dy } }) }
+
+fn name(x: raktui.Trial<Sites, Want, Got>, row: u64) -> str { if x.app().list.row(row) is .Some(s) { s.name.clone() } else { "-" } }
+
+/// The row at the top of those in sight.
+fn top(x: raktui.Trial<Sites, Want, Got>) -> u64 { x.app().list.table.list[0].rows.seek(x.app().list.table.list[0].offset()).row }
+
+test "rows are read as they are scrolled to" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        assert due(x) == [0]
+        assert x.app().list.spec(spec()).loading
+        let _ = x.answer(x.asked[0].no, .Ok(Got.Listed { page: page(raktui.PageAsk { size: 50 }, sites(10000)) }))
+        assert x.app().list.table.rows.len() == 10000 && name(x, 49) == "Bergen 49" && name(x, 50) == "-"
+        assert x.app().list.cell(50) { s => .Text(s.name.clone()) } is .Waiting
+        assert x.asked.len() == 0
+        // Within half a stretch of the next one it is on its way.
+        scroll(mut x, 900.0)
+        x.pass(std.time.millis(50))
+        assert due(x) == [1]
+        serve(mut x, sites(10000))
+        assert name(x, 50) == "Oslo 50"
+    }
+}
+
+test "what a drag of the bar goes past is not read" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        serve(mut x, sites(10000))
+        for _ in 0..20 {
+            scroll(mut x, 9000.0)
+            x.pass(std.time.millis(10))
+        }
+        assert x.asked.len() == 0
+        x.pass(std.time.millis(50))
+        let at = top(x)
+        assert at > 3000
+        assert due(x).contains(at / 50) && x.asked.len() <= 2
+        // One that began is given up when it is left, and its answer dropped.
+        let no = x.asked[0].no
+        scroll(mut x, -100000000.0)
+        assert !x.answer(no, .Ok(Got.Listed { page: page(raktui.PageAsk { size: 50, page: at / 50 }, sites(10000)) }))
+        assert name(x, at) == "-" && name(x, 0) == "Oslo 0"
+    }
+}
+
+test "only what was seen lately is kept" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        serve(mut x, sites(10000))
+        for _ in 0..60 {
+            scroll(mut x, 2000.0)
+            serve(mut x, sites(10000))
+        }
+        let far = top(x)
+        assert name(x, far) != "-" && name(x, 0) != "-" && name(x, 200) == "-"
+        assert x.app().list.here.len() <= 24
+        scroll(mut x, -100000000.0)
+        scroll(mut x, 900.0)
+        serve(mut x, sites(10000))
+        assert name(x, 60) == "Oslo 60"
+    }
+}
+
+test "another order or search is read from its start" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        serve(mut x, sites(10000))
+        scroll(mut x, 9000.0)
+        serve(mut x, sites(10000))
+        x.send(Msg.Table { ev: .Tick { row: 1, reach: false } })
+        x.send(Msg.Table { ev: .Expand { row: 1 } })
+        x.send(Msg.Table { ev: .Sort { col: 0 } })
+        // The rows stand until the others are here.
+        assert due(x) == [0] && name(x, 1) == "Bergen 1"
+        serve(mut x, sites(10000))
+        assert top(x) == 0 && name(x, 1) == "Bergen 3"
+        assert x.app().list.table.open.len() == 0
+        assert x.app().list.picks() == raktui.LongPicks { keys: ["1"] }
+        assert x.app().list.table.is_picked(0) && !x.app().list.table.is_picked(1)
+        x.send(Msg.Search { said: "Oslo" })
+        assert x.asked.len() == 0
+        x.send(Msg.Search { said: "Oslo 1" })
+        serve(mut x, sites(10000))
+        assert x.app().list.total == .Some([s.id for s in sites(10000) if s.name.contains("Oslo 1")].len())
+        // Another search is another list: nothing out of sight stays ticked.
+        assert x.app().list.table.count() == 0
+    }
+}
+
+test "all of it is ticked, and all but some" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        serve(mut x, sites(10000))
+        x.send(Msg.Table { ev: .TickAll })
+        assert x.app().list.table.count() == 10000 && x.app().list.table.all() is .On
+        x.send(Msg.Table { ev: .Tick { row: 3, reach: false } })
+        assert x.app().list.table.count() == 9999 && x.app().list.table.all() is .Some
+        assert x.app().list.picks() == raktui.LongPicks { all: true, keys: ["3"] }
+        // One that is not here cannot be told from another.
+        x.send(Msg.Table { ev: .Tick { row: 7000, reach: false } })
+        assert x.app().list.table.count() == 9999
+        scroll(mut x, 9000.0)
+        serve(mut x, sites(10000))
+        assert x.app().list.table.is_picked(top(x))
+        x.send(Msg.Table { ev: .TickAll })
+        assert x.app().list.table.all() is .On
+        x.send(Msg.Table { ev: .TickAll })
+        assert x.app().list.table.count() == 0 && x.app().list.picks() == raktui.LongPicks {}
+        x.send(Msg.Table { ev: .Tick { row: 4, reach: false } })
+        x.send(Msg.Table { ev: .Tick { row: 9, reach: true } })
+        assert x.app().list.table.count() == 6
+        x.send(Msg.Table { ev: .Untick })
+        assert x.app().list.table.count() == 0
+    }
+}
+
+test "an edit shows at once, and a refusal takes it back" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        serve(mut x, sites(1000))
+        x.send(Msg.Rename { row: 1, name: "Moss" })
+        assert name(x, 1) == "Moss" && due(x) == [999]
+        let _ = x.answer(x.asked[0].no, .Err("No."))
+        assert name(x, 1) == "Bergen 1" && due(x) == [0]
+        serve(mut x, sites(1000))
+        x.send(Msg.Rename { row: 1, name: "Moss" })
+        let _ = x.answer(x.asked[0].no, .Ok(Got.Saved { site: Site { id: 1, name: "Moss" } }))
+        // Taken, and it stands while what is in sight is read again.
+        assert name(x, 1) == "Moss" && due(x) == [0]
+    }
+}
+
+test "rows keep still under a cell that is edited" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        serve(mut x, sites(1000))
+        x.send(Msg.Table { ev: .Edit { row: 2, col: 0, said: "Oslo 2", field: ui.Id.none() } })
+        x.send(Msg.Refresh)
+        assert x.asked.len() == 0
+        x.send(Msg.Table { ev: .Leave { to: ui.Id.none() } })
+        assert due(x) == [0]
+    }
+}
+
+test "what is open goes with its record when the rows move" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        serve(mut x, sites(1000))
+        x.send(Msg.Table { ev: .Expand { row: 5 } })
+        x.send(Msg.Table { ev: .Tick { row: 5, reach: false } })
+        x.send(Msg.Refresh)
+        serve(mut x, [s.clone() for s in sites(1000) if s.id != 3])
+        assert x.app().list.total == .Some(999)
+        assert x.app().list.table.open == [4] && x.app().list.table.is_picked(4) && !x.app().list.table.is_picked(5)
+    }
+}
+
+test "a stretch that is refused is asked for again when told to, or come back to" {
+    provide { std.sys.Host } {
+        let x = trial()?
+        x.send(Msg.Look)
+        let _ = x.answer(x.asked[0].no, .Err("No line."))
+        assert x.asked.len() == 0 && x.app().list.trouble == .Some("No line.") && x.app().list.spec(spec()).empty.said == "No line."
+        x.send(Msg.Refresh)
+        serve(mut x, sites(10000))
+        assert x.app().list.trouble is .None
+        scroll(mut x, 60000.0)
+        x.pass(std.time.millis(50))
+        while x.asked.len() > 0 { let _ = x.answer(x.asked[0].no, .Err("No line.")) }
+        let at = top(x)
+        assert name(x, at) == "-" && name(x, 0) == "Oslo 0" && x.app().list.trouble is .Some(_)
+        scroll(mut x, -60000.0)
+        scroll(mut x, 60000.0)
+        serve(mut x, sites(10000))
+        assert name(x, at) != "-" && x.app().list.trouble is .None
+    }
+}

@@ -37,7 +37,7 @@ def said():
     all, counted = {}, dict(MADE)
     for path in sorted(glob.glob(f"{ROOT}/raktui/**/*.blood", recursive=True)):
         # An answer's own words are the model's.
-        if path.endswith("_tests.blood") or "/drawn" in path or "/diagrams/" in path or ("/core/" in path and "tongue" not in path):
+        if path.endswith("_tests.blood") or "/drawn" in path or "/diagrams/" in path or "/sql/" in path or ("/core/" in path and "tongue" not in path):
             continue
         text = "\n".join(l for l in open(path).read().split("\n") if not l.lstrip().startswith("//"))
         for m in re.finditer(r"\.count\(" + LIT + r", " + LIT, text):

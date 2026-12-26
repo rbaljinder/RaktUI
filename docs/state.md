@@ -124,33 +124,47 @@ To look again now and then, let `on` send itself a message with `cmds.after(dela
 placeholders, the value, or what went wrong with a button to try again. `raktui.trouble(..)` is only the last of these:
 
 ```blood
-raktui.trouble(mut v, t, "trouble", s.orders.page.trouble, .Again)
+raktui.trouble(mut v, t, "trouble", s.orders.trouble, .Again)
 ```
 
 A value that was here stays when asking again fails, and the trouble is shown above it.
 
 ## A table at its source
 
-`raktui.RemoteTable<T>` holds one page of a long list. Sorting, paging and searching ask the source, which is given a `raktui.PageAsk`: a
-plain value with the page, its size, the field to sort by and the text to look for. At the end of `on`:
+`raktui.LongTable<T>` shows a list as long as its source, which may be a million rows, and holds only the ones near those in sight.
+Rows come as they are scrolled to; sorting and searching ask the source. It is given a `raktui.PageAsk`: a plain value with the
+page, its size, the field to sort by and the text to look for. At the end of `on`:
 
 ```blood
-if s.orders.due(spec()) is .Some((ask, after)) { wants.read("orders", Want { from: s.from, ask: .Page { ask } }, after) }
+for due in s.orders.due(mut wants, "orders", spec()) { wants.read(due.key, Want { from: s.from, ask: .Page { ask: due.ask.clone() } }, due.after) }
 ```
 
-and when the page has come:
+and when a page has come:
 
 ```blood
-s.orders.got(t, spec(), .Ok(page.clone()))
+.Page { ask } => s.orders.got(t, spec(), ask, .Ok(page.clone()))
 ```
 
-Your record says what tells it from every other, so that a ticked row stays ticked on whatever line it comes back:
+It is drawn by `raktui.data_table` as any other. `row` gives the record in a row, if it is here, and `.Waiting` holds the place of one
+that is not:
+
+```blood
+raktui.data_table(mut v, t, "orders", columns(), s.orders.table, s.orders.spec(spec()), { row, col => s.orders.cell(row) { o => cell(o, col) } }, { move ev => .Table { ev: move ev } }) { _, move _ => }
+```
+
+A hundred rows are asked for at a time, or `page_size` of the spec, a little before they come into sight; a pull down the bar does not
+ask for all it goes past. What was seen last is kept. Rows stand still while one of them is being edited. What is ticked goes by its
+record and not by its line, also in rows that are not here: `picks` says which, or that it is all but those.
+
+Your record says what tells it from every other:
 
 ```blood
 impl raktui.Keyed for Order { fn key(o: Order) -> str { "${o.id}" } }
 ```
 
 `raktui.sql.page` answers a `PageAsk` from a table in a database, and `ask.of(..)` from a list in memory.
+
+`raktui.RemoteTable<T>` is the same for a table with pages to turn: it holds one of them, and `due` gives one ask at most.
 
 ## Changing data
 
@@ -171,6 +185,75 @@ s.orders.edit(move now)
 ```
 
 Away from a table, `raktui.Edits<T>` does the same for any list.
+
+## Without a connection
+
+A change that is only shown is lost with the window. `raktui.Outbox<C>` keeps those that the source has not taken yet, sends them one
+after another, and tries again by itself when the source could not be reached: after two seconds, then after twice as long each time,
+up to a minute. `examples/records` does all of its saving so. Put a change in where you would have asked for it to be saved:
+
+```blood
+s.unsent.put(Order { customer: said, ..was.to_owned() })
+```
+
+and at the end of `on` hand over what is to be kept on the device, what is to be sent, and when to try again:
+
+```blood
+if s.unsent.to_keep() is .Some(unsent) { wants.write("unsent", .Keep { unsent }) }
+if s.unsent.due() is .Some(one) { wants.write("order", .Save { no: one.no, order: one.change }) }
+if s.unsent.pause() is .Some(wait) { cmds.after(wait, .Again) }
+```
+
+`.Again` calls `s.unsent.again()`. What became of a change is a `raktui.Sent`, which `work` makes and `heard` is given:
+
+- `Taken { now }`: the source has it, and this is the record now.
+- `Refused { why }`: it never will. The change is let go and the record shows as it was; tell the reader why.
+- `Away { why }`: it was not reached. The change waits.
+
+Say `Refused` only when the source did. A change that is refused is gone; one that is away is not.
+
+`over` puts what waits over a record that came from the source, so that the reader sees their own change whatever is loaded meanwhile:
+
+```blood
+.Some(s.unsent.over("${o.id}", o))
+```
+
+When the app starts, `open` gives back what was kept, or none. Nothing is sent before that. `raktui.sql.keep(name, text)` and `kept(name)`
+hold a text in any database, in a browser too. `raktui.unsent_notice(..)` says how many changes wait, with a button to send them now,
+and shows nothing while the source answers.
+
+A change is all of the record, so a newer one takes the place of an older one that still waits, and sending one twice does no harm.
+Where it would, a payment say, let the source tell them apart by the number each has. Two people who change the same record: the last
+one stands, unless your source compares.
+
+## When others change something
+
+`raktui.live.run_told` is `run` with one thing more, for an app whose server sends the changes that others make. `listen` runs on a
+thread of its own while the window is open, and what it says to its `ear` comes to `on` as a message:
+
+```blood
+raktui.live.run_told("Orders", 980.0, 680.0, move t, Screen.new(.Api), Msg.Start, .Standard {}, { want => work(want) },
+    { ear => news(api) { move one => ear.say(move one) } },
+    { news => .Heard { news: news.clone() } })
+```
+
+`raktui.news.listen` hears a server's events, `text/event-stream`, and comes back to one that went away, as `EventSource` does on a page.
+It says `Open` when the server answers, first and after each time it was gone, `Said { what, said }` for an event, and `Lost`:
+
+```blood
+raktui.news.listen(http.ClientRequest.get("$base/orders/news"), http.StreamConfig {}) { heard => match heard {
+    .Open => say(.Open)
+    .Said { what: "order", said } => …
+    _ => true
+} }
+```
+
+In `on`, `s.orders.put(order)` shows a record that has changed, and `refresh` asks again for what is in sight. Do that at `Open` too: nobody
+told you what happened while there was no connection.
+
+In a browser the page listens and calls `app.tell`: see "With a server of its own" in [web](web.md), and `web/index.html`.
+
+To see it, run `examples/records` with `serve`, open two windows on it, and change a name in one of them.
 
 ## The source is a service
 
@@ -286,12 +369,13 @@ likes:
 
 ```blood
 let x = trial()?
+let d = Drawer {}
 x.send(Msg.Start)
-serve(mut x)
+serve(mut x, mut d)
 rename(mut x, " ")
-assert shown(x)[0] == " "
-serve(mut x)
-assert shown(x)[0] == "Customer 1"
+assert called(x, 0) == " "
+serve(mut x, mut d)
+assert called(x, 0) == "Customer 1"
 ```
 
 Run a folder's tests with `blood test examples/records`.

@@ -12,7 +12,7 @@ import pathlib, re, sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 FROM, TO, OWN = ROOT / "raktui", ROOT / "plain/raktui", ROOT / "tools/plain"
 # Other packages, which have toolkits of their own to agree with.
-OTHERS = ("live", "sql")
+OTHERS = ("live", "sql", "news")
 # The tests that say something about the toolkit under it.
 TESTS = ("host_tests.blood",)
 

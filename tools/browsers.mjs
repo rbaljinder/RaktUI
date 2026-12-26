@@ -303,7 +303,14 @@ if (process.argv[3]) await page.screenshot({ path: process.argv[3] })
 await page.close()
 
 // A phone, as far as Chromium plays one: touches, its size and its scale, but not its keyboard or its notch.
-for (const device of (process.env.PHONES ?? 'iPhone 14,Pixel 7,iPhone 14 landscape').split(',')) await phone(device)
+for (const device of (process.env.PHONES ?? 'iPhone 14,Pixel 7,iPhone 14 landscape').split(',')) {
+  try { await phone(device) } catch (e) {
+    const at = await page.evaluate(() => JSON.stringify({ busy: app.busy, stats: app.view.stats, failed: app.view.text.failed,
+      seen: [...document.querySelectorAll('[data-id]')].map(e => `${(e.getAttribute('aria-label') ?? e.textContent).slice(0, 20)} ${Math.round(e.getBoundingClientRect().y)}`) })).catch(String)
+    console.log(`FAIL ${device}: stopped by ${e.stack}\n     went wrong: ${wrong.join(' ')}\n     the page: ${at}`)
+    process.exit(1)
+  }
+}
 async function phone(device) {
   const { isMobile, defaultBrowserType, ...plays } = devices[device]
   const context = await browser.newContext(kind === 'firefox' ? plays : { ...plays, isMobile }) // Firefox plays no phones

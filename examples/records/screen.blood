@@ -1,5 +1,6 @@
-/// The screen: a page of the orders at a time, searched, sorted and edited, and a switch for where they come from. It does not
-/// know what is behind the switch.
+/// The screen: the orders in one long table that reads what is scrolled to, searched, sorted and edited, and a switch for where they
+/// come from. It does not know what is behind the switch. What is changed shows at once, and is kept on the device until its source
+/// has it.
 namespace records
 
 @derive(Copy, Eq, Show, std.Json)
@@ -10,36 +11,65 @@ pub enum Source { Memory, Sqlite, Api }
 pub struct Want { pub from: Source, pub ask: Ask }
 
 @derive(std.Json)
-pub enum Ask { Page { ask: raktui.PageAsk }, Save { order: Order } }
+pub enum Ask {
+    Page { ask: raktui.PageAsk }
+    Save { no: u64, order: Order }
+    /// The changes that wait for this source, to be kept on the device; and those that were kept there.
+    Keep { unsent: raktui.OutboxKept<Order> }
+    Kept
+}
 
 @derive(std.Json)
-pub enum Got { Page { page: raktui.Page<Order>, note: str }, Saved { order: Order } }
+pub enum Got { Page { page: raktui.Page<Order>, note: str }, Sent { no: u64, sent: raktui.Sent<Order> }, Kept { unsent: Option<raktui.OutboxKept<Order>> }, Keeping }
 
 pub enum Msg {
     Start
     From { source: Source }
     Search { said: str }
     Table { ev: raktui.TableEvent }
+    /// The reader asks once more for what could not be loaded, or the pause before unsent changes are tried again is over.
     Again
     Came { want: Want, got: Result<Got, str> }
+    Heard { news: News }
     Toast { id: u64 }
 }
 
 /// Does what was asked for, wherever the orders are.
 pub fn work(ask: Ask) -> Result<Got, str> needs { Orders } {
-    try {
-        .Ok(match ask {
-            .Page { ask } => .Page { page: Orders.page(ask)?, note: Orders.note() }
-            .Save { order } => .Saved { order: Orders.save(order)? }
-        })
-    } catch { Refused { why } => .Err(why) }
+    match ask {
+        .Page { ask } => try { .Ok(.Page { page: Orders.page(ask)?, note: Orders.note() }) } catch { Refused { why, .. } => .Err(why) }
+        .Save { no, order } => .Ok(.Sent { no, sent: try { .Taken { now: Orders.save(order)? } } catch { Refused { why, away } => if away { .Away { why } } else { .Refused { why } } } })
+        .Keep { .. } | .Kept => .Err("That is not for the orders to say.")
+    }
 }
 
-pub struct Screen { from: Source, orders: raktui.RemoteTable<Order>, note: str, toasts: raktui.Toasts }
+/// What the changes that wait for `from` are kept under.
+fn place(from: Source) -> str { match from { .Memory => "unsent memory", .Sqlite => "unsent sqlite", .Api => "unsent api" } }
 
-pub fn Screen.new(from: Source) -> Screen { Screen { from, orders: orders_table(), note: "", toasts: raktui.Toasts.new() } }
+/// Keeps the changes that wait for `from`, or says which were kept, in a database on this device.
+pub fn keep(from: Source, ask: Ask) -> Result<Got, str> needs { sql.Db } {
+    let name = place(from)
+    try {
+        if ask is .Keep { unsent } {
+            raktui.sql.keep(name, std.json.encode<raktui.OutboxKept<Order>>(unsent))?
+            return .Ok(.Keeping)
+        }
+        // What cannot be read, from a version of this app with other orders say, is as good as nothing.
+        .Ok(.Kept { unsent: if raktui.sql.kept(name)? is .Some(said) { try std.json.decode<raktui.OutboxKept<Order>>(said) } else { .None } })
+    } catch { e => .Err(refused(e).why) }
+}
 
-fn orders_table() -> raktui.RemoteTable<Order> { raktui.RemoteTable.new(["id", "customer", "city", "status", "total"]) }
+pub struct Screen { from: Source, orders: raktui.LongTable<Order>, unsent: raktui.Outbox<Order>, note: str, toasts: raktui.Toasts }
+
+pub fn Screen.new(from: Source) -> Screen { Screen { from, orders: orders_table(), unsent: raktui.Outbox.new(), note: "", toasts: raktui.Toasts.new() } }
+
+/// The order in a row, with what was changed here and not sent yet.
+pub fn Screen.order(s: Screen, row: u64) -> Option<view Order> from { s } {
+    let o = s.orders.row(row)?
+    .Some(s.unsent.over("${o.id}", o))
+}
+
+fn orders_table() -> raktui.LongTable<Order> { raktui.LongTable.new(["id", "customer", "city", "status", "total"]) }
 
 fn columns() -> Vec<raktui.TableColumn> {
     [
@@ -51,7 +81,7 @@ fn columns() -> Vec<raktui.TableColumn> {
     ]
 }
 
-fn spec() -> raktui.TableSpec { raktui.TableSpec { label: "Orders", page_size: 10, tall: 700.0 } }
+fn spec() -> raktui.TableSpec { raktui.TableSpec { label: "Orders" } }
 
 fn cell(o: Order, col: u64) -> raktui.TableCell {
     match col {
@@ -68,57 +98,81 @@ const SOURCES: [Source; 3] = [Source.Memory, Source.Sqlite, Source.Api]
 impl raktui.LiveApp<Msg, Want, Got> for Screen {
     fn draw(s: Screen, t: raktui.Theme, mut v: ui.View<Msg>) {
         let ground = v.style(ui.Style { bg: .Some(t.ground()) })
-        v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.all(24.0) }) { v =>
+        v.scroll("page", ui.Box { style: ground, w: .Fill, h: .Fill }) { v => v.col("in", ui.Box { gap: 16.0, pad: ui.Insets.all(24.0) }) { v =>
             v.row("bar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { v =>
                 raktui.input(mut v, t, "search", "Search orders", s.orders.search, raktui.InputSpec { placeholder: "Search by customer or city" }, { move said => .Search { said: move said } })
                 let segments = [raktui.Segment { label: name.clone() } for name in ["Memory", "SQLite", "API"]]
                 raktui.segmented_control(mut v, t, "from", "Where the orders are", segments, .Some(match s.from { .Memory => 0, .Sqlite => 1, .Api => 2 }), raktui.SegmentedSpec {}, { i => .From { source: SOURCES[i] } })
             }
-            raktui.trouble(mut v, t, "trouble", s.orders.page.trouble, .Again)
-            if !s.orders.page.lost() {
-                raktui.data_table(mut v, t, "orders", columns(), s.orders.table, s.orders.spec(spec()), { row, col => cell(s.orders.row(row), col) }, { move ev => .Table { ev: move ev } }) { _, move _ => }
+            raktui.unsent_notice(mut v, t, "unsent", s.unsent, .Again)
+            // What waits says already that there is no connection, unless there are no rows at all.
+            if s.orders.lost() || s.unsent.away is .None { raktui.trouble(mut v, t, "trouble", s.orders.trouble, .Again) }
+            if !s.orders.lost() {
+                raktui.data_table(mut v, t, "orders", columns(), s.orders.table, s.orders.spec(spec()), { row, col => match s.order(row) { .Some(o) => cell(o, col), .None => .Waiting } }, { move ev => .Table { ev: move ev } }) { _, move _ => }
             }
             if s.note.len() > 0 { raktui.text(mut v, "note", t.part(raktui.parts.settings.FOOT_HINT), s.note) }
-        }
+        } }
         raktui.toast_region(mut v, t, "toasts", s.toasts, { id, _ => .Toast { id } })
     }
 
-    fn on(mut s: Screen, mut t: raktui.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>, mut wants: raktui.Wants<Want>) {
+    fn on(mut s: Screen, mut t: raktui.Theme, msg: Msg, mut cmds: ui.Cmds<Msg>, mut wants: raktui.Wants<Want>) {
         match msg {
-            .Start => {}
+            .Start => wants.write("unsent", Want { from: s.from, ask: .Kept })
             .From { source } => {
                 wants.forget_all()
                 s.from = source
                 s.orders = orders_table()
+                s.unsent = raktui.Outbox.new()
                 s.note = ""
+                wants.write("unsent", Want { from: source, ask: .Kept })
             }
             .Search { said } => { s.orders.search = said.clone() }
-            .Table { ev } => if s.orders.take(t, columns(), spec(), ev.clone()) is .Edit { row, col, said } {
-                let was = s.orders.row(row).to_owned()
-                let now = if col == 1 { Order { customer: said, ..was.clone() } } else { Order { city: said, ..was.clone() } }
-                wants.write("order ${now.id}", Want { from: s.from, ask: .Save { order: now.clone() } })
-                s.orders.edit(move now)
+            .Table { ev } => if s.orders.take(t, columns(), spec(), ev.clone()) is .Edit { row, col, said } && s.order(row) is .Some(was) {
+                s.unsent.put(if col == 1 { Order { customer: said, ..was.to_owned() } } else { Order { city: said, ..was.to_owned() } })
             }
-            .Again => s.orders.refresh()
-            .Came { want, got } => match got {
-                .Ok(.Page { page, note }) => {
-                    s.note = note.clone()
-                    s.orders.got(t, spec(), .Ok(page.clone()))
-                }
-                .Ok(.Saved { order }) => s.orders.saved(order, .Some(order.clone()))
-                .Err(why) => match want.ask {
-                    .Page { .. } => s.orders.got(t, spec(), .Err(why.clone()))
-                    .Save { order } => {
-                        s.orders.saved(order, .None)
-                        let _ = s.toasts.show(raktui.Toast { kind: .Error, title: "Not saved", said: why.clone(), stay_ms: 0 })
-                    }
-                }
+            .Again => {
+                if s.orders.trouble is .Some(_) { s.orders.refresh() }
+                s.unsent.again()
             }
+            .Heard { news } => if s.from == .Api {
+                // After a while without word, whatever is shown may have changed, and what waits may be taken.
+                if news is .Order { order } { let _ = s.orders.put(order.clone()) } else { s.unsent.again() }
+                s.orders.refresh()
+            }
+            .Came { want, got } => s.came(t, want.ask, got)
             .Toast { id } => s.toasts.drop(id)
         }
         t.aim(s.orders.table.aimed())
-        if s.orders.due(spec()) is .Some((ask, after)) { wants.read("orders", Want { from: s.from, ask: .Page { ask } }, after) }
+        for due in s.orders.due(mut wants, "orders", spec()) { wants.read(due.key, Want { from: s.from, ask: .Page { ask: due.ask.clone() } }, due.after) }
+        if s.unsent.to_keep() is .Some(unsent) { wants.write("unsent", Want { from: s.from, ask: .Keep { unsent } }) }
+        if s.unsent.due() is .Some(one) { wants.write("order", Want { from: s.from, ask: .Save { no: one.no, order: one.change } }) }
+        if s.unsent.pause() is .Some(wait) { cmds.after(wait, .Again) }
     }
 
     fn came(want: Want, got: Result<Got, str>) -> Msg { .Came { want: want.clone(), got: got.clone() } }
+}
+
+fn Screen.came(mut s: Screen, t: raktui.Theme, ask: Ask, got: Result<Got, str>) {
+    match got {
+        .Ok(.Page { page, note }) => if ask is .Page { ask } {
+            s.note = note.clone()
+            s.orders.got(t, spec(), ask, .Ok(page.clone()))
+        }
+        .Ok(.Sent { no, sent }) => {
+            if sent is .Taken { now } { let _ = s.orders.put(now.clone()) }
+            if sent is .Refused { why } { let _ = s.toasts.show(raktui.Toast { kind: .Error, title: "Not saved", said: why.clone(), stay_ms: 0 }) }
+            s.unsent.heard(no, sent)
+            s.orders.refresh()
+        }
+        .Ok(.Kept { unsent }) => s.unsent.open(unsent.clone())
+        .Ok(.Keeping) => {}
+        .Err(why) => match ask {
+            .Page { ask } => s.orders.got(t, spec(), ask, .Err(why.clone()))
+            // Nobody got as far as the source.
+            .Save { no, .. } => s.unsent.heard<Order, Order>(no, .Away { why: why.clone() })
+            // Without a place to keep them changes are sent all the same.
+            .Kept => s.unsent.open(.None)
+            .Keep { .. } => {}
+        }
+    }
 }

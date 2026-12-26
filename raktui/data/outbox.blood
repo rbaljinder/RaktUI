@@ -1,0 +1,138 @@
+/// Changes made here that their source has not taken yet. They are kept on the device, show at once, and are sent one after
+/// another when the source can be reached: in a minute, or after the app was closed and opened again.
+namespace raktui
+
+/// A change on its way. `no` goes on counting after a restart, so that a source that also knows the device can tell a change
+/// that is sent a second time, as its answer was lost, from a new one.
+@derive(std.Json)
+pub struct Unsent<C> { pub no: u64, pub change: C }
+
+/// What became of a change.
+@derive(std.Json)
+pub enum Sent<T> {
+    /// The source took it, and has this now.
+    Taken { now: T }
+    /// The source will never take it. It is let go, and what was there before shows again.
+    Refused { why: str }
+    /// The source was not reached. The change waits for its turn to come again.
+    Away { why: str }
+}
+
+/// What is written down of an outbox, for the app to keep in a file or a database.
+@derive(std.Json)
+pub struct OutboxKept<C> { pub unsent: Vec<Unsent<C>> = [], pub next: u64 = 1 }
+
+pub struct Outbox<C> {
+    all: OutboxKept<C>
+    /// The number of the one that is being sent.
+    going: Option<u64> = .None
+    /// Why the source was not reached the last time, and how many times in a row it was not.
+    pub away: Option<str> = .None
+    tries: u64 = 0
+    /// Nothing is sent until `again`.
+    held: bool = false
+    timed: bool = false
+    /// What was kept is here. Nothing is sent or kept before, as it would be out of its order.
+    opened: bool = false
+    changed: bool = false
+}
+
+pub fn Outbox.new<C>() -> Outbox<C> { Outbox { all: OutboxKept {} } }
+
+/// What was kept the last time, or none; those made since the app started come after it.
+pub fn Outbox.open<C: std.Storable>(mut o: Outbox<C>, move kept: Option<OutboxKept<C>>) {
+    if o.opened { return }
+    o.opened = true
+    let .Some(was) = move kept else { return }
+    let OutboxKept { unsent, next } = std.mem.replace(mut o.all, move was)
+    let _ = next
+    o.changed = unsent.len() > 0
+    for one in move unsent {
+        o.all.unsent.push(Unsent { no: o.all.next, change: move one.change })
+        o.all.next += 1
+    }
+}
+
+/// Adds a change. One to the same record that is not being sent yet gives way to it, as a change is all of the record.
+pub fn Outbox.put<C: Keyed>(mut o: Outbox<C>, move change: C) {
+    let key = Keyed.key(change)
+    let going = o.going ?? 0
+    o.all.unsent.retain { one => one.no == going || Keyed.key(one.change) != key }
+    o.all.unsent.push(Unsent { no: o.all.next, change: move change })
+    o.all.next += 1
+    o.changed = true
+    // Whoever changes something is looking: it is tried now, however long the pause was to be.
+    o.held = false
+}
+
+/// The change to send now, if there is one. Give it to `wants.write` at the end of `on`, and what comes of it to `heard`.
+pub fn Outbox.due<C: std.Clone>(mut o: Outbox<C>) -> Option<Unsent<C>> {
+    if !o.opened || o.held || o.going is .Some(_) || o.all.unsent.len() == 0 { return .None }
+    o.going = .Some(o.all.unsent[0].no)
+    .Some(o.all.unsent[0].clone())
+}
+
+/// What is to be kept, when that is not what was kept last. Give it to `wants.write` at the end of `on`.
+pub fn Outbox.to_keep<C: std.Clone>(mut o: Outbox<C>) -> Option<OutboxKept<C>> {
+    if !o.opened || !o.changed { return .None }
+    o.changed = false
+    .Some(o.all.clone())
+}
+
+/// What became of change `no`.
+pub fn Outbox.heard<C, T>(mut o: Outbox<C>, no: u64, sent: Sent<T>) {
+    if o.going != .Some(no) { return }
+    o.going = .None
+    if sent is .Away { why } {
+        o.away = .Some(why.clone())
+        o.tries += 1
+        o.held = true
+        o.timed = false
+        return
+    }
+    o.away = .None
+    o.tries = 0
+    o.all.unsent.retain { one => one.no != no }
+    o.changed = true
+}
+
+/// How long to wait before `again`, once after each time the source was not reached: two seconds, then twice as long each time, up
+/// to a minute. Give it to `cmds.after`.
+pub fn Outbox.pause<C>(mut o: Outbox<C>) -> Option<std.time.Duration> {
+    if !o.held || o.timed { return .None }
+    o.timed = true
+    let s: i64 = 1
+    for _ in 0..std.num.min(o.tries, 6) { s = s * 2 }
+    .Some(std.time.seconds(std.num.min(s, 60)))
+}
+
+/// Tries again: when the pause is over, when the reader says so, or when the source answered something else.
+pub fn Outbox.again<C>(mut o: Outbox<C>) { o.held = false }
+
+/// How many changes wait.
+pub fn Outbox.len<C>(o: Outbox<C>) -> u64 { o.all.unsent.len() }
+
+/// Whether a change to the record `key` waits.
+pub fn Outbox.waits<C: Keyed>(o: Outbox<C>, key: str) -> bool {
+    for one in o.all.unsent { if Keyed.key(one.change) == key { return true } }
+    false
+}
+
+/// What to show for the record `key`: the last change to it that waits, or the record as it was.
+pub fn Outbox.over<C: Keyed>(o: Outbox<C>, key: str, was: view C) -> view C from { o, was } {
+    let i = o.all.unsent.len()
+    while i > 0 {
+        i -= 1
+        if Keyed.key(o.all.unsent[i].change) == key { return o.all.unsent[i].change }
+    }
+    was
+}
+
+/// Says how many changes wait for the source, with a button that sends `again`. Nothing while the source answers.
+pub fn unsent_notice<Msg, C>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, o: Outbox<C>, move again: Msg) {
+    if o.away is .None || o.len() == 0 { return }
+    let said = t.count("{n} change is kept on this device and sent once there is a connection.", "{n} changes are kept on this device and sent once there is a connection.", o.len())
+    raktui.callout_with(mut v, t, key, raktui.CalloutSpec { tone: .Warning, title: t.say("Not sent yet"), said, icon: raktui.icons.PLUG }, .None) { v =>
+        raktui.button(mut v, t, "again", t.say("Send now"), raktui.ButtonSpec { variant: .Secondary, size: .Sm, loading: o.going is .Some(_) }, move again)
+    }
+}

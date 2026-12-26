@@ -1,7 +1,10 @@
-/// Four thousand orders in a window that never holds more than a page of them.
+/// Four thousand orders in a window that only ever holds those near the ones in sight.
 ///
 ///     records [http://127.0.0.1:8123]      the window; its API is at that address
 ///     records serve                        that API, from the file orders.db on port 8123
+///
+/// Open two windows on the API and what is changed in one shows in the other. Stop the API and go on changing things: they are sent
+/// once it is there again, be it after the window was closed and opened.
 namespace records
 
 pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, sql.Error, http.RouteConflict } {
@@ -9,7 +12,9 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
     provide { std.tasks.PoolTasks, ui.WindowHost, http.DnsLookup } {
         if said == "serve" {
             provide { sql.sqlite.Open("orders.db", .{}) } {
-                provide { Orders.Sql("") } { provide { OrdersApi.Served, OrdersApi.App } { http.serve(8123u16)? } }
+                provide { Orders.Sql(""), http.SseHub.Memory(http.SseHubConfig {}) } {
+                    provide { Orders.Told } { provide { OrdersApi.Served, OrdersApi.App, ApiWithNews, http.WorkerLane.None, http.PipeLane.None, http.Ticker.None } { http.serve_exchange(8123u16)? } }
+                }
             }
             return 0u8
         }
@@ -18,13 +23,16 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         defer std.sync.Shared.release_mutex(move kept)
         let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
         provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-            raktui.live.run("Orders", 980.0, 680.0, move t, Screen.new(.Sqlite), Msg.Start) { want => answer(want, kept, api) }
+            raktui.live.run_told("Orders", 980.0, 680.0, move t, Screen.new(.Sqlite), Msg.Start, .Standard {}, { want => answer(want, kept, api) }, { ear => news(api) { move one => ear.say(move one) } }, { news => .Heard { news: news.clone() } })
         }
     }
 }
 
 /// Does what is wanted at the source it is wanted of.
 fn answer(want: Want, kept: std.sync.Shared<std.sync.Mutex<Vec<Order>>>, api: str) -> Result<Got, str> needs { std.sys.Clock, std.sys.Fs, http.Client } {
+    if want.ask is .Keep { .. } || want.ask is .Kept {
+        return provide { sql.sqlite.Open("unsent.db", .{}) } { keep(want.from, want.ask) } catch { e => .Err(refused(e).why) }
+    }
     match want.from {
         .Memory => provide { Orders.Memory(kept) } { work(want.ask) }
         .Sqlite => provide { sql.sqlite.Open("orders.db", .{}) } { provide { Orders.Sql("") } { work(want.ask) } } catch { e => .Err(refused(e).why) }

@@ -6,8 +6,17 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 ## Next, after `95f7a295`
 
+**Something else to write**
+
+- `raktui.TableCell` has `Waiting`, for a row that is not here yet, which a `match` over it has to name: `.Waiting => …`.
+
 **New**
 
+- `raktui.LongTable`: a table as long as its source, whose rows come as they are scrolled to. `TableSpec.flows` is what it draws with.
+- `raktui.Outbox`: changes made without a connection show, are kept on the device and sent later, with `raktui.unsent_notice` to say so.
+  `raktui.sql.keep` and `kept` hold a text of the app's own in its database.
+- `raktui.live.run_told`: a desktop app hears what it did not ask for, and `raktui.news.listen` hears a server's events for it. `examples/records`
+  does all three, and has a server that tells one window what another changed.
 - `examples/ask` has a second talk, Transfusion, a clinic for developers: `--talk transfusion`, or the button in its head. It shows how one window holds two
   assistants, each with its own system prompt and only one of them with anything to do.
 - `raktui.markdown`: a text in Markdown in the look, finished or still being written, with tables, notes, ticked boxes, folds and diagrams.
