@@ -29,6 +29,8 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
   does all three, and has a server that tells one window what another changed.
 - `examples/ask` has a second talk, Transfusion, a clinic for developers: `--talk transfusion`, or the button in its head. It shows how one window holds two
   assistants, each with its own system prompt and only one of them with anything to do.
+- A look inside the program takes a quarter less room: about 0.35 MB of an app. Run `python3 tools/carry.py …` once more, as it says at the top of
+  your `carried.blood`. One written before still works as it is.
 - `raktui.markdown`: a text in Markdown in the look, finished or still being written, with tables, notes, ticked boxes, folds and diagrams.
 - `raktui.diagram_frame`: diagrams written in Mermaid's language, 13 kinds, in the look's colours; a press opens one over the window to zoom and keep.
 - `raktui.whiteboard`: shapes, arrows that hold on to them, a pen, words, sticky notes, stickers and pictures, by hand or with a ruler, with undo, copying, groups, locking,

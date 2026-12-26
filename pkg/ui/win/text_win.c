@@ -66,10 +66,9 @@ typedef struct FaceSlot {
     DWRITE_FONT_METRICS    metrics;
     uint16_t               face_id;
     bool                   set;
-    // RaktUI: the rest of a cut's own family, or NULL, how far apart its letters stand in thousandths of an em, and the cut's slant.
+    // RaktUI: the rest of a cut's own family, or NULL, and how far apart its letters stand in thousandths of an em.
     IDWriteFontFace       *more;
     int32_t                track;
-    DWRITE_FONT_STYLE      style;
 } FaceSlot;
 
 typedef struct FaceCacheEntry {

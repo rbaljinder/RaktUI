@@ -14,7 +14,7 @@ It writes `carried.blood` into the app's folder. In place of `raktui.Theme.load(
 `folder` lays the look out in the reader's cache folder, the first time only, since Blood's toolkit opens letters from files. The app's
 package needs `caps: [.Env, .Fs]` for that. Letters the look has none of come from the system, as they always do.
 """
-import argparse, base64, hashlib, pathlib, re, struct, sys, zlib
+import argparse, hashlib, pathlib, re, struct, sys, zlib
 
 import pack
 
@@ -61,6 +61,16 @@ def files(want):
     return out
 
 
+# Blood holds no more than a mebibyte in one constant.
+MOST = 1 << 20
+
+
+def literal(body):
+    """These bytes as Blood writes them: letters as they are, the rest by its number."""
+    said = {ord('"'): '\\"', ord("\\"): "\\\\", ord("$"): "\\x24"}
+    return 'b"' + "".join(said.get(b) or (chr(b) if 32 <= b < 127 else f"\\x{b:02x}") for b in body) + '"'
+
+
 def main():
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("app", type=pathlib.Path)
@@ -85,14 +95,19 @@ def main():
     packed = squeeze.compress(plain) + squeeze.flush()
     called = f"{'-'.join(want.look)}-{hashlib.sha256(plain).hexdigest()[:12]}"
     said = " ".join(sys.argv[2:])
+    cuts = [packed[i:i + MOST] for i in range(0, len(packed), MOST)]
+    consts = "\n".join(f"const PACK_{i + 1}: [u8; {len(c)}] = {literal(c)}" for i, c in enumerate(cuts))
+    joined = "\n".join(f"    pack.push_bytes(PACK_{i + 1})" for i in range(len(cuts)))
     (want.app / "carried.blood").write_text(f'''/// The look of this app, inside the program. Written by RaktUI's tools/carry.py ({said}); do not edit.
 namespace {name}.carried
 
-const PACK: str = "{base64.b64encode(packed).decode()}"
+{consts}
 
 /// Where the look lies as files: what `raktui.Theme.load` takes for `assets`.
 pub fn folder() -> str needs {{ std.sys.Env, std.sys.Fs }} fails {{ std.sys.IoError, std.Malformed }} {{
-    raktui.unpack(PACK, "{called}", std.sys.cache_dir() ?? std.sys.temp_dir())?
+    let pack: Vec<u8> = Vec.with_capacity<u8>({len(packed)})
+{joined}
+    raktui.unpack_bytes(pack, "{called}", std.sys.cache_dir() ?? std.sys.temp_dir())?
 }}
 ''')
     laid = sum(len(body) for parts in have.values() for _, body in parts)
