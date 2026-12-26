@@ -16,11 +16,13 @@ pub enum Ask {
     Save { no: u64, order: Order }
     /// The changes that wait for this source, to be kept on the device; and those that were kept there.
     Keep { unsent: raktui.OutboxKept<Order> }
+    /// The rows to open with the next time, when the source may not be there.
+    KeepRows { rows: raktui.LongFirst<Order> }
     Kept
 }
 
 @derive(std.Json)
-pub enum Got { Page { page: raktui.Page<Order>, note: str }, Sent { no: u64, sent: raktui.Sent<Order> }, Kept { unsent: Option<raktui.OutboxKept<Order>> }, Keeping }
+pub enum Got { Page { page: raktui.Page<Order>, note: str }, Sent { no: u64, sent: raktui.Sent<Order> }, Kept { unsent: Option<raktui.OutboxKept<Order>>, rows: Option<raktui.LongFirst<Order>> }, Keeping }
 
 pub enum Msg {
     Start
@@ -39,14 +41,17 @@ pub fn work(ask: Ask) -> Result<Got, str> needs { Orders } {
     match ask {
         .Page { ask } => try { .Ok(.Page { page: Orders.page(ask)?, note: Orders.note() }) } catch { Refused { why, .. } => .Err(why) }
         .Save { no, order } => .Ok(.Sent { no, sent: try { .Taken { now: Orders.save(order)? } } catch { Refused { why, away } => if away { .Away { why } } else { .Refused { why } } } })
-        .Keep { .. } | .Kept => .Err("That is not for the orders to say.")
+        .Keep { .. } | .KeepRows { .. } | .Kept => .Err("That is not for the orders to say.")
     }
 }
+
+/// Whether it is this device that is asked, whatever the source.
+pub fn Ask.is_here(ask: Ask) -> bool { ask is .Keep { .. } | .KeepRows { .. } | .Kept }
 
 /// What the changes that wait for `from` are kept under.
 fn place(from: Source) -> str { match from { .Memory => "unsent memory", .Sqlite => "unsent sqlite", .Api => "unsent api" } }
 
-/// Keeps the changes that wait for `from`, or says which were kept, in a database on this device.
+/// Keeps the changes that wait for `from` and its first rows, or says which were kept, in a database on this device.
 pub fn keep(from: Source, ask: Ask) -> Result<Got, str> needs { sql.Db } {
     let name = place(from)
     try {
@@ -54,8 +59,15 @@ pub fn keep(from: Source, ask: Ask) -> Result<Got, str> needs { sql.Db } {
             raktui.sql.keep(name, std.json.encode<raktui.OutboxKept<Order>>(unsent))?
             return .Ok(.Keeping)
         }
+        if ask is .KeepRows { rows } {
+            raktui.sql.keep("rows of $name", std.json.encode<raktui.LongFirst<Order>>(rows))?
+            return .Ok(.Keeping)
+        }
         // What cannot be read, from a version of this app with other orders say, is as good as nothing.
-        .Ok(.Kept { unsent: if raktui.sql.kept(name)? is .Some(said) { try std.json.decode<raktui.OutboxKept<Order>>(said) } else { .None } })
+        .Ok(.Kept {
+            unsent: if raktui.sql.kept(name)? is .Some(said) { try std.json.decode<raktui.OutboxKept<Order>>(said) } else { .None }
+            rows: if raktui.sql.kept("rows of $name")? is .Some(said) { try std.json.decode<raktui.LongFirst<Order>>(said) } else { .None }
+        })
     } catch { e => .Err(refused(e).why) }
 }
 
@@ -81,7 +93,7 @@ fn columns() -> Vec<raktui.TableColumn> {
     ]
 }
 
-fn spec() -> raktui.TableSpec { raktui.TableSpec { label: "Orders" } }
+fn spec() -> raktui.TableSpec { raktui.TableSpec { label: "Orders", fills: true } }
 
 fn cell(o: Order, col: u64) -> raktui.TableCell {
     match col {
@@ -98,7 +110,8 @@ const SOURCES: [Source; 3] = [Source.Memory, Source.Sqlite, Source.Api]
 impl raktui.LiveApp<Msg, Want, Got> for Screen {
     fn draw(s: Screen, t: raktui.Theme, mut v: ui.View<Msg>) {
         let ground = v.style(ui.Style { bg: .Some(t.ground()) })
-        v.scroll("page", ui.Box { style: ground, w: .Fill, h: .Fill }) { v => v.col("in", ui.Box { gap: 16.0, pad: ui.Insets.all(24.0) }) { v =>
+        // The table takes what the rest leaves of the window, and its rows scroll in it.
+        v.col("page", ui.Box { style: ground, w: .Fill, h: .Fill }) { v => v.col("in", ui.Box { h: .Fill, gap: 16.0, pad: ui.Insets.all(24.0) }) { v =>
             v.row("bar", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }) { v =>
                 raktui.input(mut v, t, "search", "Search orders", s.orders.search, raktui.InputSpec { placeholder: "Search by customer or city" }, { move said => .Search { said: move said } })
                 let segments = [raktui.Segment { label: name.clone() } for name in ["Memory", "SQLite", "API"]]
@@ -145,6 +158,7 @@ impl raktui.LiveApp<Msg, Want, Got> for Screen {
         t.aim(s.orders.table.aimed())
         for due in s.orders.due(mut wants, "orders", spec()) { wants.read(due.key, Want { from: s.from, ask: .Page { ask: due.ask.clone() } }, due.after) }
         if s.unsent.to_keep() is .Some(unsent) { wants.write("unsent", Want { from: s.from, ask: .Keep { unsent } }) }
+        if s.orders.to_keep() is .Some(rows) { wants.write("rows", Want { from: s.from, ask: .KeepRows { rows } }) }
         if s.unsent.due() is .Some(one) { wants.write("order", Want { from: s.from, ask: .Save { no: one.no, order: one.change } }) }
         if s.unsent.pause() is .Some(wait) { cmds.after(wait, .Again) }
     }
@@ -164,7 +178,10 @@ fn Screen.came(mut s: Screen, t: raktui.Theme, ask: Ask, got: Result<Got, str>) 
             s.unsent.heard(no, sent)
             s.orders.refresh()
         }
-        .Ok(.Kept { unsent }) => s.unsent.open(unsent.clone())
+        .Ok(.Kept { unsent, rows }) => {
+            s.unsent.open(unsent.clone())
+            s.orders.open(t, spec(), rows.clone())
+        }
         .Ok(.Keeping) => {}
         .Err(why) => match ask {
             .Page { ask } => s.orders.got(t, spec(), ask, .Err(why.clone()))
@@ -172,7 +189,7 @@ fn Screen.came(mut s: Screen, t: raktui.Theme, ask: Ask, got: Result<Got, str>) 
             .Save { no, .. } => s.unsent.heard<Order, Order>(no, .Away { why: why.clone() })
             // Without a place to keep them changes are sent all the same.
             .Kept => s.unsent.open(.None)
-            .Keep { .. } => {}
+            .Keep { .. } | .KeepRows { .. } => {}
         }
     }
 }

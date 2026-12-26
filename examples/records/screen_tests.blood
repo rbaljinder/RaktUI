@@ -8,7 +8,7 @@ fn kept() -> std.sync.Shared<std.sync.Mutex<Vec<Order>>> { std.sync.Shared.new_m
 fn trial() -> raktui.Trial<Screen, Want, Got> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { raktui.Trial.new(Screen.new(.Memory), raktui.Theme.load("assets", "workshop", "cobalt", .Light)?) }
 
 /// A device to keep changes on: what was last kept there.
-struct Drawer { kept: Option<raktui.OutboxKept<Order>> = .None }
+struct Drawer { kept: Option<raktui.OutboxKept<Order>> = .None, rows: Option<raktui.LongFirst<Order>> = .None }
 
 /// Lets the source answer all that was asked for, and the device keep what it is given.
 fn serve(mut x: raktui.Trial<Screen, Want, Got>, mut d: Drawer) needs { Orders } {
@@ -19,7 +19,11 @@ fn serve(mut x: raktui.Trial<Screen, Want, Got>, mut d: Drawer) needs { Orders }
                 d.kept = .Some(unsent.clone())
                 .Ok(.Keeping)
             }
-            .Kept => .Ok(.Kept { unsent: d.kept.clone() })
+            .KeepRows { rows } => {
+                d.rows = .Some(rows.clone())
+                .Ok(.Keeping)
+            }
+            .Kept => .Ok(.Kept { unsent: d.kept.clone(), rows: d.rows.clone() })
             _ => work(one)
         }
         let _ = x.answer(x.asked[0].no, got)
@@ -120,6 +124,37 @@ test "a name changed without a connection shows, is kept, and is sent by the nex
     }
 }
 
+test "without a connection the next window opens with the rows seen last" {
+    let kept = kept()
+    defer std.sync.Shared.release_mutex(move kept)
+    provide { std.sys.Host, Orders.Memory(kept) } {
+        let d = Drawer {}
+        let x = trial()?
+        x.send(Msg.Start)
+        serve(mut x, mut d)
+        // Another order or search is not what the app opens with.
+        x.send(Msg.Table { ev: .Sort { col: 4 } })
+        serve(mut x, mut d)
+        assert (d.rows is .Some(r)) && r.rows.len() == 30 && r.rows[0].id == 1 && r.total == 30
+        let y = trial()?
+        provide { Nowhere } {
+            y.send(Msg.Start)
+            serve(mut y, mut d)
+            assert called(y, 0) == "Customer 1" && called(y, 29) == "Customer 30"
+            assert y.app().orders.trouble is .Some(_) && !y.app().orders.lost()
+            rename(mut y, "Ada")
+            serve(mut y, mut d)
+            assert called(y, 0) == "Ada"
+        }
+        // It is there again, with something new.
+        let _ = Orders.save(Order { customer: "Bo", ..orders()[1].clone() })?
+        y.send(Msg.Again)
+        serve(mut y, mut d)
+        assert called(y, 0) == "Ada" && called(y, 1) == "Bo" && y.app().orders.trouble is .None && y.app().unsent.len() == 0
+        assert (d.rows is .Some(r)) && r.rows[1].customer == "Bo"
+    }
+}
+
 test "what another changed shows, but not over what was changed here" {
     let kept = kept()
     defer std.sync.Shared.release_mutex(move kept)
@@ -168,10 +203,13 @@ test "what is kept on the device is there for its own source only" {
         let waiting: Vec<raktui.Unsent<Order>> = [raktui.Unsent { no: 3, change: orders()[0].clone() }]
         let unsent = raktui.OutboxKept { unsent: waiting, next: 4 }
         assert keep(.Api, .Keep { unsent }) is .Ok(.Keeping)
-        assert (keep(.Api, .Kept) is .Ok(.Kept { unsent: .Some(k) })) && k.unsent.len() == 1 && k.next == 4
-        assert keep(.Sqlite, .Kept) is .Ok(.Kept { unsent: .None })
+        assert (keep(.Api, .Kept) is .Ok(.Kept { unsent: .Some(k), rows: .None })) && k.unsent.len() == 1 && k.next == 4
+        let first = raktui.LongFirst { ask: raktui.PageAsk { size: 100 }, rows: orders(), total: 4000 }
+        assert keep(.Api, .KeepRows { rows: first }) is .Ok(.Keeping)
+        assert (keep(.Api, .Kept) is .Ok(.Kept { unsent: .Some(_), rows: .Some(r) })) && r.total == 4000 && r.rows.len() == 30
+        assert keep(.Sqlite, .Kept) is .Ok(.Kept { unsent: .None, rows: .None })
         raktui.sql.keep(place(.Api), "of an older version")?
-        assert keep(.Api, .Kept) is .Ok(.Kept { unsent: .None })
+        assert keep(.Api, .Kept) is .Ok(.Kept { unsent: .None, rows: .Some(_) })
     }
 }
 

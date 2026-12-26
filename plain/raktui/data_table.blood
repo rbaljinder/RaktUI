@@ -54,6 +54,8 @@ struct TableGeo {
     held: ui.Id = table_no_id()
     lit: Option<TableAt> = .None
     roll: TableRoll = TableRoll {}
+    /// How high the rows' place is, where they scroll.
+    view: f32 = 0.0
 }
 
 fn table_badge(cell: raktui.Tone) -> raktui.BadgeSpec { raktui.BadgeSpec { tone: cell } }
@@ -523,7 +525,7 @@ fn table_edge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, col: u64, i: u64, x: f3
 /// What the pointer does to a column's edge: it carries it along, or presses it twice for the column to fit what is in it.
 fn table_edge_held(e: ui.InputEvent, col: u64, id: ui.Id, x: f32, w: f32, from: f32, grip: f32, g: TableGeo) -> Option<TableEvent> {
     match e.kind {
-        .Down { button, clicks } if button is .Left => .Some(if clicks > 1u32 { TableEvent.Fit { col } } else { .Hold { id, at: .None, grip: e.x - w / 2.0, home: g.home } })
+        .Down { button, clicks } if button is .Left => .Some(if clicks > 1u32 { TableEvent.Fit { col } } else { .Hold { id, at: .None, grip: e.x - w / 2.0, home: g.home, seen: g.roll.seen } })
         .Move if g.held == id => .Some(.Width { col, to: e.rect.x + e.x - grip - from - x })
         .Up { .. } | .Cancel => .Some(.LetGo)
         _ => g.roll.turned(e)
@@ -689,7 +691,7 @@ fn table_row<Msg>(
 /// it ticks every row from the one ticked last.
 fn table_row_pressed(e: ui.InputEvent, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo, row: u64, id: ui.Id) -> Option<TableEvent> {
     match e.kind {
-        .Down { button, .. } if button is .Left => .Some(.Hold { id, at: .Some(TableAt { line: .Some(.Row { row }), stop: g.stop_at(columns, e.x) }), grip: e.x, home: g.home })
+        .Down { button, .. } if button is .Left => .Some(.Hold { id, at: .Some(TableAt { line: .Some(.Row { row }), stop: g.stop_at(columns, e.x) }), grip: e.x, home: g.home, seen: g.roll.seen })
         .Up { .. } => .Some(if !table_over(e) { TableEvent.LetGo } else if e.mods.shift && spec.selectable { .Tick { row, reach: true } } else if spec.pressable { .Open { row } } else { .LetGo })
         .Cancel => .Some(.LetGo)
         _ => g.roll.turned(e)
@@ -871,7 +873,7 @@ fn table_extra<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, row: u64, seam: TableS
 
 /// Lines that keep the table's shape until its rows arrive.
 fn table_waiting<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, spec: TableSpec, g: TableGeo) {
-    let n: u64 = if spec.flows { table_fill_lines(t, spec) } else if spec.page_size > 0 && spec.page_size < 5 { spec.page_size } else { 5 }
+    let n: u64 = if spec.flows || spec.fills { table_fill_lines(t, spec, if spec.fills { g.view } else { table_guess(t, spec) }) } else if spec.page_size > 0 && spec.page_size < 5 { spec.page_size } else { 5 }
     let rule = t.part(raktui.parts.tables.ROW_ODD).ink[2]
     for at in 0..n {
         let seam = table_seam_of(t, if at == 0 { .None } else { rule }, if at + 1 == n { .None } else { rule })
@@ -880,9 +882,9 @@ fn table_waiting<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableCo
 }
 
 /// How many lines fill a table that is as high as it may be.
-fn table_fill_lines(t: raktui.Theme, spec: TableSpec) -> u64 {
+fn table_fill_lines(t: raktui.Theme, spec: TableSpec, tall: f32) -> u64 {
     let d = spec.density.ix()
-    let n = (spec.tall - t.part(raktui.parts.tables.TH_COMPACT.plus(d)).h) / t.part(raktui.parts.tables.TR_COMPACT.plus(d)).h
+    let n = tall / t.part(raktui.parts.tables.TR_COMPACT.plus(d)).h
     if n < 1.0 { 1 } else { n.floor().to_u64() }
 }
 
@@ -985,15 +987,14 @@ fn table_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, spec
 }
 
 /// The line under rows that come as they are scrolled to: which of them are in sight, and of how many.
-fn table_in_sight<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState) {
+fn table_in_sight<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, sight: TableSight) {
     let p = t.part(raktui.parts.tables.FOOT)
     let all = state.rows.len()
     let first: u64 = 1
     let last = all
     if state.list.len() > 0 {
-        let off = state.list[0].offset()
-        let from = state.list[0].rows.seek(off).row
-        let to = state.list[0].rows.seek(off + state.list[0].view - 1).row
+        let from = state.list[0].rows.seek(sight.off).row
+        let to = state.list[0].rows.seek(sight.off + sight.view - 1).row
         first = state.row_near(from) + 1
         last = state.row_near(to) + 1
     }
@@ -1168,7 +1169,8 @@ fn table_cards<Msg>(
     let p = t.part(raktui.parts.tables.CARD_ODD)
     let card = table_card(columns, state, spec, wide - p.pad.left - p.pad.right)
     let opens = table_opens(mut v, state)
-    v.col("cards", ui.Box { h: .Hug }) { v =>
+    let g = if spec.fills { v.open_scroll("cards", ui.Box { h: .Fill }) } else { v.open_col("cards", ui.Box { h: .Hug }) }
+    v.col("in", ui.Box { h: .Hug }) { v =>
         if state.lines.len() == 0 && spec.loading { table_cards_waiting(mut v, t, card, spec) }
         else if state.lines.len() == 0 { table_none(mut v, t, spec) }
         for ix in 0..state.lines.len() {
@@ -1181,6 +1183,7 @@ fn table_cards<Msg>(
         }
         if spec.summary.len() > 0 { table_card_total(mut v, t, columns, spec, card) }
     }
+    v.end(move g)
 }
 
 fn table_card_pad(p: raktui.Part, seam: TableSeam) -> ui.Insets { ui.Insets { bottom: p.pad.bottom + seam.pad().bottom, ..p.pad } }
@@ -1339,33 +1342,61 @@ fn table_card_sum<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: TableSpec, co
     if col < spec.summary.len() && spec.summary[col].len() > 0 { raktui.text(mut v, "sum", t.part(raktui.parts.tables.TOTAL), spec.summary[col]) }
 }
 
+/// How far the rows are scrolled and how high their place is, in the units of the list.
+@derive(Copy)
+struct TableSight { off: i64 = 0, view: i64 = 0 }
+
+/// Where a table fills its box, by how high that was drawn, which the state only hears of with the next event.
+fn table_sight(t: raktui.Theme, state: TableState, spec: TableSpec, home: ui.Id) -> TableSight {
+    if !spec.fills { return if state.list.len() > 0 { TableSight { off: state.list[0].offset(), view: state.list[0].view } } else { TableSight {} } }
+    let d = spec.density.ix()
+    let kept = t.part(raktui.parts.tables.TH_COMPACT.plus(d)).h + (if spec.summary.len() > 0 { t.part(raktui.parts.tables.TR_COMPACT.plus(d)).h } else { 0.0 })
+    let view = ui.engine.units(match t.size_of(home) { .Some(s) => std.num.max<f32>(s.1 - kept, 1.0), .None => table_guess(t, spec) })
+    if state.list.len() == 0 { return TableSight { view } }
+    let most = std.num.max(state.list[0].rows.total() - view, 0)
+    TableSight { off: std.num.min(state.list[0].offset(), most), view }
+}
+
+/// The lines to draw for it, as `ui.VList.shown` has them.
+fn TableSight.shown(at: TableSight, l: ui.VList) -> ui.ListAt {
+    let top = l.rows.seek(at.off)
+    ui.ListAt {
+        first: l.rows.seek(std.num.max(at.off - l.over, 0)).row, end: std.num.min(l.rows.seek(at.off + at.view + l.over).row + 1, l.len()),
+        anchor: top.row, top: ui.engine.points(top.top - at.off), sticky: .None, count: l.len(),
+    }
+}
+
 /// The body in columns: the head, the lines, what stands in for them, and the totals.
 fn table_grid<Msg>(
     mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, wide: f32,
     mut spot: ui.Id, cell: |u64, u64| -> TableCell, send: |move TableEvent| -> Msg, own: |mut ui.View<Msg>, move TablePiece| -> (),
-) {
+) -> TableSight {
     let g = table_geo(mut v, t, columns, state, spec, wide, cell)
     let home = v.scope_id().child("grid")
     let here = table_here(state, g)
     g.home = home
     g.roll = TableRoll { x: state.along, x_most: g.total - wide }
+    let sight = table_sight(t, state, spec, home)
+    g.view = ui.engine.points(sight.view)
+    if spec.fills { g.roll.seen = g.view }
     if state.list.len() > 0 {
-        g.roll.y = ui.engine.points(state.list[0].offset())
-        g.roll.y_most = ui.engine.points(state.list[0].rows.total() - state.list[0].view)
+        g.roll.y = ui.engine.points(sight.off)
+        g.roll.y_most = ui.nonneg_f32(ui.engine.points(state.list[0].rows.total() - sight.view))
     }
     // A look at one state of the controls is not one at the table's keys.
     if t.live.pose is .None && t.live.focus == home { g.lit = .Some(here) }
     let head_h = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix())).h
-    let outer = v.open_stack("grid", ui.Box { h: .Hug })
+    let high = table_high(spec)
+    let outer = v.open_stack("grid", ui.Box { h: high })
     v.on_click(send(.LetGo))
     v.describe(0u8, table_told(t, columns, state, spec, here, cell))
-    v.col("all", ui.Box { h: .Hug }) { v =>
+    v.col("all", ui.Box { h: high }) { v =>
         table_head(mut v, t, columns, state, spec, g, mut spot, send)
-        if state.lines.len() == 0 && spec.loading { table_waiting(mut v, t, columns, spec, g) }
-        else if state.lines.len() == 0 { table_none(mut v, t, spec) }
+        if state.lines.len() == 0 && spec.loading { v.col("rows", ui.Box { style: v.style(ui.Style { clip_children: spec.fills }), h: high }) { v => table_waiting(mut v, t, columns, spec, g) } }
+        else if state.lines.len() == 0 { v.col("rows", ui.Box { h: high }) { v => table_none(mut v, t, spec) } }
         else if state.list.len() > 0 {
-            let at = state.list[0].shown()
-            v.list("rows", ui.Box { h: .Fixed { pt: spec.tall - head_h } }, at) { v => for ix in at.first..at.end { table_line(mut v, t, columns, state, spec, g, ix, mut spot, cell, send, own) } }
+            let at = if spec.fills { sight.shown(state.list[0]) } else { state.list[0].shown() }
+            v.list("rows", ui.Box { h: if spec.fills { .Fill } else { .Fixed { pt: spec.tall - head_h } } }, at) { v => for ix in at.first..at.end { table_line(mut v, t, columns, state, spec, g, ix, mut spot, cell, send, own) } }
         } else {
             for ix in 0..state.lines.len() { table_line(mut v, t, columns, state, spec, g, ix, mut spot, cell, send, own) }
         }
@@ -1379,7 +1410,10 @@ fn table_grid<Msg>(
     table_bars(mut v, t, state, g, head_h, v.hover_within(home), send)
     v.end(move outer)
     v.on_input { move e => table_reply(false, (if e.kind is .Key { .. } { table_key(e, columns, state, spec, g, home, cell) } else { g.roll.turned(e) }), send) }
+    sight
 }
+
+fn table_high(spec: TableSpec) -> ui.Sizing { if spec.fills { .Fill } else { .Hug } }
 
 /// What the table is, and what stands where the keys do.
 fn table_told(t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, here: TableAt, cell: |u64, u64| -> TableCell) -> str {
@@ -1427,7 +1461,7 @@ fn table_bars<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, g: T
     let (down, aside) = (state.list.len() > 0 && g.roll.y_most > 0.0, g.roll.x_most > 0.5)
     let id = v.scope_id().child("down").child("track")
     if down && (near || g.held == id) {
-        let view = ui.engine.points(state.list[0].view)
+        let view = g.view
         let bar = table_track(p, id, false, view, view + g.roll.y_most, g.roll.y, aside)
         v.col("down", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: 0.0, top, bottom: 0.0 } }) { v =>
             v.stack("track", ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: view } }) { v =>
@@ -1466,10 +1500,10 @@ fn table_thumb<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, b: ui.Box) {
 fn table_dragged(e: ui.InputEvent, bar: TableTrack, grip: f32, g: TableGeo) -> Option<TableEvent> {
     let at = if bar.wide { e.x } else { e.y }
     match e.kind {
-        .Down { button, .. } if button is .Left => .Some(.Hold { id: bar.id, at: .None, grip: if at >= bar.start && at <= bar.start + bar.size { at - bar.start } else { bar.size / 2.0 }, home: g.home })
+        .Down { button, .. } if button is .Left => .Some(.Hold { id: bar.id, at: .None, grip: if at >= bar.start && at <= bar.start + bar.size { at - bar.start } else { bar.size / 2.0 }, home: g.home, seen: g.roll.seen })
         .Move if g.held == bar.id => {
             let to = (at - grip - bar.lead) * bar.per
-            .Some(if bar.wide { TableEvent.Scroll { dx: table_between(to, g.roll.x_most) - g.roll.x, dy: 0.0 } } else { .Scroll { dx: 0.0, dy: table_between(to, g.roll.y_most) - g.roll.y } })
+            .Some(if bar.wide { TableEvent.Scroll { dx: table_between(to, g.roll.x_most) - g.roll.x, dy: 0.0, seen: g.roll.seen } } else { .Scroll { dx: 0.0, dy: table_between(to, g.roll.y_most) - g.roll.y, seen: g.roll.seen } })
         }
         .Up { .. } | .Cancel => .Some(.LetGo)
         _ => g.roll.turned(e)
@@ -1498,17 +1532,19 @@ pub fn data_table<Msg: std.Clone>(
     let cards = !spec.scrolls && !spec.flows && wide > 0.0 && wide <= TABLE_NARROW
     let spot = ui.Id.none()
     let chooser = ui.Id.none()
-    v.stack(key, ui.Box { h: .Hug }) { v =>
-        v.col("wrap", ui.Box { h: .Hug, gap: t.part(raktui.parts.tables.WRAP).row_gap }) { v =>
+    let high = table_high(spec)
+    v.stack(key, ui.Box { h: high }) { v =>
+        v.col("wrap", ui.Box { h: high, gap: t.part(raktui.parts.tables.WRAP).row_gap }) { v =>
             if spec.tools || spec.choose || (cards && (spec.selectable || table_sorts_by(columns, state).len() > 0)) { table_tools(mut v, t, columns, state, spec, wide <= TABLE_NARROW, cards, mut chooser, send, own) }
             let p = t.part(raktui.parts.tables.SURFACE)
-            let d = raktui.open(mut v, t, "surface", p, .Col, ui.Box { h: .Hug }, raktui.Wear { clip: true })
+            let d = raktui.open(mut v, t, "surface", p, .Col, ui.Box { h: high }, raktui.Wear { clip: true })
+            let sight = TableSight {}
             let room = ui.nonneg_f32(wide - p.insets().left - p.insets().right)
             if cards { table_cards(mut v, t, columns, state, spec, room, mut spot, cell, send, own) }
-            else { table_grid(mut v, t, columns, state, spec, room, mut spot, cell, send, own) }
+            else { sight = table_grid(mut v, t, columns, state, spec, room, mut spot, cell, send, own) }
             let n = state.count()
-            if spec.selectable && n > 0 && (spec.bar == .Always || (spec.bar == .WithActions && spec.bulk.len() > 0)) { table_bulk(mut v, t, spec, n, !cards && state.list.len() > 0 && spec.summary.len() == 0, send) }
-            if spec.flows && state.lines.len() > 0 { table_in_sight(mut v, t, state) }
+            if spec.selectable && n > 0 && (spec.bar == .Always || (spec.bar == .WithActions && spec.bulk.len() > 0)) { table_bulk(mut v, t, spec, n, !cards && state.list.len() > 0 && spec.summary.len() == 0 && ui.engine.units(0.5) < state.list[0].rows.total() - sight.view, send) }
+            if spec.flows && state.lines.len() > 0 { table_in_sight(mut v, t, state, sight) }
             if spec.page_size > 0 { table_foot(mut v, t, state, spec, cards && room <= 416.0, send) }
             raktui.close(mut v, move d, p, raktui.Wear { clip: true })
         }

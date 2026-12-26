@@ -8,6 +8,9 @@ struct Page {
     names: Vec<str>
     state: raktui.TableState = raktui.TableState {}
     spec: raktui.TableSpec
+    /// How high and wide the page is, for a table that fills it; 0 for as high as what is in it.
+    room: f32 = 0.0
+    wide: f32 = 900.0
 }
 
 fn columns() -> Vec<raktui.TableColumn> {
@@ -21,7 +24,9 @@ fn columns() -> Vec<raktui.TableColumn> {
 fn value(s: Page, row: u64, col: u64) -> str { if col == 1 { s.names[row].clone() } else if col == 2 { "Ana" } else { "WO-${row + 8}" } }
 
 fn draw(s: Page, mut v: ui.View<Msg>) {
-    v.col("page", ui.Box { w: .Fixed { pt: 900.0 }, h: .Hug, pad: ui.Insets.all(20.0) }) { v =>
+    // The outermost box is as large as the window whatever it says, and what the page leaves of it is padding.
+    let pad = if s.room > 0.0 { ui.Insets { left: 20.0, top: 20.0, right: 1020.0 - s.wide, bottom: 920.0 - s.room } } else { ui.Insets.all(20.0) }
+    v.col("page", ui.Box { w: .Fixed { pt: 900.0 }, h: if s.room > 0.0 { .Fill } else { .Hug }, pad }) { v =>
         raktui.data_table(mut v, s.t, "it", columns(), s.state, s.spec, { row, col => .Text(value(s, row, col)) }, { move ev => .Got { ev: move ev } }) { _v, move _piece => }
         raktui.button(mut v, s.t, "after", "After", raktui.ButtonSpec {}, .Got { ev: .LetGo })
     }
@@ -261,6 +266,63 @@ test "in a long table the row with the keys is all in sight, and only those in s
         let row = at(b).0
         let r = b.w.rect_of(cell_of(true, row, 1)) ?? ui.Rect.zero()
         assert r.h > 0.0 && r.y >= home.y - 0.5
+    }
+}
+
+fn Bench.room(mut b: Bench, h: f32, w: f32 = 900.0) {
+    b.page.room = h
+    b.page.wide = w
+    b.w.invalidate()
+    b.settle()
+}
+
+test "a table fills its box and follows it, and is scrolled as far as what is in sight" {
+    provide { std.sys.Host } {
+        let b = bench(400, raktui.TableSpec { fills: true, page_size: 0, summary: ["All"] })?
+        b.room(600.0)
+        let body = b.w.rect_of(lines(true)) ?? ui.Rect.zero()
+        let after = b.w.rect_of(ui.key("page").child("after")) ?? ui.Rect.zero()
+        let sum = b.w.rect_of(grid().child("all").child("summary")) ?? ui.Rect.zero()
+        // The rows take what the head, the sum and the button leave.
+        assert after.y + after.h == 580.0 && sum.y == body.y + body.h && body.h > 350.0
+        b.focus(grid())
+        b.keys(.End, ui.Mods { ctrl: true })
+        let last = b.w.rect_of(cell_of(true, 399, 1)) ?? ui.Rect.zero()
+        assert at(b).0 == 399 && last.h > 0.0 && last.y + last.h <= sum.y + 0.5 && last.y > sum.y - 60.0
+        // The window grows while the end is in sight: it stays at the foot, with more rows over it.
+        b.room(880.0)
+        let sum = b.w.rect_of(grid().child("all").child("summary")) ?? ui.Rect.zero()
+        let last = b.w.rect_of(cell_of(true, 399, 1)) ?? ui.Rect.zero()
+        assert last.h > 0.0 && last.y + last.h <= sum.y + 0.5 && last.y > sum.y - 60.0
+        // The wheel goes on from what is seen, and from what is kept of it.
+        let (x, y) = b.place(lines(true))
+        let before = last.y
+        b.send(.Wheel { x, y, dy: 0.0 - 30.0 })
+        let last = b.w.rect_of(cell_of(true, 399, 1)) ?? ui.Rect.zero()
+        assert last.y == before + 30.0
+        // It shrinks again, and a page of the keys is as many rows as there are.
+        b.room(300.0)
+        b.keys(.PageUp)
+        let row = at(b).0
+        let body = b.w.rect_of(lines(true)) ?? ui.Rect.zero()
+        let r = b.w.rect_of(cell_of(true, row, 1)) ?? ui.Rect.zero()
+        assert row > 390 && row < 399 && r.y >= body.y - 0.5 && r.y + r.h <= body.y + body.h + 0.5
+        // Three rows: the surface still goes down to the foot, and there is nothing to scroll.
+        b.page.state.only = .Some([0, 1, 2])
+        b.page.state.stale = true
+        b.page.arrange()
+        b.room(600.0)
+        let three = b.w.rect_of(lines(true)) ?? ui.Rect.zero()
+        b.send(.Move { x, y: three.y + 10.0 })
+        assert three.h > 350.0 && b.w.rect_of(cell_of(true, 0, 1)) is .Some(_) && b.w.rect_of(grid().child("down").child("track")) is .None
+        // Too narrow for columns: the cards scroll in the same box.
+        b.page.state.only = .None
+        b.page.state.stale = true
+        b.page.arrange()
+        b.room(600.0, 380.0)
+        let cards = b.w.rect_of(ui.key("page").child("it").child("wrap").child("surface").child("in").child("cards")) ?? ui.Rect.zero()
+        let after = b.w.rect_of(ui.key("page").child("after")) ?? ui.Rect.zero()
+        assert cards.h > 300.0 && after.y + after.h == 580.0
     }
 }
 

@@ -99,6 +99,8 @@ pub struct TableState {
     pub groups: Vec<TableGroup> = []
     /// One while the body is taller than it may be: which lines are in sight.
     pub list: Vec<ui.VList> = []
+    /// How high the rows' place was at the last event, of a table that fills its box; 0 before one.
+    seen: f32 = 0.0
     /// Where a Shift press reaches from.
     anchor: Option<u64> = .None
     /// Where the keys stand; its line's place among the lines when it was last looked for.
@@ -142,7 +144,8 @@ pub enum TableEvent {
     Expand { row: u64 }
     Fold { group: u64 }
     Page { to: u64 }
-    Scroll { dx: f32, dy: f32 }
+    /// `seen` here and below is how high the rows' own place was drawn, where the table fills its box; otherwise 0.
+    Scroll { dx: f32, dy: f32, seen: f32 = 0.0 }
     /// 0 for the column's own width again.
     Width { col: u64, to: f32 }
     /// Just as wide as what is in it.
@@ -159,9 +162,9 @@ pub enum TableEvent {
     Commit { to: ui.Id, next: Option<TableNext> }
     Leave { to: ui.Id }
     /// The keys go to another cell, with the columns scrolled so far that it is seen; `reach` ticks the rows on the way.
-    At { at: TableAt, reach: bool, along: f32, home: ui.Id }
+    At { at: TableAt, reach: bool, along: f32, home: ui.Id, seen: f32 = 0.0 }
     /// The pointer takes hold of what `id` is, `x` or `y` into it; an event of its own follows, or `LetGo`.
-    Hold { id: ui.Id, at: Option<TableAt>, grip: f32, home: ui.Id }
+    Hold { id: ui.Id, at: Option<TableAt>, grip: f32, home: ui.Id, seen: f32 = 0.0 }
     LetGo
     /// A column is carried by its head, with the columns scrolled `along`, and set down.
     Carry { carry: TableCarry, along: f32 }
@@ -241,6 +244,9 @@ pub struct TableSpec {
     pub flows: bool = false
     /// The most the table's columns and rows may stand high; past it the rows scroll under the head. 0 for as high as they are.
     pub tall: f32 = 512.0
+    /// It is as high as the box it stands in instead, and follows the window: its rows scroll between a head and a foot that stay. That box has a
+    /// height of its own, as one that is `.Fill` in the page has, and no `v.scroll` round it. `tall` only counts until the first frame is drawn.
+    pub fills: bool = false
     /// About how high what an open row shows is, for a table that scrolls.
     pub extra_h: f32 = 40.0
     /// Rows are on their way: placeholders hold the table's shape.
@@ -472,14 +478,15 @@ fn TableState.measure(mut s: TableState, t: raktui.Theme, spec: TableSpec) {
     let d = spec.density.ix()
     let row = t.part(raktui.parts.tables.TR_COMPACT.plus(d)).h
     let group = t.part(raktui.parts.tables.GROUP_ROW).h + 0.5
-    if spec.tall <= 0.0 {
+    if spec.tall <= 0.0 && !spec.fills {
         s.list = []
         return
     }
-    let tall = spec.tall - t.part(raktui.parts.tables.TH_COMPACT.plus(d)).h
+    let tall = if spec.fills && s.seen > 0.0 { s.seen } else { table_guess(t, spec) }
     let sum: f32 = 0.0
     for line in s.lines { sum += match line { .Row { .. } => row, .Extra { .. } => spec.extra_h, .Group { .. } => group } }
-    if sum <= tall + 0.5 {
+    // How much there is to see is only known as it is drawn.
+    if !spec.fills && sum <= tall + 0.5 {
         s.list = []
         return
     }
@@ -489,6 +496,18 @@ fn TableState.measure(mut s: TableState, t: raktui.Theme, spec: TableSpec) {
     let list = ui.VList.from(s.lines.len(), 0, heights, heads, tall, row * 4.0)
     let _ = list.scroll_to(was)
     s.list = [move list]
+}
+
+/// How high the rows' place is as far as the spec knows.
+fn table_guess(t: raktui.Theme, spec: TableSpec) -> f32 { std.num.max<f32>(spec.tall - t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix())).h, 1.0) }
+
+/// Takes over how high the rows' place was drawn, and what that does to how far they are scrolled.
+fn TableState.sees(mut s: TableState, h: f32) {
+    if h <= 0.0 { return }
+    s.seen = h
+    if s.list.len() == 0 { return }
+    s.list[0].view = ui.engine.units(h)
+    let _ = s.list[0].scroll_to(s.list[0].offset())
 }
 
 /// Scrolls a list that scrolls until a line is all in sight.
@@ -605,6 +624,12 @@ pub fn TableState.take(mut s: TableState, columns: Vec<TableColumn>, spec: Table
         if !s.held.is_none() { s.aim = s.home }
         s.held = ui.Id.none()
     }
+    match ev {
+        .Scroll { seen, .. } => s.sees(seen)
+        .At { seen, .. } => s.sees(seen)
+        .Hold { seen, .. } => s.sees(seen)
+        _ => ()
+    }
     match move ev {
         .Sort { col } => s.order_by(match s.sort {
             .Some(by) => if by.col != col { .Some(TableSort { col }) } else if by.down { .None } else { .Some(TableSort { col, down: true }) }
@@ -646,7 +671,7 @@ pub fn TableState.take(mut s: TableState, columns: Vec<TableColumn>, spec: Table
                 s.stale = true
             }
         }
-        .Scroll { dx, dy } => {
+        .Scroll { dx, dy, .. } => {
             s.along = ui.nonneg_f32(s.along + dx)
             if s.list.len() > 0 { let _ = s.list[0].scroll_by(dy) }
         }
@@ -700,7 +725,7 @@ pub fn TableState.take(mut s: TableState, columns: Vec<TableColumn>, spec: Table
             s.editing = .None
             s.aim = to
         }
-        .At { at, reach, along, home } => {
+        .At { at, reach, along, home, .. } => {
             let was = s.at
             s.at = .Some(at)
             s.along = along
@@ -709,7 +734,7 @@ pub fn TableState.take(mut s: TableState, columns: Vec<TableColumn>, spec: Table
             if !reach { s.anchor = .None }
             else if spec.selectable && at.line is .Some(.Row { row }) && was is .Some(TableAt { line: .Some(.Row { row: from }), .. }) { s.stretch(from, row) }
         }
-        .Hold { id, at, grip, home } => {
+        .Hold { id, at, grip, home, .. } => {
             s.held = id
             s.grip = grip
             s.home = home

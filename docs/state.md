@@ -191,7 +191,8 @@ fn Page.arrange(mut s: Page, t: raktui.Theme) {
 
 where `value` is what a column sorts by, `raktui.TableValue`: `.Text(p.name.clone())`, `.Number(p.litres)`, or `.None` for a cell with nothing in it.
 
-`examples/table` is one with everything a table does.
+`examples/table` is one of a hundred thousand rows. With `fills: true` in the spec a table takes the height its box leaves, as the page of a window does,
+and its rows scroll under a head that stays.
 
 ## A table at its source
 
@@ -289,6 +290,25 @@ and shows nothing while the source answers.
 A change is all of the record, so a newer one takes the place of an older one that still waits, and sending one twice does no harm.
 Where it would, a payment say, let the source tell them apart by the number each has. Two people who change the same record: the last
 one stands, unless your source compares.
+
+### Opening with what was seen last
+
+An app that starts without a connection has nothing to show, unless it kept some. `raktui.LongTable.to_keep` gives the first rows of the list the app
+begins with, each time they come anew; keep them beside the unsent changes, and `open` the table with them the next time:
+
+```blood
+// At the end of `on`.
+if s.orders.to_keep() is .Some(rows) { wants.write("rows", .KeepRows { rows }) }
+```
+
+```blood
+// The answer to what `.Start` asked the device for.
+.Ok(.Kept { unsent, rows }) => { s.unsent.open(unsent.clone()); s.orders.open(t, spec(), rows.clone()) }
+```
+
+They show at once, with a connection too, until the source has said what there is now. When it cannot be reached they stay, with the trouble over them, and
+can be edited like any others. Rows that come after the source's answer, or were kept of a list in another order, are let go. In a browser this
+is for a page that is open or was loaded: the page itself still comes from its server.
 
 ## When others change something
 
