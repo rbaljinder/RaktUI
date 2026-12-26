@@ -66,6 +66,8 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **Works again**
 
+- The initials on a comment's pin turn over with it under the pointer: in the look Blood they were black on black.
+- How much of a bar is empty is seen in every look of our own by day. In Arcade it was the colour of the page.
 - Typed words and the hint before them stand in the middle of a tall field with something beside them (Ichor's large ones), and at one height in
   `raktui.range_grid`'s filters, whose boxes have their foot again.
 - A cell of `raktui.range_grid` that is being written in keeps its words where they were, on one colour from edge to edge.
