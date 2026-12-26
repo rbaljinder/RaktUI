@@ -26,7 +26,8 @@ pub enum Block {
     Fold { key: u64, title: Vec<Span>, open: bool, blocks: Vec<Block> }
     Rule
 }
-pub struct Item { done: Option<bool>, blocks: Vec<Block> }
+/// `nth` tells an item with a box from the others: 0 for the first box in the text.
+pub struct Item { done: Option<bool>, nth: u64 = 0, blocks: Vec<Block> }
 
 /// The blocks of `text`. With `breaks`, a new line in the text is one on screen too, as in GitHub's comments.
 pub fn parse(text: str, breaks: bool) -> Vec<Block> {
@@ -50,7 +51,64 @@ pub fn parse(text: str, breaks: bool) -> Vec<Block> {
         lines.push(move line)
     }
     let links = addresses(mut lines)
-    blocks(lines, breaks, links, 0)
+    let n: u64 = 0
+    numbered(blocks(lines, breaks, links, 0), mut n)
+}
+
+/// `all` with its boxes numbered in their order, the first with `n`.
+priv fn numbered(move all: Vec<Block>, mut n: u64) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for b in move all {
+        out.push(match move b {
+            .List { first, loose, items } => {
+                let kept: Vec<Item> = []
+                for it in move items {
+                    let Item { done, blocks, .. } = move it
+                    let nth = n
+                    if done is .Some(_) { n += 1 }
+                    kept.push(Item { done, nth, blocks: numbered(move blocks, mut n) })
+                }
+                .List { first, loose, items: move kept }
+            }
+            .Quote { kind, blocks } => .Quote { kind: move kind, blocks: numbered(move blocks, mut n) }
+            .Fold { key, title, open, blocks } => .Fold { key, title: move title, open, blocks: numbered(move blocks, mut n) }
+            other => move other
+        })
+    }
+    out
+}
+
+/// Whether each box in `all` is ticked, in their order.
+priv fn boxes(all: Vec<Block>, mut out: Vec<bool>) {
+    for b in all {
+        match b {
+            .List { items, .. } => for it in items {
+                if it.done is .Some(d) { out.push(d) }
+                boxes(it.blocks, mut out)
+            }
+            .Quote { blocks, .. } => boxes(blocks, mut out)
+            .Fold { blocks, .. } => boxes(blocks, mut out)
+            _ => {}
+        }
+    }
+}
+
+/// `text` with the box `nth` ticked, or no longer so, and every other letter as it was.
+pub fn ticked(text: str, nth: u64) -> str {
+    let want: Vec<bool> = []
+    boxes(parse(text, false), mut want)
+    if nth >= want.len() { return text.clone() }
+    want[nth] = !want[nth]
+    // What looks like a box may be code, or in a comment: the one to turn is that which, once turned, is read as asked for.
+    for at in 0..text.len() {
+        if text.byte(at) != '[' || at + 2 >= text.len() || text.byte(at + 2) != ']' { continue }
+        let turned = if text.byte(at + 1) == ' ' { "x" } else if text.byte(at + 1) == 'x' || text.byte(at + 1) == 'X' { " " } else { continue }
+        let out = "${text[0..at + 1]}$turned${text[at + 2..text.len()]}"
+        let got: Vec<bool> = []
+        boxes(parse(out, false), mut got)
+        if got == want { return out }
+    }
+    text.clone()
 }
 
 /// Links that are named in the text and written down at its end: `[name]: https://…`.

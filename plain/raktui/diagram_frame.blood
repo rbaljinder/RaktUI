@@ -18,6 +18,8 @@ pub struct DiagramState {
     pub y: f32 = 0.0
     /// Where it was when a drag began.
     from: Option<(f32, f32)> = .None
+    /// Counts the ways it is moved by hand; to a step nearer or further it slides.
+    jumps: u64 = 0
 }
 
 @derive(Show)
@@ -27,8 +29,8 @@ pub enum DiagramAct {
     Copy { source: str }
     /// Keeps it as a file, whole.
     Save
-    /// `by` times as large; what is at the point `x`, `y` from the middle stays there.
-    Zoom { by: f32, x: f32, y: f32 }
+    /// `by` times as large; what is at the point `x`, `y` from the middle stays there. `held` while fingers say how large.
+    Zoom { by: f32, x: f32, y: f32, held: bool = false }
     /// So many times as large as it fits.
     Size { to: f32 }
     Fit
@@ -51,12 +53,13 @@ const DIAGRAM_VIEW: str = "diagram-view"
 
 /// Does what someone did, from inside an app's `on`.
 pub fn DiagramState.take(mut s: DiagramState, mut t: raktui.Theme, act: DiagramAct) {
+    if !(act is .Zoom { held: false, .. } | .Size { .. } | .Fit) { s.jumps += 1 }
     match act {
         .Open { source } => s = DiagramState { open: .Some(source.clone()) }
         .Close => s = DiagramState {}
         .Copy { source } => t.clip(source)
         .Save => { s.fit(); t.save_svg(DIAGRAM_VIEW, "diagram.svg") }
-        .Zoom { by, x, y } => s.near(s.zoom * by, x, y)
+        .Zoom { by, x, y, .. } => s.near(s.zoom * by, x, y)
         .Size { to } => s.near(to, 0.0, 0.0)
         .Fit => s.fit()
         .Pan { dx, dy } => { s.x += dx; s.y += dy }
@@ -142,6 +145,10 @@ pub fn diagram_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: 
     let fit = std.f32.min(std.f32.min((seen.0 - gap * 2.0) / std.f32.max(d.w, 1.0), (seen.1 - gap * 2.0) / std.f32.max(d.h, 1.0)), 2.0)
     let fit = std.f32.max(fit, 0.02)
     let scale = fit * state.zoom
+    // By another name a spring begins anew, where it is asked to be.
+    let zoom = v.spring("zoom/${state.jumps}", state.zoom, EASE_STEP)
+    let (x, y) = (v.spring("x/${state.jumps}", state.x, EASE_STEP), v.spring("y/${state.jumps}", state.y, EASE_STEP))
+    let near = fit * zoom
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: DIAGRAM_HEAD + 4.0 }, align: .Center, gap: t.space(.S1) }) { v =>
         raktui.text_in(mut v, "title", t.text(.Md, .Semibold), title, .Fill, t.ink())
         let quiet = raktui.ButtonSpec { variant: .Ghost, size: .Sm }
@@ -153,7 +160,7 @@ pub fn diagram_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: 
         raktui.icon_button(mut v, t, "close", t.say("Close"), raktui.icons.X, quiet, on(DiagramAct.Close))
     }
     v.stack("view", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { v =>
-        let at = DiagramAt { scale, x: (seen.0 - d.w * scale) / 2.0 + state.x, y: (seen.1 - d.h * scale) / 2.0 + state.y }
+        let at = DiagramAt { scale: near, x: (seen.0 - d.w * near) / 2.0 + x, y: (seen.1 - d.h * near) / 2.0 + y }
         diagram_drawn(mut v, t, DIAGRAM_VIEW, d, seen.0, seen.1, at, ground)
     }
     v.describe(0u8, diagram_said(t, d))
@@ -169,7 +176,7 @@ pub fn diagram_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: 
         match ev.kind {
             .Wheel { dx, dy, precise } => {
                 if precise && !ev.mods.cmd && !ev.mods.ctrl { .Send(on(DiagramAct.Pan { dx: 0.0 - dx, dy: 0.0 - dy })) }
-                else { .Send(on(DiagramAct.Zoom { by: std.f32.max(0.7, std.f32.min(1.4, 1.0 - dy * 0.006)), x, y })) }
+                else { .Send(on(DiagramAct.Zoom { by: std.f32.max(0.7, std.f32.min(1.4, 1.0 - dy * 0.006)), x, y, held: precise })) }
             }
             .Down { button, clicks } => if button == .Left && clicks == 2 { .Send(on(DiagramAct.Zoom { by: 1.6, x, y })) } else { .Pass }
             _ => .Pass

@@ -14,6 +14,8 @@ raktui.markdown(mut v, t, "answer", s.text, s.read, raktui.MarkdownSpec { live: 
 
 - Headings, lists in lists, boxes that are ticked, tables, quotes, notes (`> [!TIP]`), code in its colours, folds (`<details>`), links, and
   Mermaid in a block of code that says so.
+- With `ticks` the boxes can be ticked. The text is yours, so the change is too:
+  `if act is .Tick { nth } { s.text = raktui.markdown_ticked(s.text, nth) }`. Everything else in it stays as it was written.
 - `live` is for text that is still being written. A bold word without its end, half a link or half a table never shows its marks.
 - Links to the web open. An app with links of its own looks at `.Follow { to }` before it hands the act on.
 - Pictures are links to them. The HTML people do use in Markdown is read as what it means, and the rest is left out.

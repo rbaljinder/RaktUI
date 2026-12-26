@@ -18,6 +18,7 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
   `fn town<Msg: std.Storable>(…)`. Without it: "no impl of `std.Storable` for `Msg`", or "`v` borrows … here". A message type of your own needs nothing.
 - A place with a protocol of its own has its layers under `Http`: `OrdersApi.Http.App` and `OrdersApi.Http.Client`, where they were `OrdersApi.App` and `OrdersApi.Client`.
 - What goes to a `mut` argument has a name first: `let w = window()?`, then `press(mut w)`.
+- `Wheel` of `raktui.easel.Act` has a field `notch`, and `Zoom` of `raktui.DiagramAct` one called `held`. Both may be left out.
 - `Scroll`, `At` and `Hold` of `raktui.TableEvent` have a field `seen`: an app that takes one apart by its fields ends the pattern with `..`, as
   `.Scroll { dx, dy, .. }`. One that hands events to `take`, as most do, changes nothing.
 - `raktui.TableCell` has `Waiting`, for a row that is not here yet, which a `match` over it has to name: `.Waiting => …`.
@@ -26,6 +27,10 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 - `raktui.TableSpec.fills`: the table is as high as the box it stands in and follows the window, its rows scrolling between a head and a foot that stay.
   On a phone its cards scroll there. `tall` is still the way to say a height.
+- `raktui.MarkdownSpec.ticks`: the boxes in a list can be ticked, and `raktui.markdown_ticked` puts that into the text. `raktui.MarkdownAct` has `Tick`.
+- The Blood look: a button that does harm is red words on a plate of ink, and no longer nearly the red of the main one beside it.
+- Zooming a whiteboard or a large diagram by a step, with its buttons, a key or a mouse's wheel, slides there; two fingers are followed as they move.
+- Words in _italics_ in Markdown lean, in the look's own letters; they were only a little heavier. `raktui.Theme.italic` gives the letters.
 - `raktui.LongTable.to_keep` and `open`: the first rows of a list are kept on the device, and shown at the next start until the source answers.
 - `raktui.date_ok(day, min, max)`: whether what a date field holds is a day the form can take. `raktui.date_iso` and `date_of` go from a count of days to a
   day and back. docs/state.md has a part on forms, and one on a table held in memory.

@@ -15,6 +15,8 @@ pub struct WhiteboardState {
     told: str = ""
     /// Whether all of it is still to be shown, once it is known how large the window on it is.
     fresh: bool = true
+    /// Counts what is done to it but for steps nearer or further, to which it slides.
+    jumps: u64 = 0
     /// Which of its slides is shown while it is presented, from 0.
     pub slide: Option<u64> = .None
     /// The names of the pictures that were put on it from files since the app last looked, as its sheet has them. To keep one beside the sheet,
@@ -116,6 +118,7 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
     match move act {
         .Do { what, at } => {
             s.settle(at)
+            if !what.steps() { s.jumps += 1 }
             let passing = what is .Move { .. } || what is .Wheel { .. } || what is .Up
             if s.easel.writing != 0 && !passing { s.easel.wrote(s.draft.text.clone(), at.said.x, at.said.y) }
             if !passing { s.why = "" }
@@ -187,6 +190,7 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
         }
         .Save { at } => {
             s.settle(at)
+            s.jumps += 1
             s.easel.picked = []
             s.easel.act(.Whole)
             t.save_svg(EASEL_SHEET, "${s.file()}.svg")
@@ -386,22 +390,37 @@ pub fn whiteboard<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, t: raktui.
     } else { easel_all(mut v, t, key, state, state.easel, spec, at, on, above) }
 }
 
+const EASE_STEP: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { duration: 0.22, bounce: 0.0 }, exit: ui.motion.Spring { duration: 0.22, bounce: 0.0 } }
+
+/// `e` on its way to where it is, after a step nearer or further; none once it is there. Both its corner and what a point of the screen is on
+/// the sheet go straight there, so that what is under the pointer stays under it.
+fn easel_way<Msg>(mut v: ui.View<Msg>, state: WhiteboardState, e: raktui.easel.Easel) -> Option<raktui.easel.Easel> {
+    // A spring begins where it is first asked for, so one by another name is there at once.
+    let name = "${state.jumps}/${e.room.x}/${e.room.y}/${e.sheet.shapes.len()}"
+    let far = v.spring("far/$name", 1.0 / e.zoom, EASE_STEP)
+    let x = v.spring("left/$name", e.at.x, EASE_STEP)
+    let y = v.spring("top/$name", e.at.y, EASE_STEP)
+    if (far == 1.0 / e.zoom && x == e.at.x && y == e.at.y) || e.writing != 0 || far <= 0.0 { return .None }
+    .Some(e.seen_from(raktui.easel.Pt { x, y }, 1.0 / far))
+}
+
 fn easel_all<Msg: std.Clone + std.Storable>(
     mut v: ui.View<Msg>, t: raktui.Theme, key: str, state: WhiteboardState, e: raktui.easel.Easel, spec: WhiteboardSpec, at: EaselPlace, on: |move WhiteboardAct| -> Msg,
     above: |mut ui.View<Msg>| -> (),
 ) {
+    let shown = easel_slide(state)
+    let way: Option<raktui.easel.Easel> = if shown is .None { easel_way(mut v, state, e) } else { .None }
     let ground = t.ground()
     let sides = raktui.upright(mut v)
     let style = v.style(ui.Style { bg: .Some(ground), clip_children: true })
     let all = v.open_stack(key, ui.Box { style, w: .Fill, h: .Fill })
     let sheet = v.open_stack("board", ui.Box { style: sides, w: .Fill, h: .Fill })
     v.describe(0u8, easel_told(t, e.sheet, spec))
-    if spec.dots { easel_dots(mut v, t, e, at.room, ground) }
+    if spec.dots { if way is .Some(w) { easel_dots(mut v, t, w, at.room, ground) } else { easel_dots(mut v, t, e, at.room, ground) } }
     let ink = v.open_stack(EASEL_SHEET, ui.Box { w: .Fill, h: .Fill })
-    easel_shapes(mut v, t, e, at.room, ground)
+    if way is .Some(w) { easel_shapes(mut v, t, w, at.room, ground) } else { easel_shapes(mut v, t, e, at.room, ground) }
     v.end(move ink)
-    let shown = easel_slide(state)
-    if !spec.read_only && shown is .None { easel_marks(mut v, t, e, ground) }
+    if !spec.read_only && shown is .None { if way is .Some(w) { easel_marks(mut v, t, w, ground) } else { easel_marks(mut v, t, e, ground) } }
     if e.writing != 0 { easel_typing(mut v, t, state, at, ground, on) }
     v.end(move sheet)
     v.on_input { move ev => easel_heard(state, spec, at, ev, on) }
@@ -409,7 +428,7 @@ fn easel_all<Msg: std.Clone + std.Storable>(
     raktui.grab(mut v, .Any)
     if e.sheet.shapes.len() == 0 && e.writing == 0 && e.doing is .Nothing && !spec.read_only { easel_empty(mut v, t, spec, spec.begins && (e.tool == .Pick || e.tool == .Hand), at, on) }
     if shown is .Some((ix, _)) { easel_showing(mut v, t, ix, state.easel.sheet.slides().len(), at, on) } else {
-        easel_pins(mut v, t, e, spec, at, on)
+        if way is .Some(w) { easel_pins(mut v, t, w, spec, at, on) } else { easel_pins(mut v, t, e, spec, at, on) }
         easel_head(mut v, t, e, spec, at, on, above)
         if t.live.held == at.root { easel_welcome(mut v, t, at.room) }
         easel_foot(mut v, t, state, e, spec, at, on)
@@ -934,7 +953,7 @@ fn easel_heard<Msg>(state: WhiteboardState, spec: WhiteboardSpec, place: EaselPl
         }
         .Up { .. } => .Some(.Up)
         .Cancel => .Some(.Cancel)
-        .Wheel { dx, dy, .. } => .Some(.Wheel { dx, dy, zoom: m.cmd || m.ctrl, at })
+        .Wheel { dx, dy, precise } => .Some(.Wheel { dx, dy, zoom: m.cmd || m.ctrl, at, notch: !precise })
         .KeyUp { key, .. } => if key == .Space { return .Send(on(WhiteboardAct.Held(false))) } else { .None }
         .Key { key, .. } => {
             if key == .Space { return if state.held { .Take } else { .Send(on(WhiteboardAct.Held(true))) } }
@@ -979,7 +998,7 @@ fn easel_key(e: raktui.easel.Easel, key: ui.KeyIn, m: ui.Mods, read_only: bool) 
             let by: f32 = if m.shift { 10.0 } else { 1.0 }
             let (dx, dy): (f32, f32) = match key { .Left => (0.0 - by, 0.0), .Right => (by, 0.0), .Up => (0.0, 0.0 - by), _ => (0.0, by) }
             // With nothing picked they move the board.
-            if e.picked.len() == 0 || read_only { return .Some(.Wheel { dx: dx * 40.0, dy: dy * 40.0, zoom: false, at: raktui.easel.Pt { x: 0.0, y: 0.0 } }) }
+            if e.picked.len() == 0 || read_only { return .Some(.Wheel { dx: dx * 40.0, dy: dy * 40.0, zoom: false, at: raktui.easel.Pt { x: 0.0, y: 0.0 }, notch: true }) }
             .Some(.Nudge { dx, dy })
         }
         .Char { ch } => {
