@@ -8,6 +8,16 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **Something else to write**
 
+- RaktUI is written for Blood 0.0.23. In your app's folder: name the new commit of RaktUI in `package.blood`, then
+
+      blood toolchain use 0.0.23
+      blood pkg update
+
+  In a checkout of RaktUI only `blood pkg fetch`, once. The old `.blood` folder is no longer used, and can go.
+- A function of yours that is generic in its message and hands it to a field, a picker or an editor says that the message can be kept:
+  `fn town<Msg: std.Storable>(…)`. Without it: "no impl of `std.Storable` for `Msg`", or "`v` borrows … here". A message type of your own needs nothing.
+- A place with a protocol of its own has its layers under `Http`: `OrdersApi.Http.App` and `OrdersApi.Http.Client`, where they were `OrdersApi.App` and `OrdersApi.Client`.
+- What goes to a `mut` argument has a name first: `let w = window()?`, then `press(mut w)`.
 - `raktui.TableCell` has `Waiting`, for a row that is not here yet, which a `match` over it has to name: `.Waiting => …`.
 
 **New**
@@ -54,6 +64,9 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **Works again**
 
+- Typed words and the hint before them stand in the middle of a tall field with something beside them (Ichor's large ones), and at one height in
+  `raktui.range_grid`'s filters, whose boxes have their foot again.
+- A cell of `raktui.range_grid` that is being written in keeps its words where they were, on one colour from edge to edge.
 - In a browser, what was cut or copied can be pasted at once. Pasted within a moment, it was what had been on the clipboard before.
 - A drawing kept with `save_svg` leaves out what lies over it, such as a tooltip or an app's own buttons.
 - The count beside the open page in a sidebar is read in looks that fill that row with a strong colour.

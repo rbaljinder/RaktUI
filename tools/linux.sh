@@ -9,9 +9,9 @@ $SUDO apt-get install -y -qq --no-install-recommends clang-20 lld-20 curl unzip 
     python3-pil
 work=$(mktemp -d)
 cd "$work"
-if [ ! -x "$HOME/.blood/toolchains/v0.0.22/blood" ]; then
-    curl --retry 5 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/v0.0.22/tools/install/install.sh
-    sh install.sh --version 0.0.22
+if [ ! -x "$HOME/.blood/toolchains/v0.0.23/blood" ]; then
+    curl --retry 5 --retry-all-errors -fsSLO https://github.com/anomalyco/blood/raw/v0.0.23/tools/install/install.sh
+    sh install.sh --version 0.0.23
 fi
 if [ ! -e /usr/local/lib/libwgpu_native.so ]; then
     # The Python binding carries the library and its headers, built for Linux.

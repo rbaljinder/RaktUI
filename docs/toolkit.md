@@ -48,7 +48,7 @@ different:
 
 `raktui.live`, `raktui.news` and `raktui.sql` are for RaktUI's own toolkit for now.
 
-**On Linux**, Blood 0.0.22 does not compile its own `ui` as a fetched package where the development files of Wayland or X11 are installed: it
+**On Linux**, Blood 0.0.23 does not compile its own `ui` as a fetched package where the development files of Wayland or X11 are installed: it
 turns inline assembly off for fetched packages, and `ui` uses some there. Without those files it builds, and opens no window. To have
 windows on Linux, copy `pkg/abi` and `pkg/ui` from Blood's repository and `plain/raktui` from here into your workspace, and leave `source`
 out of what names them. A Mac has no such trouble.
