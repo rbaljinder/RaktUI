@@ -43,9 +43,13 @@ if parts:
     print(components.make(out, page, book, mark, icon), 'component pages')
 if (out / 'pictures/window').exists():
     print(looks.make(out, page, mark, icon), 'looks')
+    # Without this the host answers every address with the first page.
+    (out / '404.html').write_text(components.page(page, 'Nothing here · RaktUI', 'There is no page at this address.', '/404', looks.CSS,
+        '<h1>Nothing here</h1>\n<p class="lead">There is no page at this address. It may have moved, or a letter went missing.</p>\n<a class="press" href="/" style="margin-top:24px">To the first page</a>', mark, icon))
 (out / 'index.html').write_text(page.replace('@@PARTS@@', '' if parts else 'hidden'))
 # A page that has the window to itself stands beside the site's own, so what it names is in app/.
-def whole(source, name, *turns):
+def whole(source, name, module, *turns):
+    turns = (('const SIZE = 0', f'const SIZE = {(web / module).stat().st_size}'), *turns)
     text = (web / source).read_text()
     for was, now in turns:
         assert was in text, was
@@ -59,8 +63,8 @@ if live:
     with concurrent.futures.ProcessPoolExecutor(3) as at_once: list(at_once.map(pressed, apps))
     (out / '_routes.json').write_text(json.dumps({'version': 1, 'include': ['/api/*', *(f'/app/{a}.wasm' for a in apps)], 'exclude': []}))
     for part in ('js', 'assets'): shutil.copytree(web / part, out / 'app' / part)
-    whole('index.html', 'dropinn.html')
+    whole('index.html', 'dropinn.html', 'centre.wasm')
     if asks:
-        whole('index.html', 'assistant.html', ("asked.get('app') ?? 'centre'", "'ask'"), ('<title>Drop Inn</title>', "<title>Drop Inn's assistant, a demo</title>"))
+        whole('index.html', 'assistant.html', 'ask.wasm', ("asked.get('app') ?? 'centre'", "'ask'"), ('<title>Drop Inn</title>', "<title>Drop Inn's assistant, a demo</title>"))
     if panel:
-        whole('showcase.html', 'bloodpanel.html')
+        whole('showcase.html', 'bloodpanel.html', 'showcase.wasm')

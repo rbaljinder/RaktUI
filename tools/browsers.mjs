@@ -17,7 +17,7 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applic
 const server = createServer((ask, answer) => {
   const file = join(root, normalize(decodeURIComponent(new URL(ask.url, 'http://x').pathname)))
   if (!existsSync(file) || statSync(file).isDirectory()) return answer.writeHead(404).end()
-  answer.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream' })
+  answer.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream', 'content-length': statSync(file).size })
   createReadStream(file).pipe(answer)
 })
 await new Promise(done => server.listen(0, '127.0.0.1', done))
@@ -73,6 +73,7 @@ async function started() {
 }
 await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial&mode=light`)
 await started()
+await expect('a first visit sees how much has come', 1, () => page.evaluate(() => document.querySelector('progress').value))
 await expect('starts empty', 'Name ; notes ; ticks 0; found 0', label)
 
 // Whether the page keeps a key from the browser.

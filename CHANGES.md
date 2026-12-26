@@ -22,6 +22,8 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **New**
 
+- In the browser the page shows how much of the app has come, on a first visit. An `index.html` you have from before has no such bar: take over what
+  `web/index.html` does with `onfetch`, if you want it.
 - `raktui.LongTable`: a table as long as its source, whose rows come as they are scrolled to. `TableSpec.flows` is what it draws with.
 - `raktui.Outbox`: changes made without a connection show, are kept on the device and sent later, with `raktui.unsent_notice` to say so.
   `raktui.sql.keep` and `kept` hold a text of the app's own in its database.

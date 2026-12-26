@@ -24,6 +24,9 @@
 //
 // tells the app what nobody in it asked for, as when a server sends a change: its export `page_told` is given both.
 //
+// `onfetch` is told while the module comes how many bytes there are, and how many there will be, or 0 where the server does not say: for a
+// bar on the page. Give it on a first visit only, as a browser keeps what it made of the module only where nobody counts.
+//
 // `where` says from which address a file is fetched, given its path: `path => names[path] ?? path`.
 
 import { lacks, module as compiled } from './able.js'
@@ -35,7 +38,7 @@ import { placed, where as from } from './where.js'
 const DENSITIES = ['compact', 'comfortable', 'spacious']
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 
-export async function open(canvas, { wasm, assets, look, palette, dark = false, density = 'comfortable', embedded = false, keys = '', link = null, work = null, hands: own = null, where = null, onlook = () => {}, onground = null, onlink = () => {}, onfail = e => { throw e } }) {
+export async function open(canvas, { wasm, assets, look, palette, dark = false, density = 'comfortable', embedded = false, keys = '', link = null, work = null, hands: own = null, onfetch = null, where = null, onlook = () => {}, onground = null, onlink = () => {}, onfail = e => { throw e } }) {
   const lack = lacks()
   if (lack) throw Error(lack)
   if (where) placed(where)
@@ -64,7 +67,7 @@ export async function open(canvas, { wasm, assets, look, palette, dark = false, 
   const view = host(canvas, { wake, embedded, keys, hands, disk, quit: () => { dead = true } })
 
   const [{ module, instance }, first] = await Promise.all([
-    compiled(wasm).then(async module => ({ module, instance: await WebAssembly.instantiate(module, view.imports(module)) })),
+    compiled(wasm, onfetch).then(async module => ({ module, instance: await WebAssembly.instantiate(module, view.imports(module)) })),
     disk.look(look, dark),
     dressed ? disk.cells() : null,
   ])

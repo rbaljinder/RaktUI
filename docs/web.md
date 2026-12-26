@@ -73,6 +73,9 @@ stands, `page_go` takes it where an address says, and `index.html` puts the two 
       const names = await (await fetch('names.json')).json()
       const app = await open(canvas, { …, where: path => names[path] ?? path })
 
+While the module comes `open` tells `onfetch` how many bytes there are and how many there will be, 0 where the server presses it and so cannot
+say. `index.html` draws a bar of it on a first visit. If your server presses what it sends, put the module's length in `SIZE` there.
+
 Where a browser cannot run it, `open` fails with a sentence that says what is missing, and `index.html` and `showcase.html` show it.
 
 ## Fingers

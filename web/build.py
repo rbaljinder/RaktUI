@@ -207,8 +207,15 @@ def around(out, given=ASSETS):
     fonts(assets / "fonts", ROOT / ".artifacts/web-fonts" if given != ROOT / "assets" else out.parent / "web-fonts")
 
 
+def has_blood():
+    """Says what to do where the compiler is not found."""
+    if not shutil.which("blood"):
+        sys.exit("There is no `blood` on the path. README.md says under \"Try it\" how to get it, and where it lies once installed.")
+
+
 def module(package, to, root=ROOT):
     """Builds the package of a page into one WebAssembly module."""
+    has_blood()
     env = dict(os.environ)
     if shutil.which("clang-20"):
         env.setdefault("BLOOD_CC", "clang-20")

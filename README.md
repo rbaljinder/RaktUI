@@ -1,8 +1,14 @@
 # RaktUI
 
 A UI library for [Blood](https://github.com/anomalyco/blood). Over two hundred components, 24 looks and 15 palettes, light and
-dark, drawn by the GPU: in a native window, or on a canvas in the browser from the same source. Try it at
-[raktui.dev](https://raktui.dev).
+dark, drawn by the GPU: in a native window, or on a canvas in the browser from the same source.
+
+**In your browser, now:** [the site](https://raktui.dev) · [every component](https://raktui.dev/bloodpanel.html) ·
+[an assistant that answers with screens](https://raktui.dev/assistant.html)
+
+[![One app in four looks: Plain, Brimstone, Blood and Gumdrop](docs/pictures/four-looks.webp)](https://raktui.dev)
+
+*One app, four of the looks: Plain, Brimstone, Blood and Gumdrop. Nothing in the app differs but the look it asks for.*
 
 - **Components** for whole products: tables that sort, group, edit and hold a hundred thousand rows, charts, forms, pickers,
   boards, a scheduler, editors, menus, dialogs, an app's frame, and the parts of an assistant. Made for the keyboard as well as
@@ -17,15 +23,26 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 
 ## Try it
 
-You need [Blood 0.0.23](https://github.com/anomalyco/blood#install) and clang 16 or newer: on a Mac Apple's own will do; on
-Linux `tools/linux.sh` installs all of it on Ubuntu 24.04; on Windows it takes LLVM and Visual Studio's Build Tools, as
-[Blood's guide](https://github.com/anomalyco/blood/blob/main/docs/windows-bootstrap.md) says, and the commands below are the same but for `.exe` after
-the name of what they build. Windows is new here, and was only tried on GitHub's machines so far. An older Blood gets that version by itself in this folder. Fetch what the
-library depends on, once:
+Get this repository:
+
+    git clone https://github.com/rbaljinder/RaktUI
+    cd RaktUI
+
+Then Blood 0.0.23 and a C compiler:
+
+- **Mac:** [install Blood](https://github.com/anomalyco/blood#install). Apple's own clang will do: `xcode-select --install` if you never had it.
+- **Linux:** `tools/linux.sh` installs all of it on Ubuntu 24.04. Elsewhere: Blood, clang 16 or newer, and
+  the libraries that script names.
+- **Windows:** LLVM and Visual Studio's Build Tools, as [Blood's guide](https://github.com/anomalyco/blood/blob/main/docs/windows-bootstrap.md) says. The
+  commands are the same but for `.exe` after the name of what they build. It is new here, and was only tried on GitHub's machines so far.
+
+If the shell does not find `blood` after that, it is in `~/.blood/bin`: `export PATH="$HOME/.blood/bin:$PATH"`. An older Blood gets 0.0.23 by itself in
+this folder. Fetch what the library depends on, once:
 
     blood pkg fetch
 
-**Bloodpanel**, every component on its own, to press, type in and drag, with its settings and its source:
+**Bloodpanel**, every component on its own, to press, type in and drag, with its settings and its source. The first build takes a few minutes, later
+ones much less:
 
     blood build showcase.main -o .artifacts/showcase
     .artifacts/showcase
@@ -146,6 +163,11 @@ real components by a browser into theme tables, which the widgets here draw from
 `docs/status.md` says how close each area is, what differs on purpose, and what is missing.
 
 The reference and the extraction need a mistri checkout next to this one, or `MISTRI_DIR`.
+
+## When something breaks
+
+It is early, and it will. [Open an issue](https://github.com/rbaljinder/RaktUI/issues/new) with what you did, what you saw, the look, and where: Mac,
+Linux, Windows or which browser. A picture helps more than anything. Wishes are welcome there too.
 
 ## Licence
 

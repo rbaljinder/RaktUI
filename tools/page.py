@@ -169,9 +169,9 @@ fn work(_want: {name}.{want}) -> Result<{name}.{got}, str> {{ .Err("This page ca
     look, palette, mode = dressed.groups() if dressed else ("workshop", "cobalt", "Light")
     html = (ROOT / "web/index.html").read_text()
     for a, b in ((r"<title>.*?</title>", f"<title>{title}</title>"), (r"\?app=centre&look=lumen&palette=teal&mode=dark#donors", f"?look={look}&palette={palette.replace('#', '%23')}&mode=dark"),
-                 (r"    const name = .*\n", ""), (r"wasm: .*", f"wasm: '{name}.wasm',"), (r"work: .*", "work: 'js/work.js'," if want else "work: null,"),
+                 (r"  const name = .*\n", ""), (r"const wasm = `[^`]*`", f"const wasm = '{name}.wasm'"), (r"work: .*", "work: 'js/work.js'," if want else "work: null,"),
                  (r"\?\? 'lumen'", f"?? '{look}'"), (r"\?\? 'blood'", f"?? '{palette}'"),
-                 (r": matchMedia\('\(prefers-color-scheme: dark\)'\)\.matches,", f": {'true' if mode == 'Dark' else 'false'},")):
+                 (r": matchMedia\('\(prefers-color-scheme: dark\)'\)\.matches\n", f": {'true' if mode == 'Dark' else 'false'}\n")):
         html, n = re.subn(a, lambda _: b, html)
         assert n == 1, a
     (to / "index.html").write_text(html)
@@ -274,6 +274,8 @@ def main():
     if want.write:
         return
 
+    if not shutil.which("blood"):
+        sys.exit("There is no `blood` on the path. README.md says under \"Try it\" how to get it, and where it lies once installed.")
     if subprocess.run(["blood", "pkg", "update"], cwd=root, stdout=subprocess.DEVNULL).returncode:
         sys.exit(1)
     spec = importlib.util.spec_from_file_location("build", ROOT / "web/build.py")
