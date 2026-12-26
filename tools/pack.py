@@ -4,6 +4,8 @@
     python3 tools/pack.py ../app/assets workshop            one look, light and dark, every palette
     python3 tools/pack.py ../app/assets workshop parlor
     python3 tools/pack.py ../app/assets workshop --mode light
+    python3 tools/pack.py ../app/assets lumen --base                         to put a look of the app's own on with `raktui.dress`
+    python3 tools/pack.py ../app/assets lumen --base --family newsreader     and a family that look is set in and its base is not
 
 All the looks together are 70 MB, and 100 more once every cut of a letter is made (tools/cuts.py); one is a few. To have one inside the program instead: tools/carry.py. The folder is what the app hands to `raktui.Theme.load`. Files already in it
 stay, so a second look can be added later.
@@ -47,6 +49,23 @@ def slanted(faces):
     return ["hand.txt", *[name for name in have if any(name.startswith(family) for family in families)]]
 
 
+def roots(look, mode):
+    """The folder that says what each number of a base hangs on, for `raktui.dress`."""
+    folder = f"{ASSETS}/roots/{look}-{mode}"
+    if not os.path.exists(folder):
+        sys.exit(f"{look} is not a base. These are: {', '.join(sorted({name.rsplit('-', 1)[0] for name in os.listdir(f'{ASSETS}/roots')}))}.")
+    return folder
+
+
+def family(name):
+    """Every cut there is of a family, to set a look's own letters in the nearest."""
+    all = [n + ".ttf" for n in HAVE.names()]
+    out = {n for n in all if n.startswith(name + "_")}
+    if not out:
+        sys.exit(f"There is no family {name}. These are: {', '.join(sorted({n.split('_')[0] for n in all if '_' in n}))}.")
+    return out
+
+
 HAVE = cuts.Cuts(f"{ASSETS}/fonts")
 
 
@@ -64,6 +83,8 @@ def main():
     ask.add_argument("to")
     ask.add_argument("look", nargs="+", choices=LOOKS)
     ask.add_argument("--mode", choices=["light", "dark"])
+    ask.add_argument("--base", action="store_true", help="also what `raktui.dress` reads, for a look of the app's own that starts from this one")
+    ask.add_argument("--family", action="append", default=[], help="also every cut of this family of letters")
     want = ask.parse_args()
     fonts = {name for name in os.listdir(f"{ASSETS}/fonts") if name.startswith("rakt-")}
     for look in want.look:
@@ -71,6 +92,10 @@ def main():
             folder = f"{ASSETS}/themes/{look}-{mode}"
             shutil.copytree(folder, f"{want.to}/themes/{look}-{mode}", dirs_exist_ok=True)
             fonts |= faces(folder)
+            if want.base:
+                shutil.copytree(roots(look, mode), f"{want.to}/roots/{look}-{mode}", dirs_exist_ok=True)
+    for name in want.family:
+        fonts |= family(name)
     fonts |= more(fonts)
     os.makedirs(f"{want.to}/fonts/more", exist_ok=True)
     missing = [name for name in sorted(fonts) if not there(name)]

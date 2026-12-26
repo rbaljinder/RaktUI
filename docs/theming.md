@@ -45,9 +45,22 @@ let worn = raktui.dress(look, "assets", "mine", .Light)?
 t.put_on(move worn)
 ```
 
+`on` reads no files, so an app that goes from day to night dresses in both as it starts, and keeps the two:
+
+```blood
+// In `show`, before the window: a base brings what `dress` reads, see "What an app ships".
+let day = raktui.dress(look, "assets", "mine", .Light)?
+let night = raktui.dress(look, "assets", "mine", .Dark)?
+raktui.run("Mine", 640.0, 480.0, day.clone(), Page { day: day.clone(), night: move night })
+
+// In `on`:
+.Turn => t.put_on(if t.mode == .Dark { s.day.clone() } else { s.night.clone() })
+```
+
 `raktui.dress` takes about 12 ms, so it can follow a slider. Words stay readable whatever the colour: `raktui.words_on` picks what is
 written on it, and `raktui.ink_on` darkens or lights it until it reads beside the paper. Letters are set in the nearest font files
-there are (`t.settle_for`, and then `t.cut_faces()`, which makes them) until `tools/fonts.py` has cut those of the look itself. `look.source("assets")` writes the file, and
+there are of their family until `tools/fonts.py` has cut those of the look itself. A family that lies nowhere in `assets` is not drawn at all, and the
+words come out in the plainest face: bring it with `--family`, below. `look.source("assets")` writes the file, and
 `look.words()` the few words for a link, which `raktui.Sketch.read` takes back.
 
 ## A look written in Blood
@@ -66,6 +79,7 @@ impl raktui.Look for Library {
     fn tokens(x: Library, mut d: raktui.LookTokens) {
         if d.mode == .Light { d.ground = 0xf2f6f7 } else { d.surface = 0x1a2529 }
         if d.palette == "spine" { d.accent = if d.mode == .Light { 0x006976 } else { 0x85d6dc } }
+        if d.mode == .Light { d.primary = d.accent; d.on_primary = 0xffffff } else { d.primary = d.accent; d.on_primary = 0x10282b }
         d.radius = 3.0
         d.radius_field = 3.0
         d.control = 32.0
@@ -84,7 +98,9 @@ Everything not said is the base's. The compiler checks the names, and an editor 
 corners, heights, spaces, sizes, weights, families and shadows a look is made of, with what each is for.
 
 **`tokens`** runs once for each palette and mode. The tokens hold what the base has there, so change what you want and leave the
-rest. Every part of every component follows: a button's hover shade, the ring round a field, the lead of a table's row, in 5000
+rest. For a brand that is more than `accent`: `primary` and `on_primary` are the main button, which most bases keep near black, `ground`,
+`surface`, `raised` and `field` are what things stand on, `ink` and `muted` what is written, and `line` and `line_control` the borders. `blood show
+raktui.LookTokens` has them all. Every part of every component follows: a button's hover shade, the ring round a field, the lead of a table's row, in 5000
 parts and not only in those you thought of. Your own palettes come first; `like` names the one of the base's that yours is
 nearest to, for the few colours no token says. The fifteen others work too, and so does any "#2d4fd6".
 
@@ -279,7 +295,8 @@ RaktUI's own `assets` is another matter. It holds letters once and not once for 
 make them beforehand, all of them or those named: `python3 tools/cuts.py`.
 
 **Beside the program.** `python3 tools/pack.py ../app/assets workshop` gathers the look into a folder, about 9 MB, and `Theme.load` is told
-where that is. Several looks can lie in it, to choose from while the app runs.
+where that is. Several looks can lie in it, to choose from while the app runs. For a look of the app's own with `raktui.dress` add `--base`, and
+`--family` for letters its base has not: `python3 tools/pack.py ../app/assets lumen --base --family newsreader`.
 
 **Inside the program.** `python3 tools/carry.py ../app workshop` writes the look down as `carried.blood`, a file of the app's own source, and
 the app says
@@ -358,7 +375,7 @@ To see your theme beside mistri's drawing of it, area by area:
 What a look says of a part is a plain value, `raktui.Part`. Take it, change what you like and draw with it:
 
 ```blood
-let card = raktui.Part { bg: .Some(ui.Color.from_rgb(0xfff4d6, 1.0)), ..t.part(raktui.parts.display.CARD).clone() }
+let card = raktui.Part { bg: .Some(ui.Color.from_rgb(0xfff4d6, 1.0)), fg: ui.Color.from_rgb(0x3b2f14, 1.0), ..t.part(raktui.parts.layout.CARD_DEFAULT).to_owned() }
 raktui.box(mut v, t, "note", card, .Col, ui.Box {}) { v => raktui.text(mut v, "said", card, "Back on Monday") }
 ```
 

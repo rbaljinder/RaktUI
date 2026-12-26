@@ -52,6 +52,48 @@ raktui.select(mut v, t, "stage", "Stage", all, s.stages[i], s.kept.list(stage(i)
 `take` puts the new state back and hands on what was chosen. There are `list`, `date`, `moment`, `time`, `color` and `tree`; what was never
 touched starts empty. `s.kept.left(from)` in `App.left` forgets those that are shut once the keyboard has gone.
 
+## Forms
+
+A field says what is wrong with it through its frame, `raktui.Checks` when: not while an answer is typed for the first time, but once its field is left, and
+of all of them as the form is sent. `examples/form` is one worked by the keyboard.
+
+```blood
+fn wrong(s: Loan) -> Vec<raktui.Problem> {
+    let out: Vec<raktui.Problem> = []
+    if s.name.trim().len() == 0 { out.push(raktui.Problem { at: fields().child("name"), said: "Say who borrows it." }) }
+    if s.tool is .None { out.push(raktui.Problem { at: fields().child("tool"), said: "Choose a tool." }) }
+    if !raktui.date_ok(s.due, s.today, "") { out.push(raktui.Problem { at: fields().child("due"), said: "Pick a day from today on." }) }
+    out
+}
+```
+
+`at` is the field's id: the key it was drawn with, under those of the boxes round it, `fn fields() -> ui.Id { ui.key("page").child("fields") }`. A
+select, a date or anything else that `raktui.field` frames goes by the key of the frame, and the keyboard finds the control in it:
+
+```blood
+raktui.field(mut v, t, "due", raktui.FieldFrame { label: "Back on", required: true, problem: s.checks.says(fields().child("due")) }) { v =>
+    raktui.date_field(mut v, t, "day", "Back on", s.due, s.today, s.dates, raktui.DateFieldSpec { min: s.today.clone(), framed: true }) { move p => Msg.Due(move p) }
+}
+```
+
+```blood
+.Due(p) => { s.due = p.day(s.due); s.dates = p.state.clone(); s.checks.edited(wrong(s)) }
+.Send => if s.checks.sent(wrong(s)) is .Some(at) { cmds.focus(at) } else { s.lend() }
+```
+
+What a date field holds is what was typed, so that nobody's words are lost, and `raktui.date_ok` says whether it is a day the form can take. Today is
+`raktui.date_iso(std.sys.Clock.wall().ns / 86_400_000_000_000)` in Greenwich; add the reader's hours to the nanoseconds for theirs.
+
+A toast says that it went, and the app keeps its clock. While one is up, `on` sends itself a message now and then, at its end:
+
+```blood
+.Tick => { s.ticking = false; let _ = s.toasts.pass(200) }
+```
+
+```blood
+if s.toasts.len() > 0 && !s.ticking { s.ticking = true; cmds.after(std.time.millis(200), .Tick) }
+```
+
 ## Large components
 
 A table, a board or a tree has more state than one value: which column sorts, what is ticked, what is open. The library has a struct
@@ -128,6 +170,28 @@ raktui.trouble(mut v, t, "trouble", s.orders.trouble, .Again)
 ```
 
 A value that was here stays when asking again fails, and the trouble is shown above it.
+
+## A table held in memory
+
+The app has its records, and the table's state the order they stand in. A search says which rows are left, `arrange` sorts those, and whatever else
+shows them, such as a chart, goes by the same list:
+
+```blood
+.Search(text) => { s.search = text.clone(); s.table.only = .Some([i for i in 0..s.plants.len() if s.plants[i].name.lower().contains(text.lower())]); s.table.stale = true }
+.Table(ev) => { let _ = s.table.take(columns(), spec(), ev.clone()) }
+```
+
+```blood
+/// The table's order follows the plants: at the end of `on`, and once before the window opens.
+fn Page.arrange(mut s: Page, t: raktui.Theme) {
+    let plants = s.plants
+    s.table.arrange(t, plants.len(), spec(), { row, col => plants[row].value(col) }, { _ => "" })
+}
+```
+
+where `value` is what a column sorts by, `raktui.TableValue`: `.Text(p.name.clone())`, `.Number(p.litres)`, or `.None` for a cell with nothing in it.
+
+`examples/table` is one with everything a table does.
 
 ## A table at its source
 
@@ -398,3 +462,6 @@ and for a drag, `Click`, `Down`, `Move` and `Up` take a point of the picture. `r
 `press Save`, for a command, as in `examples/nightwatch`:
 
     nightwatch --shot night.png "press A line for the log" "type Heard one" "press Write"
+
+The words are `press NAME`, `type TEXT`, `key` with `tab`, `enter`, `escape`, `space`, `backspace`, `up`, `down`, `left`, `right`, `home` or `end`,
+`click X Y`, `down X Y`, `move X Y`, `up X Y`, `scroll X Y BY`, `show KEY` and `wait MS`.

@@ -93,7 +93,7 @@ def main():
             text = re.sub(r"^///.*\n", "", text).replace(f'"{want.example}', f'"{name}')
             text = re.sub(r"\n}\s*$", lambda _: f"\n    {toolchain(rev)}\n}}\n", text)
         text = re.sub(rf"^namespace {want.example}\b", f"namespace {name}", text, flags=re.M)
-        text = text.replace('"assets", "workshop", "cobalt", .Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}')
+        text = text.replace('"assets", "workshop", "cobalt", .Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}').replace('no_look("workshop"', f'no_look("{want.look}"')
         if want.inside:
             # It is laid out in the reader's cache folder, and the environment says where that is.
             text = text.replace('raktui.Theme.load("assets", ', f"raktui.Theme.load({name}.carried.folder()?, ")

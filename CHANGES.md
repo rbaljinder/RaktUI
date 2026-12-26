@@ -22,6 +22,12 @@ commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differ
 
 **New**
 
+- `raktui.date_ok(day, min, max)`: whether what a date field holds is a day the form can take. `raktui.date_iso` and `date_of` go from a count of days to a
+  day and back. docs/state.md has a part on forms, and one on a table held in memory.
+- `tools/pack.py` and `tools/carry.py` take `--base`, for a look of the app's own that `raktui.dress` works out, and `--family`, for letters its base has
+  not. Letters of a look's own that were never cut are set in the nearest there are.
+- `raktui.no_look` says to start the app where its files are when the look is one there is.
+- `docs/components.json` has every type an app meets, and the functions and traits too.
 - In the browser the page shows how much of the app has come, on a first visit. An `index.html` you have from before has no such bar: take over what
   `web/index.html` does with `onfetch`, if you want it.
 - `raktui.LongTable`: a table as long as its source, whose rows come as they are scrolled to. `TableSpec.flows` is what it draws with.

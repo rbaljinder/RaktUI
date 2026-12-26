@@ -8,6 +8,8 @@ One line for each component, type and method, so that a diff of the file is a di
     components  name, call, about, params (name, type, `mut` or `move`, default), and gives where it returns something
     types       what those take and tell, by name: a struct's fields (name, type, default, about) or an enum's cases (name, takes, about),
                 `copy` where the type is, and `does`, what an app can call on it
+    functions   what else an app calls by its own name: dates, numbers, files, pictures; as a component, without the view
+    traits      what an app, a look or a record says of itself, as it is written
     icons       the names in `raktui.icons`
     looks       the names `raktui.Theme.load` knows"""
 import json, pathlib, re, subprocess, sys
@@ -108,7 +110,7 @@ def described(text, own):
 def book():
     mine = [d for d in blood('map', 'raktui', '--sig', '--docs', '--limit', '100000')['sigs'] if d['sig'].startswith('pub ') and d['name'].startswith('raktui.')]
     own = {d['name'] for d in mine if d['kind'] in ('struct', 'enum')}
-    components, does = [], {}
+    components, does, functions = [], {}, []
     for d in mine:
         if d['kind'] != 'fn':
             continue
@@ -119,8 +121,16 @@ def book():
             does.setdefault('raktui.' + name.rsplit('.', 1)[0], []).append(one)
         elif params and params[0].get('how') == 'mut' and params[0]['type'].startswith('ui.View<'):
             components.append(one)
-    # The types a component takes or tells, and whatever those are made of.
-    wanted, seen = [t for c in components for t in re.findall(r'raktui\.[A-Z]\w*', json.dumps(c))], {}
+        else:
+            functions.append(one)
+    traits = [{'name': d['name'], 'about': ' '.join(d.get('doc', '').split())} for d in mine if d['kind'] == 'trait']
+    if traits:
+        got = blood('show', *[t['name'] for t in traits])
+        text = {d['name']: d['text'] for d in (got['items'] if 'items' in got else [got])}
+        for t in traits:
+            t['text'] = '\n'.join(l if l.strip().startswith('//') else full(l, own) for l in text[t['name']][text[t['name']].index('pub trait'):].strip().split('\n'))
+    # The types any of these takes or tells, and whatever those are made of or can do.
+    wanted, seen = re.findall(r'raktui\.[A-Z]\w*', json.dumps([components, functions, traits])), {}
     text = {d['name']: d for d in mine}
     while wanted:
         new = sorted({t for t in wanted if t in own and t not in seen})
@@ -132,13 +142,13 @@ def book():
         # What a look is made of is for looks, not for an app: docs/theming.md.
         if 'raktui.Theme' in seen:
             seen['raktui.Theme'].pop('fields', None)
-        wanted = [t for n in new for t in re.findall(r'raktui\.[A-Z]\w*', json.dumps(seen[n]))]
+        wanted = [t for n in new for t in re.findall(r'raktui\.[A-Z]\w*', json.dumps([seen[n], does.get(n, [])]))]
     types = [{'name': n, 'about': ' '.join(text[n].get('doc', '').split()), **seen[n], **({'does': sorted(does[n], key=lambda x: x['name'])} if n in does else {})} for n in sorted(seen)]
     icons = re.findall(r'^pub const (\w+): str', (root / 'raktui/core/icon_names.blood').read_text(), re.M)
     looks = re.findall(r'"(\w+)"', re.search(r'^pub const LOOKS.*', (root / 'raktui/core/theme.blood').read_text(), re.M)[0])
     line = lambda x: json.dumps(x, ensure_ascii=False)
     rows = lambda xs: '[\n' + ',\n'.join(map(line, xs)) + '\n]'
-    return '{\n"components": %s,\n"types": %s,\n"icons": %s,\n"looks": %s\n}\n' % (rows(sorted(components, key=lambda c: c['name'])), rows(types), line(icons), line(looks))
+    return '{\n"components": %s,\n"types": %s,\n"functions": %s,\n"traits": %s,\n"icons": %s,\n"looks": %s\n}\n' % (rows(sorted(components, key=lambda c: c['name'])), rows(types), rows(sorted(functions, key=lambda c: c['name'])), rows(sorted(traits, key=lambda c: c['name'])), line(icons), line(looks))
 
 
 if __name__ == '__main__':

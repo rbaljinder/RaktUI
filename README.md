@@ -114,8 +114,14 @@ impl raktui.App<Msg> for Counter {
     fn on(mut s: Counter, mut _t: raktui.Theme, _msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.count += 1 }
 }
 
-pub fn main() -> u8 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
-    provide { ui.WindowHost } { show()? }
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.Malformed } {
+    provide { ui.WindowHost } {
+        // The one thing that goes wrong at the start: the files of the look are not where the app looks for them.
+        try { show()? } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln(raktui.no_look("workshop", path)); 1u8 }
+            _ => ?
+        }
+    }
 }
 
 fn show() -> u8 needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, std.Malformed } {
@@ -126,6 +132,10 @@ fn show() -> u8 needs { std.sys.Fs, ui.WindowHost } fails { std.sys.IoError, std
 
 The app holds every value and gets a message when a control changes it. `t.ask(look, palette, mode)` in `on` dresses the window
 anew, and `t.density` makes everything in it larger or smaller.
+
+What a component takes and tells is one command away, in the app's folder: `blood show raktui.button`, or a type, as `blood show raktui.ButtonSpec`.
+Bloodpanel shows the code for whatever you have set up in it. `raktui.picture` draws the app to a PNG without a window, after presses and typing:
+[docs/state.md](docs/state.md#testing).
 
 ## What is where
 
@@ -146,7 +156,7 @@ anew, and `t.density` makes everything in it larger or smaller.
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
 | `docs/writing-and-drawing.md` | Markdown, Mermaid diagrams and a whiteboard |
 | `docs/drawn.md` | answers that are screens: what a model can make of the library's parts, and how to connect one |
-| `docs/state.md` | where state lives, and data from a database or an API |
+| `docs/state.md` | where state lives, forms, data from a database or an API, tests, and pictures without a window |
 | `docs/theming.md` | a theme of your own |
 | `docs/languages.md` | messages in other languages, with their dates and numbers |
 | `docs/toolkit.md` | RaktUI in an app that has Blood's own toolkit, or a window loop of its own |

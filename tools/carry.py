@@ -6,6 +6,7 @@
     python3 tools/carry.py ../app workshop --words de,fr   RaktUI's own words in those languages
     python3 tools/carry.py ../app workshop --more          the letters of Polish, Turkish, Russian and their like, where the look has them
     python3 tools/carry.py ../app lumen --base             to put a look of the app's own on with `raktui.dress`
+    python3 tools/carry.py ../app lumen --base --family newsreader     and a family that look is set in and its base is not
 
 It writes `carried.blood` into the app's folder. In place of `raktui.Theme.load("assets", …)` the app says
 
@@ -41,11 +42,13 @@ def files(want):
         for mode in [want.mode] if want.mode else ["light", "dark"]:
             for kind in ["themes", "roots"] if want.base else ["themes"]:
                 folder = ASSETS / kind / f"{look}-{mode}"
-                if not folder.exists():
-                    sys.exit(f"{look} is not a base. These are: {', '.join(sorted({f.name.rsplit('-', 1)[0] for f in (ASSETS / 'roots').iterdir()}))}.")
+                if kind == "roots":
+                    pack.roots(look, mode)
                 for file in sorted(folder.iterdir()):
                     out[f"{kind}/{folder.name}/{file.name}"] = [(kind.encode(), file.read_bytes())]
             faces |= pack.faces(ASSETS / "themes" / f"{look}-{mode}")
+    for name in want.family:
+        faces |= pack.family(name)
     for name in sorted(faces | (pack.more(faces) if want.more else set())):
         out[f"fonts/{name}"] = pieces(pack.read(name))
     for code in want.words.split(",") if want.words else []:
@@ -79,6 +82,7 @@ def main():
     ask.add_argument("--words", metavar="de,fr")
     ask.add_argument("--more", action="store_true")
     ask.add_argument("--base", action="store_true")
+    ask.add_argument("--family", action="append", default=[])
     want = ask.parse_args()
     told = want.app / "package.blood"
     if not told.exists():
