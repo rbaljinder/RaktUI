@@ -89,8 +89,8 @@ And `python3 tools/page.py ../my-app`, from this folder again, puts the same app
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
 | `--inside` | the look inside the program, which then runs from anywhere with nothing beside it: see [what an app ships](docs/theming.md#what-an-app-ships) |
 
-To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. There is no version of RaktUI yet, so `package.blood` names a
-commit where it says `rev`; put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
+To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. `package.blood` names a commit of RaktUI where it says `rev`,
+or a version with `tag: "v0.0.1"` in its place (`--at v0.0.1` starts an app that way). Put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
 at in your app then, and what is new. `raktui` and `ui` both come from here,
 because `pkg/ui` is Blood's toolkit with changes RaktUI needs ([an app that has Blood's own](docs/toolkit.md) can keep it), and `allow_ffi` lets them run native code, which is how the toolkit
 opens a window.

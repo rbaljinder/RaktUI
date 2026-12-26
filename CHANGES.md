@@ -1,10 +1,13 @@
 # Changes
 
 Newest first, for an app that takes RaktUI at a commit or a tag and wants to go on to a newer one: what no longer compiles or does
-something else and what to write instead, what looks different, and what is new. Nothing is tagged yet, so a section says after which
-commit it comes. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
+something else and what to write instead, what looks different, and what is new. The first tag is `v0.0.1`; a section from before it is named
+by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `95f7a295`
+## `v0.0.1`, 26 December 2026, after `95f7a295`
+
+The first version with a name. `package.blood` can say `tag: "v0.0.1"` where it said `rev`. Names may still change from one version to the next,
+and what changed stands here.
 
 **Something else to write**
 

@@ -1,6 +1,6 @@
 # Roadmap
 
-What comes next, in order. There are no dates and no version numbers yet: a step is done when everything under it is. What is ported
+What comes next, in order. There are no dates: a step is done when everything under it is. What is ported
 today, how close it is and what is missing stands in [status](status.md). Something you need sooner? Open an issue; what people ask
 for moves up.
 
@@ -43,7 +43,7 @@ anything new. What is known to be off stands in [status](status.md).
 
 - **Windows and Linux as good as the Mac.** Windows is drawn and used on GitHub's machines: a graphics card, a screen with small dots, typing with an input
   method and a screen reader are still to be tried there. Wayland, input methods and pointer shapes on Linux.
-- **Names that stay.** Public names settle, and versions are tagged. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
+- **Names that stay.** The first version is tagged, 0.0.1, and names may still change after it, until they settle. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
   check sees to it that no public name goes or changes without being in there.
 
 ## After that

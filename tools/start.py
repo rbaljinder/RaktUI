@@ -31,7 +31,7 @@ LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterd
 
 def commit():
     out = subprocess.run(["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True)
-    return out.stdout.strip() if out.returncode == 0 else sys.exit("This folder is not a git checkout. Name a commit of RaktUI with --at.")
+    return out.stdout.strip() if out.returncode == 0 else sys.exit("This folder is not a git checkout. Name a commit or a version of RaktUI with --at.")
 
 
 def toolchain(rev):
@@ -44,6 +44,7 @@ def deps(text, rev, places):
     """The dependencies of an example, each with where it comes from."""
     out = []
     live = '"raktui.live"' in text
+    pin = f'{"tag" if rev.startswith("v") else "rev"}: "{rev}"'
     for name, more in re.findall(r'Dep \{ name: "([\w.]+)"(.*?) \},', text):
         if live and name == "raktui":
             continue
@@ -52,7 +53,7 @@ def deps(text, rev, places):
             continue
         path, allowed = places[name]
         caps = re.search(r"caps: \[.*?\]", more)
-        words = [f'name: "{name}"', f'source: .Git {{ url: "{REPO}", rev: "{rev}", path: "{path}" }}', *([caps[0]] if caps else []), *allowed.split(", ", 1)]
+        words = [f'name: "{name}"', f'source: .Git {{ url: "{REPO}", {pin}, path: "{path}" }}', *([caps[0]] if caps else []), *allowed.split(", ", 1)]
         out.append("        Dep {\n" + "".join(f"            {w}\n" for w in words) + "        }\n")
     return "\n    deps: [\n" + "".join(out) + "    ]\n" + (LIVE if live else "")
 
@@ -65,7 +66,7 @@ def main():
     ask.add_argument("--palette", help="one of the look's, or a colour such as '#2d4fd6'")
     ask.add_argument("--dark", action="store_true")
     ask.add_argument("--inside", action="store_true", help="the look inside the program, and no folder of assets")
-    ask.add_argument("--at", metavar="COMMIT", help="another commit of RaktUI than this folder's")
+    ask.add_argument("--at", metavar="COMMIT", help="another commit of RaktUI than this folder's, or a version such as v0.0.1")
     want = ask.parse_args()
 
     to = want.folder.resolve()

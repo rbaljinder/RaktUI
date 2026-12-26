@@ -86,6 +86,15 @@ def main():
     first = re.split(r"^## ", (HERE / "CHANGES.md").read_text(), flags=re.M)[1]
     base_of = re.search(r"after `([0-9a-f]{7,40}|v[0-9.]+)`", first.split("\n")[0])
     tag = subprocess.run(["git", "-C", str(HERE), "describe", "--tags", "--abbrev=0", "--match", "v*"], capture_output=True, text=True).stdout.strip()
+    # The section of a version has its name before the tag is there. At the tag itself it is still the one to look at; what comes
+    # after the tag needs a section of its own, once a name goes or changes.
+    named_for = re.match(r"`(v[0-9.]+)`", first)
+    if named_for and tag == named_for.group(1):
+        here = subprocess.run(["git", "-C", str(HERE), "tag", "--points-at", "HEAD"], capture_output=True, text=True).stdout.split()
+        if tag in here:
+            tag = ""
+        else:
+            first, base_of = "", None
     base = tag or (base_of and base_of.group(1))
     if not base:
         print("CHANGES.md: the first section has to say what it comes after, as in \"## Next, after `7d9cfb8b`\"")
