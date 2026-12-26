@@ -36,7 +36,7 @@ pub struct WhiteboardState {
 /// Something that happened to a comment. `easel.sheet.comment(id)` has its place in `easel.sheet.comments`, or nothing if it is gone.
 pub struct WhiteboardNews {
     pub id: u64
-    /// What was said now, and who was called in it. Nothing if it was settled, opened up again, or something was taken back.
+    /// What was said now, and who was called in it. Nothing if it was settled, opened up again, moved, or something was taken back.
     pub said: Option<raktui.TalkSent> = .None
 }
 
@@ -102,6 +102,11 @@ pub enum EaselTalk {
     Settle(bool)
     /// Whether settled ones show too.
     Settled(bool)
+    /// Its pin is dragged, so far from where it was. `Put` lets go of it: here, or where it was if it is not `kept`.
+    Carry { id: u64, dx: f32, dy: f32 }
+    Put { kept: bool }
+    /// Moves its pin a little, by the keys.
+    Push { id: u64, dx: f32, dy: f32 }
     /// What is written to the open one, by whom and when.
     Write { ev: TalkEvent, who: str, when: str, names: Vec<str> }
 }
@@ -175,8 +180,10 @@ pub fn WhiteboardState.take(mut s: WhiteboardState, mut t: raktui.Theme, move ac
             s.settle(at)
             s.why = ""
             if s.easel.writing != 0 { s.easel.wrote(s.draft.text.clone(), at.said.x, at.said.y) }
+            // A pin that is moved keeps the keys.
+            let moves = what is .Carry { .. } || what is .Put { .. } || what is .Push { .. }
             s.talks(what)
-            if s.easel.reading == 0 { t.aim(at.root) }
+            if s.easel.reading == 0 && !moves { t.aim(at.root) }
         }
         .Save { at } => {
             s.settle(at)
@@ -208,6 +215,12 @@ fn WhiteboardState.leaves(mut s: WhiteboardState) {
     s.easel.shut()
     s.sure = .None
 }
+/// One piece of news for all the steps of a pin.
+fn WhiteboardState.moved_pin(mut s: WhiteboardState, id: u64) {
+    let n = s.news.len()
+    if n > 0 && s.news[n - 1].id == id && s.news[n - 1].said is .None { return }
+    s.news.push(WhiteboardNews { id })
+}
 fn WhiteboardState.talks(mut s: WhiteboardState, what: EaselTalk) {
     let id = s.easel.reading
     match what {
@@ -236,6 +249,9 @@ fn WhiteboardState.talks(mut s: WhiteboardState, what: EaselTalk) {
             s.news.push(WhiteboardNews { id })
         }
         .Settled(on) => { s.easel.settled = on }
+        .Carry { id: other, dx, dy } => s.easel.carry(other, dx, dy)
+        .Put { kept } => { if s.easel.set_down(kept) is .Some(other) { s.moved_pin(other) } }
+        .Push { id: other, dx, dy } => { if s.easel.push_pin(other, dx, dy) is .Some(got) { s.moved_pin(got) } }
         .Write { ev, who, when, names } => {
             if ev is .Act { message, .. } {
                 if s.sure != .Some(message) { s.sure = .Some(message); return }
@@ -1381,9 +1397,38 @@ fn easel_pins<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, 
         if q.x < 0.0 || q.y < 4.0 || q.x > at.room.x - 4.0 || q.y > at.room.y + tall { continue }
         let spot = v.open_col("at${c.id}", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: q.x, top: ui.nonneg_f32(q.y - tall), right: 0.0, bottom: 0.0 } })
         easel_pin(mut v, t, c, spec, tall, c.id == e.reading, live, on(WhiteboardAct.Talk { what: .Open(c.id), at }))
+        if live && spec.me.len() > 0 { easel_pin_moves(mut v, e, c.id, at, on) }
         v.end(move spot)
     }
     v.end(move all)
+}
+/// How far the pointer goes before a press on a pin drags it.
+const EASEL_PIN_SLACK: f32 = 4.0
+
+/// Dragging the pin just drawn, and the arrow keys on it: as for a shape, ten times as far with Shift.
+fn easel_pin_moves<Msg>(mut v: ui.View<Msg>, e: raktui.easel.Easel, id: u64, at: EaselPlace, on: |move WhiteboardAct| -> Msg) {
+    let going = e.carried is .Some(h) && h.id == id
+    v.on_drag { ev =>
+        let (dx, dy) = (ev.x - ev.start_x, ev.y - ev.start_y)
+        let far = going || dx * dx + dy * dy > EASEL_PIN_SLACK * EASEL_PIN_SLACK
+        match ev.kind {
+            .Start => .None
+            .Move => if far { .Some(on(WhiteboardAct.Talk { what: .Carry { id, dx, dy }, at })) } else { .None }
+            // A hand that shook a little still pressed it.
+            .End => .Some(on(WhiteboardAct.Talk { what: if far { .Put { kept: true } } else { .Open(id) }, at }))
+            .Cancel => if going { .Some(on(WhiteboardAct.Talk { what: .Put { kept: false }, at })) } else { .None }
+        }
+    }
+    raktui.grab(mut v, .Any)
+    for i in 0..2 {
+        let by: f32 = if i == 0 { 1.0 } else { 10.0 }
+        let mods = ui.Mods { shift: i == 1 }
+        v.on_key(.Left, mods, on(WhiteboardAct.Talk { what: .Push { id, dx: 0.0 - by, dy: 0.0 }, at }))
+        v.on_key(.Right, mods, on(WhiteboardAct.Talk { what: .Push { id, dx: by, dy: 0.0 }, at }))
+        v.on_key(.Up, mods, on(WhiteboardAct.Talk { what: .Push { id, dx: 0.0, dy: 0.0 - by }, at }))
+        v.on_key(.Down, mods, on(WhiteboardAct.Talk { what: .Push { id, dx: 0.0, dy: by }, at }))
+    }
+    if going { v.on_key(.Escape, ui.Mods {}, on(WhiteboardAct.Talk { what: .Put { kept: false }, at })) }
 }
 fn easel_pin<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, c: raktui.easel.Comment, spec: WhiteboardSpec, tall: f32, open: bool, live: bool, move msg: Msg) {
     let who = if c.said.len() > 0 { c.said[0].who.clone() } else { spec.me.clone() }

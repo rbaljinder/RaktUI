@@ -42,20 +42,27 @@ pub fn Sheet.comment(s: Sheet, id: u64) -> Option<u64> {
 pub fn Sheet.pin_at(mut s: Sheet, p: Pt, slack: f32) -> u64 {
     let id: u64 = 1
     for c in s.comments { id = std.num.max(id, c.id + 1) }
-    let c = Comment { id, x: p.x, y: p.y }
-    if s.under(p, slack) is .Some(on) {
-        if s.find(on) is .Some(i) {
-            c.on = on
-            let x: view Shape = s.shapes[i]
-            if x.kind.reaches() { let mid = s.half(x); c.across = p.x - mid.x; c.down = p.y - mid.y } else {
-                let (a, q) = (x.area(), x.level(p))
-                c.across = if a.w > 0.0 { (q.x - a.x) / a.w } else { 0.0 }
-                c.down = if a.h > 0.0 { (q.y - a.y) / a.h } else { 0.0 }
-            }
+    s.comments.push(Comment { id, x: p.x, y: p.y })
+    s.fix_pin(s.comments.len() - 1, p, slack)
+    id
+}
+/// Puts the pin of the `i`th comment at `p`, on the shape there if there is one.
+fn Sheet.fix_pin(mut s: Sheet, i: u64, p: Pt, slack: f32) {
+    let (on, across, down): (u64, f32, f32) = (0, 0.0, 0.0)
+    if s.under(p, slack) is .Some(id) && s.find(id) is .Some(k) {
+        on = id
+        let x: view Shape = s.shapes[k]
+        if x.kind.reaches() { let mid = s.half(x); across = p.x - mid.x; down = p.y - mid.y } else {
+            let (a, q) = (x.area(), x.level(p))
+            across = if a.w > 0.0 { (q.x - a.x) / a.w } else { 0.0 }
+            down = if a.h > 0.0 { (q.y - a.y) / a.h } else { 0.0 }
         }
     }
-    s.comments.push(c)
-    id
+    s.comments[i].x = p.x
+    s.comments[i].y = p.y
+    s.comments[i].on = on
+    s.comments[i].across = across
+    s.comments[i].down = down
 }
 /// Remembers where the pins are, for when the shapes they are on are taken away.
 fn Sheet.hold_pins(mut s: Sheet) {
@@ -120,4 +127,54 @@ pub fn Easel.settles(mut e: Easel, done: bool) {
     e.sheet.comments[i].done = done
     e.turn += 1
     if done { e.shut() }
+}
+
+/// A pin that is dragged: where its tip was in the window, and what it was on.
+@derive(Copy, Eq)
+struct Carried { id: u64, tip: Pt, x: f32, y: f32, on: u64, across: f32, down: f32 }
+
+/// Drags the pin of a comment, so far from where it was in the window. It stays inside of that, and `near` is the shape it would be on.
+pub fn Easel.carry(mut e: Easel, id: u64, dx: f32, dy: f32) {
+    let .Some(i) = e.sheet.comment(id) else { return }
+    if !(e.carried is .Some(h) && h.id == id) {
+        let _ = e.set_down(false)
+        let c: view Comment = e.sheet.comments[i]
+        e.carried = .Some(Carried { id, tip: e.on_screen(e.sheet.pin(c)), x: c.x, y: c.y, on: c.on, across: c.across, down: c.down })
+    }
+    let .Some(h) = e.carried else { return }
+    let p = e.on_sheet(Pt { x: more(less(h.tip.x + dx, e.room.x - 8.0), 8.0), y: more(less(h.tip.y + dy, e.room.y - 8.0), 8.0) })
+    e.sheet.comments[i].on = 0
+    e.sheet.comments[i].x = p.x
+    e.sheet.comments[i].y = p.y
+    e.near = e.sheet.under(p, e.reach / e.zoom) ?? 0
+}
+/// Lets go of the pin that is dragged, here or, if it is not `kept`, where it was. Returns the comment that has another place now.
+pub fn Easel.set_down(mut e: Easel, kept: bool) -> Option<u64> {
+    let .Some(h) = e.carried else { return .None }
+    e.carried = .None
+    e.near = 0
+    let .Some(i) = e.sheet.comment(h.id) else { return .None }
+    let p = Pt { x: e.sheet.comments[i].x, y: e.sheet.comments[i].y }
+    if kept { return e.repin(i, p) }
+    e.sheet.comments[i].x = h.x
+    e.sheet.comments[i].y = h.y
+    e.sheet.comments[i].on = h.on
+    e.sheet.comments[i].across = h.across
+    e.sheet.comments[i].down = h.down
+    .None
+}
+/// Moves the pin of a comment a little, so many points of the window.
+pub fn Easel.push_pin(mut e: Easel, id: u64, dx: f32, dy: f32) -> Option<u64> {
+    let _ = e.set_down(false)
+    let .Some(i) = e.sheet.comment(id) else { return .None }
+    let q = e.sheet.pin(e.sheet.comments[i])
+    let p = Pt { x: q.x + dx / e.zoom, y: q.y + dy / e.zoom }
+    e.see(Area { x: p.x, y: p.y, w: 0.0, h: 0.0 })
+    e.repin(i, p)
+}
+priv fn Easel.repin(mut e: Easel, i: u64, p: Pt) -> Option<u64> {
+    e.sheet.fix_pin(i, p, e.reach / e.zoom)
+    if e.sheet.comments[i].said.len() == 0 { return .None }
+    e.turn += 1
+    .Some(e.sheet.comments[i].id)
 }

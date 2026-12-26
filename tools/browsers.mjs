@@ -62,8 +62,17 @@ await page.addInitScript(() => {
     return ask.call(window, f)
   }
 })
+// An app that does not come up says why, and what it had got to.
+async function started() {
+  try { await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 }) } catch {
+    const at = await Promise.race([page.evaluate(() => JSON.stringify({ note: document.querySelector('p').textContent, app: !!window.app, frames: window.app?.view?.stats.frames, seen: document.visibilityState,
+      got: performance.getEntriesByType('resource').map(r => `${r.name.split('/').pop()} ${Math.round(r.responseEnd)}`), asked: window.asked?.slice(-8) })), new Promise(done => setTimeout(done, 5000, 'the page does not answer'))])
+    console.log('FAIL the app is not up after a minute:', at, wrong)
+    process.exit(1)
+  }
+}
 await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=trial&mode=light`)
-await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
+await started()
 await expect('starts empty', 'Name ; notes ; ticks 0; found 0', label)
 
 // Whether the page keeps a key from the browser.
@@ -301,7 +310,7 @@ async function phone(device) {
   page = await context.newPage()
   page.on('pageerror', e => wrong.push(String(e.stack)))
   await page.goto(`http://127.0.0.1:${server.address().port}/index.html?app=fingers&mode=light`)
-  await page.waitForFunction(() => document.querySelector('p').hidden, null, { timeout: 60000 })
+  await started()
   const cdp = real && await context.newCDPSession(page)
   let last = [0, 0]
   const touch = (type, ...at) => real ? cdp.send('Input.dispatchTouchEvent', { type, touchPoints: at.map(([x, y], id) => ({ x, y, id })) })

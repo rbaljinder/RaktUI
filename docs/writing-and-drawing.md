@@ -96,7 +96,8 @@ let spec = raktui.WhiteboardSpec { me: "Sunita Rao", now: "9:41", names: people 
 
 `now` is the time as it is to stand beside what is written, and `names` are those who can be called with an `@`. With `read_only: true` somebody can
 comment and not draw. Without `me` the comments that are there can be read. A comment on a shape goes along with it when that is moved, pulled larger or
-turned, and stays where the shape was if it is taken away. Undo leaves comments alone, and pictures, drawings and slides of the board are without them.
+turned, and stays where the shape was if it is taken away. Its pin can be dragged somewhere else, onto another shape too; with the keys on it the arrows
+move it, ten times as far with Shift. Undo leaves comments alone, and pictures, drawings and slides of the board are without them.
 
 They are kept in the sheet, as `sheet.comments`, and `written()` has them too. What happened since the app last looked is in `news`, to send it to a
 server or tell who was called:
@@ -105,7 +106,7 @@ server or tell who was called:
 .Board(act) => {
     s.board.take(mut t, act)
     for one in std.mem.take(mut s.board.news) {
-        // `said` has the words and the names called, or is `.None` when a comment was marked or taken back.
+        // `said` has the words and the names called, or is `.None` when a comment was marked, moved or taken back.
         if one.said is .Some(x) { tell(x.mentions, x.text) }
     }
 }
