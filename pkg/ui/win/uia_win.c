@@ -47,15 +47,21 @@
 #define UI_UIA_SizeOfSetPropertyId              30153
 #define UI_UIA_EditControlTypeId                50004
 #define UI_UIA_ButtonControlTypeId              50000
+#define UI_UIA_ComboBoxControlTypeId            50003
 #define UI_UIA_HyperlinkControlTypeId           50005
 #define UI_UIA_MenuControlTypeId                50009
 #define UI_UIA_MenuItemControlTypeId            50011
+#define UI_UIA_ProgressBarControlTypeId         50012
+#define UI_UIA_RadioButtonControlTypeId         50013
+#define UI_UIA_SliderControlTypeId              50015
 #define UI_UIA_TabControlTypeId                 50018
 #define UI_UIA_TabItemControlTypeId             50019
 #define UI_UIA_CheckBoxControlTypeId            50002
 #define UI_UIA_ListItemControlTypeId            50007
 #define UI_UIA_ListControlTypeId                50008
 #define UI_UIA_TextControlTypeId                50020
+#define UI_UIA_TreeControlTypeId                50023
+#define UI_UIA_TreeItemControlTypeId            50024
 #define UI_UIA_GroupControlTypeId               50026
 #define UI_UIA_DataGridControlTypeId            50028
 #define UI_UIA_WindowControlTypeId              50032
@@ -380,9 +386,24 @@ static LONG role_to_uia_control_type(uint8_t role) {
         case UI_A11Y_ROLE_LINK:        return UI_UIA_HyperlinkControlTypeId;
         case UI_A11Y_ROLE_TAB:         return UI_UIA_TabItemControlTypeId;
         case UI_A11Y_ROLE_TAB_LIST:    return UI_UIA_TabControlTypeId;
-        case UI_A11Y_ROLE_MENU:        return UI_UIA_MenuControlTypeId;
-        case UI_A11Y_ROLE_MENU_ITEM:   return UI_UIA_MenuItemControlTypeId;
-        default:                       return UI_UIA_PaneControlTypeId;
+        case UI_A11Y_ROLE_MENU:         return UI_UIA_MenuControlTypeId;
+        case UI_A11Y_ROLE_MENU_ITEM:    return UI_UIA_MenuItemControlTypeId;
+        case UI_A11Y_ROLE_CHECKBOX:     return UI_UIA_CheckBoxControlTypeId;
+        case UI_A11Y_ROLE_RADIO:        return UI_UIA_RadioButtonControlTypeId;
+        case UI_A11Y_ROLE_RADIO_GROUP:  return UI_UIA_GroupControlTypeId;
+        case UI_A11Y_ROLE_SLIDER:       return UI_UIA_SliderControlTypeId;
+        case UI_A11Y_ROLE_COMBO_BOX:    return UI_UIA_ComboBoxControlTypeId;
+        case UI_A11Y_ROLE_LIST_BOX:     return UI_UIA_ListControlTypeId;
+        case UI_A11Y_ROLE_OPTION:       return UI_UIA_ListItemControlTypeId;
+        case UI_A11Y_ROLE_PROGRESS_BAR: return UI_UIA_ProgressBarControlTypeId;
+        case UI_A11Y_ROLE_ALERT:        return UI_UIA_GroupControlTypeId;
+        case UI_A11Y_ROLE_STATUS:       return UI_UIA_GroupControlTypeId;
+        case UI_A11Y_ROLE_NAVIGATION:   return UI_UIA_GroupControlTypeId;
+        case UI_A11Y_ROLE_MAIN:         return UI_UIA_GroupControlTypeId;
+        case UI_A11Y_ROLE_TAB_PANEL:    return UI_UIA_PaneControlTypeId;
+        case UI_A11Y_ROLE_TREE:         return UI_UIA_TreeControlTypeId;
+        case UI_A11Y_ROLE_TREE_ITEM:    return UI_UIA_TreeItemControlTypeId;
+        default:                        return UI_UIA_PaneControlTypeId;
     }
 }
 
@@ -391,13 +412,14 @@ static LONG role_to_uia_control_type(uint8_t role) {
 static bool role_is_invokable(uint8_t role) {
     return UI_A11Y_PRESSED_AS_BUTTON(role)
         || role == UI_A11Y_ROLE_LIST_ITEM
-        || role == UI_A11Y_ROLE_SWITCH;
+        || UI_A11Y_CHECKABLE(role);
 }
 
 static bool role_is_focusable(uint8_t role) {
     return UI_A11Y_PRESSED_AS_BUTTON(role)
         || role == UI_A11Y_ROLE_TEXT_FIELD
-        || role == UI_A11Y_ROLE_SWITCH
+        || UI_A11Y_CHECKABLE(role)
+        || role == UI_A11Y_ROLE_SLIDER
         || role == UI_A11Y_ROLE_LIST_ITEM
         || role == UI_A11Y_ROLE_EMBED;
 }
@@ -409,11 +431,11 @@ static bool role_is_value_role(uint8_t role) {
 }
 
 static bool role_supports_value(uint8_t role) {
-    return role == UI_A11Y_ROLE_TEXT_FIELD;
+    return role == UI_A11Y_ROLE_TEXT_FIELD || role == UI_A11Y_ROLE_SLIDER || role == UI_A11Y_ROLE_PROGRESS_BAR;
 }
 
 static bool role_supports_toggle(uint8_t role) {
-    return role == UI_A11Y_ROLE_SWITCH;
+    return UI_A11Y_CHECKABLE(role);
 }
 
 // UiWinA11yActionFn / WindowHost carry only (action, node_id) with no text payload, so

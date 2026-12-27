@@ -402,7 +402,7 @@ async function phone(device) {
     for (let i = 0; i < 8 && await stands('Card') < head; i++) await drag(await inSight(), [0, 300], { linger: 150 })
     await expect(note('and back'), true, async () => await stands('Card') >= head)
 
-    const volume = await page.evaluate(() => { const at = document.querySelector('[aria-label="Volume"][role=button]').getBoundingClientRect(); return [at.x, at.y + at.height / 2, at.width] })
+    const volume = await page.evaluate(() => { const at = document.querySelector('[aria-label="Volume"][role=slider]').getBoundingClientRect(); return [at.x, at.y + at.height / 2, at.width] })
     const knob = [volume[0] + volume[2] * 0.4, volume[1]]
     await drag(knob, [volume[2] * 0.3, 4])
     await expect(note('a slider goes along at once'), '66 to 74', between(66, 74, part('volume')))

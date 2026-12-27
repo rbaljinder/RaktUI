@@ -42,9 +42,24 @@ static NSAccessibilityRole ns_role_for(uint8_t role) {
         case UI_A11Y_ROLE_LINK:        return NSAccessibilityLinkRole;
         case UI_A11Y_ROLE_TAB:         return NSAccessibilityRadioButtonRole;
         case UI_A11Y_ROLE_TAB_LIST:    return NSAccessibilityTabGroupRole;
-        case UI_A11Y_ROLE_MENU:        return NSAccessibilityMenuRole;
-        case UI_A11Y_ROLE_MENU_ITEM:   return NSAccessibilityMenuItemRole;
-        default:                       return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_MENU:         return NSAccessibilityMenuRole;
+        case UI_A11Y_ROLE_MENU_ITEM:    return NSAccessibilityMenuItemRole;
+        case UI_A11Y_ROLE_CHECKBOX:     return NSAccessibilityCheckBoxRole;
+        case UI_A11Y_ROLE_RADIO:        return NSAccessibilityRadioButtonRole;
+        case UI_A11Y_ROLE_RADIO_GROUP:  return NSAccessibilityRadioGroupRole;
+        case UI_A11Y_ROLE_SLIDER:       return NSAccessibilitySliderRole;
+        case UI_A11Y_ROLE_COMBO_BOX:    return NSAccessibilityPopUpButtonRole;
+        case UI_A11Y_ROLE_LIST_BOX:     return NSAccessibilityListRole;
+        case UI_A11Y_ROLE_OPTION:       return NSAccessibilityRowRole;
+        case UI_A11Y_ROLE_PROGRESS_BAR: return NSAccessibilityProgressIndicatorRole;
+        case UI_A11Y_ROLE_ALERT:        return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_STATUS:       return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_NAVIGATION:   return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_MAIN:         return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_TAB_PANEL:    return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_TREE:         return NSAccessibilityOutlineRole;
+        case UI_A11Y_ROLE_TREE_ITEM:    return NSAccessibilityRowRole;
+        default:                        return NSAccessibilityGroupRole;
     }
 }
 
@@ -131,7 +146,8 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 }
 
 - (NSAccessibilitySubrole)accessibilitySubrole {
-    if (self.roleRaw == UI_A11Y_ROLE_LIST_ITEM) return NSAccessibilityTableRowSubrole;
+    if (self.roleRaw == UI_A11Y_ROLE_LIST_ITEM || self.roleRaw == UI_A11Y_ROLE_OPTION) return NSAccessibilityTableRowSubrole;
+    if (self.roleRaw == UI_A11Y_ROLE_TREE_ITEM) return NSAccessibilityOutlineRowSubrole;
     if (self.roleRaw == UI_A11Y_ROLE_DIALOG) return NSAccessibilityDialogSubrole;
     if (self.roleRaw == UI_A11Y_ROLE_TAB) {
         if (@available(macOS 10.13, *)) return NSAccessibilityTabButtonSubrole;
@@ -142,6 +158,11 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 - (NSString *)accessibilityRoleDescription {
     if (self.roleRaw == UI_A11Y_ROLE_HEADING) return @"heading";
     if (self.roleRaw == UI_A11Y_ROLE_DIALOG) return @"dialog";
+    if (self.roleRaw == UI_A11Y_ROLE_ALERT) return @"alert";
+    if (self.roleRaw == UI_A11Y_ROLE_STATUS) return @"status";
+    if (self.roleRaw == UI_A11Y_ROLE_NAVIGATION) return @"navigation";
+    if (self.roleRaw == UI_A11Y_ROLE_MAIN) return @"main";
+    if (self.roleRaw == UI_A11Y_ROLE_TAB_PANEL) return @"tab panel";
     if (self.setSize > 0u && self.posInSet > 0u) {
         return [NSString stringWithFormat:@"%u of %u", self.posInSet, self.setSize];
     }
@@ -154,8 +175,8 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 - (NSString *)accessibilityLabel {
     if (self.labelText.length == 0) return nil;
     if (UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw)) return nil;
-    // A switch speaks its label through accessibilityTitle and its state through the @0/@1 value.
-    if (self.roleRaw == UI_A11Y_ROLE_SWITCH) return nil;
+    // A switch, checkbox or radio speaks its label through accessibilityTitle and its state through the @0/@1 value.
+    if (UI_A11Y_CHECKABLE(self.roleRaw)) return nil;
     if ((self.roleRaw == UI_A11Y_ROLE_LABEL || self.roleRaw == UI_A11Y_ROLE_HEADING) &&
         self.valueText.length == 0) {
         return nil;
@@ -167,7 +188,7 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 - (NSString *)accessibilityTitle {
     // A tab's value is whether it is open, so what it is described with is its name.
     if (self.roleRaw == UI_A11Y_ROLE_TAB && self.labelText.length == 0 && self.valueText.length > 0) return self.valueText;
-    if ((UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) || self.roleRaw == UI_A11Y_ROLE_SWITCH) &&
+    if ((UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) || UI_A11Y_CHECKABLE(self.roleRaw)) &&
         self.labelText.length > 0) {
         return self.labelText;
     }
@@ -175,9 +196,9 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 }
 
 - (id)accessibilityValue {
-    // A check box value is always an explicit NSNumber: 0 = off, 1 = on, 2 = mixed.
-    if (self.roleRaw == UI_A11Y_ROLE_SWITCH) {
-        if ((self.flagsRaw & UI_A11Y_FLAG_CHECKED) != 0u) return @1;
+    // A check box, switch or radio value is always an explicit NSNumber: 0 = off, 1 = on, 2 = mixed.
+    if (UI_A11Y_CHECKABLE(self.roleRaw)) {
+        if ((self.flagsRaw & (UI_A11Y_FLAG_CHECKED | UI_A11Y_FLAG_SELECTED)) != 0u) return @1;
         if ([self.valueText isEqualToString:@"mixed"]) return @2;
         return @0;
     }
