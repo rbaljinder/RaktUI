@@ -11,8 +11,8 @@ const GLIDE = 400, REST = 0.03
 // `under(x, y)` says what is there; `flick(x, y, dx, dy)` scrolls that, and is false at its end, when `past(dx, dy)` may have it; `turn()` has
 // the app answer now; `tapped()` comes after a tap, still within its event, the only time a browser lets a page bring up the keyboard.
 // `on(kind, then, how)` listens over the canvas, and `left(e)` is whether a press there is the browser's own.
-export function touches(canvas, on, left, { press, drop, under, flick, past, turn, tapped }) {
-  let g = null, glide = 0
+export function touches(canvas, on, left, { press, drop, under, flick, past, zoom, turn, tapped }) {
+  let g = null, pinch = null, glide = 0
   const at = e => { const box = canvas.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top] }
   const leave = () => press('move', -1, -1)
   const down = how => {
@@ -48,10 +48,24 @@ export function touches(canvas, on, left, { press, drop, under, flick, past, tur
     const caught = !!glide
     cancelAnimationFrame(glide)
     glide = 0
-    // A second finger is the browser's to zoom with.
-    if (g) return cancel()
-    const [x, y] = at(e), on = under(x, y)
-    g = { id: e.pointerId, x, y, was: [x, y], on, does: 'wait', caught, track: [[e.timeStamp, x, y]] }
+    const [x, y] = at(e)
+    // On a canvas that takes every drag (whiteboard, lightbox, cropper), two fingers pinch to zoom it; elsewhere the browser zooms the page.
+    if (g) {
+      if (!pinch && zoom && g.on.grab === 'any') {
+        const [ax, ay] = g.now, aid = g.id
+        still()
+        if (g.pressed && g.does !== 'over') drop()
+        leave()
+        g = null
+        pinch = { a: { id: aid, x: ax, y: ay }, b: { id: e.pointerId, x, y }, dist: Math.hypot(x - ax, y - ay) }
+        try { canvas.setPointerCapture(e.pointerId) } catch {}
+        return
+      }
+      return cancel()
+    }
+    if (pinch) return
+    const on = under(x, y)
+    g = { id: e.pointerId, x, y, now: [x, y], was: [x, y], on, does: 'wait', caught, track: [[e.timeStamp, x, y]] }
     // It pinches or scrolls the page still, where those are the browser's, and says so by a pointercancel.
     try { canvas.setPointerCapture(e.pointerId) } catch {}
     if (caught) return
@@ -67,8 +81,20 @@ export function touches(canvas, on, left, { press, drop, under, flick, past, tur
   }
 
   function move(e) {
+    if (pinch) {
+      const [x, y] = at(e)
+      if (e.pointerId === pinch.a.id) { pinch.a.x = x; pinch.a.y = y }
+      else if (e.pointerId === pinch.b.id) { pinch.b.x = x; pinch.b.y = y }
+      else return
+      const dist = Math.hypot(pinch.b.x - pinch.a.x, pinch.b.y - pinch.a.y)
+      const delta = dist - pinch.dist
+      pinch.dist = dist
+      if (Math.abs(delta) > 0.2) zoom((pinch.a.x + pinch.b.x) / 2, (pinch.a.y + pinch.b.y) / 2, delta)
+      return
+    }
     if (e.pointerId !== g?.id) return
     const [x, y] = at(e), far = [x - g.x, y - g.y]
+    g.now = [x, y]
     g.track.push([e.timeStamp, x, y])
     if (g.does === 'wait') {
       if (Math.hypot(...far) < SLOP) return
@@ -96,6 +122,11 @@ export function touches(canvas, on, left, { press, drop, under, flick, past, tur
   }
 
   function end(e) {
+    if (pinch && (e.pointerId === pinch.a.id || e.pointerId === pinch.b.id)) {
+      pinch = null
+      leave()
+      return
+    }
     if (e.pointerId !== g?.id) return
     still()
     const { does, caught, on, x, y } = g, [ex, ey] = at(e)
@@ -136,6 +167,7 @@ export function touches(canvas, on, left, { press, drop, under, flick, past, tur
   }
 
   function cancel() {
+    if (pinch) { pinch = null; leave() }
     if (!g) return
     still()
     if (g.pressed && g.does !== 'over') drop()
@@ -148,8 +180,9 @@ export function touches(canvas, on, left, { press, drop, under, flick, past, tur
   on('pointermove', finger(move))
   on('pointerup', finger(end))
   on('pointercancel', finger(cancel))
+  on('touchmove', e => { if (pinch && e.cancelable) e.preventDefault() }, { passive: false })
   // Nothing after a touch is a mouse's: no hover, no click, no focus taken from the field.
   on('touchend', e => { if (e.cancelable) e.preventDefault() }, { passive: false })
   on('contextmenu', e => { if (!left(e)) e.preventDefault() })
-  return { get busy() { return !!g || !!glide }, cancel }
+  return { get busy() { return !!g || !!pinch || !!glide }, cancel }
 }

@@ -1,8 +1,13 @@
 // What a screen reader finds in place of the pixels: an element for each thing the toolkit describes, kept in step with its
 // updates. Pressing one presses the control it stands for. The browser finds words in it too, and marks them over the pixels.
 
-const ROLES = ['group', 'grid', 'group', 'list', 'listitem', 'heading', null, 'button', 'textbox', 'switch', 'dialog', 'group', null, 'tab', 'tablist', 'menu', 'menuitem']
+const ROLES = [
+  'group', 'grid', 'group', 'list', 'listitem', 'heading', null, 'button', 'textbox', 'switch', 'dialog', 'group', null,
+  'tab', 'tablist', 'menu', 'menuitem',
+  'checkbox', 'radio', 'radiogroup', 'slider', 'combobox', 'listbox', 'option', 'progressbar', 'alert', 'status', 'navigation', 'main', 'tabpanel', 'tree', 'treeitem',
+]
 const LABEL = 6, SWITCH = 9, BUTTON = 7, DIALOG = 10, FIELD = 8, LINK = 12, TAB = 13, ENTRY = 16
+const CHECKBOX = 17, RADIO = 18, SLIDER = 20, OPTION = 23, PROGRESS = 24, TREEITEM = 31
 const CHECKED = 1, EXPANDED = 2, SELECTED = 4, DISABLED = 8, SELECTABLE = 16, READ_ONLY = 32, FOLDED = 64
 
 let trees = 0, pen = null
@@ -10,6 +15,14 @@ let trees = 0, pen = null
 // Where a link leads, or null for an address no link should have.
 function leads(to) {
   try { return /^(https?|mailto|tel):$/.test(new URL(to, location).protocol) ? to : null } catch { return null }
+}
+
+// First numeric amount in a formatted value such as "65%" or "$1,800", or null.
+function amount(text) {
+  const m = text?.match(/-?\d[\d,]*(?:\.\d+)?/)
+  if (!m) return null
+  const n = Number(m[0].replace(/,/g, ''))
+  return Number.isFinite(n) ? String(n) : null
 }
 
 // Lays the words of `e` where the pixels have them, near enough for what the browser marks as it finds them: as many lines as fill the
@@ -35,6 +48,7 @@ export const theirs = e => e.button === 1 || e.ctrlKey || e.metaKey || e.shiftKe
 // `into` is laid over the canvas, `field` has the keyboard, and `act(id, what)` sends 1 to press or 2 to focus.
 export function reader(into, field, act) {
   const root = document.createElement('div'), polite = document.createElement('div'), loud = document.createElement('div'), nodes = new Map(), name = `rakt-${++trees}-`
+  root.id = `${name}tree`
   root.style.cssText = 'position:absolute;inset:0;overflow:hidden;color:transparent;forced-color-adjust:none;font-family:sans-serif;pointer-events:none;cursor:default'
   const liveCss = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)'
   polite.setAttribute('aria-live', 'polite')
@@ -76,20 +90,24 @@ export function reader(into, field, act) {
       }
       if (to !== null) set(e, 'href', to)
       const chosen = !!(flags & (CHECKED | SELECTED))
+      const checkable = role === SWITCH || role === CHECKBOX || role === RADIO
+      const valued = role === SLIDER || role === PROGRESS
       // A box nobody named only holds others together. A link that leads nowhere the browser knows is still one.
       set(e, 'role', role === 0 && !label && !value ? null : role === LINK ? (to === null ? 'link' : null) : role === ENTRY && flags & CHECKED ? 'menuitemcheckbox' : ROLES[role] ?? null)
       if (role === LABEL) { if (e.firstChild?.nodeType !== 3 || e.firstChild.data !== label) e.textContent = label }
       // What a control is described with comes as its value; only a field has a value besides.
       else set(e, 'aria-label', label || (role !== FIELD && value) || null)
       if (role === FIELD && !e.children.length && e.textContent !== value) e.textContent = value
-      set(e, 'aria-description', role !== FIELD && label && value ? value : null)
-      set(e, 'aria-checked', role === SWITCH ? String(!!(flags & CHECKED)) : role === ENTRY && flags & CHECKED ? 'true' : null)
+      set(e, 'aria-description', role !== FIELD && !valued && label && value ? value : null)
+      set(e, 'aria-valuetext', valued && value ? value : null)
+      set(e, 'aria-valuenow', valued ? amount(value || label) : null)
+      set(e, 'aria-checked', checkable ? (role === CHECKBOX && !(flags & CHECKED) && value === 'mixed' ? 'mixed' : String(chosen)) : role === ENTRY && flags & CHECKED ? 'true' : null)
       set(e, 'aria-pressed', role === BUTTON && flags & CHECKED ? 'true' : null)
       // A plain button that has opened something once is known to; the rest say so themselves while they are shut.
       if (flags & EXPANDED) e.opens = true
       set(e, 'aria-expanded', flags & EXPANDED ? 'true' : flags & FOLDED || e.opens ? 'false' : null)
       set(e, 'aria-current', role === LINK && chosen ? 'page' : null)
-      set(e, 'aria-selected', role === TAB ? String(chosen) : role === LINK ? null : flags & SELECTABLE ? String(!!(flags & SELECTED)) : null)
+      set(e, 'aria-selected', role === TAB || role === OPTION || role === TREEITEM ? String(chosen) : role === LINK || checkable ? null : flags & SELECTABLE ? String(!!(flags & SELECTED)) : null)
       set(e, 'aria-disabled', flags & DISABLED ? 'true' : null)
       set(e, 'aria-readonly', role === FIELD && flags & READ_ONLY ? 'true' : null)
       set(e, 'aria-modal', role === DIALOG ? 'true' : null)
