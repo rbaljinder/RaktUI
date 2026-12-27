@@ -20,6 +20,7 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `raktui.unfolds(open)`: the flags of a control that opens something. A screen reader hears that it is shut, also before it was ever opened. The
   library's own menus, pickers, folds and trees say it.
 - In a browser an app can have the keys for zooming: `open(canvas, { keys: '0+-=', … })`.
+- `raktui.wcag_contrast`, `raktui.Theme.audit_contrast`, `raktui.color_hex`, and `raktui.ratio_text`: WCAG 2.1 linear-sRGB contrast auditing across semantic tokens and text-bearing component parts, surfaced in Bloodpanel's new `maker/matrix` story and Look Maker's `Matrix & audit` tab.
 
 ## `v0.0.1`, 26 December 2026, after `95f7a295`
 

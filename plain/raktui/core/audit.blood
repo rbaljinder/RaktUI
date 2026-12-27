@@ -61,21 +61,6 @@ pub struct ContrastAudit {
     pub misses: Vec<ContrastMiss> = []
 }
 
-/// Whether a part name belongs to a disabled, placeholder, muted, or purely decorative element excluded from AA text checks.
-fn audit_skips(name: str) -> bool {
-    for tag in [
-        "_OFF", "_HELD", "_LOST", "_GHOST", "_MUTED", "_SUBTLE", "_NONE", "_BONE", "_UNSET", "_EMPTY", "_OUTSIDE", "_OUT",
-        "_DOT", "_LED", "_TRACK", "_FILL", "_LINE", "_RULE", "_BAR", "_MARK", "_RING", "_SCRIM", "_SWATCH", "_GLYPH", "_ICON",
-        "_TICK", "_CARET", "_CHEVRON", "_GRIP", "_HANDLE", "_THUMB", "_SPIN", "_SPINNER", "_CROSS", "_X", "_VEIL", "_SHADE",
-        "_SHADOW", "_PLOT", "_AXIS", "_AREA", "_STROKE", "_BEACON", "_RAIL", "_CONNECTOR", "_STAGE", "_CANVAS", "_COVER",
-        "_DISC", "_PLACEHOLDER", "_POSE_", "BONE", "SCRIM", "DOT", "GLYPH", "ICON", "LINE", "RULE", "SPINNER", "THUMB", "TRACK",
-        "STRENGTH_", "TICK_", "BOX_", "RADIO_", "PRESENCE_", "TILE_NAV", "GALLERY_ZOOM"
-    ] {
-        if name.contains(tag) { return true }
-    }
-    false
-}
-
 /// Records one checked pair into `out`.
 fn record_pair(mut out: ContrastAudit, area: str, name: str, fg: ui.Color, bg: ui.Color, need: f32) {
     if fg.a < 0.85 || bg.a < 0.05 { return }
@@ -88,7 +73,32 @@ fn record_pair(mut out: ContrastAudit, area: str, name: str, fg: ui.Color, bg: u
     }
 }
 
-/// Audits the theme's core semantic token pairs and every explicit-surface text part against WCAG 2.1 (`min_ratio` for normal text, `3.0` for large text >= 18pt).
+/// Checks a text-bearing part against its own background (blended over `fallback`), or `fallback` when transparent.
+fn audit_part(mut out: ContrastAudit, t: Theme, area: str, name: str, id: raktui.PartId, fallback: ui.Color, min_ratio: f32) {
+    let p = t.part(id)
+    if !p.present || p.fg.a < 0.85 { return }
+    let bg = match p.bg {
+        .Some(raw) => if raw.a < 0.05 { fallback } else if raw.a < 0.999 { blend_over(raw, fallback) } else { raw }
+        .None => fallback
+    }
+    let need = if p.size >= 18.0 { std.f32.min(min_ratio, 3.0) } else { min_ratio }
+    record_pair(mut out, area, name, p.fg, bg, need)
+}
+
+/// Checks a child text part against its container part's background (blended over `fallback`).
+fn audit_on_box(mut out: ContrastAudit, t: Theme, area: str, name: str, text_id: raktui.PartId, box_id: raktui.PartId, fallback: ui.Color, min_ratio: f32) {
+    let p = t.part(text_id)
+    let b = t.part(box_id)
+    if !p.present || p.fg.a < 0.85 { return }
+    let bg = match b.bg {
+        .Some(raw) => if raw.a < 0.05 { fallback } else if raw.a < 0.999 { blend_over(raw, fallback) } else { raw }
+        .None => fallback
+    }
+    let need = if p.size >= 18.0 { std.f32.min(min_ratio, 3.0) } else { min_ratio }
+    record_pair(mut out, area, name, p.fg, bg, need)
+}
+
+/// Audits the theme's core semantic token pairs and curated text-bearing component parts against WCAG 2.1 (`min_ratio` for normal text, `3.0` for large text >= 18pt).
 pub fn Theme.audit_contrast(t: Theme, min_ratio: f32 = 4.5) -> ContrastAudit {
     let out = ContrastAudit {}
     let surface = t.surface()
@@ -104,26 +114,55 @@ pub fn Theme.audit_contrast(t: Theme, min_ratio: f32 = 4.5) -> ContrastAudit {
     record_pair(mut out, "tokens", "on_accent / accent", t.on_accent(), t.accent(), min_ratio)
     record_pair(mut out, "tokens", "link / surface", t.link(), surface, min_ratio)
 
-    // Component parts with explicit backgrounds and legible foregrounds.
-    let area_count = std.num.min<u64>(t.areas.len(), raktui.parts.AREAS.len())
-    for area in 0..area_count {
-        let area_name = raktui.parts.AREAS[area]
-        if area_name == "tokens" { continue }
-        for ix in 0..t.areas[area].at.len() {
-            let id = raktui.PartId { area: area.to_u16(), ix: ix.to_u16() }
-            let p = t.part(id)
-            if !p.present || p.fg.a < 0.85 || p.size < 9.0 { continue }
-            let .Some(raw_bg) = p.bg else { continue }
-            if raw_bg.a < 0.05 { continue }
-            let full = raktui.parts.name_of(id)
-            if full.len() == 0 { continue }
-            let short = if full.starts_with("$area_name.") { full[(area_name.len() + 1)..].clone() } else { move full }
-            if audit_skips(short) { continue }
-            let bg = if raw_bg.a < 0.999 { blend_over(raw_bg, surface) } else { raw_bg }
-            let need = if p.size >= 18.0 { std.f32.min(min_ratio, 3.0) } else { min_ratio }
-            record_pair(mut out, area_name, short, p.fg, bg, need)
-        }
-    }
+    // Buttons across all seven variants.
+    audit_part(mut out, t, "button", "FACE_PRIMARY_MD", raktui.parts.button.FACE_PRIMARY_MD, surface, min_ratio)
+    audit_part(mut out, t, "button", "FACE_SECONDARY_MD", raktui.parts.button.FACE_SECONDARY_MD, surface, min_ratio)
+    audit_part(mut out, t, "button", "FACE_SOFT_MD", raktui.parts.button.FACE_SOFT_MD, surface, min_ratio)
+    audit_part(mut out, t, "button", "FACE_OUTLINE_MD", raktui.parts.button.FACE_OUTLINE_MD, surface, min_ratio)
+    audit_part(mut out, t, "button", "FACE_GHOST_MD", raktui.parts.button.FACE_GHOST_MD, surface, min_ratio)
+    audit_part(mut out, t, "button", "FACE_DANGER_MD", raktui.parts.button.FACE_DANGER_MD, surface, min_ratio)
+    audit_part(mut out, t, "button", "FACE_DANGER_SOFT_MD", raktui.parts.button.FACE_DANGER_SOFT_MD, surface, min_ratio)
+
+    // Badges and keyboard badges.
+    audit_part(mut out, t, "display", "BADGE_NEUTRAL_PLAIN", raktui.parts.display.BADGE_NEUTRAL_PLAIN, surface, min_ratio)
+    audit_part(mut out, t, "display", "BADGE_INFO_PLAIN", raktui.parts.display.BADGE_INFO_PLAIN, surface, min_ratio)
+    audit_part(mut out, t, "display", "BADGE_GOOD_PLAIN", raktui.parts.display.BADGE_GOOD_PLAIN, surface, min_ratio)
+    audit_part(mut out, t, "display", "BADGE_WARNING_PLAIN", raktui.parts.display.BADGE_WARNING_PLAIN, surface, min_ratio)
+    audit_part(mut out, t, "display", "BADGE_CRITICAL_PLAIN", raktui.parts.display.BADGE_CRITICAL_PLAIN, surface, min_ratio)
+    audit_part(mut out, t, "display", "BADGE_ACCENT_PLAIN", raktui.parts.display.BADGE_ACCENT_PLAIN, surface, min_ratio)
+    audit_part(mut out, t, "display", "KBD", raktui.parts.display.KBD, surface, min_ratio)
+
+    // Alerts / callouts: title and body ink over each tone's alert surface.
+    audit_on_box(mut out, t, "feedback", "ALERT_TITLE_NEUTRAL", raktui.parts.feedback.ALERT_TITLE_NEUTRAL, raktui.parts.feedback.ALERT_NEUTRAL, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_BODY_NEUTRAL", raktui.parts.feedback.ALERT_BODY_NEUTRAL, raktui.parts.feedback.ALERT_NEUTRAL, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_TITLE_INFO", raktui.parts.feedback.ALERT_TITLE_INFO, raktui.parts.feedback.ALERT_INFO, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_BODY_INFO", raktui.parts.feedback.ALERT_BODY_INFO, raktui.parts.feedback.ALERT_INFO, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_TITLE_GOOD", raktui.parts.feedback.ALERT_TITLE_GOOD, raktui.parts.feedback.ALERT_GOOD, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_BODY_GOOD", raktui.parts.feedback.ALERT_BODY_GOOD, raktui.parts.feedback.ALERT_GOOD, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_TITLE_WARNING", raktui.parts.feedback.ALERT_TITLE_WARNING, raktui.parts.feedback.ALERT_WARNING, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_BODY_WARNING", raktui.parts.feedback.ALERT_BODY_WARNING, raktui.parts.feedback.ALERT_WARNING, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_TITLE_CRITICAL", raktui.parts.feedback.ALERT_TITLE_CRITICAL, raktui.parts.feedback.ALERT_CRITICAL, surface, min_ratio)
+    audit_on_box(mut out, t, "feedback", "ALERT_BODY_CRITICAL", raktui.parts.feedback.ALERT_BODY_CRITICAL, raktui.parts.feedback.ALERT_CRITICAL, surface, min_ratio)
+    audit_part(mut out, t, "feedback", "TOAST_TITLE", raktui.parts.feedback.TOAST_TITLE, raised, min_ratio)
+    audit_part(mut out, t, "feedback", "TOAST_BODY", raktui.parts.feedback.TOAST_BODY, raised, min_ratio)
+
+    // Fields, navigation, selects, overlays, and tables.
+    audit_part(mut out, t, "fields", "INPUT_MD", raktui.parts.fields.INPUT_MD, surface, min_ratio)
+    audit_part(mut out, t, "fields", "INPUT_WRONG_MD", raktui.parts.fields.INPUT_WRONG_MD, surface, min_ratio)
+    audit_part(mut out, t, "fields", "INPUT_READ_MD", raktui.parts.fields.INPUT_READ_MD, surface, min_ratio)
+    audit_part(mut out, t, "fields", "WRAP_LABEL", raktui.parts.fields.WRAP_LABEL, ground, min_ratio)
+    audit_part(mut out, t, "fields", "WRAP_ERROR", raktui.parts.fields.WRAP_ERROR, ground, min_ratio)
+    audit_part(mut out, t, "navigation", "TAB_PILLS_ON", raktui.parts.navigation.TAB_PILLS_ON, surface, min_ratio)
+    audit_part(mut out, t, "navigation", "TAB_PILLS_OFF", raktui.parts.navigation.TAB_PILLS_OFF, surface, min_ratio)
+    audit_part(mut out, t, "navigation", "TAB_UNDERLINE_ON", raktui.parts.navigation.TAB_UNDERLINE_ON, surface, min_ratio)
+    audit_part(mut out, t, "navigation", "TAB_UNDERLINE_OFF", raktui.parts.navigation.TAB_UNDERLINE_OFF, surface, min_ratio)
+    audit_part(mut out, t, "selects", "ITEM", raktui.parts.selects.ITEM, raised, min_ratio)
+    audit_part(mut out, t, "selects", "ITEM_ON", raktui.parts.selects.ITEM_ON, raised, min_ratio)
+    audit_part(mut out, t, "selects", "CHIP_MD", raktui.parts.selects.CHIP_MD, surface, min_ratio)
+    audit_part(mut out, t, "overlays", "TOOLTIP", raktui.parts.overlays.TOOLTIP, ground, min_ratio)
+    audit_on_box(mut out, t, "overlays", "MODAL_TITLE", raktui.parts.overlays.MODAL_TITLE, raktui.parts.overlays.MODAL, raised, min_ratio)
+    audit_on_box(mut out, t, "overlays", "MODAL_TEXT", raktui.parts.overlays.MODAL_TEXT, raktui.parts.overlays.MODAL, raised, min_ratio)
+    audit_part(mut out, t, "tables", "HEAD", raktui.parts.tables.HEAD, surface, min_ratio)
 
     // Insertion-sort misses ascending by contrast ratio (worst first).
     let i: u64 = 1
