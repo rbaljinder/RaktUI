@@ -63,9 +63,24 @@ static const char *atspi_role_name(uint8_t role) {
         case UI_A11Y_ROLE_LINK:        return "link";
         case UI_A11Y_ROLE_TAB:         return "page tab";
         case UI_A11Y_ROLE_TAB_LIST:    return "page tab list";
-        case UI_A11Y_ROLE_MENU:        return "menu";
-        case UI_A11Y_ROLE_MENU_ITEM:   return "menu item";
-        default:                       return "panel";
+        case UI_A11Y_ROLE_MENU:         return "menu";
+        case UI_A11Y_ROLE_MENU_ITEM:    return "menu item";
+        case UI_A11Y_ROLE_CHECKBOX:     return "check box";
+        case UI_A11Y_ROLE_RADIO:        return "radio button";
+        case UI_A11Y_ROLE_RADIO_GROUP:  return "panel";
+        case UI_A11Y_ROLE_SLIDER:       return "slider";
+        case UI_A11Y_ROLE_COMBO_BOX:    return "combo box";
+        case UI_A11Y_ROLE_LIST_BOX:     return "list box";
+        case UI_A11Y_ROLE_OPTION:       return "list item";
+        case UI_A11Y_ROLE_PROGRESS_BAR: return "progress bar";
+        case UI_A11Y_ROLE_ALERT:        return "alert";
+        case UI_A11Y_ROLE_STATUS:       return "status bar";
+        case UI_A11Y_ROLE_NAVIGATION:   return "landmark";
+        case UI_A11Y_ROLE_MAIN:         return "landmark";
+        case UI_A11Y_ROLE_TAB_PANEL:    return "panel";
+        case UI_A11Y_ROLE_TREE:         return "tree";
+        case UI_A11Y_ROLE_TREE_ITEM:    return "tree item";
+        default:                        return "panel";
     }
 }
 
