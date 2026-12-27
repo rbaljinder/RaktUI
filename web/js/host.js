@@ -23,11 +23,15 @@ const BOARDS = [['text', 1], ['text'], ['email'], ['url'], ['tel'], ['numeric'],
 const RIGHT = 1 << 16, MIDDLE = 2 << 16
 // A press of a finger, and of one that has rested where it is: raktui/core/taken.blood reads them.
 const FINGER = 1 << 18, RESTS = 1 << 19
-const CURSORS = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize']
+const CURSORS = [
+  'default', 'pointer', 'text', 'ew-resize', 'ns-resize',
+  'grab', 'grabbing', 'move', 'crosshair', 'nwse-resize', 'nesw-resize', 'not-allowed', 'zoom-in', 'zoom-out',
+]
 // Triangles, a scale of its own, accessibility and input methods.
 const CAPS = 1n | 128n | 8192n | 16384n
 const HIDDEN = 256n, ONE_DOT = 8192n
 const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
+const PRECISE = 1 << 22
 
 // `embedded` is for an app that shares its page: the wheel is the page's until the app has the keyboard, and Escape, then
 // Tab, moves on out of it.
@@ -81,8 +85,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
 
   // What the toolkit asks for and a browser has. Everything else answers 0, as any host does that lacks a thing.
   const does = {
-    // The last is RaktUI's own, for what is printed on the keys.
-    capabilities: () => MAC ? CAPS | 1n << 62n : CAPS,
+    // High bits are RaktUI's own: bit 62 for Mac key caps, bit 61 for reduced motion.
+    capabilities: () => CAPS | (MAC ? 1n << 62n : 0n) | (globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 1n << 61n : 0n),
     now_ns: now,
     open(w, h, _, n, kind) {
       if (!(kind & HIDDEN)) { resized(); return 1n }
@@ -366,6 +370,11 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
         scrollBy(dx, dy)
         return was[0] !== scrollX || was[1] !== scrollY
       },
+      zoom(x, y, delta) {
+        if (!delta) return
+        push(EV.move, 0, ...place(x, y))
+        push(EV.scroll, MOD.control | PRECISE, 0, sixteenths(delta * 2 / main.ui))
+      },
       turn: () => app.turn?.(),
       tapped: type,
     })
@@ -400,11 +409,13 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       if (ours(e) && !(e.relatedTarget && ours({ target: e.relatedTarget })) && held === null && e.pointerType !== 'touch') push(EV.move, 0, -16, -16)
     })
     on('wheel', e => {
-      if (e.ctrlKey || (embedded && document.activeElement !== field)) return
+      if (embedded && document.activeElement !== field) return
+      // Trackpad pinch arrives as ctrl+wheel: let a zoomable canvas take it, and leave page zoom to the browser elsewhere.
+      if (e.ctrlKey && app.finger?.(...inside(e).map(at => at / main.ui))?.grab !== 'any') return
       e.preventDefault()
       const by = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? cssH : 1
       const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY]
-      push(EV.scroll, mods(e), sixteenths(-dx * by / main.ui), sixteenths(-dy * by / main.ui))
+      push(EV.scroll, mods(e) | (e.ctrlKey ? MOD.control | PRECISE : 0), sixteenths(-dx * by / main.ui), sixteenths(-dy * by / main.ui))
     }, { passive: false })
     const struck = e => {
       if (e.isComposing || composing) return

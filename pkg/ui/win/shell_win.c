@@ -2238,6 +2238,9 @@ uint64_t ui_win_set_cursor(uint64_t host, uint32_t cursor) {
         case UI_WIN_CURSOR_WAIT:        idc = IDC_WAIT; break;
         case UI_WIN_CURSOR_CROSS:       idc = IDC_CROSS; break;
         case UI_WIN_CURSOR_NOT_ALLOWED: idc = IDC_NO; break;
+        case UI_WIN_CURSOR_SIZE_ALL:    idc = IDC_SIZEALL; break;
+        case UI_WIN_CURSOR_SIZE_NWSE:   idc = IDC_SIZENWSE; break;
+        case UI_WIN_CURSOR_SIZE_NESW:   idc = IDC_SIZENESW; break;
         default:                        idc = IDC_ARROW; break;
     }
     HCURSOR prev = s->hcursor;
@@ -2276,7 +2279,12 @@ void *ui_win_hwnd_for_host(uint64_t host) {
 
 // 1. blood_ui_capabilities
 uint64_t blood_ui_capabilities(void) {
-    return UI_CAP_WIN_ALL;
+    uint64_t caps = UI_CAP_WIN_ALL;
+    BOOL anim = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0u, &anim, 0u) && !anim) {
+        caps |= UI_CAP_REDUCED_MOTION;
+    }
+    return caps;
 }
 
 static bool match_scripted_headless(void *ptr, void *ctx) {
@@ -2678,12 +2686,21 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
     uint32_t win_kind = UI_WIN_CURSOR_ARROW;
     switch (kind) {
-        case UI_CURSOR_DEFAULT:   win_kind = UI_WIN_CURSOR_ARROW; break;
-        case UI_CURSOR_POINTER:   win_kind = UI_WIN_CURSOR_HAND; break;
-        case UI_CURSOR_TEXT:      win_kind = UI_WIN_CURSOR_IBEAM; break;
-        case UI_CURSOR_RESIZE_EW: win_kind = UI_WIN_CURSOR_SIZE_WE; break;
-        case UI_CURSOR_RESIZE_NS: win_kind = UI_WIN_CURSOR_SIZE_NS; break;
-        default:                  return 0uLL;
+        case UI_CURSOR_DEFAULT:     win_kind = UI_WIN_CURSOR_ARROW; break;
+        case UI_CURSOR_POINTER:     win_kind = UI_WIN_CURSOR_HAND; break;
+        case UI_CURSOR_TEXT:        win_kind = UI_WIN_CURSOR_IBEAM; break;
+        case UI_CURSOR_RESIZE_EW:   win_kind = UI_WIN_CURSOR_SIZE_WE; break;
+        case UI_CURSOR_RESIZE_NS:   win_kind = UI_WIN_CURSOR_SIZE_NS; break;
+        case UI_CURSOR_GRAB:        win_kind = UI_WIN_CURSOR_HAND; break;
+        case UI_CURSOR_GRABBING:    win_kind = UI_WIN_CURSOR_HAND; break;
+        case UI_CURSOR_MOVE:        win_kind = UI_WIN_CURSOR_SIZE_ALL; break;
+        case UI_CURSOR_CROSSHAIR:   win_kind = UI_WIN_CURSOR_CROSS; break;
+        case UI_CURSOR_RESIZE_NWSE: win_kind = UI_WIN_CURSOR_SIZE_NWSE; break;
+        case UI_CURSOR_RESIZE_NESW: win_kind = UI_WIN_CURSOR_SIZE_NESW; break;
+        case UI_CURSOR_NOT_ALLOWED: win_kind = UI_WIN_CURSOR_NOT_ALLOWED; break;
+        case UI_CURSOR_ZOOM_IN:     win_kind = UI_WIN_CURSOR_HAND; break;
+        case UI_CURSOR_ZOOM_OUT:    win_kind = UI_WIN_CURSOR_HAND; break;
+        default:                    return 0uLL;
     }
     return ui_win_set_cursor(host, win_kind);
 }

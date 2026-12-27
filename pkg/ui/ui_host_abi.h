@@ -38,11 +38,22 @@
 #define UI_WINDOW_LEVEL_SCREEN_SAVER 4u
 
 // Pointer cursor shapes for blood_ui_set_cursor (pkg/ui/host_abi.blood's PointerCursor.raw()).
-#define UI_CURSOR_DEFAULT   0u
-#define UI_CURSOR_POINTER   1u
-#define UI_CURSOR_TEXT      2u
-#define UI_CURSOR_RESIZE_EW 3u
-#define UI_CURSOR_RESIZE_NS 4u
+#define UI_CURSOR_DEFAULT     0u
+#define UI_CURSOR_POINTER     1u
+#define UI_CURSOR_TEXT        2u
+#define UI_CURSOR_RESIZE_EW   3u
+#define UI_CURSOR_RESIZE_NS   4u
+// RaktUI: expanded cursor shapes.
+#define UI_CURSOR_GRAB        5u
+#define UI_CURSOR_GRABBING    6u
+#define UI_CURSOR_MOVE        7u
+#define UI_CURSOR_CROSSHAIR   8u
+#define UI_CURSOR_RESIZE_NWSE 9u
+#define UI_CURSOR_RESIZE_NESW 10u
+#define UI_CURSOR_NOT_ALLOWED 11u
+#define UI_CURSOR_ZOOM_IN     12u
+#define UI_CURSOR_ZOOM_OUT    13u
+#define UI_CURSOR_MAX         UI_CURSOR_ZOOM_OUT
 
 // blood_ui_present_frame flag bits: synchronous subview transaction, or offscreen-only render.
 #ifndef UI_PRESENT_SYNC_TX
@@ -121,25 +132,41 @@
 #define UI_A11Y_ACT_FOCUS 2u
 #define UI_A11Y_ACT_VOICE 3u
 // UiA11yNode.role discriminants matching pkg/ui/a11y.blood's Role.raw().
-#define UI_A11Y_ROLE_GROUP       0u
-#define UI_A11Y_ROLE_GRID        1u
-#define UI_A11Y_ROLE_SCROLL_VIEW 2u
-#define UI_A11Y_ROLE_LIST        3u
-#define UI_A11Y_ROLE_LIST_ITEM   4u
-#define UI_A11Y_ROLE_HEADING     5u
-#define UI_A11Y_ROLE_LABEL       6u
-#define UI_A11Y_ROLE_BUTTON      7u
-#define UI_A11Y_ROLE_TEXT_FIELD  8u
-#define UI_A11Y_ROLE_SWITCH      9u
-#define UI_A11Y_ROLE_DIALOG      10u
-#define UI_A11Y_ROLE_EMBED       11u
-// RaktUI: named by View.stands_as and View.leads_to. All but the lists of them are pressed as a button is.
-#define UI_A11Y_ROLE_LINK        12u
-#define UI_A11Y_ROLE_TAB         13u
-#define UI_A11Y_ROLE_TAB_LIST    14u
-#define UI_A11Y_ROLE_MENU        15u
-#define UI_A11Y_ROLE_MENU_ITEM   16u
-#define UI_A11Y_PRESSED_AS_BUTTON(role) ((role) == UI_A11Y_ROLE_BUTTON || (role) == UI_A11Y_ROLE_LINK || (role) == UI_A11Y_ROLE_TAB || (role) == UI_A11Y_ROLE_MENU_ITEM)
+#define UI_A11Y_ROLE_GROUP        0u
+#define UI_A11Y_ROLE_GRID         1u
+#define UI_A11Y_ROLE_SCROLL_VIEW  2u
+#define UI_A11Y_ROLE_LIST         3u
+#define UI_A11Y_ROLE_LIST_ITEM    4u
+#define UI_A11Y_ROLE_HEADING      5u
+#define UI_A11Y_ROLE_LABEL        6u
+#define UI_A11Y_ROLE_BUTTON       7u
+#define UI_A11Y_ROLE_TEXT_FIELD   8u
+#define UI_A11Y_ROLE_SWITCH       9u
+#define UI_A11Y_ROLE_DIALOG       10u
+#define UI_A11Y_ROLE_EMBED        11u
+// RaktUI: named by View.stands_as and View.leads_to.
+#define UI_A11Y_ROLE_LINK         12u
+#define UI_A11Y_ROLE_TAB          13u
+#define UI_A11Y_ROLE_TAB_LIST     14u
+#define UI_A11Y_ROLE_MENU         15u
+#define UI_A11Y_ROLE_MENU_ITEM    16u
+#define UI_A11Y_ROLE_CHECKBOX     17u
+#define UI_A11Y_ROLE_RADIO        18u
+#define UI_A11Y_ROLE_RADIO_GROUP  19u
+#define UI_A11Y_ROLE_SLIDER       20u
+#define UI_A11Y_ROLE_COMBO_BOX    21u
+#define UI_A11Y_ROLE_LIST_BOX     22u
+#define UI_A11Y_ROLE_OPTION       23u
+#define UI_A11Y_ROLE_PROGRESS_BAR 24u
+#define UI_A11Y_ROLE_ALERT        25u
+#define UI_A11Y_ROLE_STATUS       26u
+#define UI_A11Y_ROLE_NAVIGATION   27u
+#define UI_A11Y_ROLE_MAIN         28u
+#define UI_A11Y_ROLE_TAB_PANEL    29u
+#define UI_A11Y_ROLE_TREE         30u
+#define UI_A11Y_ROLE_TREE_ITEM    31u
+#define UI_A11Y_PRESSED_AS_BUTTON(role) ((role) == UI_A11Y_ROLE_BUTTON || (role) == UI_A11Y_ROLE_LINK || (role) == UI_A11Y_ROLE_TAB || (role) == UI_A11Y_ROLE_MENU_ITEM || (role) == UI_A11Y_ROLE_COMBO_BOX || (role) == UI_A11Y_ROLE_OPTION || (role) == UI_A11Y_ROLE_TREE_ITEM)
+#define UI_A11Y_CHECKABLE(role) ((role) == UI_A11Y_ROLE_SWITCH || (role) == UI_A11Y_ROLE_CHECKBOX || (role) == UI_A11Y_ROLE_RADIO)
 // UiA11yNode.flags bits matching pkg/ui/a11y.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY.
 #define UI_A11Y_FLAG_CHECKED  1u
 #define UI_A11Y_FLAG_EXPANDED 2u
@@ -230,6 +257,8 @@
 #define UI_CAP_HIDE_TO_APP       (1uLL << 12)
 #define UI_CAP_A11Y              (1uLL << 13)
 #define UI_CAP_IME               (1uLL << 14)
+// RaktUI: system prefers reduced motion (bit 61, alongside bit 62 MAC_KEYS in web/js/host.js).
+#define UI_CAP_REDUCED_MOTION    (1uLL << 61)
 #endif
 
 // Prototype contracts for ui_host_abi_gen.h (59 WindowHost functions + Blood-side callback

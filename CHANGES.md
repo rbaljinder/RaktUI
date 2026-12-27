@@ -14,12 +14,17 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - Lists with a dot for a mark have it on the line of the title, where it was in the middle of the row.
 - `raktui.schedule_board`: the times down the side stand on their lines, and a job too low for two lines has its name first and its start beside it.
 - Code: Python's words are coloured, and SQL's on a line of SQL.
+- `raktui.code_editor`: editors with a `language` set now highlight syntax live while editing by default; set `CodeSpec.highlight = false` to keep plain ink.
+- Apps start with reduced motion (`Motion.Still`) when the operating system or browser asks for reduced motion.
+- `raktui.composer` shows `Shift` and `Enter` as separate keycaps in its footer hint, and `raktui.proposal` uses plain-language summary copy (`N changes ready to apply`).
 
 **New**
 
 - `raktui.unfolds(open)`: the flags of a control that opens something. A screen reader hears that it is shut, also before it was ever opened. The
   library's own menus, pickers, folds and trees say it.
 - In a browser an app can have the keys for zooming: `open(canvas, { keys: '0+-=', … })`.
+- Fifteen additional ARIA / native accessibility roles (`Checkbox`, `Radio`, `RadioGroup`, `Slider`, `ComboBox`, `ListBox`, `Option`, `ProgressBar`, `Alert`, `Status`, `Navigation`, `Main`, `TabPanel`, `Tree`, `TreeItem`) wired across desktop and browser hosts.
+- Two-finger touch and trackpad pinch-to-zoom on web zoomable surfaces (whiteboard, diagrams, and Bloodpanel) plus nine additional pointer cursors (`Grab`, `Grabbing`, `Move`, `Crosshair`, `ResizeNwSe`, `ResizeNeSw`, `NotAllowed`, `ZoomIn`, `ZoomOut`).
 
 ## `v0.0.1`, 26 December 2026, after `95f7a295`
 
