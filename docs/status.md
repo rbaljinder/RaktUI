@@ -38,7 +38,7 @@ and dark, at rest.
   the tables). The toolkit cannot scale a node: ground, edge and shadow stand closer in, by whole dots of the screen, and the words
   and icons keep their size. The ends of a wide button come in by 3 points at most. Toolbar buttons, crosses, a page's and a
   pager's buttons and toggles give like a button too, where mistri's stay as they are. Toggles in a joined row do not, as a gap would open.
-- A focus ring can be covered by the next control beside it; a browser paints outlines above.
+- Focus rings paint in a late pass above adjacent siblings while keeping ancestor scroll clips.
 - Nothing that moves is measured while it moves: spinners and waiting bars are in another phase in each picture.
 - Movement goes by mistri's five durations and its curve (`raktui/core/motion.blood`), on springs without a bounce. The pictures are
   measured with it off. What is different: nothing is scaled, so a menu or dialog does not

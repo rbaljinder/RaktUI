@@ -111,6 +111,7 @@ upstream.
   `Grabbing`, `Move`, `Crosshair`, `ResizeNwSe`, `ResizeNeSw`, `NotAllowed`, `ZoomIn`, and `ZoomOut`.
 - **Desktop OS reduced-motion preference** (`WindowHost.reduced_motion` / `ui_host_reduced_motion`): reads `NSWorkspace.accessibilityDisplayShouldReduceMotion`
   on macOS, GTK `gtk-enable-animations` / portal settings on Linux, and `SPI_GETCLIENTAREAANIMATION` on Windows (and `prefers-reduced-motion` on the web).
+- **Late sibling-over focus-ring pass** (`Style.over_siblings`, `Decl.has_over_siblings`, `projection.blood`): schedules focus-ring nodes in a later paint pass above adjacent siblings in the same layer while preserving ancestor scroll and box clips.
 
 The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.
