@@ -1,0 +1,140 @@
+/// WCAG 2.1 contrast auditing across a theme's semantic tokens and loaded component parts.
+namespace raktui
+
+/// Clamps a linear channel to `[0.0, 1.0]`.
+fn clamp_lin(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }
+
+/// WCAG 2.1 relative luminance (`0.0` for black to `1.0` for white) from a linear-sRGB `ui.Color`.
+pub fn luminance(c: ui.Color) -> f32 {
+    0.2126 * clamp_lin(c.r) + 0.7152 * clamp_lin(c.g) + 0.0722 * clamp_lin(c.b)
+}
+
+/// Alpha-composites `fg` over opaque `bg` in encoded sRGB, matching RaktUI's compositor.
+pub fn blend_over(fg: ui.Color, bg: ui.Color) -> ui.Color {
+    let solid = bg.with_alpha(1.0)
+    if fg.a >= 0.999 { return fg.with_alpha(1.0) }
+    ui.Color.over_srgb(solid, fg, fg.a)
+}
+
+/// Exact WCAG 2.1 contrast ratio (`1.0` to `21.0`), compositing translucent `fg` over `bg`.
+pub fn wcag_contrast(fg: ui.Color, bg: ui.Color) -> f32 {
+    let solid_bg = bg.with_alpha(1.0)
+    let over = blend_over(fg, solid_bg)
+    let (a, b) = (luminance(over) + 0.05, luminance(solid_bg) + 0.05)
+    if a > b { a / b } else { b / a }
+}
+
+/// Formats an opaque `#rrggbb` sRGB hex colour string from a linear-sRGB `ui.Color`.
+pub fn color_hex(c: ui.Color) -> str {
+    let hex = "0123456789abcdef"
+    let r = ui.linear_to_srgb_u8(c.r).to_u64()
+    let g = ui.linear_to_srgb_u8(c.g).to_u64()
+    let b = ui.linear_to_srgb_u8(c.b).to_u64()
+    let out = "#"
+    for v in [r, g, b] {
+        out.push(hex[(v / 16)..(v / 16 + 1)])
+        out.push(hex[(v % 16)..(v % 16 + 1)])
+    }
+    out
+}
+
+/// Formats a contrast ratio with one decimal place, such as `"4.5:1"`.
+pub fn ratio_text(ratio: f32) -> str {
+    let tenths = std.f32.max(0.0, (ratio * 10.0).round()).to_u64()
+    "${tenths / 10}.${tenths % 10}:1"
+}
+
+/// One audited text-on-background pair that fell below its WCAG threshold.
+pub struct ContrastMiss {
+    pub area: str
+    pub name: str
+    pub ratio: f32
+    pub need: f32
+    pub fg: ui.Color
+    pub bg: ui.Color
+}
+
+/// Result of auditing a theme's core tokens and component parts for WCAG contrast.
+pub struct ContrastAudit {
+    pub checked: u64 = 0
+    pub passed: u64 = 0
+    pub misses: Vec<ContrastMiss> = []
+}
+
+/// Whether a part name belongs to a disabled, placeholder, muted, or purely decorative element excluded from AA text checks.
+fn audit_skips(name: str) -> bool {
+    for tag in [
+        "_OFF", "_HELD", "_LOST", "_GHOST", "_MUTED", "_SUBTLE", "_NONE", "_BONE", "_UNSET", "_EMPTY", "_OUTSIDE", "_OUT",
+        "_DOT", "_LED", "_TRACK", "_FILL", "_LINE", "_RULE", "_BAR", "_MARK", "_RING", "_SCRIM", "_SWATCH", "_GLYPH", "_ICON",
+        "_TICK", "_CARET", "_CHEVRON", "_GRIP", "_HANDLE", "_THUMB", "_SPIN", "_SPINNER", "_CROSS", "_X", "_VEIL", "_SHADE",
+        "_SHADOW", "_PLOT", "_AXIS", "_AREA", "_STROKE", "_BEACON", "_RAIL", "_CONNECTOR", "_STAGE", "_CANVAS", "_COVER",
+        "_DISC", "_PLACEHOLDER", "_POSE_", "BONE", "SCRIM", "DOT", "GLYPH", "ICON", "LINE", "RULE", "SPINNER", "THUMB", "TRACK"
+    ] {
+        if name.contains(tag) { return true }
+    }
+    false
+}
+
+/// Records one checked pair into `out`.
+fn record_pair(mut out: ContrastAudit, area: str, name: str, fg: ui.Color, bg: ui.Color, need: f32) {
+    if fg.a < 0.85 || bg.a < 0.05 { return }
+    let ratio = wcag_contrast(fg, bg)
+    out.checked += 1
+    if ratio + 0.01 >= need {
+        out.passed += 1
+    } else {
+        out.misses.push(ContrastMiss { area: area.clone(), name: name.clone(), ratio, need, fg: blend_over(fg, bg), bg: bg.with_alpha(1.0) })
+    }
+}
+
+/// Audits the theme's core semantic token pairs and every explicit-surface text part against WCAG 2.1 (`min_ratio` for normal text, `3.0` for large text >= 18pt).
+pub fn Theme.audit_contrast(t: Theme, min_ratio: f32 = 4.5) -> ContrastAudit {
+    let out = ContrastAudit {}
+    let surface = t.surface()
+    let ground = t.ground()
+    let raised = t.raised()
+
+    // Core semantic token pairs.
+    record_pair(mut out, "tokens", "ink / ground", t.ink(), ground, min_ratio)
+    record_pair(mut out, "tokens", "ink / surface", t.ink(), surface, min_ratio)
+    record_pair(mut out, "tokens", "ink / raised", t.ink(), raised, min_ratio)
+    record_pair(mut out, "tokens", "ink_muted / surface", t.ink_muted(), surface, min_ratio)
+    record_pair(mut out, "tokens", "on_primary / primary", t.on_primary(), t.primary(), min_ratio)
+    record_pair(mut out, "tokens", "on_accent / accent", t.on_accent(), t.accent(), min_ratio)
+    record_pair(mut out, "tokens", "link / surface", t.link(), surface, min_ratio)
+
+    // Component parts with explicit backgrounds and legible foregrounds.
+    let area_count = std.num.min<u64>(t.areas.len(), raktui.parts.AREAS.len())
+    for area in 0..area_count {
+        let area_name = raktui.parts.AREAS[area]
+        if area_name == "tokens" { continue }
+        for ix in 0..t.areas[area].at.len() {
+            let id = raktui.PartId { area: area.to_u16(), ix: ix.to_u16() }
+            let p = t.part(id)
+            if !p.present || p.fg.a < 0.85 || p.size < 9.0 { continue }
+            let .Some(raw_bg) = p.bg else { continue }
+            if raw_bg.a < 0.05 { continue }
+            let full = raktui.parts.name_of(id)
+            if full.len() == 0 { continue }
+            let short = if full.starts_with("$area_name.") { full[(area_name.len() + 1)..].clone() } else { move full }
+            if audit_skips(short) { continue }
+            let bg = if raw_bg.a < 0.999 { blend_over(raw_bg, surface) } else { raw_bg }
+            let need = if p.size >= 18.0 { std.f32.min(min_ratio, 3.0) } else { min_ratio }
+            record_pair(mut out, area_name, short, p.fg, bg, need)
+        }
+    }
+
+    // Insertion-sort misses ascending by contrast ratio (worst first).
+    let i: u64 = 1
+    while i < out.misses.len() {
+        let j = i
+        while j > 0 && out.misses[j].ratio < out.misses[j - 1].ratio {
+            let tmp = out.misses[j].clone()
+            out.misses[j] = out.misses[j - 1].clone()
+            out.misses[j - 1] = move tmp
+            j -= 1
+        }
+        i += 1
+    }
+    out
+}
