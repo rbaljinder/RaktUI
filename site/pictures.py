@@ -58,8 +58,9 @@ class Shot:
     binary: str = ""
     args: tuple[str, ...] = ()
     size: tuple[int, int] | None = None
-    fit: str = "exact"  # "exact" (refuses stretch > 4%), "crop_top" (proportional width + top crop), "cover"
+    fit: str = "exact"  # "exact" (refuses stretch > 4%), "crop_top" (proportional width + top crop), "cover", "contain"
     trim: bool = False
+    region: str = ""  # "", "left_half" (isolate left card of a side-by-side specimen before trimming)
     quality: int = 84
     story: str = ""
     page: str = ""
@@ -171,10 +172,10 @@ MANIFEST: tuple[Shot, ...] = (
         path="site/pictures/vein.webp",
         kind="app",
         binary="agent",
-        args=("--look", "vein", "--palette", "bone", "--dark", "--size", "1920x1200", "--picture", "{out}"),
+        args=("--look", "vein", "--palette", "bone", "--dark", "--size", "1440x900", "--twice", "--picture", "{out}"),
         size=(1920, 1200),
         quality=84,
-        note="Vein dark look in examples/agent (full 1920pt width so diff pane is visible).",
+        note="Vein dark look in examples/agent (1440x900 @2x so all 3 panes and typography stay crisp).",
     ),
     Shot(
         name="answer",
@@ -286,7 +287,7 @@ MANIFEST: tuple[Shot, ...] = (
         story="schedule/cells/cal-week",
         args=("--story", "schedule/cells/cal-week", "--look", "atelier", "--palette", "plum", "--mode", "light", "--shot", "{out}"),
         size=(1800, 1169),
-        fit="crop_top",
+        fit="contain",
         trim=True,
         quality=84,
         note="Calendar week-view specimen (schedule/cells/cal-week).",
@@ -299,7 +300,7 @@ MANIFEST: tuple[Shot, ...] = (
         story="tables/cells/bulk",
         args=("--story", "tables/cells/bulk", "--look", "ledger", "--palette", "emerald", "--mode", "light", "--shot", "{out}"),
         size=(1720, 501),
-        fit="crop_top",
+        fit="contain",
         trim=True,
         quality=84,
         note="Data table bulk-selection specimen (tables/cells/bulk).",
@@ -325,10 +326,11 @@ MANIFEST: tuple[Shot, ...] = (
         story="editors/cells/code",
         args=("--story", "editors/cells/code", "--look", "lumen", "--palette", "cobalt", "--mode", "dark", "--shot", "{out}"),
         size=(871, 516),
-        fit="crop_top",
+        fit="contain",
         trim=True,
+        region="left_half",
         quality=84,
-        note="Dark SQL code editor specimen (editors/cells/code).",
+        note="Dark SQL code editor specimen (left card of editors/cells/code).",
     ),
     Shot(
         name="board",
@@ -336,9 +338,9 @@ MANIFEST: tuple[Shot, ...] = (
         kind="showcase",
         binary="showcase",
         story="schedule/cells/board",
-        args=("--story", "schedule/cells/board", "--look", "lumen", "--palette", "sky", "--mode", "dark", "--shot", "{out}"),
+        args=("--width", "900", "--story", "schedule/cells/board", "--look", "lumen", "--palette", "sky", "--mode", "dark", "--shot", "{out}"),
         size=(1800, 1152),
-        fit="crop_top",
+        fit="contain",
         trim=True,
         quality=84,
         note="Dark resource schedule board specimen (schedule/cells/board).",
@@ -619,6 +621,10 @@ def render_shot(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool) -> b
         img = Image.open(raw).convert("RGB")
         if shot.trim:
             img = trim_ground(img)
+        if shot.region == "left_half":
+            img = trim_ground(img.crop((0, 0, img.width // 2, img.height)))
+        elif shot.region:
+            raise ValueError(f"unknown region mode: {shot.region!r}")
         save_webp(img, dest, shot.size, shot.quality, fit=shot.fit, name=shot.name)
     return True
 
@@ -667,6 +673,8 @@ def check_manifest() -> int:
             errors.append(f"{shot.name}: story {shot.story!r} not found in showcase/plays/ or assets/cells/")
         if shot.fit not in ("exact", "crop_top", "cover", "contain"):
             errors.append(f"{shot.name}: unknown fit mode {shot.fit!r}")
+        if shot.region not in ("", "left_half"):
+            errors.append(f"{shot.name}: unknown region mode {shot.region!r}")
         full = ROOT / shot.path
         if full.exists() and full.suffix in (".webp", ".png"):
             try:
