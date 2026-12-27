@@ -748,6 +748,8 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
         while (keep < n && w + shaped[keep].adv <= box_w - ell_adv) w += shaped[keep++].adv;
         // RaktUI: a letter and its accents stay together.
         while (keep > 0 && keep < n && shaped[keep].cluster == shaped[keep - 1u].cluster) w -= shaped[--keep].adv;
+        // RaktUI: avoid four-dot "...." runs when truncation lands right after a sentence period.
+        while (keep > 0 && shaped[keep - 1u].cluster < len && s[shaped[keep - 1u].cluster] == '.') w -= shaped[--keep].adv;
         kept_px = w;
         tw = w + ell_adv;
     }

@@ -272,12 +272,13 @@ MANIFEST: tuple[Shot, ...] = (
     Shot(
         name="maker",
         path="site/pictures/maker.webp",
-        kind="curated",
+        kind="showcase",
         binary="showcase",
         story="maker/look",
+        args=("--preset", "Poster", "--story", "maker/look", "--window", "--look", "mine", "--palette", "mine", "--mode", "light", "--shot", "{out}"),
         size=(1920, 1234),
         quality=84,
-        note="Bloodpanel Look Maker with the yellow Poster preset interactively selected.",
+        note="Bloodpanel Look Maker with the yellow Poster preset selected.",
     ),
     Shot(
         name="week",
