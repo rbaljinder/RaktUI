@@ -4,6 +4,23 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. The first tag is `v0.0.1`; a section from before it is named
 by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
+## Next, after `v0.0.1`
+
+**Looks different or does something else**
+
+- `raktui.calendar_view`: a timed event outside the hours shown is no longer pushed into the first or the last of them. It stands over the week's
+  and the day's hours, with its time, among the events of the whole day. One that ends before it starts goes on past midnight.
+- A foot that stays while a form scrolls has a hairline and a faint shadow over it.
+- Lists with a dot for a mark have it on the line of the title, where it was in the middle of the row.
+- `raktui.schedule_board`: the times down the side stand on their lines, and a job too low for two lines has its name first and its start beside it.
+- Code: Python's words are coloured, and SQL's on a line of SQL.
+
+**New**
+
+- `raktui.unfolds(open)`: the flags of a control that opens something. A screen reader hears that it is shut, also before it was ever opened. The
+  library's own menus, pickers, folds and trees say it.
+- In a browser an app can have the keys for zooming: `open(canvas, { keys: '0+-=', … })`.
+
 ## `v0.0.1`, 26 December 2026, after `95f7a295`
 
 The first version with a name. `package.blood` can say `tag: "v0.0.1"` where it said `rev`. Names may still change from one version to the next,

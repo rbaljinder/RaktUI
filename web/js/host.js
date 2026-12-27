@@ -23,7 +23,7 @@ const BOARDS = [['text', 1], ['text'], ['email'], ['url'], ['tel'], ['numeric'],
 const RIGHT = 1 << 16, MIDDLE = 2 << 16
 // A press of a finger, and of one that has rested where it is: raktui/core/taken.blood reads them.
 const FINGER = 1 << 18, RESTS = 1 << 19
-const CURSORS = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize', 'grab', 'grabbing', 'move', 'crosshair', 'nwse-resize', 'nesw-resize', 'not-allowed', 'zoom-in', 'zoom-out']
+const CURSORS = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize']
 // Triangles, a scale of its own, accessibility and input methods.
 const CAPS = 1n | 128n | 8192n | 16384n
 const HIDDEN = 256n, ONE_DOT = 8192n

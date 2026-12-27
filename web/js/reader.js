@@ -3,7 +3,7 @@
 
 const ROLES = ['group', 'grid', 'group', 'list', 'listitem', 'heading', null, 'button', 'textbox', 'switch', 'dialog', 'group', null, 'tab', 'tablist', 'menu', 'menuitem']
 const LABEL = 6, SWITCH = 9, BUTTON = 7, DIALOG = 10, FIELD = 8, LINK = 12, TAB = 13, ENTRY = 16
-const CHECKED = 1, EXPANDED = 2, SELECTED = 4, DISABLED = 8, SELECTABLE = 16, READ_ONLY = 32
+const CHECKED = 1, EXPANDED = 2, SELECTED = 4, DISABLED = 8, SELECTABLE = 16, READ_ONLY = 32, FOLDED = 64
 
 let trees = 0, pen = null
 
@@ -35,7 +35,6 @@ export const theirs = e => e.button === 1 || e.ctrlKey || e.metaKey || e.shiftKe
 // `into` is laid over the canvas, `field` has the keyboard, and `act(id, what)` sends 1 to press or 2 to focus.
 export function reader(into, field, act) {
   const root = document.createElement('div'), polite = document.createElement('div'), loud = document.createElement('div'), nodes = new Map(), name = `rakt-${++trees}-`
-  root.id = name + 'root'
   root.style.cssText = 'position:absolute;inset:0;overflow:hidden;color:transparent;forced-color-adjust:none;font-family:sans-serif;pointer-events:none;cursor:default'
   const liveCss = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)'
   polite.setAttribute('aria-live', 'polite')
@@ -44,7 +43,6 @@ export function reader(into, field, act) {
   loud.setAttribute('aria-live', 'assertive')
   loud.setAttribute('aria-atomic', 'true')
   loud.style.cssText = liveCss
-  field.setAttribute('aria-owns', root.id)
   into.append(root, polite, loud)
   root.addEventListener('click', e => {
     const at = e.target.closest('a[data-id]') ?? e.target.closest('[data-id]')
@@ -87,8 +85,9 @@ export function reader(into, field, act) {
       set(e, 'aria-description', role !== FIELD && label && value ? value : null)
       set(e, 'aria-checked', role === SWITCH ? String(!!(flags & CHECKED)) : role === ENTRY && flags & CHECKED ? 'true' : null)
       set(e, 'aria-pressed', role === BUTTON && flags & CHECKED ? 'true' : null)
-      if (flags & EXPANDED) e.dataset.expandable = '1'
-      set(e, 'aria-expanded', flags & EXPANDED ? 'true' : e.dataset.expandable ? 'false' : null)
+      // A plain button that has opened something once is known to; the rest say so themselves while they are shut.
+      if (flags & EXPANDED) e.opens = true
+      set(e, 'aria-expanded', flags & EXPANDED ? 'true' : flags & FOLDED || e.opens ? 'false' : null)
       set(e, 'aria-current', role === LINK && chosen ? 'page' : null)
       set(e, 'aria-selected', role === TAB ? String(chosen) : role === LINK ? null : flags & SELECTABLE ? String(!!(flags & SELECTED)) : null)
       set(e, 'aria-disabled', flags & DISABLED ? 'true' : null)
