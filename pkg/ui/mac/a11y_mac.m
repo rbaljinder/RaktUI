@@ -188,8 +188,14 @@ static NSString *utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, u
 - (NSString *)accessibilityTitle {
     // A tab's value is whether it is open, so what it is described with is its name.
     if (self.roleRaw == UI_A11Y_ROLE_TAB && self.labelText.length == 0 && self.valueText.length > 0) return self.valueText;
-    if ((UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) || UI_A11Y_CHECKABLE(self.roleRaw)) &&
-        self.labelText.length > 0) {
+    // Checkboxes, radios and switches expose state via accessibilityValue (@0/@1/@2);
+    // when labelText is empty, fall back to valueText for the spoken name unless it is the "mixed" state marker.
+    if (UI_A11Y_CHECKABLE(self.roleRaw)) {
+        if (self.labelText.length > 0) return self.labelText;
+        if (self.valueText.length > 0 && ![self.valueText isEqualToString:@"mixed"]) return self.valueText;
+        return nil;
+    }
+    if (UI_A11Y_PRESSED_AS_BUTTON(self.roleRaw) && self.labelText.length > 0) {
         return self.labelText;
     }
     return nil;

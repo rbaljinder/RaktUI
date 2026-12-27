@@ -50,7 +50,6 @@ export function reader(into, field, act) {
   const root = document.createElement('div'), polite = document.createElement('div'), loud = document.createElement('div'), nodes = new Map(), name = `rakt-${++trees}-`
   root.id = `${name}tree`
   root.style.cssText = 'position:absolute;inset:0;overflow:hidden;color:transparent;forced-color-adjust:none;font-family:sans-serif;pointer-events:none;cursor:default'
-  field.setAttribute('aria-owns', root.id)
   const liveCss = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)'
   polite.setAttribute('aria-live', 'polite')
   polite.setAttribute('aria-atomic', 'true')

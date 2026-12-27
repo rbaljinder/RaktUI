@@ -494,6 +494,21 @@ async function phone(device) {
   }
   if (!device.includes('landscape')) await drag([30, 100], [0, 200], { linger: 150 })
   await expect(note('the page stays where it is'), '0 1', () => page.evaluate(() => `${scrollY} ${visualViewport.scale}`))
+  await show('Pinch')
+  const [px, py] = await where('Pinch')
+  await page.evaluate(([x, y]) => {
+    const c = document.querySelector('canvas')
+    const send = (type, id, cx, cy, buttons) => c.dispatchEvent(new PointerEvent(type, { pointerId: id, pointerType: 'touch', isPrimary: id === 11, clientX: cx, clientY: cy, buttons, bubbles: true, cancelable: true }))
+    send('pointerdown', 11, x - 20, y, 1)
+    send('pointerdown', 12, x + 20, y, 1)
+    for (let i = 1; i <= 4; i++) {
+      send('pointermove', 11, x - 20 - i * 10, y, 1)
+      send('pointermove', 12, x + 20 + i * 10, y, 1)
+    }
+    send('pointerup', 11, x - 60, y, 0)
+    send('pointerup', 12, x + 60, y, 0)
+  }, [px, py])
+  await expect(note('two fingers pinch to zoom'), true, async () => Number(await part('zoom')()) !== 0)
   const [w, h] = [page.viewportSize().width, page.viewportSize().height]
   await page.setViewportSize({ width: h, height: w })
   await expect(note('turned round'), `${Math.round(h * devices[device].deviceScaleFactor)} ${Math.round(w * devices[device].deviceScaleFactor)}`, () => page.evaluate(() => { const c = document.querySelector('canvas'); return `${c.width} ${c.height}` }))
