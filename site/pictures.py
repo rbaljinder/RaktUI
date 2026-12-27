@@ -151,7 +151,7 @@ MANIFEST: tuple[Shot, ...] = (
         path="site/pictures/brimstone.webp",
         kind="app",
         binary="centre",
-        args=("--look", "brimstone", "--palette", "brimstone", "--dark", "--open", "reports", "--size", "960x540", "--twice", "--picture", "{out}"),
+        args=("--look", "brimstone", "--palette", "brimstone", "--dark", "--open", "reports", "--size", "1440x810", "--twice", "--picture", "{out}"),
         size=(1920, 1080),
         quality=84,
         note="Brimstone look poster frame on examples/centre reports.",
@@ -171,10 +171,10 @@ MANIFEST: tuple[Shot, ...] = (
         path="site/pictures/vein.webp",
         kind="app",
         binary="agent",
-        args=("--look", "vein", "--palette", "bone", "--dark", "--size", "960x600", "--twice", "--picture", "{out}"),
+        args=("--look", "vein", "--palette", "bone", "--dark", "--size", "1920x1200", "--picture", "{out}"),
         size=(1920, 1200),
         quality=84,
-        note="Vein dark look in examples/agent.",
+        note="Vein dark look in examples/agent (full 1920pt width so diff pane is visible).",
     ),
     Shot(
         name="answer",
@@ -191,10 +191,10 @@ MANIFEST: tuple[Shot, ...] = (
         path="site/pictures/drives.webp",
         kind="app",
         binary="centre",
-        args=("--open", "drives", "--look", "meridian", "--palette", "cobalt", "--size", "1440x926", "--twice", "--picture", "{out}"),
+        args=("--open", "drives", "--look", "porcelain", "--palette", "cobalt", "--size", "1440x926", "--twice", "--picture", "{out}"),
         size=(1800, 1157),
         quality=84,
-        note="Whole Drives page (Kanban board view) in examples/centre.",
+        note="Whole Drives page (Kanban board view) in examples/centre (Porcelain light).",
     ),
     Shot(
         name="page-inbox",
@@ -447,49 +447,48 @@ def trim_ground(img: Image.Image) -> Image.Image:
 
 def fit_image(img: Image.Image, size: tuple[int, int] | None, fit: str, name: str) -> Image.Image:
     """Resizes or crops `img` to `size` without ever distorting aspect ratio."""
-    rgb = img.convert("RGB")
-    if size is None or rgb.size == size:
-        return rgb
+    out = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")
+    if size is None or out.size == size:
+        return out
     tw, th = size
-    src_ar = rgb.width / max(1, rgb.height)
+    src_ar = out.width / max(1, out.height)
     dst_ar = tw / max(1, th)
     if fit == "exact":
         drift = abs(src_ar / dst_ar - 1.0)
         if drift > MAX_ASPECT_DRIFT:
             raise RuntimeError(
-                f"{name}: refusing to stretch {rgb.width}x{rgb.height} (ar={src_ar:.3f}) "
+                f"{name}: refusing to stretch {out.width}x{out.height} (ar={src_ar:.3f}) "
                 f"to {tw}x{th} (ar={dst_ar:.3f}, drift={drift:.1%}); adjust --size or use fit='crop_top'/'cover'"
             )
-        return rgb.resize((tw, th), Image.LANCZOS)
+        return out.resize((tw, th), Image.LANCZOS)
     if fit == "crop_top":
-        # Scale proportionally to cover the target width/height, anchored at top-left so headers stay intact.
-        scale = max(tw / max(1, rgb.width), th / max(1, rgb.height))
-        nw, nh = max(tw, round(rgb.width * scale)), max(th, round(rgb.height * scale))
-        scaled = rgb.resize((nw, nh), Image.LANCZOS)
-        left = (nw - tw) // 2
-        return scaled.crop((left, 0, left + tw, th))
+        # Scale proportionally to cover the target width/height, anchored at top-left so left columns and headers stay intact.
+        scale = max(tw / max(1, out.width), th / max(1, out.height))
+        nw, nh = max(tw, round(out.width * scale)), max(th, round(out.height * scale))
+        scaled = out.resize((nw, nh), Image.LANCZOS)
+        return scaled.crop((0, 0, tw, th))
     if fit == "cover":
-        scale = max(tw / max(1, rgb.width), th / max(1, rgb.height))
-        nw, nh = max(tw, round(rgb.width * scale)), max(th, round(rgb.height * scale))
-        scaled = rgb.resize((nw, nh), Image.LANCZOS)
+        scale = max(tw / max(1, out.width), th / max(1, out.height))
+        nw, nh = max(tw, round(out.width * scale)), max(th, round(out.height * scale))
+        scaled = out.resize((nw, nh), Image.LANCZOS)
         left = (nw - tw) // 2
         top = (nh - th) // 2
         return scaled.crop((left, top, left + tw, top + th))
     if fit == "contain":
-        scale = min(tw / max(1, rgb.width), th / max(1, rgb.height))
-        nw, nh = max(1, round(rgb.width * scale)), max(1, round(rgb.height * scale))
-        scaled = rgb.resize((nw, nh), Image.LANCZOS)
-        bg = rgb.getpixel((2, 2))
-        canvas = Image.new("RGB", (tw, th), bg)
+        scale = min(tw / max(1, out.width), th / max(1, out.height))
+        nw, nh = max(1, round(out.width * scale)), max(1, round(out.height * scale))
+        scaled = out.resize((nw, nh), Image.LANCZOS)
+        bg = out.getpixel((2, 2))
+        canvas = Image.new(out.mode, (tw, th), bg)
         canvas.paste(scaled, ((tw - nw) // 2, (th - nh) // 2))
         return canvas
     raise ValueError(f"unknown fit mode: {fit!r}")
 
 
 def save_webp(img: Image.Image, dest: pathlib.Path, size: tuple[int, int] | None, quality: int, fit: str = "exact", name: str = "") -> None:
-    rgb = fit_image(img, size, fit, name or dest.name)
+    fitted = fit_image(img, size, fit, name or dest.name)
     dest.parent.mkdir(parents=True, exist_ok=True)
-    rgb.save(dest, quality=quality, method=6)
+    fitted.save(dest, quality=quality, method=6)
 
 
 def ensure_binary(name: str, build: bool) -> pathlib.Path:
@@ -506,7 +505,7 @@ def ensure_binary(name: str, build: bool) -> pathlib.Path:
 
 
 def render_layout_pair(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool) -> None:
-    """Renders a layout page wide (1440x900) and narrow (420x900) and composites them side by side."""
+    """Renders a layout page wide (1440x900) and narrow (420x900) and composites them side by side with a transparent gap."""
     exe = ARTIFACTS / shot.binary
     if dry_run:
         mode = "--dark" if shot.dark else ""
@@ -521,17 +520,15 @@ def render_layout_pair(shot: Shot, dest: pathlib.Path, build: bool, dry_run: boo
             base.append("--dark")
         subprocess.run([*base, "--size", "1440x900", "--picture", str(wide_png)], cwd=ROOT, check=True)
         subprocess.run([*base, "--size", "420x900", "--picture", str(narrow_png)], cwd=ROOT, check=True)
-        wide = Image.open(wide_png).convert("RGB")
-        narrow = Image.open(narrow_png).convert("RGB")
+        wide = Image.open(wide_png).convert("RGBA")
+        narrow = Image.open(narrow_png).convert("RGBA")
         target_w, target_h = shot.size or (1091, 520)
-        pad, gap = 16, 16
-        inner_h = target_h - pad * 2
-        w_wide = round(wide.width * inner_h / wide.height)
-        w_narrow = round(narrow.width * inner_h / narrow.height)
-        scale = min(1.0, (target_w - pad * 2 - gap) / max(1, w_wide + w_narrow))
-        w_wide, w_narrow, inner_h = round(w_wide * scale), round(w_narrow * scale), round(inner_h * scale)
-        backdrop = (11, 16, 22) if shot.dark else (241, 245, 249)
-        canvas = Image.new("RGB", (target_w, target_h), backdrop)
+        gap = 16
+        w_wide = round(wide.width * target_h / wide.height)
+        w_narrow = round(narrow.width * target_h / narrow.height)
+        scale = min(1.0, (target_w - gap) / max(1, w_wide + w_narrow))
+        w_wide, w_narrow, inner_h = round(w_wide * scale), round(w_narrow * scale), round(target_h * scale)
+        canvas = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
         x0 = (target_w - (w_wide + gap + w_narrow)) // 2
         y0 = (target_h - inner_h) // 2
         canvas.paste(wide.resize((w_wide, inner_h), Image.LANCZOS), (x0, y0))
@@ -540,7 +537,7 @@ def render_layout_pair(shot: Shot, dest: pathlib.Path, build: bool, dry_run: boo
 
 
 def render_four_looks(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool) -> None:
-    """Renders examples/centre --open reports in Plain, Brimstone (dark), Blood (dark), and Gumdrop into a 2x2 grid."""
+    """Renders examples/centre --open reports in Plain, Brimstone (dark), Blood (dark), and Gumdrop into a 2x2 RGBA grid."""
     quad = (
         ("plain", "safety", False),
         ("brimstone", "brimstone", True),
@@ -560,12 +557,12 @@ def render_four_looks(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool
             if dark:
                 cmd.append("--dark")
             subprocess.run(cmd, cwd=ROOT, check=True)
-            tiles.append(Image.open(png).convert("RGB"))
+            tiles.append(Image.open(png).convert("RGBA"))
         target_w, target_h = shot.size or (2016, 1266)
         gap, pad = 16, 0
         cell_w = (target_w - pad * 2 - gap) // 2
         cell_h = (target_h - pad * 2 - gap) // 2
-        canvas = Image.new("RGB", (target_w, target_h), (15, 17, 22))
+        canvas = Image.new("RGBA", (target_w, target_h), (0, 0, 0, 0))
         for idx, tile in enumerate(tiles):
             col, row = idx % 2, idx // 2
             fitted = fit_image(tile, (cell_w, cell_h), "exact", f"{shot.name}:{quad[idx][0]}")
@@ -584,10 +581,24 @@ def render_shot(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool) -> b
             return True
         if not shutil.which("node"):
             raise RuntimeError("node is required to render site/pictures/share.png")
-        subprocess.run(cmd, cwd=ROOT, check=True)
-        if dest != ROOT / shot.path:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / shot.path, dest)
+        tracked = ROOT / shot.path
+        if dest.resolve() == tracked.resolve():
+            subprocess.run(cmd, cwd=ROOT, check=True)
+            return True
+        with tempfile.TemporaryDirectory() as tmp:
+            backup = pathlib.Path(tmp) / "share.backup.png"
+            had_tracked = tracked.exists()
+            if had_tracked:
+                shutil.copy2(tracked, backup)
+            try:
+                subprocess.run(cmd, cwd=ROOT, check=True)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(tracked, dest)
+            finally:
+                if had_tracked:
+                    shutil.copy2(backup, tracked)
+                elif tracked.exists():
+                    tracked.unlink()
         return True
     if shot.kind == "layout_pair":
         render_layout_pair(shot, dest, build, dry_run)
