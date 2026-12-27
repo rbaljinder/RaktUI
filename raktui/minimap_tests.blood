@@ -1,0 +1,106 @@
+/// Tests for Command Palette live preview and reusable bird's-eye minimap across diagrams, kanban, and diffs.
+namespace raktui.minimap_tests
+
+struct CmdPreviewApp { t: raktui.Theme, groups: Vec<raktui.CommandGroup>, st: raktui.CommandState }
+
+impl ui.App<raktui.CommandEvent> for CmdPreviewApp {
+    fn draw(s: CmdPreviewApp, mut v: ui.View<raktui.CommandEvent>) {
+        raktui.command_box_with(mut v, s.t, "cmd", s.groups, s.st, raktui.CommandSpec {}, { move e => e }) { v, move cur =>
+            raktui.heading(mut v, s.t, "preview-heading", .Sm, match cur { .Some(x) => x.label, .None => "Empty" })
+        }
+    }
+    fn on(mut s: CmdPreviewApp, ev: raktui.CommandEvent, mut _cmds: ui.Cmds<raktui.CommandEvent>) {
+        let _ = s.st.take(s.groups, ev)
+    }
+}
+
+struct MinimapApp { t: raktui.Theme, mode: u64, with_map: bool }
+
+impl ui.App<u64> for MinimapApp {
+    fn draw(s: MinimapApp, mut v: ui.View<u64>) {
+        match s.mode {
+            0 => {
+                let world = ui.Rect.new(0.0, 0.0, 1000.0, 600.0)
+                let marks: Vec<raktui.MinimapMark> = [raktui.MinimapMark { x: 40.0, y: 40.0, w: 120.0, h: 60.0, color: s.t.accent() }]
+                raktui.minimap(mut v, s.t, "m", marks, raktui.MinimapSpec { world, view: ui.Rect.new(0.0, 0.0, 400.0, 300.0) }) { move _ => 1 }
+            }
+            1 => {
+                let diff = raktui.Diff.of("line 1\nline 2\nline 3", "line 1\nline two\nline 3\nline 4")
+                raktui.diff_view(mut v, s.t, "d", diff, raktui.DiffState {}, raktui.DiffSpec { minimap: s.with_map }) { _ => 1 }
+            }
+            _ => {
+                let lanes: Vec<raktui.BoardLane> = [raktui.BoardLane { name: "Planned" }, raktui.BoardLane { name: "Open" }, raktui.BoardLane { name: "Done" }]
+                let cards: Vec<raktui.BoardCard> = [raktui.BoardCard { title: "Hall booking", priority: .High }, raktui.BoardCard { title: "Van check", priority: .Low }]
+                let bs = raktui.BoardState { lanes: [[0], [1], []] }
+                raktui.kanban_board(mut v, s.t, "b", lanes, cards, bs, raktui.BoardSpec { minimap: s.with_map }, { _, _ => true }, { move _ => 1 }) { _, move _ => }
+            }
+        }
+    }
+    fn on(mut _s: MinimapApp, _m: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+test "CommandState.current tracks filtering and arrow navigation and command_box_with splits when wide" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let groups: Vec<raktui.CommandGroup> = [
+            raktui.CommandGroup {
+                heading: "Actions"
+                items: [
+                    raktui.Command { id: "new", label: "New drive", keywords: ["campaign"] }
+                    raktui.Command { id: "looks", label: "Change look", keywords: ["theme"] }
+                ]
+            }
+        ]
+        let st = raktui.CommandState {}
+        assert st.current(groups) is .Some(cmd) && cmd.id == "new"
+        let _ = st.take(groups, .Down)
+        assert st.current(groups) is .Some(cmd) && cmd.id == "looks"
+        let _ = st.take(groups, .Typed { text: "campaign" })
+        assert st.current(groups) is .Some(cmd) && cmd.id == "new"
+
+        let sh = ui.Window.headless(.Light)
+        let app_wide = CmdPreviewApp { t: t.clone(), groups: groups.clone(), st: st.clone() }
+        let wide = ui.Scene.new<raktui.CommandEvent>(760.0, 420.0)
+        wide.prefer(.Instant)
+        let _ = wide.step(app_wide, mut sh, ui.OutlineText {})
+
+        let app_narrow = CmdPreviewApp { t, groups, st }
+        let narrow = ui.Scene.new<raktui.CommandEvent>(380.0, 420.0)
+        narrow.prefer(.Instant)
+        let _ = narrow.step(app_narrow, mut sh, ui.OutlineText {})
+
+        // Wide scene renders the split preview pane (more nodes than narrow single-column fallback).
+        assert wide.node_count() > narrow.node_count()
+    }
+}
+
+test "minimap_visible, minimap widget, diagram Jump, kanban minimap, and diff minimap rail all work" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "blood", .Light)?
+        let world = ui.Rect.new(0.0, 0.0, 1000.0, 600.0)
+        assert !raktui.minimap_visible(world, ui.Rect.new(0.0, 0.0, 1000.0, 600.0))
+        assert raktui.minimap_visible(world, ui.Rect.new(100.0, 50.0, 400.0, 300.0))
+
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<u64>(400.0, 300.0)
+        let _ = sc.step(MinimapApp { t: t.clone(), mode: 0, with_map: true }, mut sh, ui.OutlineText {})
+        assert sc.node_count() >= 3
+
+        let ds = raktui.DiagramState { open: .Some("flowchart LR\n  A[Start] --> B[End]"), zoom: 2.5 }
+        ds.take(mut t, .Jump { x: -120.0, y: 45.0 })
+        assert ds.x == -120.0 && ds.y == 45.0
+        ds.take(mut t, .MapDrop)
+
+        let d_off = ui.Scene.new<u64>(640.0, 300.0)
+        let _ = d_off.step(MinimapApp { t: t.clone(), mode: 1, with_map: false }, mut sh, ui.OutlineText {})
+        let d_on = ui.Scene.new<u64>(640.0, 300.0)
+        let _ = d_on.step(MinimapApp { t: t.clone(), mode: 1, with_map: true }, mut sh, ui.OutlineText {})
+        assert d_on.node_count() > d_off.node_count()
+
+        let b_off = ui.Scene.new<u64>(800.0, 420.0)
+        let _ = b_off.step(MinimapApp { t: t.clone(), mode: 2, with_map: false }, mut sh, ui.OutlineText {})
+        let b_on = ui.Scene.new<u64>(800.0, 420.0)
+        let _ = b_on.step(MinimapApp { t, mode: 2, with_map: true }, mut sh, ui.OutlineText {})
+        assert b_on.node_count() > b_off.node_count()
+    }
+}
