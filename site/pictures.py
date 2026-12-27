@@ -2,8 +2,9 @@
 """Automated screenshot pipeline for docs/pictures/ and site/pictures/.
 
 Keeps every static WebP/PNG screenshot committed in docs/pictures/ and site/pictures/
-mapped to its exact Blood binary, story/page, look, palette, mode, and target geometry
-so documentation and landing-page screenshots can be regenerated deterministically.
+mapped to its exact Blood binary, story/specimen/page, look, palette, mode, and target
+geometry so documentation and landing-page screenshots can be regenerated deterministically
+without aspect-ratio distortion.
 
 Examples:
     python3 site/pictures.py --list
@@ -24,7 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Sequence
 
 from PIL import Image, ImageChops
@@ -32,6 +33,9 @@ from PIL import Image, ImageChops
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ARTIFACTS = ROOT / ".artifacts"
 DIRS = (ROOT / "docs/pictures", ROOT / "site/pictures")
+
+# Maximum allowed aspect-ratio drift when fit="exact" before refusing to stretch.
+MAX_ASPECT_DRIFT = 0.04
 
 # Blood package entrypoints for each generator binary placed in `.artifacts/<name>`.
 BINARIES: dict[str, str] = {
@@ -50,14 +54,18 @@ class Shot:
 
     name: str
     path: str
-    kind: str  # "app", "showcase", "layout_pair", "four_looks", "share", "media"
+    kind: str  # "app", "showcase", "layout_pair", "four_looks", "share", "curated", "media"
     binary: str = ""
     args: tuple[str, ...] = ()
     size: tuple[int, int] | None = None
+    fit: str = "exact"  # "exact" (refuses stretch > 4%), "crop_top" (proportional width + top crop), "cover"
     trim: bool = False
     quality: int = 84
     story: str = ""
     page: str = ""
+    look: str = "workshop"
+    palette: str = "cobalt"
+    dark: bool = False
     note: str = ""
 
 
@@ -70,7 +78,7 @@ MANIFEST: tuple[Shot, ...] = (
         binary="centre",
         size=(2016, 1266),
         quality=84,
-        note="2x2 composite of examples/centre in Plain, Brimstone (dark), Blood (dark), and Gumdrop.",
+        note="2x2 composite of examples/centre --open reports in Plain, Brimstone (dark), Blood (dark), and Gumdrop.",
     ),
     Shot(
         name="layout-dashboard",
@@ -78,6 +86,9 @@ MANIFEST: tuple[Shot, ...] = (
         kind="layout_pair",
         binary="layouts",
         page="dashboard",
+        look="workshop",
+        palette="cobalt",
+        dark=False,
         size=(1091, 520),
         quality=84,
         note="examples/layouts --page dashboard wide + narrow side-by-side.",
@@ -88,9 +99,12 @@ MANIFEST: tuple[Shot, ...] = (
         kind="layout_pair",
         binary="layouts",
         page="drive",
+        look="lumen",
+        palette="teal",
+        dark=True,
         size=(1091, 520),
         quality=84,
-        note="examples/layouts --page drive wide + narrow side-by-side.",
+        note="examples/layouts --page drive (dark teal) wide + narrow side-by-side.",
     ),
     Shot(
         name="layout-form",
@@ -98,6 +112,9 @@ MANIFEST: tuple[Shot, ...] = (
         kind="layout_pair",
         binary="layouts",
         page="form",
+        look="workshop",
+        palette="cobalt",
+        dark=False,
         size=(1091, 520),
         quality=84,
         note="examples/layouts --page form wide + narrow side-by-side.",
@@ -108,6 +125,9 @@ MANIFEST: tuple[Shot, ...] = (
         kind="layout_pair",
         binary="layouts",
         page="inbox",
+        look="workshop",
+        palette="cobalt",
+        dark=False,
         size=(1091, 520),
         quality=84,
         note="examples/layouts --page inbox wide + narrow side-by-side.",
@@ -118,6 +138,9 @@ MANIFEST: tuple[Shot, ...] = (
         kind="layout_pair",
         binary="layouts",
         page="settings",
+        look="workshop",
+        palette="cobalt",
+        dark=False,
         size=(1091, 520),
         quality=84,
         note="examples/layouts --page settings wide + narrow side-by-side.",
@@ -128,7 +151,7 @@ MANIFEST: tuple[Shot, ...] = (
         path="site/pictures/brimstone.webp",
         kind="app",
         binary="centre",
-        args=("--look", "brimstone", "--palette", "brimstone", "--dark", "--open", "reports", "--size", "1440x810", "--twice", "--picture", "{out}"),
+        args=("--look", "brimstone", "--palette", "brimstone", "--dark", "--open", "reports", "--size", "960x540", "--twice", "--picture", "{out}"),
         size=(1920, 1080),
         quality=84,
         note="Brimstone look poster frame on examples/centre reports.",
@@ -148,7 +171,7 @@ MANIFEST: tuple[Shot, ...] = (
         path="site/pictures/vein.webp",
         kind="app",
         binary="agent",
-        args=("--look", "vein", "--palette", "bone", "--dark", "--size", "1440x900", "--twice", "--picture", "{out}"),
+        args=("--look", "vein", "--palette", "bone", "--dark", "--size", "960x600", "--twice", "--picture", "{out}"),
         size=(1920, 1200),
         quality=84,
         note="Vein dark look in examples/agent.",
@@ -158,10 +181,20 @@ MANIFEST: tuple[Shot, ...] = (
         path="site/pictures/answer.webp",
         kind="app",
         binary="ask",
-        args=("--look", "lumen", "--palette", "blood", "--do", "ask How was the week?; wait 60", "--size", "1440x900", "--picture", "{out}"),
+        args=("--look", "lumen", "--palette", "blood", "--dark", "--do", "ask Which groups run out first?", "--size", "1280x800", "--twice", "--picture", "{out}"),
         size=(1920, 1200),
         quality=84,
-        note="Assistant screen answer in examples/ask.",
+        note="Dark assistant screen answer ('Which groups run out first?') in examples/ask.",
+    ),
+    Shot(
+        name="drives",
+        path="site/pictures/drives.webp",
+        kind="app",
+        binary="centre",
+        args=("--open", "drives", "--look", "meridian", "--palette", "cobalt", "--size", "1440x926", "--twice", "--picture", "{out}"),
+        size=(1800, 1157),
+        quality=84,
+        note="Whole Drives page (Kanban board view) in examples/centre.",
     ),
     Shot(
         name="page-inbox",
@@ -223,160 +256,147 @@ MANIFEST: tuple[Shot, ...] = (
         quality=84,
         note="Phone-width Team page in Parlor dark.",
     ),
-    # --- site/pictures/ (Bloodpanel stories) ---
+    # --- site/pictures/ (Bloodpanel stories & gallery specimens) ---
     Shot(
         name="bloodpanel",
         path="site/pictures/bloodpanel.webp",
         kind="showcase",
         binary="showcase",
-        story="start/welcome",
-        args=("--story", "start/welcome", "--window", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="charts/area",
+        args=("--story", "charts/area", "--window", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
         size=(1920, 1234),
         quality=84,
-        note="Full Bloodpanel showcase window.",
+        note="Full Bloodpanel window on charts/area with controls visible.",
     ),
     Shot(
         name="maker",
         path="site/pictures/maker.webp",
-        kind="showcase",
+        kind="curated",
         binary="showcase",
         story="maker/look",
-        args=("--story", "maker/look", "--window", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
         size=(1920, 1234),
         quality=84,
-        note="Look Maker inside Bloodpanel.",
+        note="Bloodpanel Look Maker with the yellow Poster preset interactively selected.",
     ),
     Shot(
         name="week",
         path="site/pictures/week.webp",
         kind="showcase",
         binary="showcase",
-        story="schedule/calendar",
-        args=("--story", "schedule/calendar", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="schedule/cells/cal-week",
+        args=("--story", "schedule/cells/cal-week", "--look", "atelier", "--palette", "plum", "--mode", "light", "--shot", "{out}"),
         size=(1800, 1169),
+        fit="crop_top",
         trim=True,
         quality=84,
-        note="Calendar story.",
+        note="Calendar week-view specimen (schedule/cells/cal-week).",
     ),
     Shot(
         name="table",
         path="site/pictures/table.webp",
         kind="showcase",
         binary="showcase",
-        story="tables/data-table",
-        args=("--story", "tables/data-table", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="tables/cells/bulk",
+        args=("--story", "tables/cells/bulk", "--look", "ledger", "--palette", "emerald", "--mode", "light", "--shot", "{out}"),
         size=(1720, 501),
+        fit="crop_top",
         trim=True,
         quality=84,
-        note="Data table story.",
+        note="Data table bulk-selection specimen (tables/cells/bulk).",
     ),
     Shot(
         name="assistant",
         path="site/pictures/assistant.webp",
         kind="showcase",
         binary="showcase",
-        story="ai/assistant",
-        args=("--story", "ai/assistant", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="ai/cells/panel",
+        args=("--story", "ai/cells/panel", "--look", "parlor", "--palette", "rose", "--mode", "light", "--shot", "{out}"),
         size=(1319, 1384),
+        fit="crop_top",
         trim=True,
         quality=84,
-        note="Assistant panel story.",
-    ),
-    Shot(
-        name="drives",
-        path="site/pictures/drives.webp",
-        kind="showcase",
-        binary="showcase",
-        story="boards/board",
-        args=("--story", "boards/board", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
-        size=(1800, 1157),
-        trim=True,
-        quality=84,
-        note="Kanban board story.",
+        note="Assistant panel specimen (ai/cells/panel).",
     ),
     Shot(
         name="code",
         path="site/pictures/code.webp",
         kind="showcase",
         binary="showcase",
-        story="editors/code-editor",
-        args=("--story", "editors/code-editor", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="editors/cells/code",
+        args=("--story", "editors/cells/code", "--look", "lumen", "--palette", "cobalt", "--mode", "dark", "--shot", "{out}"),
         size=(871, 516),
+        fit="crop_top",
         trim=True,
         quality=84,
-        note="Code editor story.",
+        note="Dark SQL code editor specimen (editors/cells/code).",
     ),
     Shot(
         name="board",
         path="site/pictures/board.webp",
         kind="showcase",
         binary="showcase",
-        story="schedule/board",
-        args=("--story", "schedule/board", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="schedule/cells/board",
+        args=("--story", "schedule/cells/board", "--look", "lumen", "--palette", "sky", "--mode", "dark", "--shot", "{out}"),
         size=(1800, 1152),
+        fit="crop_top",
         trim=True,
         quality=84,
-        note="Resource schedule board story.",
+        note="Dark resource schedule board specimen (schedule/cells/board).",
     ),
     Shot(
         name="whiteboard",
         path="site/pictures/whiteboard.webp",
         kind="showcase",
         binary="showcase",
-        story="drawing/whiteboard",
-        args=("--story", "drawing/whiteboard", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="whiteboard/cells/picked",
+        args=("--story", "whiteboard/cells/picked", "--look", "atelier", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
         size=(1800, 1108),
+        fit="crop_top",
         trim=True,
         quality=84,
-        note="Interactive whiteboard story.",
+        note="Interactive whiteboard specimen with selected shape (whiteboard/cells/picked).",
     ),
     Shot(
         name="diagram",
         path="site/pictures/diagram.webp",
         kind="showcase",
         binary="showcase",
-        story="drawing/diagram",
-        args=("--story", "drawing/diagram", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="diagrams/cells/sequence",
+        args=("--story", "diagrams/cells/sequence", "--look", "blood", "--palette", "blood", "--mode", "dark", "--shot", "{out}"),
         size=(1276, 850),
+        fit="contain",
         trim=True,
         quality=84,
-        note="Mermaid diagram story.",
+        note="Dark Mermaid sequence diagram specimen (diagrams/cells/sequence).",
     ),
     Shot(
         name="markdown",
         path="site/pictures/markdown.webp",
         kind="showcase",
         binary="showcase",
-        story="drawing/markdown",
-        args=("--story", "drawing/markdown", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        story="markdown/cells/guide",
+        args=("--story", "markdown/cells/guide", "--look", "riso", "--palette", "cobalt", "--mode", "light", "--shot", "{out}"),
         size=(1260, 840),
+        fit="crop_top",
         trim=True,
         quality=84,
-        note="Markdown story.",
+        note="Rendered Markdown guide specimen (markdown/cells/guide).",
     ),
     Shot(
         name="orders",
         path="site/pictures/orders.webp",
-        kind="showcase",
-        binary="showcase",
-        story="tables/rows-as-they-come",
-        args=("--story", "tables/rows-as-they-come", "--look", "workshop", "--palette", "cobalt", "--mode", "light", "--shot", "{out}"),
+        kind="curated",
         size=(1400, 733),
-        trim=True,
         quality=84,
-        note="Virtualized orders/drives table story.",
+        note="Interactive capture from examples/records (SQLite source filtered to 'bergen').",
     ),
     Shot(
         name="card",
         path="site/pictures/card.webp",
-        kind="showcase",
-        binary="showcase",
-        story="charts/bar",
-        args=("--story", "charts/bar", "--look", "lumen", "--palette", "blood", "--mode", "light", "--shot", "{out}"),
+        kind="curated",
         size=(1589, 704),
-        trim=True,
         quality=84,
-        note="Bar chart card specimen.",
+        note="Cropped chart card from examples/centre Stock page ('O−, units a day').",
     ),
     # --- Derived social card & media assets ---
     Shot(
@@ -425,10 +445,49 @@ def trim_ground(img: Image.Image) -> Image.Image:
     return rgb.crop((clamp(box[0] - 16, rgb.width), clamp(box[1] - 16, rgb.height), clamp(box[2] + 17, rgb.width), clamp(box[3] + 17, rgb.height)))
 
 
-def save_webp(img: Image.Image, dest: pathlib.Path, size: tuple[int, int] | None, quality: int) -> None:
+def fit_image(img: Image.Image, size: tuple[int, int] | None, fit: str, name: str) -> Image.Image:
+    """Resizes or crops `img` to `size` without ever distorting aspect ratio."""
     rgb = img.convert("RGB")
-    if size is not None and rgb.size != size:
-        rgb = rgb.resize(size, Image.LANCZOS)
+    if size is None or rgb.size == size:
+        return rgb
+    tw, th = size
+    src_ar = rgb.width / max(1, rgb.height)
+    dst_ar = tw / max(1, th)
+    if fit == "exact":
+        drift = abs(src_ar / dst_ar - 1.0)
+        if drift > MAX_ASPECT_DRIFT:
+            raise RuntimeError(
+                f"{name}: refusing to stretch {rgb.width}x{rgb.height} (ar={src_ar:.3f}) "
+                f"to {tw}x{th} (ar={dst_ar:.3f}, drift={drift:.1%}); adjust --size or use fit='crop_top'/'cover'"
+            )
+        return rgb.resize((tw, th), Image.LANCZOS)
+    if fit == "crop_top":
+        # Scale proportionally to cover the target width/height, anchored at top-left so headers stay intact.
+        scale = max(tw / max(1, rgb.width), th / max(1, rgb.height))
+        nw, nh = max(tw, round(rgb.width * scale)), max(th, round(rgb.height * scale))
+        scaled = rgb.resize((nw, nh), Image.LANCZOS)
+        left = (nw - tw) // 2
+        return scaled.crop((left, 0, left + tw, th))
+    if fit == "cover":
+        scale = max(tw / max(1, rgb.width), th / max(1, rgb.height))
+        nw, nh = max(tw, round(rgb.width * scale)), max(th, round(rgb.height * scale))
+        scaled = rgb.resize((nw, nh), Image.LANCZOS)
+        left = (nw - tw) // 2
+        top = (nh - th) // 2
+        return scaled.crop((left, top, left + tw, top + th))
+    if fit == "contain":
+        scale = min(tw / max(1, rgb.width), th / max(1, rgb.height))
+        nw, nh = max(1, round(rgb.width * scale)), max(1, round(rgb.height * scale))
+        scaled = rgb.resize((nw, nh), Image.LANCZOS)
+        bg = rgb.getpixel((2, 2))
+        canvas = Image.new("RGB", (tw, th), bg)
+        canvas.paste(scaled, ((tw - nw) // 2, (th - nh) // 2))
+        return canvas
+    raise ValueError(f"unknown fit mode: {fit!r}")
+
+
+def save_webp(img: Image.Image, dest: pathlib.Path, size: tuple[int, int] | None, quality: int, fit: str = "exact", name: str = "") -> None:
+    rgb = fit_image(img, size, fit, name or dest.name)
     dest.parent.mkdir(parents=True, exist_ok=True)
     rgb.save(dest, quality=quality, method=6)
 
@@ -450,13 +509,16 @@ def render_layout_pair(shot: Shot, dest: pathlib.Path, build: bool, dry_run: boo
     """Renders a layout page wide (1440x900) and narrow (420x900) and composites them side by side."""
     exe = ARTIFACTS / shot.binary
     if dry_run:
-        print(f"[dry-run] {shot.name}: {exe.relative_to(ROOT)} --page {shot.page} (wide + narrow) -> {dest}")
+        mode = "--dark" if shot.dark else ""
+        print(f"[dry-run] {shot.name}: {exe.relative_to(ROOT)} --page {shot.page} --look {shot.look} --palette {shot.palette} {mode} (wide + narrow) -> {dest}")
         return
     exe = ensure_binary(shot.binary, build)
     with tempfile.TemporaryDirectory() as tmp:
         wide_png = pathlib.Path(tmp) / "wide.png"
         narrow_png = pathlib.Path(tmp) / "narrow.png"
-        base = [str(exe), "--page", shot.page, "--look", "workshop", "--palette", "cobalt"]
+        base = [str(exe), "--page", shot.page, "--look", shot.look, "--palette", shot.palette]
+        if shot.dark:
+            base.append("--dark")
         subprocess.run([*base, "--size", "1440x900", "--picture", str(wide_png)], cwd=ROOT, check=True)
         subprocess.run([*base, "--size", "420x900", "--picture", str(narrow_png)], cwd=ROOT, check=True)
         wide = Image.open(wide_png).convert("RGB")
@@ -468,50 +530,52 @@ def render_layout_pair(shot: Shot, dest: pathlib.Path, build: bool, dry_run: boo
         w_narrow = round(narrow.width * inner_h / narrow.height)
         scale = min(1.0, (target_w - pad * 2 - gap) / max(1, w_wide + w_narrow))
         w_wide, w_narrow, inner_h = round(w_wide * scale), round(w_narrow * scale), round(inner_h * scale)
-        canvas = Image.new("RGB", (target_w, target_h), (241, 245, 249))
+        backdrop = (11, 16, 22) if shot.dark else (241, 245, 249)
+        canvas = Image.new("RGB", (target_w, target_h), backdrop)
         x0 = (target_w - (w_wide + gap + w_narrow)) // 2
         y0 = (target_h - inner_h) // 2
         canvas.paste(wide.resize((w_wide, inner_h), Image.LANCZOS), (x0, y0))
         canvas.paste(narrow.resize((w_narrow, inner_h), Image.LANCZOS), (x0 + w_wide + gap, y0))
-        save_webp(canvas, dest, (target_w, target_h), shot.quality)
+        save_webp(canvas, dest, (target_w, target_h), shot.quality, fit="exact", name=shot.name)
 
 
 def render_four_looks(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool) -> None:
-    """Renders examples/centre in Plain, Brimstone (dark), Blood (dark), and Gumdrop into a 2x2 grid."""
+    """Renders examples/centre --open reports in Plain, Brimstone (dark), Blood (dark), and Gumdrop into a 2x2 grid."""
     quad = (
-        ("plain", "soot", False),
+        ("plain", "safety", False),
         ("brimstone", "brimstone", True),
         ("blood", "blood", True),
         ("gumdrop", "strawberry", False),
     )
     exe = ARTIFACTS / shot.binary
     if dry_run:
-        print(f"[dry-run] {shot.name}: {exe.relative_to(ROOT)} x4 looks -> {dest}")
+        print(f"[dry-run] {shot.name}: {exe.relative_to(ROOT)} --open reports x4 looks -> {dest}")
         return
     exe = ensure_binary(shot.binary, build)
     with tempfile.TemporaryDirectory() as tmp:
         tiles: list[Image.Image] = []
         for look, palette, dark in quad:
             png = pathlib.Path(tmp) / f"{look}.png"
-            cmd = [str(exe), "--look", look, "--palette", palette, "--twice", "--picture", str(png)]
+            cmd = [str(exe), "--open", "reports", "--look", look, "--palette", palette, "--size", "1440x904", "--twice", "--picture", str(png)]
             if dark:
                 cmd.append("--dark")
             subprocess.run(cmd, cwd=ROOT, check=True)
             tiles.append(Image.open(png).convert("RGB"))
         target_w, target_h = shot.size or (2016, 1266)
-        gap, pad = 18, 18
+        gap, pad = 16, 0
         cell_w = (target_w - pad * 2 - gap) // 2
         cell_h = (target_h - pad * 2 - gap) // 2
         canvas = Image.new("RGB", (target_w, target_h), (15, 17, 22))
         for idx, tile in enumerate(tiles):
             col, row = idx % 2, idx // 2
-            canvas.paste(tile.resize((cell_w, cell_h), Image.LANCZOS), (pad + col * (cell_w + gap), pad + row * (cell_h + gap)))
-        save_webp(canvas, dest, (target_w, target_h), shot.quality)
+            fitted = fit_image(tile, (cell_w, cell_h), "exact", f"{shot.name}:{quad[idx][0]}")
+            canvas.paste(fitted, (pad + col * (cell_w + gap), pad + row * (cell_h + gap)))
+        save_webp(canvas, dest, (target_w, target_h), shot.quality, fit="exact", name=shot.name)
 
 
 def render_shot(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool) -> bool:
-    if shot.kind == "media":
-        print(f"[skip] {shot.name} ({shot.path}) — video/media asset ({shot.note})")
+    if shot.kind in ("media", "curated"):
+        print(f"[skip] {shot.name} ({shot.path}) — {shot.kind} asset ({shot.note})")
         return False
     if shot.kind == "share":
         cmd = ["node", str(ROOT / "site/share.mjs")]
@@ -544,20 +608,28 @@ def render_shot(shot: Shot, dest: pathlib.Path, build: bool, dry_run: bool) -> b
         img = Image.open(raw).convert("RGB")
         if shot.trim:
             img = trim_ground(img)
-        save_webp(img, dest, shot.size, shot.quality)
+        save_webp(img, dest, shot.size, shot.quality, fit=shot.fit, name=shot.name)
     return True
 
 
 def discover_story_ids() -> set[str]:
-    """Extracts every story ID declared under showcase/plays/."""
+    """Extracts every story ID declared under showcase/plays/ and gallery specimens under assets/cells/."""
     ids: set[str] = set()
     for path in (ROOT / "showcase/plays").glob("*.blood"):
         ids.update(re.findall(r'id:\s*"([a-z0-9-]+/[a-z0-9-]+)"', path.read_text()))
+    cells_dir = ROOT / "assets/cells"
+    if cells_dir.exists():
+        for path in cells_dir.glob("*.txt"):
+            area = path.stem
+            for line in path.read_text().splitlines():
+                parts = line.split()
+                if parts:
+                    ids.add(f"{area}/cells/{parts[0]}")
     return ids
 
 
 def check_manifest() -> int:
-    """Verifies 100% alignment between MANIFEST, docs/pictures/, site/pictures/, and showcase stories."""
+    """Verifies 100% alignment between MANIFEST, docs/pictures/, site/pictures/, story IDs, and committed image dimensions."""
     errors: list[str] = []
     tracked = {shot.path for shot in MANIFEST}
     on_disk: set[str] = set()
@@ -581,7 +653,9 @@ def check_manifest() -> int:
         if shot.binary and shot.binary not in BINARIES:
             errors.append(f"{shot.name}: unknown binary {shot.binary!r}")
         if shot.story and shot.story not in stories:
-            errors.append(f"{shot.name}: story {shot.story!r} not found in showcase/plays/")
+            errors.append(f"{shot.name}: story {shot.story!r} not found in showcase/plays/ or assets/cells/")
+        if shot.fit not in ("exact", "crop_top", "cover", "contain"):
+            errors.append(f"{shot.name}: unknown fit mode {shot.fit!r}")
         full = ROOT / shot.path
         if full.exists() and full.suffix in (".webp", ".png"):
             try:
@@ -589,6 +663,8 @@ def check_manifest() -> int:
                     w, h = im.size
                 if w <= 0 or h <= 0:
                     errors.append(f"{shot.path}: invalid dimensions {w}x{h}")
+                elif shot.size is not None and (w, h) != shot.size:
+                    errors.append(f"{shot.path}: committed size is {w}x{h}, but MANIFEST lists {shot.size[0]}x{shot.size[1]}")
             except Exception as exc:
                 errors.append(f"{shot.path}: unreadable image ({exc})")
 
@@ -596,8 +672,14 @@ def check_manifest() -> int:
         for err in errors:
             print("ERROR:", err, file=sys.stderr)
         return 1
-    static_count = sum(1 for s in MANIFEST if s.kind != "media")
-    print(f"pictures: {len(MANIFEST)} assets checked ({static_count} rendered screenshots, {len(MANIFEST) - static_count} media files), 0 missing, 0 untracked")
+    rendered_count = sum(1 for s in MANIFEST if s.kind not in ("media", "curated"))
+    curated_count = sum(1 for s in MANIFEST if s.kind == "curated")
+    media_count = sum(1 for s in MANIFEST if s.kind == "media")
+    print(
+        f"pictures: {len(MANIFEST)} assets checked "
+        f"({rendered_count} automated screenshots, {curated_count} curated captures, {media_count} media files), "
+        f"0 missing, 0 untracked, all dimensions match"
+    )
     return 0
 
 
@@ -608,7 +690,6 @@ def select_shots(names: Sequence[str], group: str | None) -> list[Shot]:
     elif group == "site":
         shots = [s for s in shots if s.path.startswith("site/pictures/")]
     if names:
-        wanted = set(names)
         by_key = {s.name: s for s in MANIFEST}
         by_stem = {pathlib.Path(s.path).stem: s for s in MANIFEST}
         picked: list[Shot] = []
@@ -628,7 +709,7 @@ def select_shots(names: Sequence[str], group: str | None) -> list[Shot]:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Regenerate and verify static screenshots in docs/pictures/ and site/pictures/.")
     parser.add_argument("--list", action="store_true", help="List every tracked picture target and exit.")
-    parser.add_argument("--check", action="store_true", help="Verify manifest, story IDs, and all files on disk without rendering.")
+    parser.add_argument("--check", action="store_true", help="Verify manifest, story/specimen IDs, committed dimensions, and disk files without rendering.")
     parser.add_argument("--build", action="store_true", help="Automatically compile missing Blood binaries into .artifacts/.")
     parser.add_argument("--dry-run", action="store_true", help="Print commands without writing files.")
     parser.add_argument("--group", choices=("docs", "site"), help="Restrict to docs/pictures/ or site/pictures/.")
@@ -641,7 +722,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             exists = "ok" if (ROOT / s.path).exists() else "MISSING"
             dims = f"{s.size[0]}x{s.size[1]}" if s.size else "-"
             src = s.binary or s.kind
-            print(f"{s.name:18s} {s.kind:11s} {src:11s} {dims:11s} [{exists:7s}] {s.path}")
+            print(f"{s.name:18s} {s.kind:11s} {src:11s} {dims:11s} {s.fit:8s} [{exists:7s}] {s.path}")
         return 0
 
     if args.check:
