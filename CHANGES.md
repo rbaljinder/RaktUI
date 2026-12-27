@@ -17,6 +17,7 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `raktui.code_editor`: editors with a `language` set now highlight syntax live while editing by default; set `CodeSpec.highlight = false` to keep plain ink.
 - Apps start with reduced motion (`Motion.Still`) when the operating system or browser asks for reduced motion.
 - `raktui.composer` shows `Shift` and `Enter` as separate keycaps in its footer hint, and `raktui.proposal` uses plain-language summary copy (`N changes ready to apply`).
+- Focus rings now paint in a late pass above adjacent siblings while keeping ancestor scroll clips; `raktui.area_chart` shades area fills in every look including `lumen`; Look Maker keeps disabled primary buttons and grouped avatars legible on bright/pastel tints; Mermaid sequence labels add padded backing plates; whiteboard arrows clear ovals along the outward normal; truncated sentences strip trailing periods before `…`; and the sidebar search button shortens to `Search…` before crowding `Ctrl+K`.
 
 **New**
 
