@@ -83,13 +83,21 @@ pub fn draw(source: str, room: f32, measure: |view str, f32, bool| -> f32) -> Dr
 /// How much larger a diagram is on a board, whose letters are larger too.
 priv const ON_BOARD: f32 = 1.4
 
-/// A flowchart or a state diagram as shapes for a board, its arrows holding on to them. `measure` is as for `draw`.
+/// Converts any Mermaid diagram into editable whiteboard shapes, preserving structure for graph-based diagrams
+/// (flowcharts, state, class, and entity-relationship diagrams) and falling back to geometry conversion for others
+/// (sequence, timeline, gantt, mindmap, journey, gitGraph, etc.). `measure` is as for `draw`.
 pub fn shapes(source: str, measure: |view str, f32, bool| -> f32) -> Vec<raktui.easel.Shape> fails { Problem } {
     let Opened { title, first, kind, rest: _, lines } = opened(source)?
-    let c = match kind {
-        "graph" | "flowchart" | "flowchart-elk" => read_flow(first, lines)
-        "stateDiagram" | "stateDiagram-v2" => read_states(lines)
-        _ => fail Problem { why: "Only flowcharts and state diagrams can be taken apart into shapes." }
+    let chart: Option<Chart> = match kind {
+        "graph" | "flowchart" | "flowchart-elk" => .Some(read_flow(first, lines))
+        "stateDiagram" | "stateDiagram-v2" => .Some(read_states(lines))
+        "classDiagram" | "classDiagram-v2" => .Some(read_classes(lines))
+        "erDiagram" => .Some(read_entities(lines))
+        _ => .None
+    }
+    let .Some(c) = chart else {
+        let d = draw(source, 960.0, measure)?
+        return drawing_to_shapes(d)
     }
     let Planned { plan, sizes: _, titles: _, words: _ } = c.planned(measure)?
     let all: Vec<raktui.easel.Shape> = []
@@ -135,6 +143,121 @@ pub fn shapes(source: str, measure: |view str, f32, bool| -> f32) -> Vec<raktui.
         }
     }
     all
+}
+
+/// Converts any rendered `Drawing` (blocks, polygons, words, and lines) into editable whiteboard shapes.
+pub fn drawing_to_shapes(d: Drawing) -> Vec<raktui.easel.Shape> {
+    let all: Vec<raktui.easel.Shape> = []
+    let next: u64 = 1
+    if d.title.len() > 0 {
+        all.push(raktui.easel.Shape { id: next, kind: .Words, x: 0.0, y: -56.0, w: 320.0, h: 30.0, text: d.title.clone() })
+        next += 1
+    }
+    // 1. Convert box and polygon marks into container/node shapes first.
+    for m in d.marks {
+        match m {
+            .Block { x, y, w, h, round, tone, depth, dashed, .. } => {
+                if w < 4.0 || h < 4.0 { continue }
+                let kind: raktui.easel.Kind = if round >= low(w, h) * 0.42 { .Oval } else { .Box }
+                all.push(raktui.easel.Shape {
+                    id: next, kind, x: x * ON_BOARD, y: y * ON_BOARD, w: w * ON_BOARD, h: h * ON_BOARD
+                    hue: hue_of(tone), fill: if depth > 0.08 { .Tint } else { .None }, dashed
+                })
+                next += 1
+            }
+            .Shape { points, tone, depth, .. } => {
+                if points.len() < 3 { continue }
+                let (min_x, max_x, min_y, max_y) = (points[0].x, points[0].x, points[0].y, points[0].y)
+                for q in points {
+                    min_x = low(min_x, q.x); max_x = up(max_x, q.x)
+                    min_y = low(min_y, q.y); max_y = up(max_y, q.y)
+                }
+                let (w, h) = (max_x - min_x, max_y - min_y)
+                if w < 4.0 || h < 4.0 { continue }
+                let kind: raktui.easel.Kind = if points.len() == 4 { .Diamond } else { .Box }
+                all.push(raktui.easel.Shape {
+                    id: next, kind, x: min_x * ON_BOARD, y: min_y * ON_BOARD, w: w * ON_BOARD, h: h * ON_BOARD
+                    hue: hue_of(tone), fill: if depth > 0.08 { .Tint } else { .None }
+                })
+                next += 1
+            }
+            _ => ()
+        }
+    }
+    // 2. Attach Words marks inside the smallest enclosing shape, or emit them as standalone Words.
+    for m in d.marks {
+        let .Words { x, y, text, pt, tone, .. } = m else { continue }
+        let clean = std.text.trim(text)
+        if clean.len() == 0 { continue }
+        let bx = x * ON_BOARD
+        let by = y * ON_BOARD
+        let owner: Option<u64> = .None
+        let owner_area: f32 = 1.0e12
+        for i in 0..all.len() {
+            if !all[i].kind.holds() || all[i].kind == .Words { continue }
+            let sh = all[i]
+            if bx >= sh.x - 4.0 && bx <= sh.x + sh.w + 4.0 && by >= sh.y - 4.0 && by <= sh.y + sh.h + 4.0 {
+                let area = sh.w * sh.h
+                if area < owner_area {
+                    owner_area = area
+                    owner = .Some(i)
+                }
+            }
+        }
+        if owner is .Some(i) {
+            if all[i].text.len() > 0 { all[i].text.push("\n") }
+            all[i].text.push(clean)
+        } else {
+            let w = up(48.0, clean.len().to_f32() * pt * 0.62 * ON_BOARD)
+            let h = up(24.0, pt * 1.45 * ON_BOARD)
+            all.push(raktui.easel.Shape { id: next, kind: .Words, x: bx - w / 2.0, y: by - h / 2.0, w, h, text: clean.clone(), hue: hue_of(tone) })
+            next += 1
+        }
+    }
+    // 3. Convert Line marks into Arrow or Line shapes, snapping endpoints to nearby nodes when possible.
+    let node_count = all.len()
+    for m in d.marks {
+        let .Line { points, tone, thick, dashed, tips } = m else { continue }
+        if points.len() < 2 { continue }
+        let a = Pt { x: points[0].x * ON_BOARD, y: points[0].y * ON_BOARD }
+        let b = Pt { x: points[points.len() - 1].x * ON_BOARD, y: points[points.len() - 1].y * ON_BOARD }
+        let back = tips.0 != .None && tips.1 == .None
+        let (p0, p1) = if back { (b, a) } else { (a, b) }
+        let from_id = snap_shape(all, node_count, p0)
+        let to_id = snap_shape(all, node_count, p1)
+        let kind: raktui.easel.Kind = if tips.0 == .None && tips.1 == .None { .Line } else { .Arrow }
+        all.push(raktui.easel.Shape {
+            id: next, kind, x: p0.x, y: p0.y, w: p1.x - p0.x, h: p1.y - p0.y
+            from: if from_id != to_id { from_id } else { 0 }, to: if from_id != to_id { to_id } else { 0 }
+            hue: hue_of(tone), dashed, thick: if thick >= 2.2 { 2 } else { 1 }
+        })
+        next += 1
+    }
+    all
+}
+
+priv fn snap_shape(all: Vec<raktui.easel.Shape>, limit: u64, p: Pt) -> u64 {
+    let best: u64 = 0
+    let best_d: f32 = 28.0
+    for i in 0..limit {
+        let sh = all[i]
+        if !sh.kind.holds() || sh.kind == .Words { continue }
+        let cx = up(sh.x, low(p.x, sh.x + sh.w))
+        let cy = up(sh.y, low(p.y, sh.y + sh.h))
+        let d = std.f32.sqrt((p.x - cx) * (p.x - cx) + (p.y - cy) * (p.y - cy))
+        if d <= best_d {
+            best_d = d
+            best = sh.id
+        }
+    }
+    best
+}
+
+/// Converts Mermaid `source` directly into an editable `raktui.easel.Sheet`.
+pub fn to_sheet(source: str, measure: |view str, f32, bool| -> f32) -> raktui.easel.Sheet fails { Problem } {
+    let Opened { title, .. } = opened(source)?
+    let list = shapes(source, measure)?
+    raktui.easel.Sheet { name: title, shapes: move list }
 }
 
 /// The board's colour nearest to a tone's.

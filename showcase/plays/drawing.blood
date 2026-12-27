@@ -10,6 +10,8 @@ pub struct State {
     diagram: raktui.DiagramState = raktui.DiagramState {}
     /// The kind of diagram that was asked for last.
     kind: Sample = .Flowchart
+    /// Whether the diagram story is currently open on the editable whiteboard.
+    editing_board: bool = false
 }
 
 @derive(Copy, Eq, Show, ui.Choice)
@@ -34,6 +36,14 @@ pub enum Msg {
     Diagram(raktui.DiagramAct)
     More
     Again
+    /// Copies the whiteboard (or its selected shapes) as Mermaid flowchart syntax.
+    CopyMermaid
+    /// Serializes the whiteboard back into the Mermaid editor.
+    BoardToMermaid
+    /// Opens the current diagram on the editable whiteboard.
+    EditDiagram
+    /// Applies whiteboard edits back into the Mermaid diagram source and returns to preview.
+    ApplyBoard
 }
 
 pub fn stories() -> Vec<bloodpanel.Story> { [board_story(), told_story(), slides_story(), ready_story(), markdown_story(), stream_story(), diagram_story()] }
@@ -60,7 +70,7 @@ fn said() -> Vec<raktui.easel.Comment> {
 
 pub fn open(mut s: State, _t: raktui.Theme, now: bloodpanel.Values, anew: bool) {
     if !anew {
-        if now.story == "drawing/diagram" && now.pick<Sample>("kind") is .Some(kind) && kind != s.kind { s.kind = kind; s.draft = raktui.Draft.of(kind.text()); s.diagram = raktui.DiagramState {} }
+        if now.story == "drawing/diagram" && now.pick<Sample>("kind") is .Some(kind) && kind != s.kind { s.kind = kind; s.draft = raktui.Draft.of(kind.text()); s.diagram = raktui.DiagramState {}; s.editing_board = false }
         return
     }
     s = State {}
@@ -101,6 +111,17 @@ pub fn on(mut s: State, mut t: raktui.Theme, mut _now: bloodpanel.Values, msg: M
             s.come = 0
             if over { cmds.after(std.time.millis(24), .More) }
         }
+        .CopyMermaid => t.clip(raktui.sheet_to_mermaid(s.board.easel.sheet, s.board.easel.picked))
+        .BoardToMermaid => { s.draft = raktui.Draft.of(raktui.sheet_to_mermaid(s.board.easel.sheet, s.board.easel.picked)) }
+        .EditDiagram => {
+            let sheet = raktui.diagram_to_sheet(s.draft.text)
+            s.board = raktui.WhiteboardState.of(move sheet)
+            s.editing_board = true
+        }
+        .ApplyBoard => {
+            s.draft = raktui.Draft.of(raktui.sheet_to_mermaid(s.board.easel.sheet))
+            s.editing_board = false
+        }
     }
 }
 
@@ -110,9 +131,11 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
     match now.story {
         "drawing/whiteboard" => {
             let spec = raktui.WhiteboardSpec { read_only: now.on("read_only"), dots: now.on("dots"), saves: now.on("saves"), me: if now.on("comments") { showcase.PEOPLE[0].clone() } else { "" }, now: "Just now", names: showcase.PEOPLE }
+            let mermaid = raktui.sheet_to_mermaid(s.board.easel.sheet, s.board.easel.picked)
             raktui.whiteboard(mut v, t, "board", s.board, spec, { move act => Msg.Board(move act) }) { v =>
                 raktui.button(mut v, t, "ask", if small { "Ask" } else { "Ask the assistant" }, raktui.ButtonSpec { variant: .Secondary, size: .Sm }, Msg.Hear(ADDED))
                 raktui.button(mut v, t, "hall", if small { "Picture" } else { "Add a picture" }, raktui.ButtonSpec { variant: .Secondary, size: .Sm }, Msg.Hall)
+                raktui.button(mut v, t, "mermaid", if t.clipped(mermaid) { "Copied" } else if small { "Mermaid" } else { "Copy Mermaid" }, raktui.ButtonSpec { variant: .Secondary, size: .Sm, leading: if t.clipped(mermaid) { raktui.icons.CHECK } else { raktui.icons.COPY } }, Msg.CopyMermaid)
             }
         }
         "drawing/whiteboard-slides" | "drawing/whiteboard-ready" => raktui.whiteboard(mut v, t, "board", s.board, raktui.WhiteboardSpec {}, { move act => Msg.Board(move act) }) { v => let _ = v }
@@ -120,7 +143,10 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
             let all = if small { v.open_col("both", ui.Box { w: .Fill, h: .Fill }) } else { v.open_row("both", ui.Box { w: .Fill, h: .Fill }) }
             v.col("said", ui.Box { pad: ui.Insets.all(16.0), ..left }) { v =>
                 raktui.text_area(mut v, t, "lines", raktui.FieldFrame { label: "A flowchart in Mermaid, or the board's own lines" }, s.draft, raktui.TextAreaSpec { rows: if small { 5 } else { 14 } }) { move d => .Write(move d) }
-                raktui.button(mut v, t, "draw", "Put it on the board", raktui.ButtonSpec { variant: .Primary }, Msg.Hear(s.draft.text.clone()))
+                v.row("bridge", ui.Box { gap: 8.0 }) { v =>
+                    raktui.button(mut v, t, "draw", "Put it on the board", raktui.ButtonSpec { variant: .Primary, size: .Sm }, Msg.Hear(s.draft.text.clone()))
+                    raktui.button(mut v, t, "export", "Board → Mermaid", raktui.ButtonSpec { variant: .Secondary, size: .Sm }, Msg.BoardToMermaid)
+                }
             }
             v.col("drawn", ui.Box { w: .Fill, h: .Fill }) { v => raktui.whiteboard(mut v, t, "board", s.board, raktui.WhiteboardSpec {}, { move act => Msg.Board(move act) }) { v => let _ = v } }
             v.end(move all)
@@ -130,21 +156,33 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
             raktui.markdown(mut v, t, "answer", ANSWER[0..s.come], s.mark, raktui.MarkdownSpec { live: s.come < ANSWER.len() && s.come > 0 }) { move act => .Mark(move act) }
             raktui.button(mut v, t, "again", if s.come == 0 { "Ask" } else { "Ask again" }, raktui.ButtonSpec { variant: .Secondary, size: .Sm }, Msg.Again)
         }
-        _ => showcase.page(mut v) { v =>
-            // Diagrams tend to be wide, so theirs has the whole width.
-            if now.story == "drawing/diagram" {
-                raktui.diagram_frame(mut v, t, "diagram", s.draft.text, s.diagram, raktui.DiagramFrameSpec { grows: now.on("grows"), copy: now.on("copy") }) { move act => .Diagram(move act) }
-                raktui.text_area(mut v, t, "text", raktui.FieldFrame { label: "Mermaid" }, s.draft, raktui.TextAreaSpec { rows: 12 }) { move d => .Write(move d) }
+        _ => {
+            if now.story == "drawing/diagram" && s.editing_board {
+                raktui.whiteboard(mut v, t, "edit-board", s.board, raktui.WhiteboardSpec {}, { move act => Msg.Board(move act) }) { v =>
+                    raktui.button(mut v, t, "apply", "Back to Mermaid", raktui.ButtonSpec { variant: .Primary, size: .Sm, leading: raktui.icons.CHECK }, Msg.ApplyBoard)
+                    raktui.button(mut v, t, "copy", "Copy Mermaid", raktui.ButtonSpec { variant: .Secondary, size: .Sm, leading: raktui.icons.COPY }, Msg.CopyMermaid)
+                }
                 return
             }
-            let all = if small { v.open_col("both", ui.Box { w: .Fill, h: .Hug, gap: 24.0 }) } else { v.open_row("both", ui.Box { w: .Fill, h: .Hug, gap: 32.0, align: .Start }) }
-            v.col("said", left) { v =>
-                raktui.text_area(mut v, t, "text", raktui.FieldFrame { label: "Markdown" }, s.draft, raktui.TextAreaSpec { rows: if small { 8 } else { 26 } }) { move d => .Write(move d) }
+            showcase.page(mut v) { v =>
+                // Diagrams tend to be wide, so theirs has the whole width.
+                if now.story == "drawing/diagram" {
+                    raktui.diagram_frame(mut v, t, "diagram", s.draft.text, s.diagram, raktui.DiagramFrameSpec { grows: now.on("grows"), copy: now.on("copy") }) { move act => .Diagram(move act) }
+                    v.row("actions", ui.Box { gap: 8.0, align: .Center }) { v =>
+                        raktui.button(mut v, t, "edit-wb", "Edit on whiteboard", raktui.ButtonSpec { variant: .Secondary, size: .Sm, leading: raktui.icons.PENCIL_SIMPLE }, Msg.EditDiagram)
+                    }
+                    raktui.text_area(mut v, t, "text", raktui.FieldFrame { label: "Mermaid" }, s.draft, raktui.TextAreaSpec { rows: 12 }) { move d => .Write(move d) }
+                    return
+                }
+                let all = if small { v.open_col("both", ui.Box { w: .Fill, h: .Hug, gap: 24.0 }) } else { v.open_row("both", ui.Box { w: .Fill, h: .Hug, gap: 32.0, align: .Start }) }
+                v.col("said", left) { v =>
+                    raktui.text_area(mut v, t, "text", raktui.FieldFrame { label: "Markdown" }, s.draft, raktui.TextAreaSpec { rows: if small { 8 } else { 26 } }) { move d => .Write(move d) }
+                }
+                v.col("drawn", ui.Box { w: .Fill, h: .Hug }) { v =>
+                    raktui.markdown(mut v, t, "shown", s.draft.text, s.mark, raktui.MarkdownSpec { breaks: now.on("breaks"), ticks: now.on("ticks") }) { move act => .Mark(move act) }
+                }
+                v.end(move all)
             }
-            v.col("drawn", ui.Box { w: .Fill, h: .Hug }) { v =>
-                raktui.markdown(mut v, t, "shown", s.draft.text, s.mark, raktui.MarkdownSpec { breaks: now.on("breaks"), ticks: now.on("ticks") }) { move act => .Mark(move act) }
-            }
-            v.end(move all)
         }
     }
 }

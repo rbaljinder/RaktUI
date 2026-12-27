@@ -1,0 +1,142 @@
+/// Exports a whiteboard `Sheet` (or a picked subset of shapes) back into clean Mermaid flowchart source.
+namespace raktui.easel
+
+/// Sanitizes text for Mermaid node labels (escapes quotes and converts newlines to `<br/>`).
+priv fn mermaid_label(text: str, fallback: str) -> str {
+    let trimmed = std.text.trim(text)
+    let raw = if trimmed.len() > 0 { trimmed.clone() } else { fallback.clone() }
+    raw.replace("\r\n", "\n").replace("\r", "\n").replace("\"", "&quot;").replace("\n", "<br/>")
+}
+
+/// Sanitizes text for Mermaid edge labels (`|...|`).
+priv fn mermaid_edge_label(text: str) -> str {
+    std.text.trim(text).replace("\r\n", "\n").replace("\r", "\n").replace("|", "/").replace("\"", "&quot;").replace("\n", " ")
+}
+
+/// Whether `id` is selected, or all shapes are included when `picked` is empty.
+priv fn wants_id(picked: Vec<u64>, id: u64) -> bool { picked.is_empty() || picked.contains(id) }
+
+/// Finds the nearest node shape ID to point `p` within `max_dist` points.
+priv fn nearest_node(nodes: Vec<Shape>, p: Pt, max_dist: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_d = max_dist
+    for x in nodes {
+        let a = x.area()
+        let cx = std.f32.max(a.x, std.f32.min(p.x, a.x + a.w))
+        let cy = std.f32.max(a.y, std.f32.min(p.y, a.y + a.h))
+        let d = far(p, Pt { x: cx, y: cy })
+        if d <= best_d {
+            best_d = d
+            best = .Some(x.id)
+        }
+    }
+    best
+}
+
+/// Formats one node shape as a Mermaid declaration (`N1["..."]`, `N1(["..."])`, `N1{"..."}`).
+priv fn mermaid_node(alias: str, x: Shape) -> str {
+    let lbl = mermaid_label(x.text, alias)
+    match x.kind {
+        .Oval => "    $alias([\"$lbl\"])"
+        .Diamond => "    $alias{\"$lbl\"}"
+        _ => "    $alias[\"$lbl\"]"
+    }
+}
+
+/// Converts this whiteboard sheet (or only the shapes in `picked`, when non-empty) into a valid Mermaid flowchart.
+/// Automatically detects `LR` vs `TD` flow orientation from the spatial layout of the exported shapes.
+pub fn Sheet.mermaid(s: Sheet, picked: Vec<u64> = []) -> str {
+    let nodes: Vec<Shape> = []
+    let edges: Vec<Shape> = []
+    for x in s.shapes {
+        if x.kind.reaches() {
+            if wants_id(picked, x.id) || (picked.len() > 0 && x.from > 0 && x.to > 0 && picked.contains(x.from) && picked.contains(x.to)) {
+                edges.push(copy(x))
+            }
+        } else if x.kind == .Box || x.kind == .Oval || x.kind == .Diamond || x.kind == .Note || x.kind == .Words {
+            if wants_id(picked, x.id) { nodes.push(copy(x)) }
+        }
+    }
+
+    // If edges connect shapes that were not explicitly picked, include their endpoints if present on the sheet.
+    if picked.len() > 0 {
+        for e in edges {
+            for end_id in [e.from, e.to] {
+                if end_id == 0 || nodes.any({ n => n.id == end_id }) { continue }
+                if s.find(end_id) is .Some(ix) {
+                    let sh = s.shapes[ix]
+                    if !sh.kind.reaches() && sh.kind != .Pen { nodes.push(copy(sh)) }
+                }
+            }
+        }
+    }
+
+    if nodes.is_empty() { return "flowchart LR\n" }
+
+    // Infer flow orientation (LR vs TD) from bounding spread of exported nodes.
+    let min_x = nodes[0].x
+    let max_x = nodes[0].x + nodes[0].w
+    let min_y = nodes[0].y
+    let max_y = nodes[0].y + nodes[0].h
+    for i in 1..nodes.len() {
+        min_x = less(min_x, nodes[i].x)
+        max_x = more(max_x, nodes[i].x + nodes[i].w)
+        min_y = less(min_y, nodes[i].y)
+        max_y = more(max_y, nodes[i].y + nodes[i].h)
+    }
+    let dir = if (max_y - min_y) > (max_x - min_x) * 1.15 { "TD" } else { "LR" }
+
+    // Map each shape ID to a deterministic Mermaid node alias (`N1`, `N2`, ...).
+    let aliases: Vec<(u64, str)> = []
+    for i in 0..nodes.len() { aliases.push((nodes[i].id, "N${i + 1}")) }
+
+    let out = ""
+    if picked.is_empty() && std.text.trim(s.name).len() > 0 {
+        out.push("---\ntitle: ${std.text.trim(s.name)}\n---\n")
+    }
+    out.push("flowchart $dir\n")
+
+    for i in 0..nodes.len() {
+        out.push("${mermaid_node(aliases[i].1, nodes[i])}\n")
+    }
+
+    // Emit connectors between exported nodes (resolving explicit bindings first, then nearby endpoints).
+    for e in edges {
+        let from_id: Option<u64> = if e.from > 0 && aliases.any({ a => a.0 == e.from }) {
+            .Some(e.from)
+        } else {
+            nearest_node(nodes, Pt { x: e.x, y: e.y }, 72.0)
+        }
+        let to_id: Option<u64> = if e.to > 0 && aliases.any({ a => a.0 == e.to }) {
+            .Some(e.to)
+        } else {
+            nearest_node(nodes, Pt { x: e.x + e.w, y: e.y + e.h }, 72.0)
+        }
+        let .Some(a_id) = from_id else { continue }
+        let .Some(b_id) = to_id else { continue }
+        if a_id == b_id { continue }
+        let a_name = ""
+        let b_name = ""
+        for p in aliases {
+            if p.0 == a_id { a_name = p.1.clone() }
+            if p.0 == b_id { b_name = p.1.clone() }
+        }
+        if a_name.len() == 0 || b_name.len() == 0 { continue }
+        let link = if e.kind == .Line {
+            if e.dashed { "-.-" } else { "---" }
+        } else if e.dashed {
+            "-.->"
+        } else if e.thick >= 2 {
+            "==>"
+        } else {
+            "-->"
+        }
+        let lbl = mermaid_edge_label(e.text)
+        if lbl.len() > 0 {
+            out.push("    $a_name $link|$lbl| $b_name\n")
+        } else {
+            out.push("    $a_name $link $b_name\n")
+        }
+    }
+    out
+}
