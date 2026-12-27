@@ -1880,6 +1880,38 @@ uint64_t blood_linux_close(uint64_t host) {
 }
 
 
+static bool linux_reduced_motion(void) {
+    const char *env = getenv("RAKTUI_REDUCED_MOTION");
+    if (env && *env) return strcmp(env, "1") == 0 || strcmp(env, "true") == 0;
+    const char *home = getenv("HOME");
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    static const char *const rels[] = { "gtk-4.0/settings.ini", "gtk-3.0/settings.ini" };
+    char path[512];
+    for (size_t i = 0; i < 2; i++) {
+        int n = (xdg && *xdg)
+            ? snprintf(path, sizeof(path), "%s/%s", xdg, rels[i])
+            : (home && *home) ? snprintf(path, sizeof(path), "%s/.config/%s", home, rels[i]) : -1;
+        if (n <= 0 || (size_t)n >= sizeof(path)) continue;
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        char line[256];
+        bool found = false, off = false;
+        while (fgets(line, sizeof(line), f)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (strncmp(p, "gtk-enable-animations", 21) != 0) continue;
+            p += 21;
+            while (*p == ' ' || *p == '\t' || *p == '=') p++;
+            found = true;
+            off = (*p == '0' || strncmp(p, "false", 5) == 0 || strncmp(p, "False", 5) == 0);
+            break;
+        }
+        fclose(f);
+        if (found) return off;
+    }
+    return false;
+}
+
 uint64_t blood_ui_capabilities(void) {
 #if !UI_LINUX_HAS_WGPU
     return 0uLL;
@@ -1899,6 +1931,7 @@ uint64_t blood_ui_capabilities(void) {
 #if UI_LINUX_HAS_TEXT_INPUT
     caps |= UI_CAP_IME;
 #endif
+    if (linux_reduced_motion()) caps |= UI_CAP_REDUCED_MOTION;
     return caps;
 #endif
 }
@@ -2092,7 +2125,7 @@ uint64_t blood_ui_set_min_size(uint64_t host, float min_w_pt, float min_h_pt) {
 }
 
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
-    if (kind > UI_CURSOR_RESIZE_NS) return 0u;
+    if (kind > UI_CURSOR_MAX) return 0u;
     BORROW_SHELL(s, host);
     if (!s || s->dead) return 0u;
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_cursor(s, kind);

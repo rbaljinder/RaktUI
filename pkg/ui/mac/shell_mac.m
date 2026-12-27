@@ -1131,11 +1131,20 @@ static NSString *plain_string_from_ime(id string) {
 
 static NSCursor *ns_cursor_for(uint32_t kind) {
     switch (kind) {
-        case UI_CURSOR_POINTER:   return [NSCursor pointingHandCursor];
-        case UI_CURSOR_TEXT:      return [NSCursor IBeamCursor];
-        case UI_CURSOR_RESIZE_EW: return [NSCursor resizeLeftRightCursor];
-        case UI_CURSOR_RESIZE_NS: return [NSCursor resizeUpDownCursor];
-        default:                  return [NSCursor arrowCursor];
+        case UI_CURSOR_POINTER:     return [NSCursor pointingHandCursor];
+        case UI_CURSOR_TEXT:        return [NSCursor IBeamCursor];
+        case UI_CURSOR_RESIZE_EW:   return [NSCursor resizeLeftRightCursor];
+        case UI_CURSOR_RESIZE_NS:   return [NSCursor resizeUpDownCursor];
+        case UI_CURSOR_GRAB:        return [NSCursor openHandCursor];
+        case UI_CURSOR_GRABBING:    return [NSCursor closedHandCursor];
+        case UI_CURSOR_MOVE:        return [NSCursor openHandCursor];
+        case UI_CURSOR_CROSSHAIR:   return [NSCursor crosshairCursor];
+        case UI_CURSOR_NOT_ALLOWED: return [NSCursor operationNotAllowedCursor];
+        case UI_CURSOR_RESIZE_NWSE:
+        case UI_CURSOR_RESIZE_NESW:
+        case UI_CURSOR_ZOOM_IN:
+        case UI_CURSOR_ZOOM_OUT:    return [NSCursor pointingHandCursor];
+        default:                    return [NSCursor arrowCursor];
     }
 }
 
@@ -4255,7 +4264,7 @@ static void apply_cursor_invalidation(uint64_t host) {
 }
 
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
-    if (kind > UI_CURSOR_RESIZE_NS) return 0u;
+    if (kind > UI_CURSOR_MAX) return 0u;
     bool has_win = false;
     {
         BORROW_SHELL(s, host);
@@ -6698,5 +6707,11 @@ bool ui_shell_test_modal_present_no_glyph_budget(void) {
 }
 #endif
 
-uint64_t blood_ui_capabilities(void) { return UI_CAP_MAC_ALL; }
+uint64_t blood_ui_capabilities(void) {
+    uint64_t caps = UI_CAP_MAC_ALL;
+    if ([[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion]) {
+        caps |= UI_CAP_REDUCED_MOTION;
+    }
+    return caps;
+}
 uint64_t blood_ui_now_ns(void) { return any_scripted_headless() ? 0uLL : mac_mono_ns(); }

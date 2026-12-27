@@ -104,6 +104,13 @@ upstream.
   was no bar to move the window by or to double-click. One with a unified toolbar is as it was.
 - **What an app says of the screen reaches all it draws** (`View.dot`): how large a dot is, so that a sign made of squares can have
   whole ones without every caller handing the number on. The toolkit only carries it.
+- **Fifteen more accessibility roles across every host** (`a11y.blood`, `roles.blood`, `ui_host_abi.h`, `mac/a11y_mac.m`, `linux/a11y_linux.c`,
+  `win/a11y_win.c`): `Checkbox`, `Radio`, `RadioGroup`, `Slider`, `ComboBox`, `ListBox`, `Option`, `ProgressBar`, `Alert`, `Status`, `Navigation`,
+  `Main`, `TabPanel`, `Tree`, and `TreeItem`, mapped to native platform roles and live-region / checked / selected / expanded states.
+- **Nine more pointer cursors across every host** (`window/core.blood`, `mac/shell_mac.m`, `linux/shell_linux.c`, `win/shell_win.c`): `Grab`,
+  `Grabbing`, `Move`, `Crosshair`, `ResizeNwSe`, `ResizeNeSw`, `NotAllowed`, `ZoomIn`, and `ZoomOut`.
+- **Desktop OS reduced-motion preference** (`WindowHost.reduced_motion` / `ui_host_reduced_motion`): reads `NSWorkspace.accessibilityDisplayShouldReduceMotion`
+  on macOS, GTK `gtk-enable-animations` / portal settings on Linux, and `SPI_GETCLIENTAREAANIMATION` on Windows (and `prefers-reduced-motion` on the web).
 
 The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.
