@@ -1,0 +1,89 @@
+/// Tests for bidirectional Mermaid Diagram ↔ Whiteboard (`easel`) conversion.
+namespace raktui.easel.mermaid_tests
+
+test "sheet.mermaid exports boxes, ovals, diamonds, connectors, orientation, and picked subsets" {
+    let s = raktui.easel.Sheet {
+        name: "Donation flow"
+        shapes: [
+            raktui.easel.Shape { id: 1, kind: .Oval, x: 0.0, y: 0.0, w: 140.0, h: 60.0, text: "Arrive" }
+            raktui.easel.Shape { id: 2, kind: .Diamond, x: 240.0, y: 0.0, w: 150.0, h: 90.0, text: "Ready?" }
+            raktui.easel.Shape { id: 3, kind: .Box, x: 480.0, y: 0.0, w: 160.0, h: 60.0, text: "Donate \"whole\"" }
+            raktui.easel.Shape { id: 4, kind: .Note, x: 480.0, y: 120.0, w: 160.0, h: 70.0, text: "Tea\nBiscuits" }
+            raktui.easel.Shape { id: 10, kind: .Arrow, from: 1, to: 2 }
+            raktui.easel.Shape { id: 11, kind: .Arrow, from: 2, to: 3, text: "Yes", thick: 2 }
+            raktui.easel.Shape { id: 12, kind: .Arrow, from: 2, to: 4, text: "No", dashed: true }
+            raktui.easel.Shape { id: 13, kind: .Line, from: 3, to: 4 }
+        ]
+    }
+    let full = s.mermaid()
+    assert full.starts_with("---\ntitle: \"Donation flow\"\n---\nflowchart LR\n")
+    assert full.contains("N1([\"Arrive\"])")
+    assert full.contains("N2{\"Ready?\"}")
+    assert full.contains("N3[\"Donate &quot;whole&quot;\"]")
+    assert full.contains("N4[\"Tea<br/>Biscuits\"]")
+    assert full.contains("N1 --> N2")
+    assert full.contains("N2 ==>|Yes| N3")
+    assert full.contains("N2 -.->|No| N4")
+    assert full.contains("N3 --- N4")
+
+    // Titles with colons must be valid quoted YAML frontmatter.
+    let colon = raktui.easel.Sheet { name: "Plan: May", shapes: [raktui.easel.Shape { id: 1, kind: .Box, x: 0.0, y: 0.0, w: 100.0, h: 50.0, text: "Step" }] }
+    assert colon.mermaid().starts_with("---\ntitle: \"Plan: May\"\n---\n")
+
+    // Vertical arrangement switches to TD automatically.
+    let tall = raktui.easel.Sheet {
+        shapes: [
+            raktui.easel.Shape { id: 1, kind: .Box, x: 0.0, y: 0.0, w: 140.0, h: 60.0, text: "Top" }
+            raktui.easel.Shape { id: 2, kind: .Box, x: 0.0, y: 320.0, w: 140.0, h: 60.0, text: "Bottom" }
+            raktui.easel.Shape { id: 3, kind: .Arrow, from: 1, to: 2 }
+        ]
+    }
+    assert tall.mermaid().starts_with("flowchart TD\n")
+
+    // Picked subset exports only the selected shapes and edges connecting them.
+    let sub = s.mermaid([1, 2])
+    assert !sub.contains("title:")
+    assert sub.contains("Arrive") && sub.contains("Ready?")
+    assert !sub.contains("Biscuits")
+    assert sub.contains("N1 --> N2")
+}
+
+test "bidirectional Mermaid -> Whiteboard -> Mermaid round-trip parses cleanly and converts supported kinds" {
+    let flow = "flowchart LR\n  A([Donor arrives]) --> B{Slept and eaten?}\n  B -->|Yes| C[Quick check]\n  B -->|No| D[Tea and biscuit]"
+    let sheet = raktui.diagram_to_sheet(flow)
+    assert sheet.shapes.len() >= 7
+    let back = raktui.sheet_to_mermaid(sheet)
+    assert back.contains("Donor arrives") && back.contains("Slept and eaten?") && back.contains("Quick check")
+    let redrawn = raktui.diagrams.draw(back, 800.0, { said, pt, _ => said.len().to_f32() * pt * 0.55 })?
+    assert redrawn.w > 0.0 && redrawn.h > 0.0 && redrawn.marks.len() > 0
+
+    // State diagrams, mindmaps, git graphs, and timelines convert cleanly into whiteboard shapes.
+    let state_src = "stateDiagram-v2\n  [*] --> Waiting\n  Waiting --> Ready"
+    assert raktui.easel.from_chart(state_src).len() >= 4
+
+    let mind_src = "mindmap\n  root((Drop Inn))\n    Donors\n    Drives"
+    assert raktui.easel.from_chart(mind_src).len() >= 3
+
+    let git_src = "gitGraph\n  commit id: \"Start\"\n  branch feature\n  commit id: \"Add\""
+    assert raktui.easel.from_chart(git_src).len() >= 2
+
+    let time_src = "timeline\n  2024 : Launch\n  2025 : Scale"
+    assert raktui.easel.from_chart(time_src).len() >= 2
+    assert raktui.easel.from_chart("```mermaid\ntimeline\n  2024 : Launch\n```").len() >= 1
+
+    // Kinds that do not map cleanly onto whiteboard shapes stay unsupported (and paste as plain text).
+    let seq_src = "sequenceDiagram\n  Donor->>Nurse: Arrives\n  Nurse-->>Donor: Ready"
+    assert raktui.easel.from_chart(seq_src).is_empty()
+    assert raktui.easel.from_chart("pie title Pets\n  \"Dogs\" : 60\n  \"Cats\" : 40").is_empty()
+    assert raktui.easel.from_chart("gantt\n  title Plan\n  Task :a1, 2026-01-01, 5d").is_empty()
+    assert raktui.easel.from_chart("journey\n  title Visit\n  section Check\n    Arrive: 5: Donor").is_empty()
+    assert raktui.easel.from_chart("xychart-beta\n  x-axis [a, b]\n  bar [1, 2]").is_empty()
+    assert raktui.easel.from_chart("classDiagram\n  class Donor\n  class Visit\n  Donor --> Visit").is_empty()
+    assert raktui.easel.from_chart("erDiagram\n  DONOR ||--o{ VISIT : gives").is_empty()
+
+    // Ordinary English notes starting with timeline/mindmap stay plain text when pasted.
+    let note1 = "timeline for the drive\nMonday: book the hall\nTuesday: ring the van"
+    assert raktui.easel.from_chart(note1).is_empty()
+    let pasted1 = raktui.easel.pasted(note1, raktui.easel.Pt { x: 100.0, y: 100.0 })
+    assert pasted1.len() == 1 && pasted1[0].kind == .Words && pasted1[0].text.contains("timeline for the drive")
+}

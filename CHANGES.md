@@ -27,6 +27,7 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - Two-finger touch and trackpad pinch-to-zoom on web zoomable surfaces (whiteboard, diagrams, and Bloodpanel) plus nine additional pointer cursors (`Grab`, `Grabbing`, `Move`, `Crosshair`, `ResizeNwSe`, `ResizeNeSw`, `NotAllowed`, `ZoomIn`, `ZoomOut`).
 - `raktui.wcag_contrast`, `raktui.Theme.audit_contrast`, `raktui.color_hex`, and `raktui.ratio_text`: WCAG 2.1 linear-sRGB contrast auditing across semantic tokens and text-bearing component parts, surfaced in Bloodpanel's new `maker/matrix` story and Look Maker's `Matrix & audit` tab.
 - Built-in GPU DevTools overlay inspector (`Theme.inspect`, `Theme.toggle_inspect`, `Theme.inspect_contrast`, and opt-in keyboard shortcut via `Theme.allow_inspect_shortcut`), plus Bloodpanel's toolbar **Inspect** button.
+- Bidirectional Mermaid ↔ Whiteboard conversion (`raktui.easel.Sheet.mermaid`, `raktui.sheet_to_mermaid`, `raktui.diagram_to_sheet`, and `from_chart` support for flowcharts, state diagrams, mindmaps, git graphs, and timelines), kind-matched `DrawnAnswer` streaming skeletons, and `raktui.drawn_copy_button`.
 
 ## `v0.0.1`, 26 December 2026, after `95f7a295`
 
