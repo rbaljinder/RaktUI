@@ -24,7 +24,8 @@ pub struct CalendarEvent {
 pub struct CalendarViewSpec {
     /// Weeks start on Sunday.
     pub sunday_first: bool = false
-    /// The first and the last hour of the week's and the day's grid.
+    /// The first and the last hour of the week's and the day's grid. A timed event with nothing between them stands over it, with its time,
+    /// among those of the whole day.
     pub from_hour: i64 = 7
     pub to_hour: i64 = 20
     /// What an event is carried by, in minutes.
@@ -193,8 +194,23 @@ fn CalView.step(c: CalView, n: i64, key: ui.KeyIn) -> i64 {
 
 fn CalView.line(c: CalView) -> SpansSpec { SpansSpec { min: (c.spec.from_hour * 60).to_f64(), max: (c.spec.to_hour * 60).to_f64(), step: c.spec.step.to_f64(), down: true } }
 
-/// The timed events of the days in view as stretches inside the hours shown, each with its place in the list. One with no
-/// start stands at nine.
+/// The minutes of its day a timed event takes. One with no start stands at nine, one with no end takes an hour, and one that ends
+/// before it starts goes on past midnight.
+fn view_reach(e: CalendarEvent) -> (f64, f64) {
+    let from = (e.start ?? 540).to_f64()
+    let to = match e.end { .Some(m) => m.to_f64(), .None => from + 60.0 }
+    (from, if to < from { to + 1440.0 } else { to })
+}
+
+/// Whether nothing of a timed event is inside the hours shown. It stands over them then, with the events of the whole day.
+fn CalView.out_of_hours(c: CalView, e: CalendarEvent) -> bool {
+    if e.all_day { return false }
+    let r = c.line()
+    let (from, to) = view_reach(e)
+    from >= r.max || (from < r.min && to <= r.min)
+}
+
+/// The timed events of the days in view as stretches inside the hours shown, each with its place in the list.
 fn CalView.spans(c: CalView, t: raktui.Theme) -> (Vec<SpansSpan>, Vec<u64>) {
     let r = c.line()
     let out: Vec<SpansSpan> = []
@@ -205,9 +221,12 @@ fn CalView.spans(c: CalView, t: raktui.Theme) -> (Vec<SpansSpan>, Vec<u64>) {
         if e.all_day { continue }
         let .Some(day) = date_of(e.date) else { continue }
         if day < days[0] || day > days[days.len() - 1] { continue }
-        let start = span_most(r.min, span_least(r.max - r.step, (e.start ?? 540).to_f64()))
-        let end = span_most(start + r.step, span_least(r.max, match e.end { .Some(m) => m.to_f64(), .None => start + 60.0 }))
-        let one = SpansSpan { id: e.id.hash(), name: "", track: (day - days[0]).to_u64(), start, end, fixed: e.locked }
+        let id = e.id.hash()
+        if c.out_of_hours(e) { continue }
+        let (from, to) = view_reach(e)
+        let start = span_most(r.min, span_least(r.max - r.step, from))
+        let end = span_most(start + r.step, span_least(r.max, to))
+        let one = SpansSpan { id, name: "", track: (day - days[0]).to_u64(), start, end, fixed: e.locked }
         let at = c.state.spans.stands(one)
         let when = match view_times(e, at, at != one) { .Some(m) => t.say_of(", {from} to {to}", [("from", "${t.tongue.clock(m.0)}"), ("to", "${t.tongue.clock(m.1)}")]), .None => "" }
         out.push(SpansSpan { name: "${e.title}, ${view_day_words(t.tongue, days[at.track])}$when", ..one })
@@ -441,7 +460,7 @@ fn view_more(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, n: i
     let skin = raktui.parts.schedule.CAL_MORE
     let shut = c.shown(c.state.mode)
     let asks = CalendarViewPick { state: CalendarViewState { more: if open { .None } else { .Some(n) }, ..c.shown(c.state.mode).state } }
-    raktui.press(mut v, t, "more", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, t.say_of("+{n} more", [("n", "${own.len() - most}")]), if open { ui.EXPANDED } else { 0u8 }, raktui.Wear {}, asks) { v, p, _ =>
+    raktui.press(mut v, t, "more", skin, ui.Box { w: .Hug, h: .Fixed { pt: t.part(skin).h }, align: .Center }, t.say_of("+{n} more", [("n", "${own.len() - most}")]), raktui.unfolds(open), raktui.Wear {}, asks) { v, p, _ =>
         raktui.text(mut v, "t", p, t.say_of("+{n} more", [("n", "${own.len() - most}")]))
     }
     if !open { return }
@@ -471,7 +490,7 @@ fn view_hours(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, roo
     let most: u64 = 0
     for one in all {
         let n: u64 = 0
-        for i in one { if c.events[i].all_day { n += 1 } }
+        for i in one { if c.over_hours(c.events[i]) { n += 1 } }
         if n > most { most = n }
     }
     if most > 0 { view_all_day(mut v, t, c, days, all, edges, most) }
@@ -521,6 +540,9 @@ fn view_columns(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, d
     }
 }
 
+/// Whether an event stands over the hours: it takes the whole day, or its time is not among them.
+fn CalView.over_hours(c: CalView, e: CalendarEvent) -> bool { e.all_day || c.out_of_hours(e) }
+
 fn view_all_day(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, days: Vec<i64>, all: Vec<Vec<u64>>, edges: Vec<f32>, most: u64) {
     let strip = t.part(raktui.parts.schedule.CAL_ALL_DAY)
     let label = t.part(raktui.parts.schedule.CAL_ALL_DAY_LABEL)
@@ -535,7 +557,7 @@ fn view_all_day(mut v: ui.View<CalendarViewPick>, t: raktui.Theme, c: CalView, d
             raktui.box(mut v, t, "day$i", p, .Col, ui.Box.fixed(edges[i + 1] - edges[i], h)) { v =>
                 let k: u64 = 0
                 for e in all[i] {
-                    if c.events[e].all_day { view_pill(mut v, t, k, c, c.events[e]) }
+                    if c.over_hours(c.events[e]) { view_pill(mut v, t, k, c, c.events[e]) }
                     k += 1
                 }
             }

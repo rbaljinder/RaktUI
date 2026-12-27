@@ -3,7 +3,7 @@
 
 const ROLES = ['group', 'grid', 'group', 'list', 'listitem', 'heading', null, 'button', 'textbox', 'switch', 'dialog', 'group', null, 'tab', 'tablist', 'menu', 'menuitem']
 const LABEL = 6, SWITCH = 9, BUTTON = 7, DIALOG = 10, FIELD = 8, LINK = 12, TAB = 13, ENTRY = 16
-const CHECKED = 1, EXPANDED = 2, SELECTED = 4, DISABLED = 8, SELECTABLE = 16, READ_ONLY = 32
+const CHECKED = 1, EXPANDED = 2, SELECTED = 4, DISABLED = 8, SELECTABLE = 16, READ_ONLY = 32, FOLDED = 64
 
 let trees = 0, pen = null
 
@@ -34,11 +34,16 @@ export const theirs = e => e.button === 1 || e.ctrlKey || e.metaKey || e.shiftKe
 
 // `into` is laid over the canvas, `field` has the keyboard, and `act(id, what)` sends 1 to press or 2 to focus.
 export function reader(into, field, act) {
-  const root = document.createElement('div'), live = document.createElement('div'), nodes = new Map(), name = `rakt-${++trees}-`
+  const root = document.createElement('div'), polite = document.createElement('div'), loud = document.createElement('div'), nodes = new Map(), name = `rakt-${++trees}-`
   root.style.cssText = 'position:absolute;inset:0;overflow:hidden;color:transparent;forced-color-adjust:none;font-family:sans-serif;pointer-events:none;cursor:default'
-  live.setAttribute('aria-live', 'polite')
-  live.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)'
-  into.append(root, live)
+  const liveCss = 'position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)'
+  polite.setAttribute('aria-live', 'polite')
+  polite.setAttribute('aria-atomic', 'true')
+  polite.style.cssText = liveCss
+  loud.setAttribute('aria-live', 'assertive')
+  loud.setAttribute('aria-atomic', 'true')
+  loud.style.cssText = liveCss
+  into.append(root, polite, loud)
   root.addEventListener('click', e => {
     const at = e.target.closest('a[data-id]') ?? e.target.closest('[data-id]')
     // A link opened in another tab is the browser's to open.
@@ -80,7 +85,9 @@ export function reader(into, field, act) {
       set(e, 'aria-description', role !== FIELD && label && value ? value : null)
       set(e, 'aria-checked', role === SWITCH ? String(!!(flags & CHECKED)) : role === ENTRY && flags & CHECKED ? 'true' : null)
       set(e, 'aria-pressed', role === BUTTON && flags & CHECKED ? 'true' : null)
-      set(e, 'aria-expanded', flags & EXPANDED ? 'true' : null)
+      // A plain button that has opened something once is known to; the rest say so themselves while they are shut.
+      if (flags & EXPANDED) e.opens = true
+      set(e, 'aria-expanded', flags & EXPANDED ? 'true' : flags & FOLDED || e.opens ? 'false' : null)
       set(e, 'aria-current', role === LINK && chosen ? 'page' : null)
       set(e, 'aria-selected', role === TAB ? String(chosen) : role === LINK ? null : flags & SELECTABLE ? String(!!(flags & SELECTED)) : null)
       set(e, 'aria-disabled', flags & DISABLED ? 'true' : null)
@@ -94,11 +101,20 @@ export function reader(into, field, act) {
     }
     // Parents may come after their children in one update.
     for (const [e, parent] of told) { const to = nodes.get(parent) ?? root; if (e.parentNode !== to) to.append(e) }
-    if (focus !== null) set(field, 'aria-activedescendant', nodes.has(focus) ? name + focus : null)
+    if (focus !== null) {
+      const target = nodes.get(focus)
+      set(field, 'aria-activedescendant', target ? name + focus : null)
+      set(field, 'role', target && target.getAttribute('role') !== 'textbox' ? 'application' : null)
+    }
   }
   // The mouse's arrow over the links, and what a finger does on them, are the canvas's.
   update.style = root.style
-  update.say = (what, polite) => { live.setAttribute('aria-live', polite ? 'polite' : 'assertive'); live.textContent = what }
+  update.say = (what, isPolite) => {
+    const region = isPolite ? polite : loud
+    // Clear then re-insert on the next frame so identical consecutive messages are still announced.
+    region.textContent = ''
+    requestAnimationFrame(() => { region.textContent = what })
+  }
   // What stands in the text field that has the keyboard, where it is one of the tree's.
   update.value = () => {
     const e = document.getElementById(field.getAttribute('aria-activedescendant'))

@@ -94,8 +94,9 @@ In the middle of another page, one finger scrolls that page until the app has be
 ## What it leaves out
 
 - Glass, vibrancy and glow, which no component of RaktUI uses, and pointers of one's own.
-- The shortcuts a browser keeps to itself: Ctrl or Command with R, T, N, W, L, 0, plus and minus, the F keys, and Alt with an arrow to go
-  back. Find in page and print are the browser's too, unless the app asks for them: `open(canvas, { keys: 'fp', … })`.
+- The shortcuts a browser keeps to itself: Ctrl or Command with R, T, N, W and L, the F keys, and Alt with an arrow to go
+  back. Find in page, print and zooming (0, plus and minus) are the browser's too, unless the app asks for them:
+  `open(canvas, { keys: 'fp0+-=', … })`.
 - Find in page marks the words that are drawn. Rows a list has not drawn yet are not found: give a long list a search of its own.
 - Translation, password managers and autofill: there are no elements for them to find.
 - On a phone: handles to select text by, and the bubble with copy and paste. Text is pasted from the keyboard, if it offers that.

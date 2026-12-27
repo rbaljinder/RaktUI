@@ -424,8 +424,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       } else if (chord) {
         const key = e.key.toLowerCase()
         // Paste comes as an event of its own, with the text. Reload, new tab and the like stay the browser's.
-        // So do finding in the page and printing it, unless the app has said that they are its own.
-        if ((key === 'v' && m & MOD.primary) || 'rtnwl0+-='.includes(key) || (m & MOD.primary && 'fp'.includes(key) && !keys.includes(key))) return
+        // So do finding, printing and zooming, unless the app has said that they are its own.
+        if ((key === 'v' && m & MOD.primary) || 'rtnwl'.includes(key) || (m & MOD.primary && 'fp0+-='.includes(key) && !keys.includes(key))) return
         if (!(key === 'i' && e.shiftKey)) e.preventDefault()
         push(EV.key, m, key.codePointAt(0))
       } else {
