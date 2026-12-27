@@ -1,0 +1,410 @@
+/// Built-in GPU DevTools overlay inspector: live box-model geometry, padding/border overlays,
+/// typography metrics, ancestor-resolved colors, and real-time WCAG 2.1 contrast auditing.
+///
+/// Toggle at runtime in any `raktui.run` app (or Bloodpanel) with `Ctrl+Shift+I` / `Cmd+Shift+I`,
+/// or programmatically via `Theme.inspect(true)` / `Theme.toggle_inspect()`.
+/// While active, press `Ctrl+Shift+C` / `Cmd+Shift+C` to toggle scene-wide low-contrast outlines.
+namespace raktui
+
+const INSPECT_LAYER: str = "rakt-inspect"
+
+/// Snapshot of the hovered node captured on the previous frame for the DevTools overlay.
+pub struct Inspected {
+    pub id: ui.Id = ui.Id.none()
+    pub kind: str = ""
+    pub rect: ui.Rect = ui.Rect.zero()
+    pub pad: ui.Insets = ui.Insets.zero()
+    pub border_w: f32 = 0.0
+    pub radius: f32 = 0.0
+    pub has_text: bool = false
+    pub font_size: f32 = 0.0
+    pub font_face: u8 = 0u8
+    pub fg: Option<ui.Color> = .None
+    pub bg: ui.Color = ui.Color.clear()
+    pub contrast: Option<f32> = .None
+}
+
+/// Live state for the built-in GPU DevTools inspector.
+pub struct Inspector {
+    /// Whether the inspector overlay is active.
+    pub on: bool = false
+    /// Whether visible text nodes below WCAG AA contrast are outlined across the window.
+    pub contrast: bool = true
+    /// Whether `Ctrl+Shift+I` / `Cmd+Shift+I` toggles the inspector from the keyboard.
+    /// Off by default so shipped apps and websites do not conflict with browser DevTools;
+    /// opt in with `Theme.allow_inspect_shortcut(true)`.
+    pub allow_shortcut: bool = false
+    /// Deepest visible node currently under the pointer (excluding the inspector overlay itself).
+    pub hit: Option<Inspected> = .None
+    /// Visible text nodes whose foreground-on-background contrast fell below AA on the last frame.
+    pub low_contrast: Vec<ui.Rect> = []
+    /// Pointer coordinates last inspected, in points.
+    pub pointer_x: f32 = -1.0
+    pub pointer_y: f32 = -1.0
+    dirty: bool = false
+}
+
+/// Enables or disables the built-in GPU DevTools inspector overlay on `t`.
+pub fn Theme.inspect(mut t: Theme, on: bool) {
+    if t.live.inspector.on != on {
+        t.live.inspector.on = on
+        t.live.inspector.dirty = true
+        if !on {
+            t.live.inspector.hit = .None
+            t.live.inspector.low_contrast = []
+        }
+    }
+}
+
+/// Toggles the built-in GPU DevTools inspector overlay on `t`.
+pub fn Theme.toggle_inspect(mut t: Theme) { t.inspect(!t.live.inspector.on) }
+
+/// Enables or disables the `Ctrl+Shift+I` / `Cmd+Shift+I` keyboard shortcut for toggling the DevTools inspector.
+pub fn Theme.allow_inspect_shortcut(mut t: Theme, on: bool) { t.live.inspector.allow_shortcut = on }
+
+/// Enables or disables the scene-wide low-contrast outline pass inside the inspector.
+pub fn Theme.inspect_contrast(mut t: Theme, on: bool) {
+    if t.live.inspector.contrast != on {
+        t.live.inspector.contrast = on
+        t.live.inspector.dirty = true
+        if !on { t.live.inspector.low_contrast = [] }
+    }
+}
+
+/// Handles `Ctrl+Shift+I` / `Cmd+Shift+I` (when `allow_shortcut` is true) and `Ctrl+Shift+C` / `Cmd+Shift+C` (toggle contrast outlines while active).
+pub fn Inspector.hear<Msg>(mut ins: Inspector, ev: ui.engine.HostEvent, w: ui.Scene<Msg>) -> bool {
+    if ins.on && (ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) { return true }
+    let .Some(.Key { key, mods }) = ev.input(w.eph.pointer_x, w.eph.pointer_y) else { return false }
+    if !(mods.ctrl || mods.cmd) || !mods.shift { return false }
+    match key {
+        .Char { ch: 'i' } | .Char { ch: 'I' } => {
+            if !ins.allow_shortcut { return false }
+            ins.on = !ins.on
+            ins.dirty = true
+            if !ins.on {
+                ins.hit = .None
+                ins.low_contrast = []
+            }
+            true
+        }
+        .Char { ch: 'c' } | .Char { ch: 'C' } => {
+            if !ins.on { return false }
+            ins.contrast = !ins.contrast
+            ins.dirty = true
+            if !ins.contrast { ins.low_contrast = [] }
+            true
+        }
+        _ => false
+    }
+}
+
+fn inspect_clamp01(x: f32) -> f32 { std.f32.max(0.0, std.f32.min(1.0, x)) }
+
+fn inspect_luminance(c: ui.Color) -> f32 {
+    0.2126 * inspect_clamp01(c.r) + 0.7152 * inspect_clamp01(c.g) + 0.0722 * inspect_clamp01(c.b)
+}
+
+fn inspect_blend(fg: ui.Color, bg: ui.Color) -> ui.Color {
+    let solid = bg.with_alpha(1.0)
+    if fg.a >= 0.999 { fg.with_alpha(1.0) } else { ui.Color.over_srgb(solid, fg, fg.a) }
+}
+
+fn inspect_contrast(fg: ui.Color, bg: ui.Color) -> f32 {
+    let solid = bg.with_alpha(1.0)
+    let over = inspect_blend(fg, solid)
+    let (a, b) = (inspect_luminance(over) + 0.05, inspect_luminance(solid) + 0.05)
+    if a > b { a / b } else { b / a }
+}
+
+fn inspect_hex(c: ui.Color) -> str {
+    let digits = "0123456789abcdef"
+    let r = ui.linear_to_srgb_u8(c.r).to_u64()
+    let g = ui.linear_to_srgb_u8(c.g).to_u64()
+    let b = ui.linear_to_srgb_u8(c.b).to_u64()
+    let out = "#"
+    for v in [r, g, b] {
+        out.push(digits[(v / 16)..(v / 16 + 1)])
+        out.push(digits[(v % 16)..(v % 16 + 1)])
+    }
+    out
+}
+
+fn inspect_ratio_str(ratio: f32) -> str {
+    let tenths = std.f32.max(0.0, (ratio * 10.0).round()).to_u64()
+    "${tenths / 10}.${tenths % 10}:1"
+}
+
+fn inspect_kind_name(k: ui.engine.Kind) -> str {
+    match k {
+        .Row { .. } => "Row"
+        .Col { .. } => "Col"
+        .Stack => "Stack"
+        .Grid { .. } => "Grid"
+        .Scroll => "Scroll"
+        .List { .. } => "List"
+        .Text => "Text"
+        .Button => "Button"
+        .Spacer => "Spacer"
+        .Icon => "Icon"
+        .Surface { .. } => "Surface"
+    }
+}
+
+/// Walks from node `at` up through ancestors to compute its effective composited opaque background.
+fn inspect_bg(d: ui.engine.Decl, at: u64, fallback: ui.Color) -> ui.Color {
+    let over: Vec<ui.Color> = []
+    let cur = at
+    let base = fallback.with_alpha(1.0)
+    loop {
+        if cur >= d.style.len() { break }
+        let st = d.styles[d.style[cur].to_u64()]
+        if st.bg is .Some(c) {
+            if c.a >= 0.999 {
+                base = c.with_alpha(1.0)
+                break
+            }
+            if c.a > 0.01 { over.push(c) }
+        }
+        if cur >= d.parent.len() || d.parent[cur] == ui.NO_NODE { break }
+        cur = d.parent[cur].to_u64()
+    }
+    let out = base
+    let n = over.len()
+    for i in 0..n { out = inspect_blend(over[n - 1 - i], out) }
+    out
+}
+
+fn inspect_contains(r: ui.Rect, x: f32, y: f32) -> bool {
+    r.w > 0.0 && r.h > 0.0 && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
+}
+
+fn inspect_same_hit(a: Option<Inspected>, b: Option<Inspected>) -> bool {
+    match (a, b) {
+        (.None, .None) => true
+        (.Some(x), .Some(y)) => x.id == y.id && x.rect == y.rect && x.border_w == y.border_w && x.has_text == y.has_text && x.bg == y.bg
+        _ => false
+    }
+}
+
+/// Captures the hovered node's layout/style/contrast snapshot and all visible low-contrast text rects from `w`.
+/// Returns `true` when the inspector overlay should be redrawn.
+pub fn Inspector.follow<Msg>(mut ins: Inspector, w: ui.Scene<Msg>, ground: ui.Color) -> bool {
+    let was_dirty = std.mem.replace(mut ins.dirty, false)
+    if !ins.on {
+        let had = ins.hit is .Some(_) || ins.low_contrast.len() > 0
+        ins.hit = .None
+        ins.low_contrast = []
+        return was_dirty || had
+    }
+    let d = w.slab.v.decl
+    let shown = w.slab.shown
+    let n = std.num.min<u64>(d.len(), shown.presented.len())
+
+    // Identify the inspector's own overlay subtree so we never inspect ourselves.
+    let skip_from = n
+    let skip_end = n
+    for i in 0..n {
+        if keyed(d, i, INSPECT_LAYER) {
+            skip_from = i
+            skip_end = d.end[i].to_u64()
+            break
+        }
+    }
+
+    let px = w.eph.pointer_x
+    let py = w.eph.pointer_y
+    let best: Option<u64> = .None
+    let lows: Vec<ui.Rect> = []
+
+    for i in 0..n {
+        if i >= skip_from && i < skip_end { continue }
+        if i < shown.alpha.len() && shown.alpha[i] <= 0.01 { continue }
+        let r = shown.presented[i]
+        if r.w <= 0.0 || r.h <= 0.0 { continue }
+        let vis = if i < shown.clip.len() { ui.engine.clip_to(shown.clip[i], r) } else { r }
+        if vis.w <= 0.0 || vis.h <= 0.0 { continue }
+        if inspect_contains(vis, px, py) { best = .Some(i) }
+
+        if ins.contrast && lows.len() < 64 && (d.kind[i] is ui.engine.Kind.Text) && vis.w >= 4.0 && vis.h >= 4.0 {
+            if i < shown.alpha.len() && shown.alpha[i] < 0.85 { continue }
+            let st = d.styles[d.style[i].to_u64()]
+            let font = if d.font[i].size_pt > 0.0 { d.font[i] } else { st.font }
+            if font.size_pt < 9.0 { continue }
+            if st.color is .Some(fg) && fg.a >= 0.85 {
+                let bg = inspect_bg(d, i, ground)
+                let need: f32 = if font.size_pt >= 18.0 { 3.0 } else { 4.5 }
+                if inspect_contrast(fg, bg) + 0.01 < need { lows.push(vis) }
+            }
+        }
+    }
+
+    let next_hit: Option<Inspected> = match best {
+        .None => .None
+        .Some(i) => {
+            let st = d.styles[d.style[i].to_u64()]
+            let pad = if d.pad[i].specified { d.pad[i] } else if st.pad.specified { st.pad } else { ui.Insets.zero() }
+            let radius = match st.radii { .Some(cr) => cr.tl, .None => st.radius }
+            let is_text = d.kind[i] is ui.engine.Kind.Text
+            let font = if d.font[i].size_pt > 0.0 { d.font[i] } else { st.font }
+            let bg = inspect_bg(d, i, ground)
+            let fg: Option<ui.Color> = if is_text { st.color } else { st.color }
+            let ratio: Option<f32> = match fg {
+                .Some(c) => if c.a >= 0.1 { .Some(inspect_contrast(c, bg)) } else { .None }
+                .None => .None
+            }
+            .Some(Inspected {
+                id: d.id[i]
+                kind: inspect_kind_name(d.kind[i])
+                rect: shown.presented[i]
+                pad
+                border_w: st.border_w
+                radius
+                has_text: is_text || font.size_pt > 0.0
+                font_size: font.size_pt
+                font_face: font.face
+                fg
+                bg
+                contrast: ratio
+            })
+        }
+    }
+
+    let changed = was_dirty || !inspect_same_hit(ins.hit, next_hit) || ins.low_contrast != lows || ins.pointer_x != px || ins.pointer_y != py
+    ins.hit = move next_hit
+    ins.low_contrast = move lows
+    ins.pointer_x = px
+    ins.pointer_y = py
+    changed
+}
+
+fn fmt_pt(v: f32) -> str {
+    let tenths = (v * 10.0).round().to_i64()
+    if tenths % 10 == 0 { "${tenths / 10}" } else { "${tenths / 10}.${(tenths % 10).abs()}" }
+}
+
+/// Renders the GPU DevTools overlay: box-model highlights, low-contrast outlines, and floating metrics HUD.
+fn draw_inspector<Msg>(mut v: ui.View<Msg>, t: Theme) {
+    let ins = t.live.inspector
+    if !ins.on { return }
+    let vw = v.width()
+    let vh = v.height()
+    let layer = raktui.open_layer(mut v, t, INSPECT_LAYER, false)
+
+    // 1. Paint box-model guides & low-contrast outlines across the full viewport.
+    v.stack("guides", ui.Box { w: .Fill, h: .Fill }) { v =>
+        // Scene-wide WCAG low-contrast outlines.
+        if ins.contrast {
+            let red = ui.Color.from_rgb(0xef4444, 0.92)
+            let red_tint = ui.Color.from_rgb(0xef4444, 0.08)
+            for r in ins.low_contrast {
+                let _ = v.paint_rect(ui.PaintRect { at: r, fill: red_tint, border_w: 1.5, border_color: red, radius: 2.0 })
+            }
+        }
+        // Selected node box-model visualization.
+        if ins.hit is .Some(h) {
+            let r = h.rect
+            let guide = ui.Color.from_rgb(0x3b82f6, 0.35)
+            let pad_fill = ui.Color.from_rgb(0x22c55e, 0.22)
+            let content_fill = ui.Color.from_rgb(0x3b82f6, 0.16)
+            let rim = if h.border_w > 0.0 { ui.Color.from_rgb(0xf59e0b, 0.95) } else { ui.Color.from_rgb(0x2563eb, 0.95) }
+
+            // Alignment crosshair guides along left and top edges.
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x, 0.0, 1.0, vh), fill: guide })
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, r.y, vw, 1.0), fill: guide })
+
+            // Padding bands inside the border box.
+            let bx = r.x + h.border_w
+            let by = r.y + h.border_w
+            let bw = ui.nonneg_f32(r.w - h.border_w * 2.0)
+            let bh = ui.nonneg_f32(r.h - h.border_w * 2.0)
+            let pt = std.f32.min(h.pad.top, bh)
+            let pb = std.f32.min(h.pad.bottom, ui.nonneg_f32(bh - pt))
+            let pl = std.f32.min(h.pad.left, bw)
+            let pr = std.f32.min(h.pad.right, ui.nonneg_f32(bw - pl))
+            if pt > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx, by, bw, pt), fill: pad_fill }) }
+            if pb > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx, by + bh - pb, bw, pb), fill: pad_fill }) }
+            let mid_h = ui.nonneg_f32(bh - pt - pb)
+            if pl > 0.0 && mid_h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx, by + pt, pl, mid_h), fill: pad_fill }) }
+            if pr > 0.0 && mid_h > 0.0 { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx + bw - pr, by + pt, pr, mid_h), fill: pad_fill }) }
+
+            // Content box fill.
+            let cw = ui.nonneg_f32(bw - pl - pr)
+            if cw > 0.0 && mid_h > 0.0 {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(bx + pl, by + pt, cw, mid_h), fill: content_fill })
+            }
+
+            // Crisp border outline around the node.
+            let _ = v.paint_rect(ui.PaintRect { at: r, fill: ui.Color.clear(), border_w: 1.5, border_color: rim, radius: h.radius })
+        }
+    }
+
+    // 2. Floating HUD card anchored in bottom-right (or top-right if hovered node is in bottom-right).
+    let flip_top = match ins.hit {
+        .Some(h) => h.rect.x + h.rect.w > vw - 310.0 && h.rect.y + h.rect.h > vh - 220.0
+        .None => false
+    }
+    let hud_bg = ui.Color.from_rgb(0x0f172a, 1.0)
+    let hud_border = ui.Color.from_rgb(0x334155, 1.0)
+    let ink_hi = ui.Color.from_rgb(0xf8fafc, 1.0)
+    let ink_dim = ui.Color.from_rgb(0x94a3b8, 1.0)
+    let hud_st = v.style(ui.Style { overlay: true, bg: .Some(hud_bg), border: .Some(hud_border), border_w: 1.0, radius: 10.0, shadow_blur: 18.0, shadow_dy: 6.0, shadow_alpha: 0.35 })
+    let mono_sm = t.part(raktui.parts.display.TEXT_XS_MEDIUM_MONO)
+    let label_sm = t.part(raktui.parts.display.TEXT_XS_SEMIBOLD)
+
+    let edge: f32 = if vh < 220.0 { 6.0 } else { 14.0 }
+    v.col("hud-wrap", ui.Box { w: .Fill, h: .Fill, align: .End, justify: if flip_top { .Start } else { .End }, pad: ui.Insets.all(edge) }) { v =>
+        v.col("hud", ui.Box { style: hud_st, w: .Fixed { pt: 276.0 }, h: .Hug, pad: ui.Insets.all(12.0), gap: 6.0 }) { v =>
+            v.row("title", ui.Box { gap: 8.0, align: .Center }) { v =>
+                raktui.text_in(mut v, "tag", label_sm, "DEVTOOLS", .Hug, ui.Color.from_rgb(0x60a5fa, 1.0))
+                v.space()
+                let hint = if ins.allow_shortcut { if t.live.mac { "⌘⇧I" } else { "Ctrl+Shift+I" } } else if t.live.mac { "⌘⇧C contrast" } else { "Ctrl+Shift+C" }
+                raktui.text_in(mut v, "keys", mono_sm, hint, .Hug, ink_dim)
+            }
+            match ins.hit {
+                .None => {
+                    raktui.text_in(mut v, "hint", mono_sm, "Hover any element to inspect.", .Fill, ink_dim)
+                }
+                .Some(h) => {
+                    let dots = t.live.dots
+                    let pw = (h.rect.w * dots).round().to_i64()
+                    let ph = (h.rect.h * dots).round().to_i64()
+                    v.row("node", ui.Box { gap: 8.0, align: .Center }) { v =>
+                        raktui.text_in(mut v, "kind", label_sm, h.kind, .Hug, ink_hi)
+                        v.space()
+                        raktui.text_in(mut v, "dim", mono_sm, "${fmt_pt(h.rect.w)}×${fmt_pt(h.rect.h)}pt (${pw}×${ph}px)", .Hug, ink_hi)
+                    }
+                    raktui.text_in(mut v, "pos", mono_sm, "at ${fmt_pt(h.rect.x)}, ${fmt_pt(h.rect.y)}  ·  r=${fmt_pt(h.radius)}  b=${fmt_pt(h.border_w)}", .Fill, ink_dim)
+                    raktui.text_in(mut v, "pad", mono_sm, "pad ${fmt_pt(h.pad.top)} ${fmt_pt(h.pad.right)} ${fmt_pt(h.pad.bottom)} ${fmt_pt(h.pad.left)}", .Fill, ui.Color.from_rgb(0x86efac, 1.0))
+                    if h.has_text && h.font_size > 0.0 {
+                        let face = t.face_name(h.font_face)
+                        let f_said = if face.len() > 0 { "${fmt_pt(h.font_size)}pt  $face" } else { "${fmt_pt(h.font_size)}pt" }
+                        raktui.text_in(mut v, "font", mono_sm, f_said, .Fill, ink_dim)
+                    }
+                    v.row("colors", ui.Box { gap: 8.0, align: .Center }) { v =>
+                        let bg_sw = v.style(ui.Style { bg: .Some(h.bg), border: .Some(hud_border), border_w: 1.0, radius: 3.0 })
+                        v.rect("bg-dot", ui.Box { style: bg_sw, w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 } })
+                        raktui.text_in(mut v, "bg-hex", mono_sm, inspect_hex(h.bg), .Hug, ink_dim)
+                        if h.fg is .Some(fg) {
+                            let fg_sw = v.style(ui.Style { bg: .Some(fg.with_alpha(1.0)), border: .Some(hud_border), border_w: 1.0, radius: 3.0 })
+                            v.rect("fg-dot", ui.Box { style: fg_sw, w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 11.0 } })
+                            raktui.text_in(mut v, "fg-hex", mono_sm, inspect_hex(fg), .Hug, ink_hi)
+                        }
+                    }
+                    if h.contrast is .Some(ratio) {
+                        let need: f32 = if h.font_size >= 18.0 { 3.0 } else { 4.5 }
+                        let grade = if ratio >= 7.0 { "AAA" } else if ratio + 0.01 >= need { "AA" } else { "FAIL" }
+                        let tone_ink = if ratio + 0.01 >= need { ui.Color.from_rgb(0x4ade80, 1.0) } else { ui.Color.from_rgb(0xf87171, 1.0) }
+                        raktui.text_in(mut v, "wcag", label_sm, "WCAG ${inspect_ratio_str(ratio)}  $grade", .Fill, tone_ink)
+                    }
+                }
+            }
+            let low_n = ins.low_contrast.len()
+            let foot_ink = if low_n == 0 { ui.Color.from_rgb(0x4ade80, 1.0) } else { ui.Color.from_rgb(0xf87171, 1.0) }
+            let foot_said = if !ins.contrast { "Contrast outlines off (⇧⌘C)" } else if low_n == 0 { "0 low-contrast text nodes" } else { "$low_n low-contrast text node(s)" }
+            raktui.text_in(mut v, "foot", mono_sm, foot_said, .Fill, foot_ink)
+        }
+    }
+
+    v.decorative()
+    raktui.close_layer(mut v, move layer)
+}

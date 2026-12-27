@@ -16,9 +16,17 @@ pub struct State {
     paint: raktui.ColorState = raktui.ColorState {}
     words: raktui.ListState = raktui.ListState {}
     titles: raktui.ListState = raktui.ListState {}
-    /// 0 is the look, 1 the file; in a narrow window, where it begins, 2 is what it is made with.
+    /// 0 is the look, 1 is the matrix & audit, 2 is the file; in a narrow window, 3 is what it is made with.
     tab: Option<u64> = .None
     taste: showcase.start.State = showcase.start.State {}
+    audit_input: str = "Amina Yusuf"
+    audit_check: bool = true
+    audit_switch: bool = true
+    audit_narrow_tab: u64 = 0
+    audit_rtl_tab: u64 = 0
+    /// Cached contrast audit result, refreshed when theme look/palette/mode/revision changes.
+    pub audit: raktui.ContrastAudit = raktui.ContrastAudit {}
+    audit_key: str = ""
 }
 
 @derive(Show)
@@ -41,6 +49,12 @@ pub enum Msg {
     Tab { ix: u64 }
     Copy
     Taste(showcase.start.Msg)
+    AuditInput { text: str }
+    AuditCheck
+    AuditSwitch
+    AuditNarrowTab { ix: u64 }
+    AuditRtlTab { ix: u64 }
+    AuditAction
 }
 
 /// Looks to begin from.
@@ -86,13 +100,26 @@ fn shuffled(n: u64) -> raktui.Sketch {
 }
 
 pub fn stories() -> Vec<bloodpanel.Story> {
-    [bloodpanel.Story {
-        id: "maker/look"
-        title: "Make a look"
-        about: "Choose a colour, a paper, corners and letters. Every component follows, and the look comes as a file of Blood."
-        fills: true
-        bare: true
-    }]
+    [
+        bloodpanel.Story {
+            id: "maker/look"
+            title: "Make a look"
+            about: "Choose a colour, a paper, corners and letters. Every component follows, and the look comes as a file of Blood."
+            fills: true
+            bare: true
+        }
+        bloodpanel.Story {
+            id: "maker/matrix"
+            title: "Look matrix & audit"
+            about: "Inspect any look across four interaction states, narrow and RTL stress frames, densities, and a live WCAG AA contrast audit."
+            fills: true
+            bare: true
+            source: """
+                let audit = t.audit_contrast()
+                let ratio = raktui.wcag_contrast(t.ink(), t.surface())
+                """
+        }
+    ]
 }
 
 /// Goes on from a look somebody made, as a link brings it.
@@ -101,7 +128,13 @@ pub fn State.take(mut s: State, sketch: raktui.Sketch) {
     s.from = .None
 }
 
-pub fn open(mut _s: State, _t: raktui.Theme, _now: bloodpanel.Values, _anew: bool) {}
+pub fn open(mut s: State, t: raktui.Theme, _now: bloodpanel.Values, _anew: bool) {
+    let key = "${t.rev}:${t.look}:${t.palette}:${t.mode.name()}"
+    if s.audit_key != key || s.audit.checked == 0 {
+        s.audit = t.audit_contrast()
+        s.audit_key = move key
+    }
+}
 
 pub fn on(mut s: State, mut t: raktui.Theme, mut now: bloodpanel.Values, msg: Msg, mut cmds: ui.Cmds<Msg>) {
     let was = s.sketch.clone()
@@ -147,6 +180,12 @@ pub fn on(mut s: State, mut t: raktui.Theme, mut now: bloodpanel.Values, msg: Ms
             showcase.start.on(mut s.taste, mut t, mut now, m, mut sub)
             sub.drain { move e => cmds.push((move e).map({ move m => Msg.Taste(move m) })) }
         }
+        .AuditInput { text } => { s.audit_input = text.clone() }
+        .AuditCheck => { s.audit_check = !s.audit_check }
+        .AuditSwitch => { s.audit_switch = !s.audit_switch }
+        .AuditNarrowTab { ix } => { s.audit_narrow_tab = ix }
+        .AuditRtlTab { ix } => { s.audit_rtl_tab = ix }
+        .AuditAction => ()
     }
     let changed = begun || s.sketch != was
     if !changed { return }
@@ -159,21 +198,47 @@ pub fn on(mut s: State, mut t: raktui.Theme, mut now: bloodpanel.Values, msg: Ms
 
 fn narrow(v: ui.View<Msg>) -> bool { v.vp().w < 760.0 }
 
-pub fn draw(s: State, t: raktui.Theme, _now: bloodpanel.Values, mut v: ui.View<Msg>) {
-    let small = narrow(v)
+pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
     let side: f32 = if v.vp().w < 520.0 { 20.0 } else { 28.0 }
+    let audit = if s.audit.checked > 0 { s.audit } else { t.audit_contrast() }
+    if now.story == "maker/matrix" {
+        v.scroll("matrix-page", ui.Box { h: .Fill, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 48.0 } }) { v =>
+            v.col("in", ui.Box { gap: 24.0 }) { v =>
+                v.row("head", ui.Box { gap: 12.0, align: .Center }) { v =>
+                    v.col("copy", ui.Box { gap: 4.0 }) { v =>
+                        raktui.heading(mut v, t, "title", .Lg, "Look matrix & contrast audit")
+                        raktui.words(mut v, t, "sub", "Wearing ${t.look} / ${t.palette} (${t.mode.name()}) — switch any look, palette, or mode above.", raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap })
+                    }
+                    v.space()
+                    audit_badge(mut v, t, audit, .None)
+                }
+                matrix_view(mut v, t, s, audit)
+            }
+        }
+        return
+    }
+    let small = narrow(v)
     if small {
         v.scroll("page", ui.Box { h: .Fill, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 48.0 } }) { v =>
             v.col("in", ui.Box { gap: 24.0 }) { v =>
                 said(mut v, t)
-                let parts: Vec<raktui.Segment> = [raktui.Segment { label: "Make it" }, raktui.Segment { label: "See it" }, raktui.Segment { label: "The file" }]
-                raktui.segmented_control(mut v, t, "part", "What to show", parts, .Some(((s.tab ?? 2) + 1) % 3), raktui.SegmentedSpec { block: true }) { i => .Tab { ix: (i + 2) % 3 } }
-                match s.tab ?? 2 { 0 => wearing(mut v, t, s), 1 => file(mut v, t, s), _ => choices(mut v, t, s) }
+                audit_badge(mut v, t, audit, .Some(.Tab { ix: 1 }))
+                let parts: Vec<raktui.Segment> = [raktui.Segment { label: "Make it" }, raktui.Segment { label: "See it" }, raktui.Segment { label: "Matrix" }, raktui.Segment { label: "The file" }]
+                let current = s.tab ?? 3
+                let seg_ix: u64 = match current { 3 => 0, 0 => 1, 1 => 2, _ => 3 }
+                raktui.segmented_control(mut v, t, "part", "What to show", parts, .Some(seg_ix), raktui.SegmentedSpec { block: true }) { i => .Tab { ix: match i { 0 => 3, 1 => 0, 2 => 1, _ => 2 } } }
+                match current {
+                    0 => wearing(mut v, t, s)
+                    1 => matrix_view(mut v, t, s, audit)
+                    2 => file(mut v, t, s)
+                    _ => choices(mut v, t, s)
+                }
             }
         }
         return
     }
     let edge = v.style(ui.Style { bg: .Some(t.line()) })
+    let wide_tab: u64 = match s.tab { .Some(1) => 1, .Some(2) => 2, _ => 0 }
     v.row("page", ui.Box { h: .Fill }) { v =>
         v.scroll("made", ui.Box { w: .Fixed { pt: 332.0 }, h: .Fill, pad: ui.Insets { left: side, top: 28.0, right: side, bottom: 40.0 } }) { v =>
             v.col("in", ui.Box { gap: 24.0 }) { v =>
@@ -185,12 +250,16 @@ pub fn draw(s: State, t: raktui.Theme, _now: bloodpanel.Values, mut v: ui.View<M
         v.scroll("worn", ui.Box { h: .Fill, pad: ui.Insets { left: side, top: 24.0, right: side, bottom: 40.0 } }) { v =>
             v.col("in", ui.Box { gap: 20.0 }) { v =>
                 v.row("head", ui.Box { gap: 12.0, align: .Center }) { v =>
-                    let parts: Vec<raktui.Segment> = [raktui.Segment { label: "The look" }, raktui.Segment { label: "The file" }]
-                    raktui.segmented_control(mut v, t, "part", "What to show", parts, .Some(if s.tab == .Some(1) { 1 } else { 0 }), raktui.SegmentedSpec {}) { i => .Tab { ix: i } }
+                    let parts: Vec<raktui.Segment> = [raktui.Segment { label: "The look" }, raktui.Segment { label: "Matrix & audit" }, raktui.Segment { label: "The file" }]
+                    raktui.segmented_control(mut v, t, "part", "What to show", parts, .Some(wide_tab), raktui.SegmentedSpec {}) { i => .Tab { ix: i } }
                     v.space()
-                    raktui.words(mut v, t, "note", "Every story on the left wears it too.", raktui.WordsSpec { size: .Sm, ink: .Muted })
+                    audit_badge(mut v, t, audit, .Some(.Tab { ix: 1 }))
                 }
-                if s.tab == .Some(1) { file(mut v, t, s) } else { wearing(mut v, t, s) }
+                match wide_tab {
+                    1 => matrix_view(mut v, t, s, audit)
+                    2 => file(mut v, t, s)
+                    _ => wearing(mut v, t, s)
+                }
             }
         }
     }
@@ -334,3 +403,182 @@ fn file(mut v: ui.View<Msg>, t: raktui.Theme, s: State) {
         raktui.code_block(mut v, t, "is", s.file, raktui.CodeBlockSpec { title: "looks/mine.blood", numbered: .Some(1) })
     }
 }
+
+/// Live WCAG AA contrast audit badge; jumps to the Matrix & audit tab when `jump` is present.
+fn audit_badge(mut v: ui.View<Msg>, t: raktui.Theme, audit: raktui.ContrastAudit, move jump: Option<Msg>) {
+    let low = audit.misses.len()
+    let tone: raktui.Tone = if low == 0 { .Good } else if audit.misses[0].ratio < 3.0 { .Critical } else { .Warning }
+    let label = if low == 0 { "AA ${audit.passed}/${audit.checked} pass" } else { "AA ${audit.passed}/${audit.checked} · $low low" }
+    if move jump is .Some(msg) {
+        v.stack("audit-jump", ui.Box { w: .Hug, h: .Hug }) { v =>
+            v.on_click(move msg)
+            v.describe(0u8, "Open contrast audit: $label")
+            raktui.badge(mut v, t, "badge", label, raktui.BadgeSpec { tone, pill: true, dot: true })
+        }
+    } else {
+        raktui.badge(mut v, t, "audit-badge", label, raktui.BadgeSpec { tone, pill: true, dot: true })
+    }
+}
+
+/// Full Look Matrix, live WCAG AA contrast audit report, and narrow / RTL / German / density stress frames.
+fn matrix_view(mut v: ui.View<Msg>, t: raktui.Theme, s: State, audit: raktui.ContrastAudit) {
+    v.col("matrix", ui.Box { gap: 28.0 }) { v =>
+        // 1. Live WCAG 2.1 contrast audit summary & worst failing pairs.
+        v.col("audit", ui.Box { gap: 14.0 }) { v =>
+            raktui.eyebrow(mut v, t, "eyebrow", "WCAG 2.1 contrast audit")
+            let worst = if audit.misses.len() > 0 { raktui.ratio_text(audit.misses[0].ratio) } else { "≥ 4.5:1" }
+            let low_tone: raktui.Tone = if audit.misses.is_empty() { .Good } else if audit.misses[0].ratio < 3.0 { .Critical } else { .Warning }
+            raktui.grid(mut v, t, "stats", raktui.GridSpec { least: 170.0, gap: .Sm }, 4) { v, i =>
+                match i {
+                    0 => raktui.stat_card(mut v, t, "checked", "Audited pairs", "${audit.checked}", raktui.StatSpec { hint: "Tokens + explicit surfaces" })
+                    1 => raktui.stat_card(mut v, t, "passed", "Passing AA", "${audit.passed}", raktui.StatSpec { tone: .Some(.Good), hint: "4.5:1 body · 3.0:1 large" })
+                    2 => raktui.stat_card(mut v, t, "low", "Below threshold", "${audit.misses.len()}", raktui.StatSpec { tone: .Some(low_tone), hint: if audit.misses.is_empty() { "No contrast failures" } else { "Sorted worst-first below" } })
+                    _ => raktui.stat_card(mut v, t, "worst", "Lowest ratio", worst, raktui.StatSpec { tone: .Some(low_tone), hint: "${t.look} · ${t.palette} · ${t.mode.name()}" })
+                }
+            }
+            if audit.misses.is_empty() {
+                raktui.callout(mut v, t, "clean", raktui.CalloutSpec { tone: .Good, title: "All audited text pairs pass WCAG AA", said: "Every semantic token pair and explicit-surface text part meets at least 4.5:1 (or 3.0:1 for large text)." }, .None)
+            } else {
+                let shown = std.num.min<u64>(audit.misses.len(), 16)
+                let note = if audit.misses.len() > shown { "Showing the $shown lowest-contrast parts out of ${audit.misses.len()}." } else { "Parts ordered from lowest contrast ratio to highest." }
+                raktui.card(mut v, t, "misses", raktui.CardSpec { title: "Low-contrast parts", said: note, count: "${audit.misses.len()}", ruled: true }) { v =>
+                    v.col("rows", ui.Box { gap: 8.0 }) { v =>
+                        for i in 0..shown {
+                            let m = audit.misses[i]
+                            let sw_st = v.style(ui.Style { bg: .Some(m.bg), border: .Some(t.line_strong()), border_w: 1.0, radius: 5.0 })
+                            let row_tone: raktui.Tone = if m.ratio < 3.0 { .Critical } else { .Warning }
+                            v.row_ix(i, ui.Box { gap: 12.0, align: .Center }) { v =>
+                                v.col("swatch", ui.Box { style: sw_st, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 26.0 }, align: .Center, justify: .Center }) { v =>
+                                    raktui.text_in(mut v, "aa", t.part(raktui.parts.display.TEXT_SM_SEMIBOLD), "Aa", .Hug, m.fg)
+                                }
+                                v.col("meta", ui.Box { gap: 2.0 }) { v =>
+                                    raktui.words(mut v, t, "part", "${m.area}.${m.name}", raktui.WordsSpec { size: .Sm, weight: .Medium, face: .Mono })
+                                    raktui.words(mut v, t, "hex", "${raktui.color_hex(m.fg)} on ${raktui.color_hex(m.bg)}", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                                }
+                                v.space()
+                                raktui.badge(mut v, t, "ratio", "${raktui.ratio_text(m.ratio)} / ${raktui.ratio_text(m.need)}", raktui.BadgeSpec { tone: row_tone, pill: true })
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Interactive 4-state matrix: Rest, Hover, Focus, Disabled.
+        v.col("states", ui.Box { gap: 12.0 }) { v =>
+            raktui.eyebrow(mut v, t, "eyebrow", "Interaction state matrix")
+            raktui.grid(mut v, t, "grid", raktui.GridSpec { least: 224.0, gap: .Md }, 4) { v, i => state_cell(mut v, t, s, i) }
+        }
+
+        // 3. Stress conditions: narrow 360px frame, RTL Arabic, long German compounds, density ladder.
+        stress_section(mut v, t, s)
+        density_section(mut v, t, s)
+    }
+}
+
+/// One column of the 4-state matrix (`0=Rest`, `1=Hover`, `2=Focus`, `3=Disabled`).
+fn state_cell(mut v: ui.View<Msg>, t: raktui.Theme, s: State, ix: u64) {
+    let label = match ix { 0 => "Rest", 1 => "Hover", 2 => "Focus", _ => "Disabled" }
+    let posed = t.clone()
+    posed.live.pose = match ix { 0 => .Some(.Rest), 1 => .Some(.Hover), 2 => .Some(.Focus), _ => .Some(.Rest) }
+    let off = ix == 3
+    raktui.card(mut v, t, "state-$ix", raktui.CardSpec { title: label, ruled: true, tall: true }) { v =>
+        v.col("controls", ui.Box { gap: 10.0 }) { v =>
+            v.row("b1", ui.Box { gap: 8.0 }) { v =>
+                raktui.button(mut v, posed, "primary", "Save", raktui.ButtonSpec { variant: .Primary, size: .Sm, disabled: off }, .AuditAction)
+                raktui.button(mut v, posed, "secondary", "Draft", raktui.ButtonSpec { variant: .Secondary, size: .Sm, disabled: off }, .AuditAction)
+            }
+            v.row("b2", ui.Box { gap: 8.0 }) { v =>
+                raktui.button(mut v, posed, "outline", "Export", raktui.ButtonSpec { variant: .Outline, size: .Sm, disabled: off }, .AuditAction)
+                raktui.button(mut v, posed, "danger", "Delete", raktui.ButtonSpec { variant: .Danger, size: .Sm, disabled: off }, .AuditAction)
+            }
+            raktui.input(mut v, posed, "field", "Donor name", s.audit_input, raktui.InputSpec { size: .Sm, placeholder: "Donor name", disabled: off }) { move text => .AuditInput { text: move text } }
+            v.row("toggles", ui.Box { gap: 12.0, align: .Center }) { v =>
+                raktui.checkbox(mut v, posed, "check", "Confirm", if s.audit_check { .On } else { .Off }, raktui.CheckboxSpec { size: .Sm, disabled: off }, .AuditCheck)
+                raktui.words(mut v, posed, "check-lbl", "Verified", raktui.WordsSpec { size: .Sm, ink: if off { .Muted } else { .Default } })
+            }
+            raktui.switch_row(mut v, posed, "sw", "Auto-notify", s.audit_switch, raktui.SwitchSpec { size: .Sm, disabled: off }, .AuditSwitch)
+            v.row("badges", ui.Box { gap: 6.0 }) { v =>
+                raktui.badge(mut v, posed, "n", "O+", raktui.BadgeSpec { tone: .Neutral, pill: true })
+                raktui.badge(mut v, posed, "g", "Ready", raktui.BadgeSpec { tone: .Good, pill: true })
+                raktui.badge(mut v, posed, "w", "Hold", raktui.BadgeSpec { tone: .Warning, pill: true })
+                raktui.badge(mut v, posed, "c", "Alert", raktui.BadgeSpec { tone: .Critical, pill: true })
+            }
+        }
+    }
+}
+
+/// Narrow 360px viewport, RTL Arabic, and long German compound stress tests side-by-side.
+fn stress_section(mut v: ui.View<Msg>, t: raktui.Theme, s: State) {
+    v.col("stress", ui.Box { gap: 12.0 }) { v =>
+        raktui.eyebrow(mut v, t, "eyebrow", "Clipping, RTL & long-copy stress frames")
+        let frame_st = v.style(ui.Style { bg: .Some(t.ground()), border: .Some(t.line_strong()), border_w: 1.0, radius: 10.0 })
+        raktui.grid(mut v, t, "frames", raktui.GridSpec { least: 340.0, gap: .Md }, 3) { v, i =>
+            match i {
+                0 => v.col("narrow", ui.Box { style: frame_st, w: .Fixed { pt: 360.0 }, pad: ui.Insets.all(14.0), gap: 12.0 }) { v =>
+                    v.row("top", ui.Box { gap: 8.0, align: .Center }) { v =>
+                        raktui.heading(mut v, t, "h", .Sm, "360px narrow frame")
+                        v.space()
+                        raktui.badge(mut v, t, "b", "Phone width", raktui.BadgeSpec { tone: .Info, pill: true })
+                    }
+                    let segs: Vec<raktui.Segment> = [raktui.Segment { label: "Overview" }, raktui.Segment { label: "Donors" }, raktui.Segment { label: "Inventory" }]
+                    raktui.segmented_control(mut v, t, "seg", "Narrow tabs", segs, .Some(s.audit_narrow_tab), raktui.SegmentedSpec { block: true }) { ix => .AuditNarrowTab { ix } }
+                    raktui.input(mut v, t, "search", "Filter donors", s.audit_input, raktui.InputSpec { size: .Sm, leading: raktui.icons.MAGNIFYING_GLASS, placeholder: "Search by name or group" }) { move text => .AuditInput { text: move text } }
+                    v.row("acts", ui.Box { gap: 8.0 }) { v =>
+                        raktui.button(mut v, t, "a", "Schedule drive", raktui.ButtonSpec { variant: .Primary, size: .Sm, block: true }, .AuditAction)
+                        raktui.button(mut v, t, "b", "Export CSV", raktui.ButtonSpec { variant: .Secondary, size: .Sm, block: true }, .AuditAction)
+                    }
+                }
+                1 => v.col("rtl", ui.Box { style: frame_st, w: .Fixed { pt: 360.0 }, pad: ui.Insets.all(14.0), gap: 12.0 }) { v =>
+                    v.row("top", ui.Box { gap: 8.0, align: .Center }) { v =>
+                        raktui.badge(mut v, t, "b", "RTL العربية", raktui.BadgeSpec { tone: .Accent, pill: true })
+                        v.space()
+                        raktui.heading(mut v, t, "h", .Sm, "مركز التبرع بالدم")
+                    }
+                    raktui.words(mut v, t, "sub", "تأكيد الموعد والمتبرعين المسجلين في الفترة الصباحية.", raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap })
+                    let rtl_segs: Vec<raktui.Segment> = [raktui.Segment { label: "قيد الانتظار" }, raktui.Segment { label: "مؤكد" }, raktui.Segment { label: "الكل" }]
+                    raktui.segmented_control(mut v, t, "seg", "تصفية", rtl_segs, .Some(s.audit_rtl_tab), raktui.SegmentedSpec { block: true }) { ix => .AuditRtlTab { ix } }
+                    v.row("acts", ui.Box { gap: 8.0 }) { v =>
+                        raktui.button(mut v, t, "cancel", "إلغاء", raktui.ButtonSpec { variant: .Outline, size: .Sm }, .AuditAction)
+                        raktui.button(mut v, t, "save", "حفظ التغييرات", raktui.ButtonSpec { variant: .Primary, size: .Sm, block: true }, .AuditAction)
+                    }
+                }
+                _ => v.col("german", ui.Box { style: frame_st, w: .Fixed { pt: 320.0 }, pad: ui.Insets.all(14.0), gap: 12.0 }) { v =>
+                    v.row("top", ui.Box { gap: 8.0, align: .Center }) { v =>
+                        raktui.heading(mut v, t, "h", .Sm, "Deutsch (320px)")
+                        v.space()
+                        raktui.badge(mut v, t, "b", "Überfällig", raktui.BadgeSpec { tone: .Warning, pill: true })
+                    }
+                    raktui.words(mut v, t, "copy", "Blutspendezentrum-Terminbestätigung und Sicherheitsüberprüfung für Erstspender.", raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap })
+                    raktui.callout(mut v, t, "warn", raktui.CalloutSpec { tone: .Warning, title: "Genehmigung erforderlich", said: "Einstellungen aktualisieren, bevor die Benachrichtigungen versendet werden." }, .None)
+                    v.row("acts", ui.Box { gap: 8.0 }) { v =>
+                        raktui.button(mut v, t, "ok", "Terminbestätigung senden", raktui.ButtonSpec { variant: .Primary, size: .Sm, block: true }, .AuditAction)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Side-by-side comparison of Compact, Comfortable, and Spacious densities.
+fn density_section(mut v: ui.View<Msg>, t: raktui.Theme, s: State) {
+    v.col("densities", ui.Box { gap: 12.0 }) { v =>
+        raktui.eyebrow(mut v, t, "eyebrow", "Density scaling comparison")
+        raktui.grid(mut v, t, "grid", raktui.GridSpec { least: 240.0, gap: .Md }, 3) { v, i =>
+            let dt = t.clone()
+            dt.density = match i { 0 => .Compact, 1 => .Comfortable, _ => .Spacious }
+            let title = match i { 0 => "Compact (1000‰)", 1 => "Comfortable (1120‰)", _ => "Spacious (1240‰)" }
+            raktui.card(mut v, dt, "d-$i", raktui.CardSpec { title, ruled: true, tall: true }) { v =>
+                v.col("in", ui.Box { gap: 10.0 }) { v =>
+                    raktui.words(mut v, dt, "w", "Thirty-one donors checked in before noon.", raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap })
+                    raktui.input(mut v, dt, "in", "Donor", s.audit_input, raktui.InputSpec { size: .Sm }) { move text => .AuditInput { text: move text } }
+                    v.row("btns", ui.Box { gap: 8.0 }) { v =>
+                        raktui.button(mut v, dt, "p", "Check in", raktui.ButtonSpec { variant: .Primary, size: .Sm }, .AuditAction)
+                        raktui.button(mut v, dt, "s", "Skip", raktui.ButtonSpec { variant: .Secondary, size: .Sm }, .AuditAction)
+                    }
+                }
+            }
+        }
+    }
+}
+

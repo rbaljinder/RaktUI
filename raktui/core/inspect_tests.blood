@@ -1,0 +1,122 @@
+/// Tests for the built-in GPU DevTools inspector overlay (`raktui/core/inspect.blood`).
+namespace raktui.tests
+
+struct InspectSample {}
+
+impl ui.App<u8> for InspectSample {
+    fn draw(_s: InspectSample, mut _v: ui.View<u8>) {}
+    fn on(mut _s: InspectSample, _m: u8, mut _c: ui.Cmds<u8>) {}
+}
+
+test "inspector captures hovered node geometry, ancestor background, and detects low-contrast text" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        t.inspect(true)
+        assert t.live.inspector.on
+
+        let w = ui.Scene.new<u8>(640.0, 400.0)
+        let sh = ui.Window.headless(.Light)
+        let app = InspectSample {}
+        let card_bg = ui.Color.from_rgb(0xffffff, 1.0)
+        let good_ink = ui.Color.from_rgb(0x111111, 1.0)
+        let bad_ink = ui.Color.from_rgb(0xdddddd, 1.0)
+
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}) { _s, v =>
+            let root_st = v.style(ui.Style { bg: .Some(card_bg) })
+            v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill, pad: ui.Insets.all(20.0), gap: 12.0 }) { v =>
+                let box_st = v.style(ui.Style { bg: .Some(card_bg), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+                v.col("good-card", ui.Box { style: box_st, w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 60.0 }, pad: ui.Insets.all(10.0) }) { v =>
+                    let txt_st = v.style(ui.Style { color: .Some(good_ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+                    v.text_box("good-txt", "High contrast label", .Fill, .Hug, txt_st)
+                }
+                v.col("bad-card", ui.Box { style: box_st, w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 60.0 }, pad: ui.Insets.all(10.0) }) { v =>
+                    let bad_st = v.style(ui.Style { color: .Some(bad_ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+                    v.text_box("bad-txt", "Faint unreadable label", .Fill, .Hug, bad_st)
+                }
+            }
+            t.finish(mut v)
+        }
+
+        // Move pointer over the high-contrast text node inside good-card (around x=40, y=35).
+        w.input(mut app, .Move { x: 40.0, y: 35.0 })
+        let changed = t.follow(w)
+        assert changed
+        assert t.live.inspector.hit is .Some(h) && h.rect.w > 0.0 && h.rect.h > 0.0
+        // The faint label in bad-card must be flagged in low_contrast.
+        assert t.live.inspector.low_contrast.len() == 1
+
+        // Drawing another frame with the inspector HUD active must add the overlay nodes cleanly.
+        let before = w.node_count()
+        w.invalidate()
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}) { _s, v =>
+            let root_st = v.style(ui.Style { bg: .Some(card_bg) })
+            v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill, pad: ui.Insets.all(20.0), gap: 12.0 }) { v =>
+                let txt_st = v.style(ui.Style { color: .Some(good_ink), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+                v.text_box("good-txt", "High contrast label", .Fill, .Hug, txt_st)
+            }
+            t.finish(mut v)
+        }
+        assert w.node_count() > before
+
+        // Turning inspector off clears hit and low_contrast.
+        t.toggle_inspect()
+        assert !t.live.inspector.on
+        assert t.live.inspector.hit is .None
+        assert t.live.inspector.low_contrast.is_empty()
+    }
+}
+
+test "inspector skips scrolled-out low-contrast text and clips outlines to scroll bounds" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        t.inspect(true)
+        let w = ui.Scene.new<u8>(400.0, 400.0)
+        let sh = ui.Window.headless(.Light)
+        let app = InspectSample {}
+        let white = ui.Color.from_rgb(0xffffff, 1.0)
+        let faint = ui.Color.from_rgb(0xdddddd, 1.0)
+
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}) { _s, v =>
+            let root_st = v.style(ui.Style { bg: .Some(white) })
+            v.col("root", ui.Box { style: root_st, w: .Fill, h: .Fill }) { v =>
+                let box_st = v.style(ui.Style { bg: .Some(white), clip_children: true })
+                v.scroll("list", ui.Box { style: box_st, w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 60.0 } }) { v =>
+                    for i in 0..10 {
+                        v.row_ix(i, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center }) { v =>
+                            let txt_st = v.style(ui.Style { color: .Some(faint), font: ui.Font.sized(14.0, ui.FACE_REGULAR) })
+                            v.text_box("item", "Faint row $i", .Fill, .Hug, txt_st)
+                        }
+                    }
+                }
+            }
+            t.finish(mut v)
+        }
+
+        // Move pointer below the 60pt list (at y=150, where clipped row 5 would lie if unclipped).
+        w.input(mut app, .Move { x: 40.0, y: 150.0 })
+        let _ = t.follow(w)
+        // Only the 2 rows inside the 60pt viewport should be outlined, never all 10.
+        assert t.live.inspector.low_contrast.len() == 2
+        for r in t.live.inspector.low_contrast { assert r.y + r.h <= 60.5 }
+        // Pointer at y=150 must hit the root container, NOT a clipped-away row text node.
+        assert t.live.inspector.hit is .Some(h) && h.kind != "Text"
+    }
+}
+
+test "inspector keyboard shortcut is off by default and works when opted in" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        let w = ui.Scene.new<u8>(320.0, 200.0)
+        // Ctrl+Shift+I (Unicode 'i' = 105, mods = primary|shift = 1|2 = 3).
+        let toggle = ui.engine.HostEvent { kind: ui.engine.EV_KEY, mods: 3u32, a: 105, b: 0, t_ns: 0 }
+        assert !t.live.inspector.allow_shortcut
+        assert !t.live.inspector.hear(toggle, w)
+        assert !t.live.inspector.on
+
+        t.allow_inspect_shortcut(true)
+        assert t.live.inspector.hear(toggle, w)
+        assert t.live.inspector.on
+        assert t.live.inspector.hear(toggle, w)
+        assert !t.live.inspector.on
+    }
+}
