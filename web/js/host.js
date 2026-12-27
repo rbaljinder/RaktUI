@@ -23,7 +23,7 @@ const BOARDS = [['text', 1], ['text'], ['email'], ['url'], ['tel'], ['numeric'],
 const RIGHT = 1 << 16, MIDDLE = 2 << 16
 // A press of a finger, and of one that has rested where it is: raktui/core/taken.blood reads them.
 const FINGER = 1 << 18, RESTS = 1 << 19
-const CURSORS = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize']
+const CURSORS = ['default', 'pointer', 'text', 'ew-resize', 'ns-resize', 'grab', 'grabbing', 'move', 'crosshair', 'nwse-resize', 'nesw-resize', 'not-allowed', 'zoom-in', 'zoom-out']
 // Triangles, a scale of its own, accessibility and input methods.
 const CAPS = 1n | 128n | 8192n | 16384n
 const HIDDEN = 256n, ONE_DOT = 8192n
@@ -424,8 +424,8 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       } else if (chord) {
         const key = e.key.toLowerCase()
         // Paste comes as an event of its own, with the text. Reload, new tab and the like stay the browser's.
-        // So do finding in the page and printing it, unless the app has said that they are its own.
-        if ((key === 'v' && m & MOD.primary) || 'rtnwl0+-='.includes(key) || (m & MOD.primary && 'fp'.includes(key) && !keys.includes(key))) return
+        // So do finding, printing and zooming, unless the app has said that they are its own.
+        if ((key === 'v' && m & MOD.primary) || 'rtnwl'.includes(key) || (m & MOD.primary && 'fp0+-='.includes(key) && !keys.includes(key))) return
         if (!(key === 'i' && e.shiftKey)) e.preventDefault()
         push(EV.key, m, key.codePointAt(0))
       } else {
