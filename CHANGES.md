@@ -20,6 +20,7 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `raktui.unfolds(open)`: the flags of a control that opens something. A screen reader hears that it is shut, also before it was ever opened. The
   library's own menus, pickers, folds and trees say it.
 - In a browser an app can have the keys for zooming: `open(canvas, { keys: '0+-=', … })`.
+- Bidirectional Mermaid ↔ Whiteboard conversion (`raktui.easel.Sheet.mermaid`, `raktui.sheet_to_mermaid`, `raktui.diagram_to_sheet`, extended `from_chart` across all 13 Mermaid diagram kinds), kind-matched `DrawnAnswer` streaming skeletons, and `raktui.drawn_copy_button`.
 
 ## `v0.0.1`, 26 December 2026, after `95f7a295`
 
