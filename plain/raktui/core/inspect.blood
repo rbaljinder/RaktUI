@@ -30,6 +30,10 @@ pub struct Inspector {
     pub on: bool = false
     /// Whether visible text nodes below WCAG AA contrast are outlined across the window.
     pub contrast: bool = true
+    /// Whether `Ctrl+Shift+I` / `Cmd+Shift+I` toggles the inspector from the keyboard.
+    /// Off by default so shipped apps and websites do not conflict with browser DevTools;
+    /// opt in with `Theme.allow_inspect_shortcut(true)`.
+    pub allow_shortcut: bool = false
     /// Deepest visible node currently under the pointer (excluding the inspector overlay itself).
     pub hit: Option<Inspected> = .None
     /// Visible text nodes whose foreground-on-background contrast fell below AA on the last frame.
@@ -55,6 +59,9 @@ pub fn Theme.inspect(mut t: Theme, on: bool) {
 /// Toggles the built-in GPU DevTools inspector overlay on `t`.
 pub fn Theme.toggle_inspect(mut t: Theme) { t.inspect(!t.live.inspector.on) }
 
+/// Enables or disables the `Ctrl+Shift+I` / `Cmd+Shift+I` keyboard shortcut for toggling the DevTools inspector.
+pub fn Theme.allow_inspect_shortcut(mut t: Theme, on: bool) { t.live.inspector.allow_shortcut = on }
+
 /// Enables or disables the scene-wide low-contrast outline pass inside the inspector.
 pub fn Theme.inspect_contrast(mut t: Theme, on: bool) {
     if t.live.inspector.contrast != on {
@@ -64,13 +71,14 @@ pub fn Theme.inspect_contrast(mut t: Theme, on: bool) {
     }
 }
 
-/// Handles `Ctrl+Shift+I` / `Cmd+Shift+I` (toggle inspector) and `Ctrl+Shift+C` / `Cmd+Shift+C` (toggle contrast outlines).
+/// Handles `Ctrl+Shift+I` / `Cmd+Shift+I` (when `allow_shortcut` is true) and `Ctrl+Shift+C` / `Cmd+Shift+C` (toggle contrast outlines while active).
 pub fn Inspector.hear<Msg>(mut ins: Inspector, ev: ui.engine.HostEvent, w: ui.Scene<Msg>) -> bool {
     if ins.on && (ev.kind == ui.engine.EV_MOVE || ev.kind == ui.engine.EV_DOWN || ev.kind == ui.engine.EV_UP) { return true }
     let .Some(.Key { key, mods }) = ev.input(w.eph.pointer_x, w.eph.pointer_y) else { return false }
     if !(mods.ctrl || mods.cmd) || !mods.shift { return false }
     match key {
         .Char { ch: 'i' } | .Char { ch: 'I' } => {
+            if !ins.allow_shortcut { return false }
             ins.on = !ins.on
             ins.dirty = true
             if !ins.on {
@@ -213,10 +221,11 @@ pub fn Inspector.follow<Msg>(mut ins: Inspector, w: ui.Scene<Msg>, ground: ui.Co
         if i < shown.alpha.len() && shown.alpha[i] <= 0.01 { continue }
         let r = shown.presented[i]
         if r.w <= 0.0 || r.h <= 0.0 { continue }
-        let clip_ok = i >= shown.clip.len() || shown.clip[i].w <= 0.0 || inspect_contains(shown.clip[i], px, py)
-        if clip_ok && inspect_contains(r, px, py) { best = .Some(i) }
+        let vis = if i < shown.clip.len() { ui.engine.clip_to(shown.clip[i], r) } else { r }
+        if vis.w <= 0.0 || vis.h <= 0.0 { continue }
+        if inspect_contains(vis, px, py) { best = .Some(i) }
 
-        if ins.contrast && lows.len() < 64 && (d.kind[i] is ui.engine.Kind.Text) && r.w >= 4.0 && r.h >= 4.0 {
+        if ins.contrast && lows.len() < 64 && (d.kind[i] is ui.engine.Kind.Text) && vis.w >= 4.0 && vis.h >= 4.0 {
             if i < shown.alpha.len() && shown.alpha[i] < 0.85 { continue }
             let st = d.styles[d.style[i].to_u64()]
             let font = if d.font[i].size_pt > 0.0 { d.font[i] } else { st.font }
@@ -224,7 +233,7 @@ pub fn Inspector.follow<Msg>(mut ins: Inspector, w: ui.Scene<Msg>, ground: ui.Co
             if st.color is .Some(fg) && fg.a >= 0.85 {
                 let bg = inspect_bg(d, i, ground)
                 let need: f32 = if font.size_pt >= 18.0 { 3.0 } else { 4.5 }
-                if inspect_contrast(fg, bg) + 0.01 < need { lows.push(r) }
+                if inspect_contrast(fg, bg) + 0.01 < need { lows.push(vis) }
             }
         }
     }
@@ -347,7 +356,8 @@ fn draw_inspector<Msg>(mut v: ui.View<Msg>, t: Theme) {
             v.row("title", ui.Box { gap: 8.0, align: .Center }) { v =>
                 raktui.text_in(mut v, "tag", label_sm, "DEVTOOLS", .Hug, ui.Color.from_rgb(0x60a5fa, 1.0))
                 v.space()
-                raktui.text_in(mut v, "keys", mono_sm, if t.live.mac { "⌘⇧I" } else { "Ctrl+Shift+I" }, .Hug, ink_dim)
+                let hint = if ins.allow_shortcut { if t.live.mac { "⌘⇧I" } else { "Ctrl+Shift+I" } } else if t.live.mac { "⌘⇧C contrast" } else { "Ctrl+Shift+C" }
+                raktui.text_in(mut v, "keys", mono_sm, hint, .Hug, ink_dim)
             }
             match ins.hit {
                 .None => {
