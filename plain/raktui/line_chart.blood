@@ -25,38 +25,116 @@ fn run_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, lab
     plot_run(mut v, t, key, name, said, over.series.clone(), state, raktui.ChartSpec { references: over.references.clone(), ..spec.clone() }, .Some(over), area, send)
 }
 
+fn zoom_slice_labels(labels: Vec<str>, z0: u64, z1: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in z0..z1 + 1 { if i < labels.len() { out.push(labels[i].clone()) } }
+    out
+}
+
+fn zoom_slice_series(series: Vec<raktui.ChartSeries>, z0: u64, z1: u64) -> Vec<raktui.ChartSeries> {
+    let out: Vec<raktui.ChartSeries> = []
+    for s in series {
+        let vals: Vec<Option<f64>> = []
+        let exact: Vec<str> = []
+        let tones: Vec<Option<raktui.Tone>> = []
+        for i in z0..z1 + 1 {
+            if i < s.values.len() { vals.push(s.values[i]) }
+            if i < s.exact.len() { exact.push(s.exact[i].clone()) }
+            if i < s.tones.len() { tones.push(s.tones[i]) }
+        }
+        out.push(raktui.ChartSeries { values: vals, exact, tones, ..s.clone() })
+    }
+    out
+}
+
+fn zoom_slice_refs(refs: Vec<raktui.ChartReference>, z0: u64, z1: u64) -> Vec<raktui.ChartReference> {
+    let out: Vec<raktui.ChartReference> = []
+    let lo = z0.to_f64()
+    let hi = z1.to_f64()
+    for r in refs {
+        if !r.upright {
+            out.push(r.clone())
+        } else if r.value >= lo && r.value <= hi {
+            out.push(raktui.ChartReference { value: r.value - lo, ..r.clone() })
+        }
+    }
+    out
+}
+
 fn plot_run<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, labels: Vec<str>, series: Vec<raktui.ChartSeries>, state: raktui.ChartState, spec: raktui.ChartSpec, over: Option<TimeRun>, area: bool, send: |raktui.ChartEvent| -> Msg) {
+    let (z0, zoomed) = match state.zoom {
+        .Some((a, b)) if over is .None && spec.zoomable && b > a && b < labels.len() => (a, true)
+        _ => (0u64, false)
+    }
+    let z1 = match state.zoom { .Some((_, b)) if zoomed => b, _ => if labels.len() > 0 { labels.len() - 1 } else { 0 } }
+    let view_labels = if zoomed { zoom_slice_labels(labels, z0, z1) } else { labels.clone() }
+    let view_series = if zoomed { zoom_slice_series(series, z0, z1) } else { series.clone() }
+    let view_spec = if zoomed { raktui.ChartSpec { references: zoom_slice_refs(spec.references, z0, z1), ..spec.clone() } } else { spec.clone() }
+    let local_hover: Option<u64> = match state.hover {
+        .Some(i) if zoomed => if i >= z0 && i <= z1 { .Some(i - z0) } else { .None }
+        other => other
+    }
+    let local_brush: Option<(u64, u64)> = match state.brush {
+        .Some((a, b)) if zoomed => if a >= z0 && a <= z1 && b >= z0 && b <= z1 { .Some((a - z0, b - z0)) } else { .None }
+        other => other
+    }
+    let local_state = raktui.ChartState { hover: local_hover, brush: local_brush, ..state }
     let w = chart_width(t, v.scope_id().child(key), spec.width)
     let h = spec.height
     v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill } }) { v =>
         v.col("c", ui.Box { gap: t.part(raktui.parts.charts.CHART).row_gap }) { v =>
-            if spec.legend && series.len() > 1 { chart_legend(mut v, t, w, [s.label.clone() for s in series], series_inks(t, series), state, send) }
-            let run = run_layout(t, labels, series, state, spec, w.to_f64(), h.to_f64(), area, 16.0, over)
+            let has_legend = spec.legend && view_series.len() > 1
+            if has_legend || zoomed {
+                v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { v =>
+                    if has_legend {
+                        chart_legend(mut v, t, if zoomed { ui.nonneg_f32(w - 110.0) } else { w }, [s.label.clone() for s in view_series], series_inks(t, view_series), local_state, send)
+                    } else {
+                        v.space()
+                    }
+                    if zoomed {
+                        raktui.button(mut v, t, "reset-zoom", t.say("Reset zoom"), raktui.ButtonSpec { variant: .Outline, size: .Xs }, send(.Range { from: 0, to: 0 }))
+                    }
+                }
+            }
+            let run = run_layout(t, view_labels, view_series, local_state, view_spec, w.to_f64(), h.to_f64(), area, 16.0, over)
             let id = v.scope_id().child("plot")
-            let now = chart_moving(mut v, t, id, series, state, run.plot.y.ends(), run.plot.ends_right(), area && spec.stacked, match over { .Some(o) => o.times.clone(), .None => [] })
-            let cross = chart_cross(mut v, state.hover, run.xs)
-            let marks = run_marks(t, run, labels, now, state, spec, area, cross)
+            let now = chart_moving(mut v, t, id, view_series, local_state, run.plot.y.ends(), run.plot.ends_right(), area && view_spec.stacked, match over { .Some(o) => o.times.clone(), .None => [] })
+            let cross = chart_cross(mut v, local_state.hover, run.xs)
+            let marks = run_marks(t, run, view_labels, now, local_state, view_spec, area, cross)
             let sides = raktui.upright(mut v)
             let plot = v.open_stack("plot", ui.Box { style: sides, ..ui.Box.fixed(w, h) })
-            let from = if run.left && (run.plot.y.min > 0.0 || run.plot.y.max < 0.0) { spec.left_say(t, run.plot.y.min) } else { "" }
-            v.describe(0u8, if over is .Some(o) && labels.len() > TIME_TOLD { time_told(t, name, o, state, spec) } else { chart_said(t, name, labels, series, state, spec, from) })
+            let from = if run.left && (run.plot.y.min > 0.0 || run.plot.y.max < 0.0) { view_spec.left_say(t, run.plot.y.min) } else { "" }
+            v.describe(0u8, if over is .Some(o) && view_labels.len() > TIME_TOLD { time_told(t, name, o, local_state, view_spec) } else { chart_said(t, name, view_labels, view_series, local_state, view_spec, from) })
             paint_chart(mut v, t, "marks", w, h, marks)
             plot_ring(mut v, t, id, w, h)
-            if state.hover is .Some(i) && i < labels.len() { series_tip(mut v, t, w, cross, i, labels[i], series, state, spec, area && spec.stacked) }
+            if local_state.hover is .Some(i) && i < view_labels.len() { series_tip(mut v, t, w, cross, i, view_labels[i], view_series, local_state, view_spec, area && view_spec.stacked) }
             v.end(move plot)
-            let n = labels.len()
+            let n = view_labels.len()
             let left = run.plot.left
             let wide = run.plot.wide
+            let drag_range = spec.range || spec.zoomable
             if over is .Some(o) {
-                let on = times_on(o, state)
+                let on = times_on(o, local_state)
                 let places = run.xs.clone()
-                let was = state.hover
+                let was = local_state.hover
                 let stops = on.clone()
-                plot_input(mut v, n, state, spec.range, { x, _y => nearest_place(x, places, on) }) { e =>
+                plot_input(mut v, n, local_state, drag_range, { x, _y => nearest_place(x, places, on) }) { e =>
                     // The keys go from reading to reading, past the times only a series that was put away has.
                     send(match e { .Hover(.Some(i)) => ChartEvent.Hover(time_on(i, was, stops)), _ => e })
                 }
-            } else { plot_input(mut v, n, state, spec.range, { x, _y => .Some(nearest_point(x, n, left, wide)) }) { e => send(e) } }
+            } else {
+                plot_input(mut v, n, local_state, drag_range, { x, _y => .Some(nearest_point(x, n, left, wide)) }) { e =>
+                    if !zoomed { send(e) } else {
+                        send(match e {
+                            .Hover(.Some(i)) => .Hover(.Some(i + z0))
+                            .Brush { from: a, to: b } => .Brush { from: a + z0, to: b + z0 }
+                            .Range { from: a, to: b } => .Range { from: a + z0, to: b + z0 }
+                            .Pick(i) => .Pick(i + z0)
+                            other => other
+                        })
+                    }
+                }
+            }
         }
     }
 }
@@ -102,8 +180,8 @@ fn run_layout(t: raktui.Theme, labels: Vec<str>, series: Vec<raktui.ChartSeries>
 
 /// The plot between its axes' labels, each as wide as it needs, and its points end to end.
 fn axes_layout(t: raktui.Theme, labels: Vec<str>, spec: raktui.ChartSpec, w: f64, h: f64, end: f64, move y: NiceScale, move right: Option<NiceScale>, left: bool) -> RunLayout {
-    let gutter = value_gutter(y.levels, spec.levels_said(t, y), w)
-    let far = match right { .Some(s) => value_gutter(s.levels, [spec.right_say(t, x) for x in s.levels], w), .None => Gutter { pad: end, words: [] } }
+    let gutter = value_gutter_locale(t, y.levels, spec.levels_said(t, y), w)
+    let far = match right { .Some(s) => value_gutter_locale(t, s.levels, [spec.right_say(t, x) for x in s.levels], w), .None => Gutter { pad: end, words: [] } }
     let wide = room_left(w, gutter.pad + far.pad)
     let tall = plot_tall(t, h, y)
     let xs: Vec<f64> = []
