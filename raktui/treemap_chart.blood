@@ -1,0 +1,245 @@
+/// Squarified proportional treemap chart with locale formatting, smart contrast labels, keyboard navigation, and hover tooltips.
+namespace raktui
+
+/// One proportional tile in a `treemap_chart`.
+pub struct TreemapItem {
+    pub label: str
+    pub value: f64
+    /// Optional category/group shown in the tooltip and used to group series hues when `color` and `tone` are unset.
+    pub group: str = ""
+    pub tone: Option<raktui.Tone> = .None
+    pub color: Option<ui.Color> = .None
+}
+
+/// Appearance and formatting options for `treemap_chart`.
+pub struct TreemapSpec {
+    pub height: f32 = 280.0
+    /// Unset (0), fills the container width.
+    pub width: f32 = 0.0
+    /// Gap between adjacent tiles in points.
+    pub gap: f32 = 3.0
+    /// Corner radius of each tile in points.
+    pub radius: f32 = 6.0
+    /// Optional unit passed to `in_unit` (e.g., `"€"`, `"bytes"`, `"gifts"`).
+    pub unit: str = ""
+    pub decimals: Option<u64> = .None
+    /// Show percentage share beside values inside larger tiles and tooltips.
+    pub show_share: bool = true
+}
+
+/// Computes a squarified treemap layout for `values` inside `w` × `h`, preserving each item's original index.
+/// Non-positive values receive a zero-area rectangle.
+pub fn treemap_layout(values: [f64], w: f32, h: f32) -> Vec<ui.Rect> {
+    let n = values.len()
+    let out: Vec<ui.Rect> = [ui.Rect.zero() for _ in 0..n]
+    if n == 0 || !(w > 0.0) || !(h > 0.0) { return out }
+    let total: f64 = 0.0
+    let order: Vec<u64> = []
+    for i in 0..n {
+        if values[i] > 0.0 && std.f64.is_finite(values[i]) {
+            total += values[i]
+            order.push(i)
+        }
+    }
+    if !(total > 0.0) || order.len() == 0 { return out }
+    // Sort indices by descending value so squarification keeps aspect ratios tight.
+    for i in 1..order.len() {
+        let key = order[i]
+        let j = i
+        while j > 0 && values[order[j - 1]] < values[key] {
+            order[j] = order[j - 1]
+            j -= 1
+        }
+        order[j] = key
+    }
+    let scale = (w.to_f64() * h.to_f64()) / total
+    let areas: Vec<f64> = [values[ix] * scale for ix in order]
+    let (rx, ry, rw, rh) = (0.0f64, 0.0f64, w.to_f64(), h.to_f64())
+    let at: u64 = 0
+    while at < order.len() {
+        let short = if rw < rh { rw } else { rh }
+        if !(short > 0.0) { break }
+        let row_sum = areas[at]
+        let row_min = areas[at]
+        let row_max = areas[at]
+        let end = at + 1
+        let best = treemap_worst(row_sum, row_min, row_max, short)
+        while end < order.len() {
+            let next_a = areas[end]
+            let nsum = row_sum + next_a
+            let nmin = if next_a < row_min { next_a } else { row_min }
+            let nmax = if next_a > row_max { next_a } else { row_max }
+            let score = treemap_worst(nsum, nmin, nmax, short)
+            if score <= best {
+                row_sum = nsum
+                row_min = nmin
+                row_max = nmax
+                best = score
+                end += 1
+            } else {
+                break
+            }
+        }
+        if rw >= rh {
+            // Lay out a vertical strip along the left edge of the remaining box.
+            let strip_w = if rh > 0.0 { row_sum / rh } else { 0.0 }
+            let cy = ry
+            for k in at..end {
+                let th = if strip_w > 0.0 { areas[k] / strip_w } else { 0.0 }
+                out[order[k]] = ui.Rect.new(rx.to_f32(), cy.to_f32(), strip_w.to_f32(), th.to_f32())
+                cy += th
+            }
+            rx += strip_w
+            rw = if rw > strip_w { rw - strip_w } else { 0.0 }
+        } else {
+            // Lay out a horizontal strip along the top edge of the remaining box.
+            let strip_h = if rw > 0.0 { row_sum / rw } else { 0.0 }
+            let cx = rx
+            for k in at..end {
+                let tw = if strip_h > 0.0 { areas[k] / strip_h } else { 0.0 }
+                out[order[k]] = ui.Rect.new(cx.to_f32(), ry.to_f32(), tw.to_f32(), strip_h.to_f32())
+                cx += tw
+            }
+            ry += strip_h
+            rh = if rh > strip_h { rh - strip_h } else { 0.0 }
+        }
+        at = end
+    }
+    out
+}
+
+fn treemap_worst(sum: f64, lo: f64, hi: f64, side: f64) -> f64 {
+    if !(sum > 0.0) || !(lo > 0.0) || !(side > 0.0) { return 1000000.0 }
+    let s2 = side * side
+    let sum2 = sum * sum
+    let a = (s2 * hi) / sum2
+    let b = sum2 / (s2 * lo)
+    if a > b { a } else { b }
+}
+
+fn treemap_tile_color(t: raktui.Theme, items: [TreemapItem], i: u64) -> ui.Color {
+    let it = items[i]
+    if it.color is .Some(c) { return c }
+    if it.tone is .Some(tone) { return chart_tone(t, tone) }
+    if it.group.len() > 0 {
+        let seen: Vec<str> = []
+        let rank: u64 = 0
+        for k in 0..items.len() {
+            let g = items[k].group
+            if g.len() == 0 { continue }
+            if !seen.contains(g) { seen.push(g.clone()) }
+            if k < i && g == it.group { rank += 1 }
+        }
+        for s in 0..seen.len() {
+            if seen[s] == it.group {
+                let base = t.series(s % 6)
+                if rank == 0 { return base }
+                let mix = std.f32.min(0.14 * rank.to_f32(), 0.34)
+                return chart_blend(base, 1.0 - mix, t.ground())
+            }
+        }
+    }
+    t.series(i % 6)
+}
+
+fn treemap_ink_on(t: raktui.Theme, fill: ui.Color) -> ui.Color {
+    let light = ui.Color.from_rgb(0xffffff, 1.0)
+    let dark = ui.Color.from_rgb(0x111827, 1.0)
+    if raktui.contrast(light, fill) >= raktui.contrast(dark, fill) { light } else { dark }
+}
+
+fn treemap_hit(rects: [ui.Rect], x: f32, y: f32) -> Option<u64> {
+    for i in 0..rects.len() {
+        let r = rects[i]
+        if r.w > 0.5 && r.h > 0.5 && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h { return .Some(i) }
+    }
+    .None
+}
+
+/// Squarified proportional treemap chart with hover/focus inspection and locale-formatted values.
+pub fn treemap_chart<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, items: Vec<TreemapItem>, state: raktui.ChartState, spec: TreemapSpec,
+    send: |raktui.ChartEvent| -> Msg,
+) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let h = spec.height
+    let vals: Vec<f64> = [it.value for it in items]
+    let total: f64 = 0.0
+    for val in vals { if val > 0.0 && std.f64.is_finite(val) { total += val } }
+    let rects = treemap_layout(vals, w, h)
+    let half_gap = spec.gap * 0.5
+    let label_p = t.text(.Sm, .Semibold)
+    let val_p = t.text(.Xs, .Medium)
+    let sides = raktui.upright(mut v)
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill }, h: .Hug }) { v =>
+        let id = v.scope_id().child("plot")
+        let plot = v.open_stack("plot", ui.Box { style: sides, ..ui.Box.fixed(w, h) })
+        v.describe(0u8, name)
+        v.stack("fills", ui.Box { w: .Fill, h: .Fill }) { v =>
+            v.decorative()
+            for i in 0..items.len() {
+                let raw = rects[i]
+                if raw.w <= spec.gap + 2.0 || raw.h <= spec.gap + 2.0 { continue }
+                let x = raw.x + half_gap
+                let y = raw.y + half_gap
+                let tw = ui.nonneg_f32(raw.w - spec.gap)
+                let th = ui.nonneg_f32(raw.h - spec.gap)
+                let base = treemap_tile_color(t, items, i)
+                let lit = state.hover == .Some(i)
+                let dimmed = state.hover is .Some(_) && !lit
+                let fill = if dimmed { base.with_alpha(0.65) } else { base }
+                let rim = if lit { t.ink() } else { rim_of(t, fill, t.ground()) }
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(x, y, tw, th)
+                    fill
+                    radius: std.f32.min(spec.radius, std.f32.min(tw, th) * 0.25)
+                    border_w: if lit { 2.0 } else if t.manner.rimmed { 1.0 } else { 0.0 }
+                    border_color: rim
+                })
+            }
+        }
+        v.stack("tiles", ui.Box { w: .Fill, h: .Fill }) { v =>
+            v.decorative()
+            for i in 0..items.len() {
+                let raw = rects[i]
+                if raw.w <= spec.gap + 2.0 || raw.h <= spec.gap + 2.0 { continue }
+                let x = raw.x + half_gap
+                let y = raw.y + half_gap
+                let tw = ui.nonneg_f32(raw.w - spec.gap)
+                let th = ui.nonneg_f32(raw.h - spec.gap)
+                if tw >= 56.0 && th >= 32.0 {
+                    let base = treemap_tile_color(t, items, i)
+                    let ink = treemap_ink_on(t, base)
+                    let clip = v.style(ui.Style { clip_children: true })
+                    v.stack("lbl-$i", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x + 8.0, top: y + 6.0, right: 0.0, bottom: 0.0 } }) { v =>
+                        v.col("in", ui.Box { style: clip, w: .Fixed { pt: ui.nonneg_f32(tw - 16.0) }, h: .Fixed { pt: ui.nonneg_f32(th - 12.0) }, gap: 2.0 }) { v =>
+                            raktui.text_in(mut v, "name", label_p, items[i].label, .Fill, ink)
+                            if th >= 50.0 {
+                                let fig = in_unit(t, items[i].value, spec.unit, spec.decimals)
+                                let pct = if spec.show_share && total > 0.0 { " · ${t.tongue.percent(items[i].value / total)}" } else { "" }
+                                raktui.text_in(mut v, "val", val_p, "$fig$pct", .Fill, ink.with_alpha(0.86))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        plot_ring(mut v, t, id, w, h)
+        if state.hover is .Some(i) && i < items.len() {
+            let r = rects[i]
+            if r.w > 1.0 && r.h > 1.0 {
+                let fig = in_unit(t, items[i].value, spec.unit, spec.decimals)
+                let pct = if spec.show_share && total > 0.0 { " (${t.tongue.percent(items[i].value / total)})" } else { "" }
+                let heading = if items[i].group.len() > 0 { "${items[i].label} · ${items[i].group}" } else { items[i].label.clone() }
+                let tip_lines: Vec<TipLine> = [TipLine { ink: .Some(treemap_tile_color(t, items, i)), name: items[i].label.clone(), figure: "$fig$pct" }]
+                let span: f32 = 180.0
+                let at = TipAt { x: tip_left((r.x + r.w * 0.5).to_f64(), w.to_f64(), span.to_f64()).to_f32(), y: std.f32.max(8.0, r.y + 8.0) }
+                chart_tip(mut v, t, at, span, heading, tip_lines, .None, false)
+            }
+        }
+        v.end(move plot)
+        let n = items.len()
+        let hit_rects = rects.clone()
+        plot_input(mut v, n, state, false, { x, y => treemap_hit(hit_rects, x.to_f32(), y.to_f32()) }) { e => send(e) }
+    }
+}

@@ -1,0 +1,78 @@
+/// Tests for drag-to-zoom on line_chart, locale-aware compact chart ticks, and treemap_chart.
+namespace raktui.charts_treemap_tests
+
+test "treemap_layout tiles area proportionally with positive dimensions" {
+    let rects = raktui.treemap_layout([50.0, 30.0, 15.0, 5.0], 400.0, 200.0)
+    assert rects.len() == 4
+    let sum: f64 = 0.0
+    for r in rects {
+        assert r.w > 0.0 && r.h > 0.0
+        sum += r.w.to_f64() * r.h.to_f64()
+    }
+    // Total tile area equals total canvas area (400 * 200 = 80,000) within 1pt^2.
+    assert std.f64.abs(sum - 80000.0) < 2.0
+    // Largest item occupies half of the total area (40,000).
+    let first_area = rects[0].w.to_f64() * rects[0].h.to_f64()
+    assert std.f64.abs(first_area - 40000.0) < 2.0
+}
+
+test "ChartState.take_zoom applies range zoom and resets when from == to" {
+    let st = raktui.ChartState {}
+    st.take_zoom(.Range { from: 2, to: 7 })
+    assert st.zoom == .Some((2, 7))
+    st.take_zoom(.Range { from: 0, to: 0 })
+    assert st.zoom == .None
+}
+
+enum Msg { Chart(raktui.ChartEvent) }
+
+struct ChartApp { t: raktui.Theme, state: raktui.ChartState = raktui.ChartState {} }
+
+fn draw_charts(a: ChartApp, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.all(16.0) }) { v =>
+        let labels: Vec<str> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun"]
+        let series: Vec<raktui.ChartSeries> = [raktui.ChartSeries { label: "Gifts", values: raktui.chart_values([100.0, 140.0, 180.0, 210.0, 190.0, 250.0]) }]
+        raktui.line_chart(mut v, a.t, "ln", "Monthly", labels, series, a.state, raktui.ChartSpec { height: 180.0, zoomable: true }) { e => .Chart(e) }
+        let items: Vec<raktui.TreemapItem> = [
+            raktui.TreemapItem { label: "Whole blood", value: 420.0, group: "Clinical" }
+            raktui.TreemapItem { label: "Platelets", value: 260.0, group: "Clinical" }
+            raktui.TreemapItem { label: "Plasma", value: 180.0, group: "Mobile" }
+            raktui.TreemapItem { label: "Research", value: 90.0, group: "Lab" }
+        ]
+        raktui.treemap_chart(mut v, a.t, "tm", "Inventory", items, a.state, raktui.TreemapSpec { height: 200.0, unit: "units" }) { e => .Chart(e) }
+    }
+}
+
+fn on_charts(mut a: ChartApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Chart(e) { a.state.take_zoom(e) }
+    cmds
+}
+
+test "zoomed line_chart renders Reset zoom button and treemap_chart renders proportional tiles" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = raktui.ChartState { zoom: .Some((1, 4)) }
+        let app = ChartApp { t, state: st }
+        let w = ui.Scene.open<Msg>(256u64, 720.0, 520.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        for _ in 0..3 {
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_charts)
+            let _ = app.t.follow(w)
+            w.invalidate()
+        }
+        // Reset zoom button appears when line_chart is zoomed.
+        let reset_id = ui.key("page").child("ln").child("c").child("head").child("reset-zoom")
+        assert w.rect_of(reset_id) is .Some(rr) && rr.w > 40.0
+        // Clicking Reset zoom clears state.zoom.
+        let rr = w.rect_of(reset_id) ?? ui.Rect.zero()
+        w.input_with(mut app, .Down { x: rr.x + rr.w / 2.0, y: rr.y + rr.h / 2.0 }, draw_charts, on_charts)
+        w.input_with(mut app, .Up { x: rr.x + rr.w / 2.0, y: rr.y + rr.h / 2.0 }, draw_charts, on_charts)
+        assert app.state.zoom == .None
+        // Treemap plot and first tile label render.
+        let tm_plot = ui.key("page").child("tm").child("plot")
+        assert w.rect_of(tm_plot) is .Some(tr) && tr.w > 500.0 && tr.h == 200.0
+        let lbl0 = tm_plot.child("tiles").child("lbl-0")
+        assert w.rect_of(lbl0) is .Some(lr) && lr.w > 40.0
+    }
+}
