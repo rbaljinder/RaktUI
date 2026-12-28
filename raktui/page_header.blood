@@ -15,6 +15,8 @@ pub struct PageHeaderSpec {
     pub badged: bool = false
     pub acted: bool = false
     pub tab_acted: bool = false
+    /// Optional horizontal scroll offset in points for overflowing narrow header tabs.
+    pub tab_scroll: f32 = 0.0
 }
 
 @derive(Copy, Eq, Show)
@@ -31,12 +33,19 @@ const HEAD_PARTS: u64 = 15
 
 /// A page's head, as wide as the box it stands in. `part` draws the pieces the spec says are the caller's.
 pub fn page_header<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: PageHeaderSpec, send: |PageHeaderEvent| -> Msg, part: |mut ui.View<Msg>, PageHeaderPart| -> ()) {
-    head_box(mut v, t, key, spec, .Alone, send, part)
+    head_box(mut v, t, key, spec, .Alone, false, send, { _x => .None }, part)
+}
+
+/// `page_header` with hand-scrollable narrow tabs: wheel and overflow arrows send the updated horizontal scroll offset via `on_scroll`.
+pub fn page_header_scrolled<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: PageHeaderSpec, send: |PageHeaderEvent| -> Msg, on_scroll: |f32| -> Msg, part: |mut ui.View<Msg>, PageHeaderPart| -> (),
+) {
+    head_box(mut v, t, key, spec, .Alone, true, send, { x => .Some(on_scroll(x)) }, part)
 }
 
 /// `page_header` for the head of an `app_shell`, which stands on the stage's own ground.
 pub fn shell_header<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, window: bool, spec: PageHeaderSpec, send: |PageHeaderEvent| -> Msg, part: |mut ui.View<Msg>, PageHeaderPart| -> ()) {
-    head_box(mut v, t, key, spec, if window { .Window } else { .Panel }, send, part)
+    head_box(mut v, t, key, spec, if window { .Window } else { .Panel }, false, send, { _x => .None }, part)
 }
 
 fn head_kit(place: HeadPlace, fit: ShellFit) -> u64 {
@@ -44,7 +53,10 @@ fn head_kit(place: HeadPlace, fit: ShellFit) -> u64 {
     if fit == .Small { 2 } else if place == .Panel { 1 } else { 0 }
 }
 
-fn head_box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: PageHeaderSpec, place: HeadPlace, send: |PageHeaderEvent| -> Msg, part: |mut ui.View<Msg>, PageHeaderPart| -> ()) {
+fn head_box<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: PageHeaderSpec, place: HeadPlace, scrollable: bool, send: |PageHeaderEvent| -> Msg, on_scroll: |f32| -> Option<Msg>,
+    part: |mut ui.View<Msg>, PageHeaderPart| -> (),
+) {
     if spec.icon.len() == 0 && !spec.badged && spec.tabs.len() == 0 {
         head_simple(mut v, t, key, spec, place, send, part)
         return
@@ -70,7 +82,7 @@ fn head_box<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, spec: PageHeade
             v.end(move row)
         }
         head_main(mut v, t, spec, kit, room, place != .Window, part)
-        if spec.tabs.len() > 0 { head_tabrow(mut v, t, spec, kit, room, send, part) }
+        if spec.tabs.len() > 0 { head_tabrow(mut v, t, spec, kit, room, scrollable, send, on_scroll, part) }
     }
     v.end(move g)
 }
@@ -253,9 +265,12 @@ fn even_most<Msg>(mut v: ui.View<Msg>, words: str, font: ui.Font, room: f32) -> 
     even_lines(mut v, words, font, high)
 }
 
-fn head_tabrow<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PageHeaderSpec, kit: u64, room: f32, send: |PageHeaderEvent| -> Msg, part: |mut ui.View<Msg>, PageHeaderPart| -> ()) {
+fn head_tabrow<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, spec: PageHeaderSpec, kit: u64, room: f32, scrollable: bool, send: |PageHeaderEvent| -> Msg, on_scroll: |f32| -> Option<Msg>,
+    part: |mut ui.View<Msg>, PageHeaderPart| -> (),
+) {
     if !spec.tab_acted {
-        head_tabs(mut v, t, spec, kit, room, send)
+        head_tabs(mut v, t, spec, kit, room, scrollable, send, on_scroll)
         return
     }
     let scope = v.scope_id().child("tabrow")
@@ -265,7 +280,7 @@ fn head_tabrow<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PageHeaderSpec, 
     let beside = tabs + row.gap + verbs <= room + 0.5
     let b = ui.Box { w: .Fill, h: .Hug, gap: row.gap, align: if beside { .Center } else { .Start } }
     let all = if beside { v.open_row("tabrow", b) } else { v.open_col("tabrow", b) }
-    head_tabs(mut v, t, spec, kit, if beside { tabs } else { room }, send)
+    head_tabs(mut v, t, spec, kit, if beside { tabs } else { room }, scrollable, send, on_scroll)
     v.row("low", ui.Box { w: .Fill, h: .Hug, justify: .End }) { v =>
         v.stack("verbs", ui.Box { w: .Hug, h: .Hug }) { v =>
             v.row("row", ui.Box { w: .Hug, h: .Hug, gap: t.part(raktui.parts.shell.HEAD_TAB_VERBS).gap, align: .Center }) { v => part(mut v, .TabActions) }
@@ -307,18 +322,57 @@ fn head_count_part(spec: PageHeaderSpec, i: u64, kit: u64) -> raktui.PartId { (i
 
 fn head_count_width<Msg>(mut v: ui.View<Msg>, p: raktui.Part, said: str) -> f32 { v.measure_text(said, p.font()) + p.insets().left + p.insets().right }
 
-fn head_tabs<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PageHeaderSpec, kit: u64, room: f32, send: |PageHeaderEvent| -> Msg) {
+fn head_tabs<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, spec: PageHeaderSpec, kit: u64, room: f32, scrollable: bool, send: |PageHeaderEvent| -> Msg, on_scroll: |f32| -> Option<Msg>) {
     let list = t.part(raktui.parts.shell.HEAD_TABS.plus(kit))
     let widths = head_tab_widths(mut v, t, spec, kit)
-    if kit >= 5 * HEAD_PARTS {
-        // A narrow window has them on one line, cut where it ends, with the tab that is on in sight.
+    if kit >= 5 * HEAD_PARTS || (scrollable && head_tab_width(mut v, t, spec, kit) > room + 0.5) {
+        // A narrow or explicitly scrollable tab strip keeps tabs on one line, supporting wheel and chevron scrolling.
         let all = list.gap * (widths.len().to_f32() - 1.0)
         for w in widths { all += w }
+        let overflow = all > room + 0.5
+        let nudge_w: f32 = if overflow && scrollable { 24.0 } else { 0.0 }
+        let view_w = ui.nonneg_f32(room - nudge_w * 2.0)
+        let max_off = ui.nonneg_f32(all - view_w)
         let upto: f32 = 0.0
         for i in 0..widths.len() { if i <= spec.tab { upto += widths[i] + list.gap } }
+        let off = if scrollable {
+            scroll_in(spec.tab_scroll, max_off)
+        } else if upto > view_w {
+            scroll_in(upto - view_w, max_off)
+        } else {
+            0.0
+        }
         let clip = v.style(ui.Style { clip_children: true })
-        v.row("tabs", ui.Box { style: clip, w: .Fixed { pt: room }, h: .Hug, justify: if upto > room { .End } else { .Start } }) { v =>
+        v.row("tabs-wrap", ui.Box { w: .Fixed { pt: room }, h: .Hug, align: .Center }) { v =>
+            if overflow && scrollable {
+                let prev_off = scroll_in(off - view_w * 0.6, max_off)
+                let dis = off <= 0.5
+                if on_scroll(prev_off) is .Some(msg) {
+                    raktui.button(mut v, t, "prev", "‹", raktui.ButtonSpec { variant: .Ghost, size: .Xs, disabled: dis }, move msg)
+                }
+            }
+            let viewport = v.open_row("tabs", ui.Box { style: clip, w: .Fixed { pt: view_w }, h: .Hug, justify: .Start })
+            let pan = v.open_col("pan", ui.Box { w: .Fixed { pt: ui.nonneg_f32(all - off) }, h: .Hug, align: .End })
             head_tab_line(mut v, t, spec, 0, 0, widths, kit, .Fixed { pt: all }, list.gap, send)
+            v.end(move pan)
+            v.end(move viewport)
+            if overflow && scrollable {
+                v.on_input { move e =>
+                    if e.kind is .Wheel { dx, dy, precise: _ } {
+                        let delta = if dx != 0.0 { dx } else { dy }
+                        let next = scroll_in(off + delta, max_off)
+                        if next != off {
+                            if on_scroll(next) is .Some(msg) { return .Send(move msg) }
+                        }
+                    }
+                    .Pass
+                }
+                let next_off = scroll_in(off + view_w * 0.6, max_off)
+                let dis = off >= max_off - 0.5
+                if on_scroll(next_off) is .Some(msg) {
+                    raktui.button(mut v, t, "next", "›", raktui.ButtonSpec { variant: .Ghost, size: .Xs, disabled: dis }, move msg)
+                }
+            }
         }
         return
     }

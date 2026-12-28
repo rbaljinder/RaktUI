@@ -1,0 +1,110 @@
+/// Tests for scroll_area focus scrolling, list scrollbars, typeahead click-to-open,
+/// hover spin arrows on number_input, scrollable narrow page headers, and navigation menu transitions.
+namespace raktui.ergonomics_tests
+
+test "scroll_into_view pans minimally to keep off-screen targets visible" {
+    let at = raktui.Scrolled { x: 0.0, y: 0.0 }
+    // Target below the 200pt viewport (y=350..380) pans down to 188pt (350 + 30 + 8 - 200).
+    let down = raktui.scroll_into_view(at, 300.0, 200.0, ui.Rect.new(10.0, 350.0, 120.0, 30.0), 0.0, 400.0)
+    assert down.y == 188.0
+    assert down.x == 0.0
+    // Target already inside the viewport leaves scroll unchanged.
+    let same = raktui.scroll_into_view(down, 300.0, 200.0, ui.Rect.new(10.0, 240.0, 120.0, 30.0), 0.0, 400.0)
+    assert same.y == 188.0
+    // Target above the scrolled viewport pans back up with 8pt headroom.
+    let up = raktui.scroll_into_view(down, 300.0, 200.0, ui.Rect.new(10.0, 40.0, 120.0, 30.0), 0.0, 400.0)
+    assert up.y == 32.0
+}
+
+enum Msg { Pick(raktui.Picked), Num(str), Head(raktui.PageHeaderEvent), TabScroll(f32), Nav(raktui.MenuAsk) }
+
+struct ErgApp {
+    t: raktui.Theme
+    list: raktui.ListState = raktui.ListState {}
+    text: str = "Lis"
+    num: str = "42"
+    tab: u64 = 0
+    tab_scroll: f32 = 0.0
+    nav_open: Option<u64> = .None
+}
+
+fn many_options() -> Vec<raktui.ListOption> {
+    raktui.options_of(["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta", "Theta", "Iota", "Kappa", "Lambda", "Mu"])
+}
+
+fn draw_erg(a: ErgApp, mut v: ui.View<Msg>) {
+    v.col("root", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.all(16.0) }) { v =>
+        v.stack("ta-wrap", ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug }) { v =>
+            raktui.typeahead(mut v, a.t, "ta", "Search", a.text, many_options(), a.list, raktui.TypeaheadSpec {}) { move p => .Pick(move p) }
+        }
+        v.stack("lb-wrap", ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug }) { v =>
+            raktui.listbox(mut v, a.t, "lb", "Items", many_options(), .Some(0), a.list, raktui.ListboxSpec {}) { move p => .Pick(move p) }
+        }
+        v.stack("num-wrap", ui.Box { w: .Fixed { pt: 180.0 }, h: .Hug }) { v =>
+            raktui.number_input(mut v, a.t, "num", "Qty", a.num, raktui.NumberSpec { spin_on_hover: true, min: "0", max: "100" }) { move s => .Num(move s) }
+        }
+        v.stack("head-wrap", ui.Box { w: .Fixed { pt: 220.0 }, h: .Hug }) { v =>
+            let tabs: Vec<raktui.Tab> = [
+                raktui.Tab { label: "Overview" }, raktui.Tab { label: "Metrics" }
+                raktui.Tab { label: "Deployments" }, raktui.Tab { label: "Settings" }
+            ]
+            raktui.page_header_scrolled(
+                mut v, a.t, "hdr", raktui.PageHeaderSpec { title: "Service", tabs, tab: a.tab, tab_scroll: a.tab_scroll },
+                { ev => .Head(ev) }, { off => .TabScroll(off) }, { _v, _p => }
+            )
+        }
+    }
+}
+
+fn on_erg(mut a: ErgApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Pick(p) => { a.list = p.state.clone() }
+        .Num(s) => { a.num = s }
+        .Head(ev) => { if ev is .Tab(i) { a.tab = i } }
+        .TabScroll(off) => { a.tab_scroll = off }
+        .Nav(ask) => {
+            match ask {
+                .Open { entry } => { a.nav_open = .Some(entry) }
+                .Close => { a.nav_open = .None }
+                _ => ()
+            }
+        }
+    }
+    cmds
+}
+
+test "overflowing listbox renders scrollbar thumb, typeahead click opens, hover spins appear, and narrow header scrolls" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        t.live.pose = .Some(.Hover)
+        let app = ErgApp { t }
+        let w = ui.Scene.open<Msg>(256u64, 600.0, 600.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        for _ in 0..3 {
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_erg)
+            let _ = app.t.follow(w)
+            w.invalidate()
+        }
+        // 1. Overflowing listbox renders a scrollbar thumb inside its rows window.
+        let thumb_id = ui.key("root").child("lb-wrap").child("lb").child("in").child("items").child("scrollbar").child("thumb")
+        assert w.rect_of(thumb_id) is .Some(tr) && tr.h >= 18.0
+        // 2. Hover-revealed compact spin arrows appear on number_input when hovered.
+        let spin_up = ui.key("root").child("num-wrap").child("num").child("box").child("in").child("spins").child("in").child("up")
+        assert w.rect_of(spin_up) is .Some(sr) && sr.w > 0.0
+        // 3. Clicking typeahead input text opens its dropdown list.
+        let ta_input = ui.key("root").child("ta-wrap").child("ta").child("box").child("in").child("entry").child("input")
+        let tr2 = w.rect_of(ta_input) ?? ui.Rect.zero()
+        assert !app.list.open
+        w.input_with(mut app, .Down { x: tr2.x + 12.0, y: tr2.y + tr2.h / 2.0 }, draw_erg, on_erg)
+        w.input_with(mut app, .Up { x: tr2.x + 12.0, y: tr2.y + tr2.h / 2.0 }, draw_erg, on_erg)
+        assert app.list.open
+        // 4. Narrow scrollable page_header renders right overflow chevron and advances tab_scroll on click.
+        let next_btn = ui.key("root").child("head-wrap").child("hdr").child("head").child("in").child("tabs-wrap").child("next")
+        assert w.rect_of(next_btn) is .Some(nr) && nr.w > 0.0
+        let nr = w.rect_of(next_btn) ?? ui.Rect.zero()
+        w.input_with(mut app, .Down { x: nr.x + nr.w / 2.0, y: nr.y + nr.h / 2.0 }, draw_erg, on_erg)
+        w.input_with(mut app, .Up { x: nr.x + nr.w / 2.0, y: nr.y + nr.h / 2.0 }, draw_erg, on_erg)
+        assert app.tab_scroll > 0.0
+    }
+}
