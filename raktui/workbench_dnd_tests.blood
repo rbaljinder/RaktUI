@@ -1,0 +1,110 @@
+/// Tests for cross-pane drag-and-drop (`DragSession`, `drag_source`, `drop_zone`) and floating tool windows (`FloatWorkspaceState`, `floating_window_layer`).
+namespace raktui.workbench_dnd_tests
+
+test "DragSession enforces typed kind filtering, tracks hover, and returns completed drop payload" {
+    let s = raktui.DragSession {}
+    assert !s.is_dragging()
+    assert !s.can_drop(["block"])
+
+    let p = raktui.DragPayload { kind: "block", id: "b1", label: "KPI Card", tone: .Good }
+    let r0 = s.take(.Begin { payload: p.clone(), x: 100.0, y: 80.0 })
+    assert r0 is .None
+    assert s.is_dragging()
+    assert s.can_drop(["block", "widget"])
+    assert s.can_drop([])
+    assert !s.can_drop(["swatch"])
+
+    let _ = s.take(.Move { x: 240.0, y: 160.0 })
+    assert s.x == 240.0 && s.y == 160.0
+
+    let _ = s.take(.HoverZone("canvas"))
+    assert s.hovered_zone == .Some("canvas")
+
+    let dropped = s.take(.Drop { zone: "canvas", payload: p.clone() })
+    assert dropped is .Some((z, dp)) && z == "canvas" && dp.id == "b1"
+    assert !s.is_dragging()
+    assert s.last_drop_zone == .Some("canvas")
+}
+
+test "FloatWorkspaceState promotes z-order, clamps move and resize, and toggles collapse/close" {
+    let ws = raktui.FloatWorkspaceState {
+        bounds_w: 800.0
+        bounds_h: 500.0
+        windows: [
+            raktui.FloatWin { id: "layers", title: "Layers", x: 50.0, y: 40.0, w: 220.0, h: 200.0 }
+            raktui.FloatWin { id: "swatches", title: "Swatches", x: 300.0, y: 60.0, w: 240.0, h: 180.0 }
+        ]
+    }
+    // Last window is frontmost initially
+    assert ws.focused_id() == .Some("swatches")
+
+    // Focus promotes "layers" to front
+    ws.take(.Focus("layers"))
+    assert ws.focused_id() == .Some("layers")
+
+    // Move clamps to viewport bounds
+    ws.take(.Move { id: "layers", dx: -200.0, dy: 900.0 })
+    assert ws.windows[1].x == 0.0
+    assert ws.windows[1].y == 464.0
+
+    // Resize clamps to min_w / min_h
+    ws.take(.Resize { id: "layers", dw: -500.0, dh: -500.0 })
+    assert ws.windows[1].w == 180.0 && ws.windows[1].h == 120.0
+
+    // Collapse, close, reopen
+    ws.take(.ToggleCollapse("layers"))
+    assert ws.windows[1].collapsed
+    ws.take(.Close("layers"))
+    assert !ws.windows[1].open
+    assert ws.focused_id() == .Some("swatches")
+    ws.take(.Open("layers"))
+    assert ws.focused_id() == .Some("layers")
+}
+
+@derive(Show)
+enum WbMsg { Drag(raktui.DragEvent), Win(raktui.FloatWinEvent) }
+
+struct WbApp { t: raktui.Theme, drag: raktui.DragSession, ws: raktui.FloatWorkspaceState }
+
+fn draw_wb(a: WbApp, mut v: ui.View<WbMsg>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { v =>
+        v.row("split", ui.Box { w: .Fill, h: .Fill, gap: 12.0 }) { v =>
+            v.col("pal", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fill, gap: 8.0 }) { v =>
+                let p = raktui.DragPayload { kind: "block", id: "hero", label: "Hero Banner", tone: .Info }
+                raktui.drag_source(mut v, a.t, "src-hero", p, a.drag, { move ev => .Drag(move ev) }) { v =>
+                    raktui.words(mut v, a.t, "lbl", "Hero Banner", raktui.WordsSpec { size: .Sm })
+                }
+            }
+            raktui.drop_zone(mut v, a.t, "dz", "canvas", ["block"], a.drag, "Canvas", { move ev => .Drag(move ev) }) { v =>
+                raktui.words(mut v, a.t, "hint", "Canvas area", raktui.WordsSpec { size: .Sm, ink: .Muted })
+            }
+        }
+        raktui.floating_window_layer(mut v, a.t, "floats", a.ws, { move ev => .Win(move ev) }) { v, move wid =>
+            raktui.words(mut v, a.t, "b", "Tool pane $wid", raktui.WordsSpec { size: .Xs })
+        }
+        raktui.drag_ghost_overlay(mut v, a.t, "ghost", a.drag)
+    }
+}
+
+test "drag_source, drop_zone, drag_ghost_overlay, and floating_window_layer render headless" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let drag = raktui.DragSession {
+            active: .Some(raktui.DragPayload { kind: "block", id: "kpi", label: "KPI Card", tone: .Good })
+            x: 320.0
+            y: 180.0
+            hovered_zone: .Some("canvas")
+        }
+        let ws = raktui.FloatWorkspaceState {
+            windows: [
+                raktui.FloatWin { id: "layers", title: "Layers", x: 520.0, y: 24.0, w: 220.0, h: 180.0 }
+                raktui.FloatWin { id: "swatches", title: "Swatches", x: 580.0, y: 210.0, w: 220.0, h: 150.0 }
+            ]
+        }
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<WbMsg>(960.0, 480.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(WbApp { t, drag, ws }, mut sh, ui.OutlineText {}, draw_wb)
+        assert sc.node_count() > 30
+    }
+}
