@@ -2,7 +2,7 @@
 // It fails where a page has an error, an app does not draw, or an app does not answer a click. Needs Playwright with that browser.
 // WebKit is what Safari is made of.
 import { createRequire } from 'node:module';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync } from 'node:fs';
 const browsers = createRequire((process.env.NODE_PATH ?? process.cwd() + '/node_modules') + '/')('playwright');
 const [site = 'https://raktui.dev', folder = '.artifacts/live', kind = 'chromium'] = process.argv.slice(2);
 mkdirSync(folder, { recursive: true });
@@ -85,8 +85,12 @@ const film = front.locator('#film video');
 await film.evaluate(f => { f.muted = true; f.play().catch(() => {}); });
 const plays = await front.waitForFunction(() => document.querySelector('#film video').currentTime > 0.3, null, { timeout: 20000 }).catch(() => null);
 // The browsers of a test machine cannot all read this kind of film, so elsewhere it is enough that it is there.
-const reel = await fetch(new URL('pictures/film.mp4', site), { method: 'HEAD' });
+const address = await film.evaluate(f => f.querySelector('source').src);
+const reel = await fetch(address, { method: 'HEAD' });
 if (!reel.ok || !reel.headers.get('content-type')?.startsWith('video/')) faults.push(`the film is not there: ${reel.status} ${reel.headers.get('content-type')}`);
+// And it is to be this film, not one that was kept from before.
+const size = Number(reel.headers.get('content-length')) || (await (await fetch(address)).arrayBuffer()).byteLength, meant = statSync('site/pictures/film.mp4').size;
+if (size !== meant) faults.push(`another film is there: ${size} bytes and not ${meant}, ${address}`);
 if (!plays) (kind === 'chromium' ? faults : { push: console.log }).push(`the film does not play: ${await film.evaluate(f => f.error?.message || `state ${f.readyState}, ${f.currentSrc}`)}`);
 else console.log(`the film plays: ${await film.evaluate(f => { f.pause(); return `${f.videoWidth}x${f.videoHeight}, ${f.duration.toFixed(1)} s`; })}`);
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Fills site/index.src.html with what belongs to the example app: its code; and with the mark. Writes site/out, which is the whole
 site. What `web/build.py centre ask` made goes to site/out/app, so that the app runs on the page; without it the page shows pictures."""
-import base64, concurrent.futures, html, json, pathlib, re, shutil, textwrap
+import base64, concurrent.futures, hashlib, html, json, pathlib, re, shutil, textwrap
 import brotli
 from PIL import Image
 import components, looks
@@ -21,6 +21,8 @@ page = re.sub(r'@@VISITS (\w+)@@', lambda m: pieces[m[1]], page)
 web = root / '.artifacts/web'
 panel, live, asks = [(web / f'{name}.wasm').exists() for name in ('showcase', 'centre', 'ask')]
 page = page.replace('@@LOOKS@@', str(len(looks.IDS))).replace('@@LOOKLIST@@', json.dumps(looks.IDS)).replace('@@FRONT@@', json.dumps(looks.FRONT)).replace('@@OWN@@', json.dumps(looks.OWN)).replace('@@PANEL@@', 'true' if panel else 'false').replace('@@APP@@', 'true' if live else 'false').replace('@@ASK@@', 'true' if live and asks else 'false')
+# Pictures are kept for a day by whoever has seen them, so a new film has a new address.
+page = re.sub(r'pictures/(film\.\w+)', lambda m: f"{m[0]}?v={hashlib.sha256((root / 'site/pictures' / m[1]).read_bytes()).hexdigest()[:10]}", page)
 out = root / 'site/out'
 
 def pressed(name):
