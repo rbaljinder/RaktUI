@@ -258,20 +258,20 @@ not been tried with a real one, and on Linux the toolkit has them on Wayland onl
 
 **selects, pickers**: Tab closes a list without moving on; pressing a type-ahead's own words does not open it; lists show no scroll bar.
 A focused list's ring is not clipped to the list's corners, as mistri's is, and a time field keeps its ground when focused.
-The colour field reads no CSS colour names and has no eyedropper.
+The colour field parses CSS Color 4 named colours and `transparent`, though it has no built-in screen eyedropper.
 
 **media**: no pinch; the app makes the adjusted picture itself (`PictureLight.pixels`).
 
 **choices**: `segmented_or_select` folds a segmented control into a select dropdown at `SegmentedSpec.fold_at` (or automatically when negative).
 
 **auth, settings, workflows**: the app opens files, reads .xlsx through `open_sheets`, copies, keeps the time (`rest`) and makes the
-tokens; the tour has no media slot or arrow; emoji beyond six are drawn as text. With the pointer or the focus on them they were compared in Workshop light only; the focus pictures of
+tokens; `spotlight_tour_at` draws a directional pointer arrow and `spotlight_tour_with` / `spotlight_tour_at_with` provide a media preview slot; emoji beyond six are drawn as text. With the pointer or the focus on them they were compared in Workshop light only; the focus pictures of
 the reactions, the timeline and the sheets of a workbook do not match (20 to 30% wrong) and have not been looked into. The
 wizard, the account page and the sign-in card check what is typed in their own way, not with `Checks`. Tab brings into view what
 is out of sight in the toolkit's `v.scroll`, not in `raktui.scroll_area`. A text of 5,000 lines that all wrap takes some 35 ms a
 key, one whose lines fit 2 to 3 ms.
 
-**navigation**: tabs have no `listInset`, `hideIconsOnNarrow` or narrow-window rules; the panel of a navigation menu does not slide from one
+**navigation**: tabs support `list_inset` and `hide_icons_narrow` (`<= 640pt`); the panel of a navigation menu does not slide from one
 entry to the next; the floating bulk bar does not blur what is behind it.
 
 **text that is read**: copied without its formatting; a pull goes along down and up a page and not sideways, and ends where rows begin that are
