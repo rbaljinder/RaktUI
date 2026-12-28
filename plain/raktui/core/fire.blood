@@ -94,6 +94,28 @@ fn sway(from: f32, up: f32, tall: f32, tick: f32) -> f32 {
 /// Windows' stops at twice this.
 fn most_fire() -> u64 { 8192 }
 
+/// Adaptive coal-band column width, max crack count, and max rising spark count so `ember_floor` stays safely inside
+/// the per-frame triangle budget even on ultra-wide 4K/5K viewports.
+pub fn ember_floor_budget(w: f32, h: f32) -> (f32, u64, u64) {
+    let _ = h
+    let wide = std.f32.max(48.0, (w / 32.0).ceil())
+    let raw_cracks = (w / 150.0).ceil().to_u64()
+    let max_cracks = std.num.min(raw_cracks, 12)
+    let raw_sparks = (w / 42.0).to_u64()
+    let max_sparks = std.num.min(raw_sparks, 48)
+    (wide, max_cracks, max_sparks)
+}
+
+/// Scales a flame texel size up gently when a frame has already consumed most of its triangle budget,
+/// avoiding abrupt flame drop-out on large or busy windows.
+pub fn fire_step_for(base: f32, used_tris: u64, budget: u64) -> f32 {
+    if budget == 0 { return base }
+    let ratio = used_tris.to_f32() / budget.to_f32()
+    if ratio >= 0.85 { base * 2.0 }
+    else if ratio >= 0.68 { base * 1.45 }
+    else { base }
+}
+
 /// Whether `n` more of them can be drawn. What is small may go on to a `share` over it, so that charts never put out its fire.
 fn room_for<Msg>(v: ui.View<Msg>, n: u64, share: f32) -> bool { (v.decl.tris.len() + n).to_f32() <= most_fire().to_f32() * share }
 
@@ -260,6 +282,7 @@ fn burning_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, share:
 struct BurningRing { x: f32, y: f32, r: f32, from: f32, to: f32, width: f32 }
 
 fn burn_ring<Msg>(mut v: ui.View<Msg>, f: BurningRing, step: f32, ink: ui.Color, ground: ui.Color, tick: f32) {
+    let step = fire_step_for(step, v.decl.tris.len(), most_fire())
     let inks = flames(ink, ground)
     let mesh: Vec<ui.engine.TriInst> = []
     let half = f.width / 2.0
@@ -301,10 +324,10 @@ fn ember_floor<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32) {
     let much = t.manner.embers
     let hot = t.accent()
     let dark = t.mode == .Dark
+    let (wide, max_cracks, max_sparks) = ember_floor_budget(w, h)
     v.stack("embers", ui.Box.fixed(0.0, 0.0)) { v =>
         v.decorative()
         let mesh: Vec<ui.engine.TriInst> = []
-        let wide: f32 = 48.0
         let n = (w / wide).ceil().to_u64()
         let deep = std.f32.min(h * 0.55, 420.0)
         // Light that lies in low waves, as over coals.
@@ -320,11 +343,11 @@ fn ember_floor<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32) {
                 mesh.push(ui.engine.tri_inst(x0, y0, x1, y1, x0, y1, p, r, s, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
             }
         }
-        cracks(mut mesh, w, h, hot, dark, much)
-        v.tris(mesh[..])
+        cracks(mut mesh, w, h, hot, dark, much, max_cracks)
+        if room_for(v, mesh.len(), 0.95) { v.tris(mesh[..]) }
         if dark {
             let tick = flicker(mut v, t)
-            for i in 0..(w / 42.0).to_u64() { spark(mut v, i, tick, w, h, hot) }
+            for i in 0..max_sparks { spark(mut v, i, tick, w, h, hot) }
         }
     }
 }
@@ -332,12 +355,13 @@ fn ember_floor<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32) {
 fn coals(i: u64, much: f32) -> f32 { much * (0.35 + 0.65 * drift(i.to_f32() * 0.37, 3.7)) }
 
 /// Lines that wander over the ground, dark, and lit from below the nearer they are to the foot.
-fn cracks(mut mesh: Vec<ui.engine.TriInst>, w: f32, h: f32, hot: ui.Color, dark: bool, much: f32) {
-    for i in 0..(w / 150.0).ceil().to_u64() {
-        let x = (i.to_f32() + chance(i.to_i64(), 11)) * 150.0
+fn cracks(mut mesh: Vec<ui.engine.TriInst>, w: f32, h: f32, hot: ui.Color, dark: bool, much: f32, max_cracks: u64) {
+    let step_x = if max_cracks > 0 { std.f32.max(150.0, w / max_cracks.to_f32()) } else { 150.0 }
+    for i in 0..max_cracks {
+        let x = (i.to_f32() + chance(i.to_i64(), 11)) * step_x
         let y = h + 4.0
         let way = (chance(i.to_i64(), 12) - 0.5) * 1.6
-        let long = 10 + (chance(i.to_i64(), 13) * 26.0).to_u64()
+        let long = 10 + (chance(i.to_i64(), 13) * 20.0).to_u64()
         for k in 0..long {
             let turn = way + (chance(i.to_i64() * 57 + k.to_i64(), 14) - 0.5) * 2.4
             let reach = 9.0 + chance(i.to_i64() * 31 + k.to_i64(), 15) * 22.0
@@ -473,17 +497,29 @@ const FORGE_BLOW: ui.motion.Token = ui.motion.Token { enter: ui.motion.Spring { 
 
 /// Paints `cols` by `rows` pixels up from `foot`, each in the ink `at` says, counted from 1; 0 leaves what is there.
 fn pixels<Msg>(mut v: ui.View<Msg>, left: f32, foot: f32, px: f32, cols: u64, rows: u64, inks: [ui.Color; 6], at: |u64, u64| -> u64) {
+    let step: u64 = if fire_step_for(px, v.decl.tris.len(), most_fire()) > px * 1.1 { 2 } else { 1 }
     let mesh: Vec<ui.engine.TriInst> = []
-    for k in 0..rows {
+    let k: u64 = 0
+    while k < rows {
         let from: u64 = 0
         let was: u64 = 0
-        for i in 0..cols + 1 {
-            let now = if i < cols { at(i, k) } else { 0 }
-            if now == was { continue }
-            if was > 0 { texel(mut mesh, ui.Rect.new(left + from.to_f32() * px, foot - (k + 1).to_f32() * px, (i - from).to_f32() * px, px), inks[was - 1]) }
-            from = i
-            was = now
+        let h_cells = std.num.min(step, rows - k)
+        let i: u64 = 0
+        while i < cols {
+            let now = at(i, k)
+            if now != was {
+                if was > 0 {
+                    texel(mut mesh, ui.Rect.new(left + from.to_f32() * px, foot - (k + h_cells).to_f32() * px, (i - from).to_f32() * px, h_cells.to_f32() * px), inks[was - 1])
+                }
+                from = i
+                was = now
+            }
+            i += step
         }
+        if was > 0 {
+            texel(mut mesh, ui.Rect.new(left + from.to_f32() * px, foot - (k + h_cells).to_f32() * px, (cols - from).to_f32() * px, h_cells.to_f32() * px), inks[was - 1])
+        }
+        k += step
     }
     if room_for(v, mesh.len(), 1.2) { v.tris(mesh[..]) }
 }
