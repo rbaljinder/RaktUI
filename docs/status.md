@@ -262,7 +262,7 @@ The colour field reads no CSS colour names and has no eyedropper.
 
 **media**: no pinch; the app makes the adjusted picture itself (`PictureLight.pixels`).
 
-**choices**: the segmented control does not fold into a select.
+**choices**: `segmented_or_select` folds a segmented control into a select dropdown at `SegmentedSpec.fold_at` (or automatically when negative).
 
 **auth, settings, workflows**: the app opens files, reads .xlsx through `open_sheets`, copies, keeps the time (`rest`) and makes the
 tokens; the tour has no media slot or arrow; emoji beyond six are drawn as text. With the pointer or the focus on them they were compared in Workshop light only; the focus pictures of
@@ -307,15 +307,14 @@ above that; small pictures would do it finer. Icon buttons and segments are plai
 
 **ai**: the app clears "Copied" after a moment, and gives the next item's name
 (`review_name`) the keyboard after a decision; the line to pull the panel wider by goes back to its own width with Alt+Backspace
-only, not with a double click, and lights up a point further in.
+or a double click, and lights up a point further in.
 Still off: an open head of tool steps shows no line under it while it has the focus; the line to pull the docked assistant by is 2
 points wide under the pointer, mistri's 1; the Discard button of the review queue is white in Gallery by day, where mistri's lets the
 bar show through. A pane that scrolls takes the keyboard here and shows its ring; most of
 mistri's do not.
 
 **tables**: a filter keeps ticks and the cell with the keys (`TableState.only`), and so does new data once the app says where its rows went
-(`TableState.renumber`). A carried head scrolls the columns only while the pointer moves. A cell that is too long is not shown in full
-anywhere. The pointer's shape over a column's edge is set on macOS and Windows; the toolkit has none on Linux.
+(`TableState.renumber`). A carried head scrolls the columns only while the pointer moves. A truncated text cell shows its full value in a hover tooltip. The pointer's shape over a column's edge is set on macOS and Windows; the toolkit has none on Linux.
 
 **everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high, small buttons 36. The cells of a table are
 not, on purpose. The editors have not been looked at in a window 360 wide.

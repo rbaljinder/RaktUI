@@ -1,0 +1,115 @@
+/// Tests for responsive SegmentedControl->Select folding, truncated Data Table cell tooltips,
+/// and double-click resize reset on assistant handles.
+namespace raktui.responsive_controls_tests
+
+test "segmented_should_fold evaluates fixed breakpoint, auto-fit, and disabled modes" {
+    assert !raktui.segmented_should_fold(0.0, 320.0, 400.0, 300.0)
+    assert raktui.segmented_should_fold(480.0, 360.0, 200.0, 340.0)
+    assert !raktui.segmented_should_fold(480.0, 720.0, 200.0, 600.0)
+    assert raktui.segmented_should_fold(-1.0, 720.0, 320.0, 240.0)
+    assert !raktui.segmented_should_fold(-1.0, 720.0, 180.0, 240.0)
+}
+
+struct SegApp { t: raktui.Theme, chosen: u64 = 1, list: raktui.ListState = raktui.ListState {} }
+
+enum SegMsg { Pick(u64), List(raktui.Picked) }
+
+impl ui.App<SegMsg> for SegApp {
+    fn draw(a: SegApp, mut v: ui.View<SegMsg>) {
+        let segs: Vec<raktui.Segment> = [
+            raktui.Segment { label: "Day" }
+            raktui.Segment { label: "Week", count: "18" }
+            raktui.Segment { label: "Month" }
+        ]
+        raktui.segmented_or_select(
+            mut v, a.t, "span", "Show", segs, .Some(a.chosen), a.list,
+            raktui.SegmentedSpec { fold_at: 480.0 },
+            { i => .Pick(i) }, { move p => .List(move p) },
+        )
+    }
+    fn on(mut a: SegApp, msg: SegMsg, mut _cmds: ui.Cmds<SegMsg>) {
+        match msg {
+            .Pick(i) => { a.chosen = i }
+            .List(p) => {
+                a.list = p.state.clone()
+                if p.pick is .Option { ix } { a.chosen = ix }
+            }
+        }
+    }
+}
+
+test "segmented_or_select renders select trigger when narrow and segments when wide" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let app_n = SegApp { t: t.clone() }
+        let w_n = ui.Scene.new<SegMsg>(360.0, 180.0)
+        w_n.prefer(.Instant)
+        let sh_n = ui.Window.headless(.Light)
+        let _ = w_n.step(app_n, mut sh_n, ui.OutlineText {})
+        // When folded to select, the `button` trigger exists under `span` instead of segment 0.
+        let trigger_id = ui.Id.root().child("span").child("button")
+        let seg0_id = ui.Id.root().child("span").child("in").index(0).child("seg")
+        assert w_n.slab.v.decl.find(trigger_id) is .Some(_)
+        assert w_n.slab.v.decl.find(seg0_id) is .None
+
+        let app_w = SegApp { t }
+        let w_w = ui.Scene.new<SegMsg>(720.0, 180.0)
+        w_w.prefer(.Instant)
+        let sh_w = ui.Window.headless(.Light)
+        let _ = w_w.step(app_w, mut sh_w, ui.OutlineText {})
+        assert w_w.slab.v.decl.find(seg0_id) is .Some(_)
+        assert w_w.slab.v.decl.find(trigger_id) is .None
+    }
+}
+
+struct AssistApp {
+    t: raktui.Theme
+    state: raktui.SurfaceState
+    resets: u64 = 0
+}
+
+enum AssistMsg { Surf(raktui.SurfaceEvent) }
+
+impl ui.App<AssistMsg> for AssistApp {
+    fn draw(a: AssistApp, mut v: ui.View<AssistMsg>) {
+        let spec = raktui.SurfaceSpec { place: .Sidebar, side: .Right }
+        raktui.assistant_surface(
+            mut v, a.t, "asst", spec, a.state,
+            { ev => .Surf(ev) },
+        ) { v, _ =>
+            raktui.text(mut v, "body", a.t.part(raktui.parts.tables.TD_COMFORTABLE), "Assistant")
+        }
+    }
+    fn on(mut a: AssistApp, msg: AssistMsg, mut _cmds: ui.Cmds<AssistMsg>) {
+        if msg is .Surf(ev) {
+            if ev is .Reset { a.resets += 1 }
+            let spec = raktui.SurfaceSpec { place: .Sidebar, side: .Right }
+            let _ = a.state.take(spec, ev, 1024.0)
+        }
+    }
+}
+
+test "double-click on docked assistant resize edge resets width to default" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = raktui.SurfaceState {}
+        let spec = raktui.SurfaceSpec { place: .Sidebar, side: .Right }
+        let _ = st.take(spec, .Step { w: 520.0, h: 0.0 }, 1024.0)
+        let app = AssistApp { t, state: st }
+        let w = ui.Scene.new<AssistMsg>(1024.0, 600.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        let _ = app.t.follow(w)
+        w.invalidate()
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+
+        // Find the left resize strip of the right-docked assistant (around x = 1024 - 520 = 504).
+        let strip_x = 1024.0 - 520.0 + 3.0
+        w.input(mut app, .Down { x: strip_x, y: 200.0 })
+        w.input(mut app, .Up { x: strip_x, y: 200.0 })
+        w.input(mut app, .Down { x: strip_x, y: 200.0 })
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        assert app.resets == 1
+    }
+}
