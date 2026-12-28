@@ -196,8 +196,20 @@ pub fn TourState.take(mut s: TourState, count: u64, ev: TourEvent) -> Option<Tou
 
 /// The card the tour is at. Once it is over nothing is drawn, or with `restarts` a line that offers it again.
 pub fn spotlight_tour<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, steps: Vec<TourStep>, s: TourState, restarts: bool, send: |TourEvent| -> Msg) {
+    spotlight_tour_with(mut v, t, key, steps, s, restarts, send, false) { _v, _at => }
+}
+
+/// `spotlight_tour` with a custom `media(v, step_ix)` preview slot rendered above the step title.
+pub fn spotlight_tour_with<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, steps: Vec<TourStep>, s: TourState, restarts: bool, send: |TourEvent| -> Msg,
+    has_media: bool, media: |mut ui.View<Msg>, u64| -> (),
+) {
     if steps.len() == 0 { return }
-    if s.open { tour_card(mut v, t, key, steps, if s.at < steps.len() { s.at } else { steps.len() - 1 }, send); return }
+    if s.open {
+        let at = if s.at < steps.len() { s.at } else { steps.len() - 1 }
+        tour_card(mut v, t, key, steps, at, send, has_media, media)
+        return
+    }
     if restarts { tour_over(mut v, t, key, send(.Restart)) }
 }
 
@@ -210,17 +222,80 @@ fn tour_over<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, move again: Ms
     }
 }
 
-/// The tour beside the control it is about, while it is open. A press elsewhere ends it as Skip does.
+/// The tour beside the control it is about, while it is open, with a directional pointer arrow toward `anchor`.
 pub fn spotlight_tour_at<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Id, steps: Vec<TourStep>, s: TourState, spec: raktui.AnchorSpec, send: |TourEvent| -> Msg) {
+    spotlight_tour_at_with(mut v, t, key, anchor, steps, s, spec, true, send, false) { _v, _at => }
+}
+
+/// `spotlight_tour_at` with optional directional pointer `arrow` and custom `media(v, step_ix)` slot.
+pub fn spotlight_tour_at_with<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Id, steps: Vec<TourStep>, s: TourState, spec: raktui.AnchorSpec,
+    arrow: bool, send: |TourEvent| -> Msg, has_media: bool, media: |mut ui.View<Msg>, u64| -> (),
+) {
     if !s.open || steps.len() == 0 { return }
+    let at = if s.at < steps.len() { s.at } else { steps.len() - 1 }
     raktui.anchored(mut v, t, key, anchor, spec, send(.Skip)) { v, move _room =>
         v.describe_dialog()
-        v.describe(0u8, if s.at < steps.len() { steps[s.at].title } else { t.say("Tour") })
-        tour_card(mut v, t, "card", steps, if s.at < steps.len() { s.at } else { steps.len() - 1 }, send)
+        v.describe(0u8, steps[at].title)
+        if !arrow {
+            tour_card(mut v, t, "card", steps, at, send, has_media, media)
+        } else {
+            let card = t.part(raktui.parts.workflows.TOUR)
+            let fill = card.bg ?? t.surface()
+            let edge = card.ink[0] ?? t.line_strong()
+            let horiz = spec.side == .Left || spec.side == .Right
+            if horiz {
+                v.row("anchored", ui.Box { w: .Hug, h: .Hug, align: .Center }) { v =>
+                    if spec.side == .Right { tour_arrow(mut v, "arrow", 2u8, fill, edge) }
+                    tour_card(mut v, t, "card", steps, at, send, has_media, media)
+                    if spec.side == .Left { tour_arrow(mut v, "arrow", 3u8, fill, edge) }
+                }
+            } else {
+                v.col("anchored", ui.Box { w: .Hug, h: .Hug, align: match spec.along { .Start => .Start, .End => .End, .Center => .Center } }) { v =>
+                    if spec.side == .Bottom { tour_arrow(mut v, "arrow", 0u8, fill, edge) }
+                    tour_card(mut v, t, "card", steps, at, send, has_media, media)
+                    if spec.side == .Top { tour_arrow(mut v, "arrow", 1u8, fill, edge) }
+                }
+            }
+        }
     }
 }
 
-fn tour_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, steps: [TourStep], at: u64, send: |TourEvent| -> Msg) {
+/// Crisp directional callout pointer triangle (`0`=up, `1`=down, `2`=left, `3`=right) with outer border edge.
+fn tour_arrow<Msg>(mut v: ui.View<Msg>, key: str, dir: u8, fill: ui.Color, edge: ui.Color) {
+    let horiz = dir >= 2u8
+    let (w, h): (f32, f32) = if horiz { (8.0, 16.0) } else { (16.0, 8.0) }
+    v.stack(key, ui.Box.fixed(w, h)) { v =>
+        v.decorative()
+        let steps: u64 = 8
+        for i in 0..steps {
+            let k = i.to_f32()
+            let span = (i * 2 + 2).to_f32()
+            let off = (16.0 - span) * 0.5
+            let at = match dir {
+                0u8 => ui.Rect.new(off, k, span, 1.0)
+                1u8 => ui.Rect.new(off, 7.0 - k, span, 1.0)
+                2u8 => ui.Rect.new(k, off, 1.0, span)
+                _ => ui.Rect.new(7.0 - k, off, 1.0, span)
+            }
+            let _ = v.paint_rect(ui.PaintRect { at, fill: edge })
+            if i > 0 {
+                let inner = match dir {
+                    0u8 => ui.Rect.new(off + 1.5, k, ui.nonneg_f32(span - 3.0), 1.0)
+                    1u8 => ui.Rect.new(off + 1.5, 7.0 - k, ui.nonneg_f32(span - 3.0), 1.0)
+                    2u8 => ui.Rect.new(k, off + 1.5, 1.0, ui.nonneg_f32(span - 3.0))
+                    _ => ui.Rect.new(7.0 - k, off + 1.5, 1.0, ui.nonneg_f32(span - 3.0))
+                }
+                let _ = v.paint_rect(ui.PaintRect { at: inner, fill })
+            }
+        }
+    }
+}
+
+fn tour_card<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, steps: [TourStep], at: u64, send: |TourEvent| -> Msg,
+    has_media: bool, media: |mut ui.View<Msg>, u64| -> (),
+) {
     let step = steps[at]
     let card = t.part(raktui.parts.workflows.TOUR)
     raktui.box(mut v, t, key, card, .Col, ui.Box { max_w: card.w }) { v =>
@@ -237,6 +312,11 @@ fn tour_card<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, steps: [TourSt
                 if step.shortcut.len() > 0 { raktui.kbd(mut v, t, "keys", step.shortcut) }
             }
             raktui.press(mut v, t, "skip", raktui.parts.workflows.SKIP, ui.Box { w: .Hug }, t.say("Skip tour"), 0u8, raktui.Wear {}, send(.Skip)) { v, p, _ => raktui.text(mut v, "words", p, t.say("Skip tour")) }
+        }
+        if has_media {
+            let r = ui.nonneg_f32(card.radii.tl - 4.0)
+            let st = v.style(ui.Style { bg: .Some(t.raised()), border: .Some(t.line()), border_w: 1.0, radius: r, clip_children: true })
+            v.col("media", ui.Box { style: st, w: .Fill, h: .Hug }) { v => media(mut v, at) }
         }
         v.col("body", ui.Box { gap: t.part(raktui.parts.workflows.TOUR_BODY).row_gap }) { v =>
             raktui.prose(mut v, "title", t.part(raktui.parts.workflows.TOUR_TITLE), step.title)
