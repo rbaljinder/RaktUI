@@ -1,0 +1,107 @@
+/// Tests for RangeSheet spreadsheet formulas, live formula bar evaluation, CellDisplay renderers, and range_grid_with.
+namespace raktui.range_formula_tests
+
+fn sample_sheet() -> Option<raktui.RangeSheet> {
+    let cols: Vec<raktui.RangeColumn> = [
+        raktui.RangeColumn { id: "name", label: "Item" }
+        raktui.RangeColumn { id: "qty", label: "Qty", editable: true }
+        raktui.RangeColumn { id: "price", label: "Price", editable: true }
+        raktui.RangeColumn { id: "total", label: "Total", editable: true }
+    ]
+    let rows: Vec<raktui.RangeRow> = [
+        raktui.RangeRow { id: "r0", cells: [
+            raktui.RangeCell { shown: .Words("Whole"), display: .Badge { tone: .Info } }
+            raktui.RangeCell { shown: .Number(4.0) }
+            raktui.RangeCell { shown: .Number(12.5) }
+            raktui.RangeCell { shown: .Empty, written: .Some(.Words("=B1*C1")), display: .Progress { ratio: 0.5, tone: .Good } }
+        ] }
+        raktui.RangeRow { id: "r1", cells: [
+            raktui.RangeCell { shown: .Words("Plasma"), display: .Badge { tone: .Good } }
+            raktui.RangeCell { shown: .Number(6.0) }
+            raktui.RangeCell { shown: .Number(10.0) }
+            raktui.RangeCell { shown: .Empty, written: .Some(.Words("=B2*C2")) }
+        ] }
+        raktui.RangeRow { id: "r2", cells: [
+            raktui.RangeCell { shown: .Words("Summary") }
+            raktui.RangeCell { shown: .Empty, written: .Some(.Words("=SUM(B1:B2)")) }
+            raktui.RangeCell { shown: .Empty, written: .Some(.Words("=AVG(C1:C2)")) }
+            raktui.RangeCell { shown: .Empty, written: .Some(.Words("=SUM(D1:D2)")) }
+        ] }
+    ]
+    raktui.RangeSheet.of(move cols, move rows, false)
+}
+
+test "parse_cell_ref decodes single and multi-letter A1 coordinates" {
+    assert raktui.parse_cell_ref("A1") == .Some(raktui.GridSpot { row: 0, col: 0 })
+    assert raktui.parse_cell_ref("c12") == .Some(raktui.GridSpot { row: 11, col: 2 })
+    assert raktui.parse_cell_ref("AA2") == .Some(raktui.GridSpot { row: 1, col: 26 })
+    assert raktui.parse_cell_ref("12") == .None
+    assert raktui.parse_cell_ref("A0") == .None
+}
+
+test "eval_formula and RangeSheet.recalc evaluate arithmetic, functions, ranges, and chained formulas" {
+    let .Some(g) = sample_sheet() else { assert false; return }
+    g.recalc()
+    // Row 0 total: 4 * 12.5 = 50
+    assert g.rows[0].cells[3].shown == .Number(50.0)
+    // Row 1 total: 6 * 10 = 60
+    assert g.rows[1].cells[3].shown == .Number(60.0)
+    // Row 2 SUM(B1:B2) = 10, AVG(C1:C2) = 11.25, chained SUM(D1:D2) = 110
+    assert g.rows[2].cells[1].shown == .Number(10.0)
+    assert g.rows[2].cells[2].shown == .Number(11.25)
+    assert g.rows[2].cells[3].shown == .Number(110.0)
+    // MIN, MAX, COUNT, precedence, parentheses, and division-by-zero safety
+    assert raktui.eval_formula(g, "=MIN(B1:B2) + MAX(D1:D2)") == .Some(64.0)
+    assert raktui.eval_formula(g, "=COUNT(B1:C2)") == .Some(4.0)
+    assert raktui.eval_formula(g, "=(2 + 3) * 4 - 1") == .Some(19.0)
+    assert raktui.eval_formula(g, "=10 / 0") == .None
+}
+
+enum Msg { Grid(raktui.RangeEvent) }
+
+struct GridApp { t: raktui.Theme, g: raktui.RangeSheet, s: raktui.RangeGridState }
+
+fn draw_grid(a: GridApp, mut v: ui.View<Msg>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
+        raktui.range_grid_with(
+            mut v, a.t, "rg", .Some(a.g.clone()), a.s, raktui.RangeGridSpec { label: "Budget", bar: true, height: 240.0 },
+            { move ev => .Grid(move ev) },
+            { mut v, row_ix, col, move _cell, _w =>
+                if col == 0 && row_ix == 2 {
+                    raktui.words(mut v, a.t, "custom", "TOTAL", raktui.WordsSpec { weight: .Bold })
+                    return true
+                }
+                false
+            }
+        )
+    }
+}
+
+test "range_grid_with renders formula bar evaluation badge, custom cell renderer, and rich CellDisplay widgets" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let .Some(g) = sample_sheet() else { assert false; return }
+        g.recalc()
+        let s = raktui.RangeGridState { range: raktui.GridRange.one(raktui.GridSpot { row: 0, col: 3 }) }
+        let app = GridApp { t, g, s }
+        let w = ui.Scene.open<Msg>(256u64, 720.0, 380.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        for _ in 0..3 {
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_grid)
+            let _ = app.t.follow(w)
+            w.invalidate()
+        }
+        // Formula bar preview pill renders beside the fx input for cell D1 (=B1*C1 -> "= 50").
+        let fx_val = ui.key("page").child("rg").child("in").child("clip").child("bar").child("in").child("fx-val")
+        assert w.rect_of(fx_val) is .Some(fr) && fr.w > 24.0
+        // Badge cell renders in row 0 col 0, Progress cell in row 0 col 3, custom closure cell in row 2 col 0.
+        let grid = ui.key("page").child("rg").child("in").child("clip").child("grid")
+        let badge_c = grid.child("line0").child("x").child("cell").child("cell0").child("x").child("cell").child("box").child("in").child("badge-cell")
+        assert w.rect_of(badge_c) is .Some(br) && br.w > 20.0
+        let prog_c = grid.child("line0").child("x").child("cell").child("cell3").child("x").child("cell").child("box").child("in").child("prog-cell")
+        assert w.rect_of(prog_c) is .Some(pr) && pr.w > 40.0
+        let custom_c = grid.child("line2").child("x").child("cell").child("cell0").child("x").child("cell").child("box").child("in").child("custom")
+        assert w.rect_of(custom_c) is .Some(cr) && cr.w > 20.0
+    }
+}
