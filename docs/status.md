@@ -298,8 +298,7 @@ the chosen one only, and cannot be scrolled by hand.
 Still off: the "+" of "99+" sits lower (`counted` 1.7%) until the fonts are cut again with `tools/fonts.py` as it is now; with them it
 is 0.2%.
 
-**looks/ichor** (the terminal), still to come: lines between a table's columns; heatmaps from blocks; arrows at the ends of scroll bars;
-components whose roots of `mono` are not measured yet have their sizes in points, not in cells. The marks of Google and GitHub keep
+**looks/ichor** (the terminal), still to come: components whose roots of `mono` are not measured yet have their sizes in points, not in cells. The marks of Google and GitHub keep
 their own shape among icons of squares.
 
 **looks/brimstone** (the forge), still to come: its fires are drawn in triangles, so a window holds at most 8192 of them and larger pixels
