@@ -77,6 +77,15 @@ pub fn range_grid_focus(scope: ui.Id, key: str, g: RangeSheet, s: RangeGridState
 
 /// Draws the grid. `None` for a sheet, which has rows or columns that cannot be told apart, draws like one without rows.
 pub fn range_grid<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, sheet: Option<RangeSheet>, s: RangeGridState, spec: RangeGridSpec, send: |move RangeEvent| -> Msg) {
+    range_grid_with(mut v, t, key, sheet, s, spec, send) { _v, _row, _col, move _cell, _w => false }
+}
+
+/// `range_grid` with an optional per-cell custom renderer closure `cell_view(v, row_ix, col_ix, cell, width) -> bool`.
+/// Return `true` to replace default rendering for that cell, or `false` to fall back to `CellDisplay` / text rendering.
+pub fn range_grid_with<Msg: std.Storable>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, sheet: Option<RangeSheet>, s: RangeGridState, spec: RangeGridSpec,
+    send: |move RangeEvent| -> Msg, cell_view: |mut ui.View<Msg>, u64, u64, move RangeCell, f32| -> bool,
+) {
     let .Some(g) = sheet else {
         raktui.prose(mut v, key, t.part(raktui.parts.workspace.GRID_NONE), t.say(spec.words.empty))
         return
@@ -91,7 +100,7 @@ pub fn range_grid<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, key: 
     let clip = v.style(ui.Style { clip_children: true, radius: ui.nonneg_f32(frame.radii.tl - frame.edge.top), squircle: frame.bends() })
     let all = v.open_col("clip", ui.Box { style: clip })
     if spec.bar { range_bar(mut v, t, g, s, spec, range, send) }
-    range_view(mut v, t, g, s, spec, range, send)
+    range_view(mut v, t, g, s, spec, range, send, cell_view)
     if spec.tabs.len() > 0 { range_tabs(mut v, t, spec, send) }
     range_foot(mut v, t, g, s, spec, range, send)
     v.end(move all)
@@ -135,6 +144,13 @@ fn range_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, g: RangeSheet, s: RangeG
     v.scope("field", { move ev: RangeEvent => send(move ev) }) { v =>
         raktui.field_box(mut v, t, "box", skin, "entry", .Stack, b, raktui.Wear {}) { v, q => range_bar_entry(mut v, q, t.say_of("Formula for {name} ({column})", [("name", "${name}"), ("column", "${column}")]), text, !writes || s.busy()) }
     }
+    if text.trim().starts_with("=") {
+        let (preview, tone) = match eval_formula(g, text) {
+            .Some(val) => ("= ${range_number(val)}", raktui.Tone.Good)
+            .None => ("#ERR", raktui.Tone.Critical)
+        }
+        raktui.badge(mut v, t, "fx-val", preview, raktui.BadgeSpec { tone })
+    }
     raktui.close(mut v, move d, p, raktui.Wear {})
 }
 
@@ -154,7 +170,10 @@ fn range_bar_entry(mut v: ui.View<RangeEvent>, p: raktui.Part, label: str, text:
 }
 
 /// The part that scrolls: the lines under the filters, the head over them, and the totals at the foot.
-fn range_view<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, g: RangeSheet, s: RangeGridState, spec: RangeGridSpec, range: GridRange, send: |move RangeEvent| -> Msg) {
+fn range_view<Msg: std.Storable>(
+    mut v: ui.View<Msg>, t: raktui.Theme, g: RangeSheet, s: RangeGridState, spec: RangeGridSpec, range: GridRange,
+    send: |move RangeEvent| -> Msg, cell_view: |mut ui.View<Msg>, u64, u64, move RangeCell, f32| -> bool,
+) {
     let id = v.scope_id().child("grid")
     let wide = match t.size_of(id) { .Some(size) => size.0, .None => v.width() }
     let plan = range_plan(g, spec, s, wide)
@@ -169,7 +188,7 @@ fn range_view<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, g: RangeS
         let row = range_put(mut v, "line$n", 0.0, y, wide, RANGE_ROW)
         match g.lines[n] {
             .Group { label, count } => range_group(mut v, t, plan, "$label · $count")
-            .Row { ix } => range_row(mut v, t, g, s, spec, plan, range, fill, ix, lit, send)
+            .Row { ix } => range_row(mut v, t, g, s, spec, plan, range, fill, ix, lit, send, cell_view)
         }
         range_putting(mut v, move row)
     }
@@ -246,7 +265,7 @@ fn range_group<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, plan: RangePlan, said:
 
 fn range_row<Msg>(
     mut v: ui.View<Msg>, t: raktui.Theme, g: RangeSheet, s: RangeGridState, spec: RangeGridSpec, plan: RangePlan, range: GridRange, fill: Option<GridRect>, ix: u64, lit: bool,
-    send: |move RangeEvent| -> Msg,
+    send: |move RangeEvent| -> Msg, cell_view: |mut ui.View<Msg>, u64, u64, move RangeCell, f32| -> bool,
 ) {
     let row = g.rows[ix]
     let r = range.rect()
@@ -270,14 +289,48 @@ fn range_row<Msg>(
         if writes && t.part(raktui.parts.workspace.CELL_INPUT).bg is .Some(ground) { p.bg = .Some(ground) }
         let room = if writes { p.edge } else { p.insets() }
         let box = raktui.open(mut v, t, "box", p, .Row, ui.Box { w: .Fill, h: .Fill, pad: room }, raktui.Wear {})
-        if now && open is .Some(text) { v.scope("open", { move ev: RangeEvent => send(move ev) }) { v => range_editor(mut v, t, p, t.say_of("Edit {name}", [("name", "${g.columns[i].label}")]), text, s.busy()) } }
-        else { range_words(mut v, p, said) }
+        if now && open is .Some(text) {
+            v.scope("open", { move ev: RangeEvent => send(move ev) }) { v => range_editor(mut v, t, p, t.say_of("Edit {name}", [("name", "${g.columns[i].label}")]), text, s.busy()) }
+        } else if !cell_view(mut v, ix, i, row.cells[i].clone(), plan.w[i]) {
+            range_cell_display(mut v, t, p, row.cells[i].display, said)
+        }
         raktui.close(mut v, move box, p, raktui.Wear {})
         if on { v.describe(ui.SELECTED, said) }
         if fill is .Some(f) && f.has(ix, i) { range_dashes(mut v, plan.w[i], t.part(raktui.parts.workspace.CELL_FILL)) }
         range_putting(mut v, move cell)
     }
     if edge && (plan.frozen == 0 || r.right < plan.frozen) { range_corner_drawn(mut v, plan, r.right, corner) }
+}
+
+fn range_cell_display<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, p: raktui.Part, disp: CellDisplay, said: str) {
+    match disp {
+        .Auto => range_words(mut v, p, said)
+        .Badge { tone } => {
+            v.row("badge-cell", ui.Box { w: .Fill, h: .Fixed { pt: RANGE_ROW }, align: .Center }) { v =>
+                raktui.badge(mut v, t, "b", said, raktui.BadgeSpec { tone })
+            }
+        }
+        .Progress { ratio, tone } => {
+            let clamped = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+            let bar_w: f32 = 44.0
+            let fill_w = std.f32.max(2.0, bar_w * clamped)
+            let track_st = v.style(ui.Style { bg: .Some(t.line()), radius: 3.0 })
+            let fill_st = v.style(ui.Style { bg: .Some(chart_tone(t, tone)), radius: 3.0 })
+            v.row("prog-cell", ui.Box { w: .Fill, h: .Fixed { pt: RANGE_ROW }, gap: 6.0, align: .Center }) { v =>
+                v.stack("track", ui.Box { style: track_st, w: .Fixed { pt: bar_w }, h: .Fixed { pt: 6.0 } }) { v =>
+                    v.rect("fill", ui.Box { style: fill_st, w: .Fixed { pt: fill_w }, h: .Fill })
+                    v.decorative()
+                }
+                raktui.text_in(mut v, "words", range_short(p), said, .Fill, p.fg)
+            }
+        }
+        .Spark { values, tone } => {
+            v.row("spark-cell", ui.Box { w: .Fill, h: .Fixed { pt: RANGE_ROW }, gap: 6.0, align: .Center }) { v =>
+                raktui.sparkline(mut v, t, "sp", said, values, raktui.SparkSpec { width: 48.0, height: 18.0, tone })
+                raktui.text_in(mut v, "words", range_short(p), said, .Fill, p.fg)
+            }
+        }
+    }
 }
 
 fn range_corner_drawn<Msg>(mut v: ui.View<Msg>, plan: RangePlan, col: u64, p: raktui.Part) {
