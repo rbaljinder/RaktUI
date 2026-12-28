@@ -10,6 +10,8 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 - `raktui.DiagramAct` has `Jump` and `MapDrop`, for panning a diagram from its bird's-eye minimap.
 - `raktui.easel.Act` has `SnapGrid`, for setting snap-to-grid spacing in sheet points.
+- `raktui.DrawnKind` has `Diagram`, `Diff`, and `Code`, for Mermaid diagrams, code diffs, and copyable code blocks in drawn answers.
+- `raktui.DrawnAct` has `Diff` and `CopyText`, for diff interaction and copying code snippets in drawn answers.
 - `raktui.TableEvent` has `RangePick` and `RangeClear`, for selecting and clearing cell ranges in a spreadsheet table.
 
 **Looks different or does something else**
