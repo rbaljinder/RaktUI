@@ -10,6 +10,12 @@ pub struct CodeState {
     pub draft: raktui.Draft = raktui.Draft {}
     /// Escape was pressed: the next Tab leaves the editor.
     pub leaving: bool = false
+    /// Inline Find & Replace bar visibility and query state.
+    pub find_open: bool = false
+    pub find_query: str = ""
+    pub replace_text: str = ""
+    pub find_case: bool = false
+    pub find_match: u64 = 0
 }
 
 /// `text` with the caret before it.
@@ -53,6 +59,157 @@ pub struct CodeSpec {
     pub copied_label: str = "Copied code"
     pub copy_word: str = "Copy"
     pub copied_word: str = "Copied"
+    /// Highlight the line containing the caret and matching bracket pairs `()[]{}`.
+    pub highlight_line: bool = true
+    /// Show a Find button in the header and enable Ctrl+F / Cmd+F inline search & replace.
+    pub searchable: bool = true
+    /// Show a compact right-hand code minimap strip.
+    pub minimap: bool = false
+}
+
+fn fold_ascii(b: u8) -> u8 {
+    if b >= 'A' && b <= 'Z' { b + 32u8 } else { b }
+}
+
+/// All `(start, end)` byte spans where `query` occurs in `text`.
+pub fn code_matches(text: str, query: str, match_case: bool) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let qlen = query.len()
+    let n = text.len()
+    if qlen == 0 || qlen > n { return out }
+    let i: u64 = 0
+    while i + qlen <= n {
+        if (text.byte(i) & 0xC0u8) == 0x80u8 {
+            i += 1
+            continue
+        }
+        let ok = true
+        let j: u64 = 0
+        while j < qlen {
+            let a = text.byte(i + j)
+            let b = query.byte(j)
+            let eq = if match_case { a == b } else { fold_ascii(a) == fold_ascii(b) }
+            if !eq {
+                ok = false
+                break
+            }
+            j += 1
+        }
+        if ok && (i + qlen == n || (text.byte(i + qlen) & 0xC0u8) != 0x80u8) {
+            out.push((i, i + qlen))
+            i += qlen
+        } else {
+            i += 1
+        }
+    }
+    out
+}
+
+/// Selects the `ix`-th match (modulo match count) in `d`.
+pub fn code_select_match(d: raktui.Draft, query: str, match_case: bool, ix: u64) -> raktui.Draft {
+    let hits = code_matches(d.text, query, match_case)
+    if hits.len() == 0 { return d.clone() }
+    let (s, e) = hits[ix % hits.len()]
+    raktui.Draft { anchor: s, caret: e, ..d.clone() }
+}
+
+/// Replaces the `ix`-th match of `query` in `d` with `with_text`.
+pub fn code_replace_one(d: raktui.Draft, query: str, with_text: str, match_case: bool, ix: u64) -> raktui.Draft {
+    let hits = code_matches(d.text, query, match_case)
+    if hits.len() == 0 { return d.clone() }
+    let (s, e) = hits[ix % hits.len()]
+    let next = "${d.text[0..s]}$with_text${d.text[e..d.text.len()]}"
+    let end = s + with_text.len()
+    d.rewrite(next, s, end)
+}
+
+/// Replaces every non-overlapping match of `query` in `d` with `with_text`.
+pub fn code_replace_all(d: raktui.Draft, query: str, with_text: str, match_case: bool) -> raktui.Draft {
+    let hits = code_matches(d.text, query, match_case)
+    if hits.len() == 0 { return d.clone() }
+    let out = ""
+    let at: u64 = 0
+    for h in hits {
+        out.push(d.text[at..h.0])
+        out.push(with_text)
+        at = h.1
+    }
+    out.push(d.text[at..d.text.len()])
+    d.rewrite(out, 0, 0)
+}
+
+/// Finds the matching `()[]{}` partner for a bracket at `caret` (or `caret - 1`).
+/// Returns `Some((open_byte, close_byte))` when balanced.
+pub fn code_matching_bracket(text: str, caret: u64) -> Option<(u64, u64)> {
+    let n = text.len()
+    if n < 2 { return .None }
+    let pos: Option<u64> = .None
+    if caret < n && is_bracket(text.byte(caret)) { pos = .Some(caret) }
+    else if caret > 0 && caret <= n && is_bracket(text.byte(caret - 1)) { pos = .Some(caret - 1) }
+    let .Some(at) = pos else { return .None }
+    let ch = text.byte(at)
+    let (want, forward): (u8, bool) = match ch {
+        '(' => (')', true)
+        '[' => (']', true)
+        '{' => ('}', true)
+        ')' => ('(', false)
+        ']' => ('[', false)
+        '}' => ('{', false)
+        _ => return .None
+    }
+    let depth: u64 = 0
+    if forward {
+        for i in at..n {
+            let b = text.byte(i)
+            if b == ch { depth += 1 }
+            else if b == want {
+                depth -= 1
+                if depth == 0 { return .Some((at, i)) }
+            }
+        }
+    } else {
+        let i = at
+        while true {
+            let b = text.byte(i)
+            if b == ch { depth += 1 }
+            else if b == want {
+                depth -= 1
+                if depth == 0 { return .Some((i, at)) }
+            }
+            if i == 0 { break }
+            i -= 1
+        }
+    }
+    .None
+}
+
+fn is_bracket(b: u8) -> bool { b == '(' || b == ')' || b == '[' || b == ']' || b == '{' || b == '}' }
+
+/// Byte offset of the start of 1-based `line_no` in `text`.
+fn code_line_offset(text: str, line_no: u64) -> u64 {
+    if line_no <= 1 { return 0 }
+    let cur: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' {
+            cur += 1
+            if cur == line_no { return i + 1 }
+        }
+    }
+    text.len()
+}
+
+/// 1-based line number and byte offset within that line for byte index `pos` in `text`.
+fn code_byte_spot(text: str, pos: u64) -> (u64, u64) {
+    let lim = if pos < text.len() { pos } else { text.len() }
+    let line: u64 = 1
+    let start: u64 = 0
+    for i in 0..lim {
+        if text.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    (line, lim - start)
 }
 
 /// The line and column of the caret, counted from 1: the start of what is selected. A column is one of a browser's letters.
@@ -114,14 +271,21 @@ fn code_lead(line: str, most: u64) -> u64 {
 
 /// The editor's answer to an event before the text has it; none when it is the text's, or the page's.
 fn CodeState.first(s: CodeState, spec: CodeSpec, e: ui.InputEvent) -> Option<CodeState> {
-    let kept = CodeState { draft: s.draft.clone(), leaving: true }
+    let kept = CodeState { leaving: true, ..s.clone() }
     match e.kind {
-        .Blur => if s.leaving { .Some(CodeState { leaving: false, ..kept }) } else { .None }
-        // A second Escape goes on to whatever the editor stands in.
-        .Key { key: .Escape, .. } => if s.leaving { .None } else { .Some(kept) }
+        .Blur => if s.leaving { .Some(CodeState { leaving: false, ..s.clone() }) } else { .None }
+        .Key { key: .Char { ch }, .. } if spec.searchable && (e.mods.ctrl || e.mods.cmd) && (ch == 'f' || ch == 'F') => {
+            .Some(CodeState { find_open: true, leaving: false, ..s.clone() })
+        }
+        // Escape closes an open Find bar first, then releases Tab to the page.
+        .Key { key: .Escape, .. } => {
+            if s.find_open { .Some(CodeState { find_open: false, leaving: false, ..s.clone() }) }
+            else if s.leaving { .None }
+            else { .Some(kept) }
+        }
         .Key { key: .Tab, .. } => {
             if s.leaving || spec.read_only || e.mods.ctrl || e.mods.cmd || e.mods.opt { return .None }
-            .Some(CodeState { draft: code_indent(s.draft, spec.tab, e.mods.shift), leaving: false })
+            .Some(CodeState { draft: code_indent(s.draft, spec.tab, e.mods.shift), leaving: false, ..s.clone() })
         }
         _ => .None
     }
@@ -198,6 +362,10 @@ fn code_close<Msg>(
     send: |move CodeEdit| -> Msg,
 ) {
     let CodeGroups { frame: framed, outer, whole, live, head, end } = move g
+    if spec.searchable && !spec.disabled {
+        let next = CodeState { find_open: !state.find_open, ..state.clone() }
+        code_button(mut v, t, "find", t.say("Find and replace"), t.say("Find"), raktui.icons.MAGNIFYING_GLASS, .Regular, spec, .Some(send(.State(move next))))
+    }
     if spec.copyable {
         let copy: Option<Msg> = if state.draft.text.len() > 0 && !spec.disabled { .Some(send(.Copy)) } else { .None }
         let done = spec.copied || t.clipped(state.draft.text)
@@ -207,13 +375,74 @@ fn code_close<Msg>(
     }
     v.end(move end)
     raktui.close(mut v, move head, spec.part(t, raktui.parts.editors.CODE_HEAD), raktui.Wear {})
+    let matches = if state.find_open && state.find_query.len() > 0 { code_matches(state.draft.text, state.find_query, state.find_case) } else { [] }
+    if state.find_open && !spec.disabled {
+        v.scope("findbar", { move edit: CodeEdit => send(move edit) }) { v => code_find_bar(mut v, t, state, spec, matches.len()) }
+    }
     let (line, column) = code_place(state.draft)
     let at = CodeSpot { line, column, count: code_lines(state.draft.text) }
-    code_body(mut v, t, frame, state, spec, at, send)
+    code_body(mut v, t, frame, state, spec, at, matches, send)
     code_foot(mut v, t, at, spec, problem)
     raktui.close(mut v, move whole, t.part_in(spec.skin(frame), live), raktui.Wear { clip: true })
     if move framed is .Some(f) { raktui.field_close(mut v, t, move f, editor_frame(frame)) }
     if move outer is .Some(o) { v.end(move o) }
+}
+
+/// Inline Find & Replace bar rendered directly beneath the code editor header.
+fn code_find_bar(mut v: ui.View<CodeEdit>, t: raktui.Theme, state: CodeState, spec: CodeSpec, total: u64) {
+    let head = spec.part(t, raktui.parts.editors.CODE_HEAD)
+    let bar_st = v.style(ui.Style { bg: .Some(t.raised()), border_w: 0.0 })
+    let line_st = v.style(ui.Style { bg: .Some(t.line()) })
+    let count_text = if state.find_query.len() == 0 {
+        ""
+    } else if total == 0 {
+        "0 / 0"
+    } else {
+        "${(state.find_match % total) + 1} / $total"
+    }
+    v.col("wrap", ui.Box { style: bar_st, w: .Fill, h: .Hug }) { v =>
+        v.row("row", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center, pad: ui.Insets.xy(10.0, 6.0) }) { v =>
+            v.stack("q-box", ui.Box { w: .Fixed { pt: 168.0 }, h: .Hug }) { v =>
+                raktui.text_field(mut v, t, "query", raktui.FieldFrame { reserve: false }, state.find_query, raktui.TextFieldSpec { placeholder: t.say("Find…") }) { move q =>
+                    let next_draft = code_select_match(state.draft, q, state.find_case, 0)
+                    CodeEdit.State(CodeState { draft: move next_draft, find_query: q, find_match: 0, ..state.clone() })
+                }
+            }
+            if count_text.len() > 0 {
+                let tone = if total == 0 { raktui.Tone.Critical } else { raktui.Tone.Neutral }
+                raktui.badge(mut v, t, "hits", count_text, raktui.BadgeSpec { tone })
+            }
+            let case_next = CodeState { find_case: !state.find_case, find_match: 0, ..state.clone() }
+            raktui.button(
+                mut v, t, "case", "Aa",
+                raktui.ButtonSpec { variant: if state.find_case { .Soft } else { .Ghost }, size: .Xs },
+                CodeEdit.State(move case_next)
+            )
+            let prev_ix = if total == 0 { 0 } else if state.find_match == 0 { total - 1 } else { (state.find_match - 1) % total }
+            let next_ix = if total == 0 { 0 } else { (state.find_match + 1) % total }
+            let prev_st = CodeState { draft: code_select_match(state.draft, state.find_query, state.find_case, prev_ix), find_match: prev_ix, ..state.clone() }
+            let next_st = CodeState { draft: code_select_match(state.draft, state.find_query, state.find_case, next_ix), find_match: next_ix, ..state.clone() }
+            raktui.button(mut v, t, "prev", "↑", raktui.ButtonSpec { variant: .Ghost, size: .Xs, disabled: total == 0 }, CodeEdit.State(move prev_st))
+            raktui.button(mut v, t, "next", "↓", raktui.ButtonSpec { variant: .Ghost, size: .Xs, disabled: total == 0 }, CodeEdit.State(move next_st))
+            if !spec.read_only {
+                v.stack("r-box", ui.Box { w: .Fixed { pt: 132.0 }, h: .Hug }) { v =>
+                    raktui.text_field(mut v, t, "replace", raktui.FieldFrame { reserve: false }, state.replace_text, raktui.TextFieldSpec { placeholder: t.say("Replace…") }) { move rep =>
+                        CodeEdit.State(CodeState { replace_text: rep, ..state.clone() })
+                    }
+                }
+                let one_st = CodeState { draft: code_replace_one(state.draft, state.find_query, state.replace_text, state.find_case, state.find_match), ..state.clone() }
+                let all_st = CodeState { draft: code_replace_all(state.draft, state.find_query, state.replace_text, state.find_case), find_match: 0, ..state.clone() }
+                raktui.button(mut v, t, "rep-one", t.say("Replace"), raktui.ButtonSpec { variant: .Outline, size: .Xs, disabled: total == 0 }, CodeEdit.State(move one_st))
+                raktui.button(mut v, t, "rep-all", t.say("All"), raktui.ButtonSpec { variant: .Ghost, size: .Xs, disabled: total == 0 }, CodeEdit.State(move all_st))
+            }
+            v.space()
+            let close_st = CodeState { find_open: false, ..state.clone() }
+            raktui.button(mut v, t, "close", "×", raktui.ButtonSpec { variant: .Ghost, size: .Xs }, CodeEdit.State(move close_st))
+        }
+        let _ = head
+        v.rect("rule", ui.Box { style: line_st, w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.decorative()
+    }
 }
 
 /// A small button of the header; held without a message.
@@ -245,9 +474,11 @@ fn CodeSpec.capped(s: CodeSpec, tall: f32) -> f32 {
     if s.max_h > 0.0 && tall > most { most } else if tall > s.min_h { tall } else { s.min_h }
 }
 
+const CODE_MINIMAP_W: f32 = 64.0
+
 /// The numbers and the text beside them. As many lines as are numbered make the editor taller, up to `max_h`; a text without
 /// numbers scrolls instead, as mistri has it.
-fn code_body<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, frame: raktui.FieldFrame, state: CodeState, spec: CodeSpec, at: CodeSpot, send: |move CodeEdit| -> Msg) {
+fn code_body<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, frame: raktui.FieldFrame, state: CodeState, spec: CodeSpec, at: CodeSpot, matches: Vec<(u64, u64)>, send: |move CodeEdit| -> Msg) {
     let gutter = spec.part(t, raktui.parts.editors.CODE_GUTTER)
     let on = spec.part(t, raktui.parts.editors.CODE_LINE_ON)
     let count = at.count
@@ -256,14 +487,157 @@ fn code_body<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, frame: raktui.FieldFrame
     let tall = spec.capped(if state.draft.tall > least { state.draft.tall } else { least })
     let digits = v.measure_text("$count", on.font()) + on.insets().left + on.insets().right + gutter.insets().left + gutter.insets().right
     let wide = if !spec.line_numbers { 0.0 } else if digits > gutter.w { digits } else { gutter.w }
+    let map_w = if spec.minimap { CODE_MINIMAP_W } else { 0.0 }
     let shut = v.style(raktui.sides_kept(ui.Style { bg: .Some(ui.Color.clear()), clip_children: true }))
     v.stack("body", ui.Box { style: shut, w: .Fill, h: .Fixed { pt: tall } }) { v =>
         // The text comes first: it says which line begins on which row.
-        let beside = v.open_row("side", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: wide, top: 0.0, right: 0.0, bottom: 0.0 } })
+        let beside = v.open_row("side", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: wide, top: 0.0, right: map_w, bottom: 0.0 } })
         let begins = Vec.new<u64>()
         v.scope("edit", { move edit: CodeEdit => send(move edit) }) { v => begins = code_text(mut v, t, frame, state, spec, least) }
         v.end(move beside)
+        if spec.highlight_line && !spec.disabled {
+            code_overlays(mut v, t, frame, state, spec, at, wide, map_w, tall, begins, matches)
+        }
         if spec.line_numbers { code_gutter(mut v, t, at, spec, wide, tall, begins) }
+        if spec.minimap {
+            v.row("map-slot", ui.Box { w: .Fill, h: .Fill, justify: .End }) { v =>
+                v.scope("minimap", { move edit: CodeEdit => send(move edit) }) { v => code_minimap(mut v, t, state, spec, at, map_w, tall, matches) }
+            }
+        }
+    }
+}
+
+/// Decorative overlays for active-line highlight, search match spans, and matching bracket pairs.
+fn code_overlays<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, frame: raktui.FieldFrame, state: CodeState, spec: CodeSpec, at: CodeSpot,
+    wide: f32, map_w: f32, tall: f32, begins: Vec<u64>, matches: Vec<(u64, u64)>,
+) {
+    let gutter = spec.part(t, raktui.parts.editors.CODE_GUTTER)
+    let pad = gutter.insets()
+    let line_h = gutter.line()
+    let text_part = t.part(if editor_framed(frame) { raktui.parts.editors.CODE_FRAMED } else { raktui.parts.editors.CODE_TEXT })
+    let text_font = text_part.font()
+    let text_pad_l = text_part.insets().left
+    let body_w = (t.size_of(v.scope_id()) ?? (600.0, tall)).0
+    let text_w = ui.nonneg_f32(body_w - wide - map_w)
+    let brackets = code_matching_bracket(state.draft.text, state.draft.from())
+    v.stack("hi", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.decorative()
+        // Active caret line tint.
+        for row in 0..begins.len() {
+            if begins[row] == at.line {
+                let y = pad.top + line_h * row.to_f32()
+                if y < tall {
+                    let _ = v.paint_rect(ui.PaintRect {
+                        at: ui.Rect.new(wide, y, text_w, line_h)
+                        fill: t.accent().with_alpha(0.065)
+                    })
+                }
+                break
+            }
+        }
+        // Highlight search matches when Find bar is open.
+        if matches.len() > 0 {
+            let cur_ix = state.find_match % matches.len()
+            for m in 0..matches.len() {
+                let (ms, me) = matches[m]
+                let (ml, mcol) = code_byte_spot(state.draft.text, ms)
+                for row in 0..begins.len() {
+                    if begins[row] == ml {
+                        let y = pad.top + line_h * row.to_f32()
+                        if y < tall {
+                            let lstart = code_line_offset(state.draft.text, ml)
+                            let prefix = state.draft.text[lstart..lstart + mcol]
+                            let word = state.draft.text[ms..me]
+                            let x = wide + text_pad_l + v.measure_text(prefix, text_font)
+                            let mw = std.f32.max(4.0, v.measure_text(word, text_font))
+                            let is_cur = m == cur_ix
+                            let _ = v.paint_rect(ui.PaintRect {
+                                at: ui.Rect.new(x, y + 1.0, mw, ui.nonneg_f32(line_h - 2.0))
+                                fill: t.accent().with_alpha(if is_cur { 0.28 } else { 0.14 })
+                                border_w: if is_cur { 1.0 } else { 0.0 }
+                                border_color: t.accent()
+                                radius: 2.0
+                            })
+                        }
+                        break
+                    }
+                }
+            }
+        }
+        // Highlight matching bracket pair around caret.
+        if brackets is .Some((b1, b2)) {
+            let char_w = std.f32.max(6.0, v.measure_text("(", text_font))
+            for bp in [b1, b2] {
+                let (bl, bcol) = code_byte_spot(state.draft.text, bp)
+                for row in 0..begins.len() {
+                    if begins[row] == bl {
+                        let y = pad.top + line_h * row.to_f32()
+                        if y < tall {
+                            let lstart = code_line_offset(state.draft.text, bl)
+                            let prefix = state.draft.text[lstart..lstart + bcol]
+                            let x = wide + text_pad_l + v.measure_text(prefix, text_font)
+                            let _ = v.paint_rect(ui.PaintRect {
+                                at: ui.Rect.new(x - 0.5, y + 1.0, char_w + 1.0, ui.nonneg_f32(line_h - 2.0))
+                                fill: t.accent().with_alpha(0.18)
+                                border_w: 1.0
+                                border_color: t.accent().with_alpha(0.65)
+                                radius: 2.0
+                            })
+                        }
+                        break
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Compact right-hand code minimap plotting line density, active line, errors, and search matches.
+fn code_minimap(mut v: ui.View<CodeEdit>, t: raktui.Theme, state: CodeState, spec: CodeSpec, at: CodeSpot, map_w: f32, tall: f32, matches: Vec<(u64, u64)>) {
+    let lines: Vec<str> = [l.clone() for l in state.draft.text.split("\n")]
+    let n = if lines.len() > 0 { lines.len() } else { 1 }
+    let world_h = std.f32.max(n.to_f32() * 6.0, tall)
+    let marks: Vec<raktui.MinimapMark> = []
+    let match_lines: Vec<u64> = [code_byte_spot(state.draft.text, m.0).0 for m in matches]
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let lead = code_lead(line, 40)
+        let trimmed = line.trim()
+        if trimmed.len() == 0 { continue }
+        let line_no = i + 1
+        let is_err = spec.error_line is .Some(bad) && bad == line_no
+        let is_cur = line_no == at.line
+        let is_hit = match_lines.contains(line_no)
+        let color = if is_err {
+            spec.part(t, raktui.parts.editors.CODE_LINE_WRONG).fg
+        } else if is_hit || is_cur {
+            t.accent().with_alpha(if is_cur { 0.85 } else { 0.65 })
+        } else {
+            t.ink().with_alpha(0.28)
+        }
+        let x = std.f32.min(lead.to_f32() * 1.4, 36.0)
+        let w = std.f32.min(std.f32.max(trimmed.len().to_f32() * 1.2, 6.0), 80.0 - x)
+        marks.push(raktui.MinimapMark { x, y: i.to_f32() * 6.0, w, h: 3.5, color, round: 1.0 })
+    }
+    let view_y = (if at.line > 1 { (at.line - 1).to_f32() } else { 0.0 }) * 6.0
+    let mspec = raktui.MinimapSpec {
+        w: map_w, h: tall, pad: 6.0, label: "Code overview"
+        world: ui.Rect.new(0.0, 0.0, 84.0, world_h)
+        view: ui.Rect.new(0.0, ui.nonneg_f32(view_y - 18.0), 84.0, std.f32.min(48.0, world_h))
+        shows_view: true
+    }
+    let geo = raktui.minimap_draw(mut v, t, "overview", marks, mspec)
+    v.on_input { move e =>
+        if e.kind is .Down { button, clicks: _ } && button is .Left {
+            let (_wx, wy) = geo.world_pt(e.x, e.y)
+            let target = (wy / 6.0).floor().to_u64() + 1
+            let clamped = if target < 1 { 1 } else if target > n { n } else { target }
+            let off = code_line_offset(state.draft.text, clamped)
+            let next_d = raktui.Draft { anchor: off, caret: off, ..state.draft.clone() }
+            return .Send(CodeEdit.State(CodeState { draft: move next_d, ..state.clone() }))
+        }
+        .Pass
     }
 }
 
@@ -284,7 +658,7 @@ fn code_text(mut v: ui.View<CodeEdit>, t: raktui.Theme, frame: raktui.FieldFrame
         else { t.say_of("{language} code editor", [("language", "${spec.language}")]) }
     let dress = AreaSkin { box: skin, words: t.part(skin).to_owned(), ghost: t.part(ghost).to_owned(), faint: spec.disabled, least, inked: spec.inked && !spec.disabled && spec.language != "plaintext" }
     let area = raktui.TextAreaSpec { placeholder: spec.placeholder.clone(), rows: 1, disabled: spec.disabled, read_only: spec.read_only }
-    area_worn(mut v, t, "text", name, state.draft, dress, area, { move d => CodeEdit.State(CodeState { draft: move d }) }) { e =>
+    area_worn(mut v, t, "text", name, state.draft, dress, area, { move d => CodeEdit.State(CodeState { draft: move d, ..state.clone() }) }) { e =>
         match state.first(spec, e) { .Some(next) => .Some(.State(move next)), .None => .None }
     }
 }
