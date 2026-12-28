@@ -63,6 +63,10 @@ pub fn AsyncData.error<T>(a: AsyncData<T>) -> str {
     match a { .Failed(msg) => msg.clone(), _ => "" }
 }
 
+fn AsyncData.now<T>(a: AsyncData<T>) -> view T from { a } requires a is .Ready(_) {
+    match a { .Ready(now) => now, _ => a.now() }
+}
+
 /// Zero-allocation scoped UI writer holding the active `ui.View<Msg>`, `Theme`, and monotonic auto-key counter.
 pub struct Ui<Msg> {
     pub v: ui.View<Msg>
@@ -140,8 +144,21 @@ fn dsl_surface_style<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, s: DslSurface) -
 }
 
 // ============================================================================
-// Scoped Layout Containers (Native Blood trailing closures `{ u => ... }`)
+// Scoped Layout Containers (Hierarchical auto-keying + native trailing closures)
 // ============================================================================
+
+/// Explicit keyed scope for dynamic `for` loops and conditional `if` branches so sibling focus & state never shift.
+pub fn Ui.keyed<Msg>(mut u: Ui<Msg>, key: str, gap: f32 = 8.0, body: |mut Ui<Msg>| -> ()) {
+    let k = u.key(key)
+    let g = u.v.open_col(k, ui.Box { w: .Fill, h: .Hug, gap })
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
+    body(mut u)
+}
 
 /// Vertical column container with optional gap, padding, alignment, and orthogonal `DslSurface`.
 pub fn Ui.col<Msg>(
@@ -162,7 +179,12 @@ pub fn Ui.col<Msg>(
         ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(pad), gap, align, justify }
     }
     let g = u.v.open_col(k, bx)
-    defer u.v.end(move g)
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
     body(mut u)
 }
 
@@ -177,16 +199,86 @@ pub fn Ui.row<Msg>(
 ) {
     let k = u.key(key)
     let g = u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap, align, justify })
-    defer u.v.end(move g)
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
     body(mut u)
+}
+
+/// Horizontal row distributing leading and trailing items to opposite ends (`SpaceBetween`, `Center`).
+pub fn Ui.between<Msg>(mut u: Ui<Msg>, gap: f32 = 8.0, key: str = "", body: |mut Ui<Msg>| -> ()) {
+    u.row(gap, .Center, .SpaceBetween, key, body)
+}
+
+/// Right-aligned compact action bar (`w: .Hug`, `Center`, `End`) for headers and footers.
+pub fn Ui.actions<Msg>(mut u: Ui<Msg>, gap: f32 = 8.0, key: str = "", body: |mut Ui<Msg>| -> ()) {
+    let k = u.key(key)
+    let g = u.v.open_row(k, ui.Box { w: .Hug, h: .Hug, gap, align: .Center, justify: .End })
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
+    body(mut u)
+}
+
+/// Centered horizontal row (`Center`, `Center`).
+pub fn Ui.center<Msg>(mut u: Ui<Msg>, gap: f32 = 8.0, key: str = "", body: |mut Ui<Msg>| -> ()) {
+    u.row(gap, .Center, .Center, key, body)
 }
 
 /// Equal-width side-by-side columns aligned at the top (great for master-detail & dashboards).
 pub fn Ui.columns<Msg>(mut u: Ui<Msg>, gap: f32 = 16.0, key: str = "", body: |mut Ui<Msg>| -> ()) {
     let k = u.key(key)
     let g = u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap, align: .Start })
-    defer u.v.end(move g)
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
     body(mut u)
+}
+
+/// Vertical scrollable region (`max_h` in pt; pass `0.0` to fill remaining height).
+pub fn Ui.scroll<Msg>(mut u: Ui<Msg>, max_h: f32 = 320.0, gap: f32 = 8.0, pad: f32 = 0.0, key: str = "", body: |mut Ui<Msg>| -> ()) {
+    let k = u.key(key)
+    let g = u.v.open_scroll(k, ui.Box { w: .Fill, h: if max_h > 0.0 { .Fixed { pt: max_h } } else { .Fill }, pad: ui.Insets.all(pad), gap })
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
+    body(mut u)
+}
+
+/// Two-pane app layout: fixed-width `rail` beside a `.Fill` `main` column.
+pub fn Ui.sidebar<Msg>(
+    mut u: Ui<Msg>,
+    rail_w: f32,
+    rail: |mut Ui<Msg>| -> (),
+    main: |mut Ui<Msg>| -> (),
+) {
+    let k = u.key()
+    let outer = u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Start })
+    let saved = u.seq
+    defer {
+        u.v.end(move outer)
+        u.seq = saved
+    }
+    let rg = u.v.open_col("rail", ui.Box { w: .Fixed { pt: rail_w }, h: .Hug, gap: 8.0 })
+    u.seq = 0
+    rail(mut u)
+    u.v.end(move rg)
+    let mg = u.v.open_col("main", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    u.seq = 0
+    main(mut u)
+    u.v.end(move mg)
 }
 
 /// Bordered surface panel (`Surface` fill, `Rule` border, `Md`/`Lg` corner).
@@ -217,10 +309,13 @@ pub fn Ui.card<Msg>(mut u: Ui<Msg>, title: str, subtitle: str = "", key: str = "
         raktui.open(mut u.v, u.t, k, p, .Col, spec.headed(u.t, spec.bands(u.t)), raktui.Wear {})
     }
     let g = u.v.open_col("body", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    let saved = u.seq
+    u.seq = 0
     defer {
         u.v.end(move g)
         let p2 = u.t.part(raktui.parts.layout.CARD_DEFAULT)
         raktui.close(mut u.v, move d, p2, raktui.Wear {})
+        u.seq = saved
     }
     if title.len() > 0 {
         let head = u.v.open_col("hd", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
@@ -237,7 +332,11 @@ pub fn Ui.card<Msg>(mut u: Ui<Msg>, title: str, subtitle: str = "", key: str = "
 pub fn Ui.header<Msg>(mut u: Ui<Msg>, title: str, subtitle: str = "", key: str = "", actions: |mut Ui<Msg>| -> ()) {
     let k = u.key(key)
     let g = u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 })
-    defer u.v.end(move g)
+    let saved = u.seq
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
     let left = u.v.open_col("l", ui.Box { w: .Fill, h: .Hug, gap: 2.0 })
     raktui.heading(mut u.v, u.t, "t", .Md, title)
     if subtitle.len() > 0 {
@@ -245,6 +344,7 @@ pub fn Ui.header<Msg>(mut u: Ui<Msg>, title: str, subtitle: str = "", key: str =
     }
     u.v.end(move left)
     let right = u.v.open_row("a", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+    u.seq = 0
     defer u.v.end(move right)
     actions(mut u)
 }
@@ -253,7 +353,12 @@ pub fn Ui.header<Msg>(mut u: Ui<Msg>, title: str, subtitle: str = "", key: str =
 pub fn Ui.kpis<Msg>(mut u: Ui<Msg>, gap: f32 = 10.0, key: str = "", body: |mut Ui<Msg>| -> ()) {
     let k = u.key(key)
     let g = u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap })
-    defer u.v.end(move g)
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
     body(mut u)
 }
 
@@ -278,7 +383,12 @@ pub fn Ui.pressable<Msg: std.Clone>(
     let g = u.v.open_col(k, ui.Box { style: st, w: .Fill, h: .Hug, pad: ui.Insets.xy(pad_x, pad_y), gap: 4.0 })
     u.v.describe(0u8, name)
     u.v.on_click(move msg)
-    defer u.v.end(move g)
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
     body(mut u)
 }
 
@@ -303,12 +413,208 @@ pub fn Ui.textured<Msg>(
         let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: pal[0].with_alpha(std.f32.min(0.85, spec.scrim)) })
         u.v.end(move sc)
     }
-    let fg = u.v.open_col("fg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(pad), gap: 8.0 })
+    let fg = u.v.open_col("fg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(pad), gap: 8.0, justify: .Center })
+    let saved = u.seq
+    u.seq = 0
     defer {
         u.v.end(move fg)
         u.v.end(move outer)
+        u.seq = saved
     }
     body(mut u)
+}
+
+/// Responsive fill-width procedural textured hero container (auto-measures container width — no hardcoded `w`).
+pub fn Ui.hero_textured<Msg>(
+    mut u: Ui<Msg>,
+    h: f32,
+    spec: raktui.TextureSpec,
+    pad: f32 = 20.0,
+    key: str = "",
+    body: |mut Ui<Msg>| -> (),
+) {
+    let k = u.key(key)
+    let id = u.v.scope_id().child(k)
+    let measured = (u.t.size_of(id) ?? (0.0, 0.0)).0
+    let w = if measured > 1.0 { measured } else { ui.nonneg_f32(u.v.width() - 40.0) }
+    let style = u.v.style(ui.Style { radius: spec.radius, clip_children: true })
+    let outer = u.v.open_stack(k, ui.Box { style, w: .Fill, h: .Fixed { pt: h } })
+    if w > 1.0 {
+        raktui.texture_field(mut u.v, u.t, "bg", w, h, raktui.TextureSpec { radius: 0.0, ..spec.clone() })
+        if spec.scrim > 0.0 {
+            let pal = raktui.texture_palette(u.t, spec)
+            let sc = u.v.open_stack("scrim", ui.Box { w: .Fill, h: .Fill })
+            u.v.decorative()
+            let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: pal[0].with_alpha(std.f32.min(0.85, spec.scrim)) })
+            u.v.end(move sc)
+        }
+    }
+    let fg = u.v.open_col("fg", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(pad), gap: 8.0, justify: .Center })
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move fg)
+        u.v.end(move outer)
+        u.seq = saved
+    }
+    body(mut u)
+}
+
+// ============================================================================
+// App Chrome, Navigation, Async Data & Overlays
+// ============================================================================
+
+/// Segmented mode switcher; set `frosted: true` for a high-contrast frosted glass pill over dark/textured heroes.
+pub fn Ui.segmented<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    labels: Vec<str>,
+    active: u64,
+    frosted: bool = false,
+    key: str = "",
+    on_pick: |u64| -> Msg,
+) {
+    let k = u.key(key)
+    if frosted {
+        let pill = u.v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0xffffff, 0.92)), radius: 8.0 })
+        let pg = u.v.open_row(k, ui.Box { style: pill, w: .Hug, h: .Hug, pad: ui.Insets.xy(4.0, 3.0), gap: 2.0, align: .Center })
+        defer u.v.end(move pg)
+        for i in 0..labels.len() {
+            raktui.button(
+                mut u.v, u.t, "s$i", labels[i],
+                raktui.ButtonSpec { size: .Xs, variant: if i == active { .Primary } else { .Ghost } },
+                on_pick(i),
+            )
+        }
+    } else {
+        let segs: Vec<raktui.Segment> = [raktui.Segment { label: l.clone() } for l in labels]
+        raktui.segmented_control(mut u.v, u.t, k, "Mode", segs, .Some(active), raktui.SegmentedSpec { size: .Sm }, on_pick)
+    }
+}
+
+/// Horizontal tab bar emitting `on_pick(ix)` on click or arrow-key navigation.
+pub fn Ui.tabs<Msg>(
+    mut u: Ui<Msg>,
+    labels: Vec<str>,
+    active: u64,
+    variant: raktui.TabsVariant = .Plain,
+    key: str = "",
+    on_pick: |u64| -> Msg,
+) {
+    let k = u.key(key)
+    let items: Vec<raktui.Tab> = [raktui.Tab { label: l.clone() } for l in labels]
+    raktui.tab_list(mut u.v, u.t, k, "Tabs", items, .Some(active), raktui.TabsSpec { variant }, on_pick)
+}
+
+/// Handles `.Idle`, `.Loading`, and `.Failed` automatically and passes zero-copy `T` into `ready(mut u, val)`.
+pub fn Ui.async_view<Msg: std.Clone, T>(
+    mut u: Ui<Msg>,
+    data: AsyncData<T>,
+    move retry: Msg,
+    loading_label: str = "Loading...",
+    empty_title: str = "Nothing loaded yet",
+    empty_subtitle: str = "Trigger a refresh to fetch data.",
+    ready: |mut Ui<Msg>, T| -> (),
+) {
+    if data is .Idle { u.empty(empty_title, empty_subtitle, "async-idle") }
+    else if data is .Loading { u.skeleton_panel(loading_label, "async-loading") }
+    else if data is .Failed(_) { u.banner_error(data.error(), move retry, "Retry", "async-failed") }
+    else if data is .Ready(_) {
+        let g = u.v.open_col("async-ready", ui.Box { w: .Fill, h: .Hug, gap: 12.0 })
+        let saved = u.seq
+        u.seq = 0
+        defer {
+            u.v.end(move g)
+            u.seq = saved
+        }
+        ready(mut u, data.now())
+    }
+}
+
+/// Scoped modal dialog (`open: false` renders nothing) with header, scrollable `body`, and right-aligned `foot`.
+pub fn Ui.dialog<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    open: bool,
+    title: str,
+    subtitle: str,
+    move on_close: Msg,
+    body: |mut Ui<Msg>| -> (),
+    foot: |mut Ui<Msg>| -> (),
+) {
+    if !open { return }
+    let k = u.key()
+    let spec = raktui.ModalSpec {}
+    let skin = raktui.parts.overlays.DIALOG
+    let w = u.t.part(skin).w
+    let d = raktui.open_modal(mut u.v, u.t, k, title, skin, w, false, .Col, .Some(on_close.clone()))
+    let saved = u.seq
+    defer {
+        raktui.close_modal(mut u.v, u.t, move d, spec, .Some(on_close.clone()))
+        u.seq = saved
+    }
+    let hd = u.v.open_col("head", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(20.0, 16.0), gap: 4.0 })
+    raktui.heading(mut u.v, u.t, "title", .Sm, title)
+    if subtitle.len() > 0 {
+        raktui.words(mut u.v, u.t, "sub", subtitle, raktui.WordsSpec { size: .Xs, ink: .Muted, fit: .Wrap })
+    }
+    u.v.end(move hd)
+    let rule_s = u.v.style(ui.Style { bg: .Some(u.t.line()) })
+    u.v.rect("r1", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+    let bd = u.v.open_scroll("body", ui.Box { w: .Fill, h: .Hug, max_h: 420.0, pad: ui.Insets.xy(20.0, 16.0), gap: 10.0 })
+    u.seq = 0
+    body(mut u)
+    u.v.end(move bd)
+    u.v.rect("r2", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+    let ft = u.v.open_row("foot", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(20.0, 12.0), gap: 8.0, align: .Center, justify: .End })
+    u.seq = 0
+    foot(mut u)
+    u.v.end(move ft)
+}
+
+/// Scoped slide-over drawer (`open: false` renders nothing) docked to `Left` or `Right`.
+pub fn Ui.drawer<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    open: bool,
+    title: str,
+    move on_close: Msg,
+    side: raktui.DrawerSide = .Right,
+    width: f32 = 380.0,
+    key: str = "",
+    body: |mut Ui<Msg>| -> (),
+) {
+    if !open { return }
+    let k = u.key(key)
+    let layer = raktui.open_layer(mut u.v, u.t, k, true)
+    let saved = u.seq
+    defer {
+        raktui.close_layer(mut u.v, move layer)
+        u.seq = saved
+    }
+    let scrim_s = u.v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x0f172a, 0.35)) })
+    let sheet_s = u.v.style(ui.Style { bg: .Some(u.t.ground()), border_w: 1.0, border: .Some(u.t.line()) })
+    let rule_s = u.v.style(ui.Style { bg: .Some(u.t.line()) })
+    let row = u.v.open_row("wrap", ui.Box { w: .Fill, h: .Fill })
+    if side == .Right {
+        let sc = u.v.open_col("scrim", ui.Box { style: scrim_s, w: .Fill, h: .Fill })
+        u.v.on_click(on_close.clone())
+        u.v.end(move sc)
+    }
+    let sheet = u.v.open_col("sheet", ui.Box { style: sheet_s, w: .Fixed { pt: width }, h: .Fill })
+    let hd = u.v.open_row("hd", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(18.0, 14.0), align: .Center, justify: .SpaceBetween })
+    raktui.heading(mut u.v, u.t, "title", .Sm, title)
+    raktui.icon_button(mut u.v, u.t, "x", "Close", raktui.icons.X, raktui.ButtonSpec { variant: .Ghost, size: .Sm }, on_close.clone())
+    u.v.end(move hd)
+    u.v.rect("r", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+    let bd = u.v.open_scroll("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(18.0), gap: 10.0 })
+    u.seq = 0
+    body(mut u)
+    u.v.end(move bd)
+    u.v.end(move sheet)
+    if side == .Left {
+        let sc = u.v.open_col("scrim", ui.Box { style: scrim_s, w: .Fill, h: .Fill })
+        u.v.on_click(move on_close)
+        u.v.end(move sc)
+    }
+    u.v.end(move row)
 }
 
 // ============================================================================
