@@ -1,0 +1,629 @@
+/// Interactive node-graph / flow editor: typed input/output ports, GPU cubic Bézier wires,
+/// draggable nodes with grid snapping, inline custom node bodies, topological auto-layout,
+/// pan/zoom controls, and an integrated bird's-eye minimap.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum PortType {
+    Any
+    Number
+    Text
+    Bool
+    Image
+    Signal
+    Json
+}
+
+/// Returns true when an output of type `from` can connect to an input of type `to`.
+pub fn PortType.compatible(from: PortType, to: PortType) -> bool {
+    from == .Any || to == .Any || from == to
+}
+
+/// Short human label for a port data type.
+pub fn PortType.label(p: PortType) -> str {
+    match p {
+        .Any => "Any"
+        .Number => "Num"
+        .Text => "Text"
+        .Bool => "Bool"
+        .Image => "Img"
+        .Signal => "Exec"
+        .Json => "JSON"
+    }
+}
+
+/// One typed input or output socket on a `GraphNode`.
+@derive(Eq)
+pub struct GraphPort {
+    pub id: str
+    pub label: str
+    pub kind: PortType = .Any
+}
+
+/// One node placed on the graph canvas.
+@derive(Eq)
+pub struct GraphNode {
+    pub id: str
+    pub title: str
+    pub category: str = ""
+    pub tone: raktui.Tone = .Accent
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32 = 220.0
+    pub inputs: Vec<GraphPort> = []
+    pub outputs: Vec<GraphPort> = []
+    pub subtitle: str = ""
+    pub status: str = ""
+}
+
+/// Directed wire from an output port to an input port.
+@derive(Eq)
+pub struct GraphWire {
+    pub id: u64
+    pub from_node: str
+    pub from_port: str
+    pub to_node: str
+    pub to_port: str
+    pub active: bool = false
+}
+
+/// User interactions emitted by `node_graph` / `node_graph_with`.
+@derive(Eq, Show)
+pub enum NodeGraphEvent {
+    Select { node: str, add: bool }
+    ClearSelect
+    MoveNode { node: str, dx: f32, dy: f32 }
+    MoveEnd
+    StartLink { node: str, port: str }
+    CompleteLink { node: str, port: str }
+    CancelLink
+    Disconnect(u64)
+    Pan { dx: f32, dy: f32 }
+    PanEnd
+    Zoom(f32)
+    FitView
+    AutoLayout
+    DeleteSelected
+    JumpTo { x: f32, y: f32 }
+}
+
+/// Persistent graph state (nodes, wires, selection, viewport, active wire link).
+pub struct NodeGraphState {
+    pub nodes: Vec<GraphNode> = []
+    pub wires: Vec<GraphWire> = []
+    pub selected: Vec<str> = []
+    pub pan_x: f32 = 32.0
+    pub pan_y: f32 = 48.0
+    pub zoom: f32 = 1.0
+    pub grid_snap: f32 = 16.0
+    /// Active `(from_node, from_port)` currently being wired.
+    pub linking: Option<(str, str)> = .None
+    next_wire: u64 = 1
+    drag_node: Option<(str, f32, f32)> = .None
+    drag_pan: Option<(f32, f32)> = .None
+}
+
+/// Creates a graph state from initial `nodes` and `wires`.
+pub fn NodeGraphState.of(nodes: Vec<GraphNode>, wires: Vec<GraphWire>) -> NodeGraphState {
+    let best: u64 = 1
+    for w in wires {
+        if w.id >= best { best = w.id + 1 }
+    }
+    NodeGraphState { nodes: nodes.clone(), wires: wires.clone(), next_wire: best }
+}
+
+fn NodeGraphState.find_node(s: NodeGraphState, id: str) -> Option<u64> {
+    for i in 0..s.nodes.len() {
+        if s.nodes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn find_port_kind(ports: Vec<GraphPort>, pid: str) -> Option<(u64, PortType)> {
+    for i in 0..ports.len() {
+        if ports[i].id == pid { return .Some((i, ports[i].kind)) }
+    }
+    .None
+}
+
+/// Connects `(from_node, from_port)` -> `(to_node, to_port)` if ports exist, are type-compatible,
+/// not a self-loop, and not already connected. Returns `true` when a wire was added.
+pub fn NodeGraphState.connect(mut s: NodeGraphState, from_node: str, from_port: str, to_node: str, to_port: str) -> bool {
+    if from_node == to_node { return false }
+    let .Some(fi) = s.find_node(from_node) else { return false }
+    let .Some(ti) = s.find_node(to_node) else { return false }
+    let .Some((_, fk)) = find_port_kind(s.nodes[fi].outputs, from_port) else { return false }
+    let .Some((_, tk)) = find_port_kind(s.nodes[ti].inputs, to_port) else { return false }
+    if !fk.compatible(tk) { return false }
+    for w in s.wires {
+        if w.from_node == from_node && w.from_port == from_port && w.to_node == to_node && w.to_port == to_port {
+            return false
+        }
+    }
+    let id = s.next_wire
+    s.next_wire += 1
+    s.wires.push(GraphWire {
+        id
+        from_node: from_node.clone()
+        from_port: from_port.clone()
+        to_node: to_node.clone()
+        to_port: to_port.clone()
+        active: false
+    })
+    true
+}
+
+/// Removes wire `wire_id`.
+pub fn NodeGraphState.disconnect(mut s: NodeGraphState, wire_id: u64) {
+    let next: Vec<GraphWire> = []
+    for w in s.wires {
+        if w.id != wire_id { next.push(w.clone()) }
+    }
+    s.wires = move next
+}
+
+/// Removes all currently selected nodes and every wire attached to them.
+pub fn NodeGraphState.delete_selected(mut s: NodeGraphState) {
+    if s.selected.len() == 0 { return }
+    let drop = s.selected.clone()
+    let kept_nodes: Vec<GraphNode> = []
+    for n in s.nodes {
+        if !drop.contains(n.id) { kept_nodes.push(n.clone()) }
+    }
+    let kept_wires: Vec<GraphWire> = []
+    for w in s.wires {
+        if !drop.contains(w.from_node) && !drop.contains(w.to_node) { kept_wires.push(w.clone()) }
+    }
+    s.nodes = move kept_nodes
+    s.wires = move kept_wires
+    s.selected = []
+    s.linking = .None
+}
+
+/// Arranges nodes left-to-right into topological layers based on wire dependencies.
+pub fn NodeGraphState.auto_layout(mut s: NodeGraphState) {
+    let n = s.nodes.len()
+    if n == 0 { return }
+    let depth: Vec<u64> = [0 for _ in 0..n]
+    for _ in 0..n {
+        let changed = false
+        for w in s.wires {
+            if s.find_node(w.from_node) is .Some(a) && s.find_node(w.to_node) is .Some(b) {
+                if depth[a] + 1 > depth[b] && depth[a] + 1 < n {
+                    depth[b] = depth[a] + 1
+                    changed = true
+                }
+            }
+        }
+        if !changed { break }
+    }
+    let max_d: u64 = 0
+    for d in depth { if d > max_d { max_d = d } }
+    let col_y: Vec<f32> = [24.0 for _ in 0..max_d + 1]
+    for i in 0..n {
+        let d = depth[i]
+        s.nodes[i].x = 24.0 + d.to_f32() * 290.0
+        s.nodes[i].y = col_y[d]
+        col_y[d] += ng_node_height(s.nodes[i]) + 34.0
+    }
+    s.pan_x = 24.0
+    s.pan_y = 48.0
+    s.zoom = 1.0
+}
+
+fn snap_pt(val: f32, step: f32) -> f32 {
+    if step <= 0.5 { val } else { (val / step).round() * step }
+}
+
+/// Applies a `NodeGraphEvent` to `s`.
+pub fn NodeGraphState.take(mut s: NodeGraphState, ev: NodeGraphEvent) {
+    match ev {
+        .Select { node, add } => {
+            if add {
+                if s.selected.contains(node) {
+                    let next: Vec<str> = [x.clone() for x in s.selected if x != node]
+                    s.selected = move next
+                } else {
+                    s.selected.push(node.clone())
+                }
+            } else {
+                s.selected = [node.clone()]
+            }
+        }
+        .ClearSelect => {
+            s.selected = []
+            s.linking = .None
+        }
+        .MoveNode { node, dx, dy } => {
+            let .Some(ix) = s.find_node(node) else { return }
+            let (ox, oy) = match s.drag_node {
+                .Some((id, x, y)) if id == node => (x, y)
+                _ => {
+                    let x = s.nodes[ix].x
+                    let y = s.nodes[ix].y
+                    s.drag_node = .Some((node.clone(), x, y))
+                    (x, y)
+                }
+            }
+            let z = if s.zoom > 0.1 { s.zoom } else { 1.0 }
+            s.nodes[ix].x = snap_pt(ox + dx / z, s.grid_snap)
+            s.nodes[ix].y = snap_pt(oy + dy / z, s.grid_snap)
+            if !s.selected.contains(node) { s.selected = [node.clone()] }
+        }
+        .MoveEnd => { s.drag_node = .None }
+        .StartLink { node, port } => {
+            s.linking = .Some((node.clone(), port.clone()))
+        }
+        .CompleteLink { node, port } => {
+            if s.linking is .Some((fn_id, fp_id)) {
+                let _ = s.connect(fn_id, fp_id, node, port)
+            }
+            s.linking = .None
+        }
+        .CancelLink => { s.linking = .None }
+        .Disconnect(wid) => s.disconnect(wid)
+        .Pan { dx, dy } => {
+            let (bx, by) = match s.drag_pan {
+                .Some((x, y)) => (x, y)
+                .None => {
+                    s.drag_pan = .Some((s.pan_x, s.pan_y))
+                    (s.pan_x, s.pan_y)
+                }
+            }
+            s.pan_x = bx + dx
+            s.pan_y = by + dy
+        }
+        .PanEnd => { s.drag_pan = .None }
+        .Zoom(next) => {
+            s.zoom = if next < 0.45 { 0.45 } else if next > 1.8 { 1.8 } else { next }
+        }
+        .FitView => {
+            s.pan_x = 24.0
+            s.pan_y = 52.0
+            s.zoom = 1.0
+        }
+        .AutoLayout => s.auto_layout()
+        .DeleteSelected => s.delete_selected()
+        .JumpTo { x, y } => {
+            s.pan_x = -x * s.zoom + 120.0
+            s.pan_y = -y * s.zoom + 80.0
+        }
+    }
+}
+
+const NG_HEAD_H: f32 = 32.0
+const NG_PORT_H: f32 = 24.0
+const NG_PORT_PAD: f32 = 8.0
+const NG_BODY_PAD: f32 = 10.0
+
+fn ng_node_height(n: GraphNode) -> f32 {
+    let rows = if n.inputs.len() > n.outputs.len() { n.inputs.len() } else { n.outputs.len() }
+    let sub: f32 = if n.subtitle.len() > 0 { 22.0 } else { 0.0 }
+    NG_HEAD_H + NG_PORT_PAD * 2.0 + rows.to_f32() * NG_PORT_H + sub + NG_BODY_PAD
+}
+
+fn ng_port_color(t: raktui.Theme, k: PortType) -> ui.Color {
+    match k {
+        .Any => t.ink_muted()
+        .Number => t.tone(.Info).solid
+        .Text => t.tone(.Good).solid
+        .Bool => t.tone(.Warning).solid
+        .Image => t.tone(.Critical).solid
+        .Signal => t.accent()
+        .Json => ui.Color.mix_srgb(t.accent(), t.tone(.Good).solid, 0.5)
+    }
+}
+
+/// Configuration for `node_graph` / `node_graph_with`.
+pub struct NodeGraphSpec {
+    pub label: str = "Node graph"
+    pub minimap: bool = true
+    pub show_toolbar: bool = true
+    pub show_grid: bool = true
+}
+
+/// Interactive node-graph editor without custom inline node bodies.
+pub fn node_graph<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: NodeGraphState,
+    spec: NodeGraphSpec,
+    send: |move NodeGraphEvent| -> Msg,
+) {
+    node_graph_with(mut v, t, key, state, spec, send) { _v, move _id => }
+}
+
+/// Interactive node-graph editor where `body` renders optional inline controls inside each node.
+pub fn node_graph_with<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: NodeGraphState,
+    spec: NodeGraphSpec,
+    send: |move NodeGraphEvent| -> Msg,
+    body: |mut ui.View<Msg>, move str| -> (),
+) {
+    let root_id = v.scope_id().child(key)
+    let (cw, ch) = match t.size_of(root_id) {
+        .Some(sz) => (sz.0, sz.1)
+        .None => (std.f32.max(v.width(), 640.0), std.f32.max(v.height(), 460.0))
+    }
+    let bg_style = v.style(ui.Style {
+        bg: .Some(t.surface())
+        border_w: 1.0
+        border: .Some(t.line())
+        radius: 8.0
+        clip_children: true
+    })
+    let outer = v.open_stack(key, ui.Box { style: bg_style, w: .Fill, h: .Fill })
+    v.describe(0u8, t.say(spec.label))
+
+    // 1. Pan background & dot grid + GPU cubic Bézier wires
+    let pan_layer = v.open_stack("bg", ui.Box { w: .Fill, h: .Fill })
+    v.describe(0u8, "Node graph canvas background")
+    v.on_click(send(.ClearSelect))
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .None
+            .Move => .Some(send(.Pan { dx: ev.dx, dy: ev.dy }))
+            .End | .Cancel => .Some(send(.PanEnd))
+        }
+    }
+    if spec.show_grid {
+        let dot_c = ui.Color.mix_srgb(t.surface(), t.ink_muted(), 0.22)
+        let step = std.f32.max(20.0 * state.zoom, 14.0)
+        let ox = state.pan_x - (state.pan_x / step).floor() * step
+        let oy = state.pan_y - (state.pan_y / step).floor() * step
+        let y = oy
+        let cols: u64 = 0
+        while y < ch && cols < 36 {
+            let x = ox
+            let rows: u64 = 0
+            while x < cw && rows < 52 {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(x, y, 2.0, 2.0), fill: dot_c, radius: 1.0 })
+                x += step
+                rows += 1
+            }
+            y += step
+            cols += 1
+        }
+    }
+    // Paint cubic Bézier wires
+    if state.wires.len() > 0 && cw > 10.0 && ch > 10.0 {
+        v.canvas_static("wires", ui.Size { w: cw, h: ch }) { c =>
+            for w in state.wires {
+                ng_draw_wire(mut c, t, state, w)
+            }
+        }
+    }
+    v.end(move pan_layer)
+
+    // 2. Positioned interactive node cards
+    let linking_kind: Option<PortType> = match state.linking {
+        .Some((fn_id, fp_id)) => match state.find_node(fn_id) {
+            .Some(ix) => match find_port_kind(state.nodes[ix].outputs, fp_id) {
+                .Some((_, k)) => .Some(k)
+                .None => .None
+            }
+            .None => .None
+        }
+        .None => .None
+    }
+    for i in 0..state.nodes.len() {
+        let node = state.nodes[i]
+        let sx = (state.pan_x + node.x * state.zoom).round()
+        let sy = (state.pan_y + node.y * state.zoom).round()
+        let nw = (node.w * state.zoom).round()
+        let is_sel = state.selected.contains(node.id)
+        let tone_c = t.tone(node.tone).solid
+        let card_style = v.style(ui.Style {
+            bg: .Some(t.ground())
+            border_w: if is_sel { 2.0 } else { 1.0 }
+            border: .Some(if is_sel { t.accent() } else { t.line() })
+            radius: 8.0
+            clip_children: true
+        })
+        let slot = v.open_stack("n-$i", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: ui.nonneg_f32(sx), top: ui.nonneg_f32(sy), right: 0.0, bottom: 0.0 } })
+        let card = v.open_col("card", ui.Box { style: card_style, w: .Fixed { pt: std.f32.max(nw, 140.0) }, h: .Hug })
+        // Draggable header bar
+        let head_bg = ui.Color.mix_srgb(t.ground(), tone_c, if t.mode == .Dark { 0.28 } else { 0.14 })
+        let head_style = v.style(ui.Style { bg: .Some(head_bg) })
+        let head = v.open_row("head", ui.Box { style: head_style, w: .Fill, h: .Fixed { pt: NG_HEAD_H }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 0.0), gap: 6.0 })
+        v.describe(0u8, "Node ${node.title}")
+        v.on_click(send(.Select { node: node.id.clone(), add: false }))
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .None
+                .Move => .Some(send(.MoveNode { node: node.id.clone(), dx: ev.dx, dy: ev.dy }))
+                .End | .Cancel => .Some(send(.MoveEnd))
+            }
+        }
+        v.row("title-wrap", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+            let dot = v.style(ui.Style { bg: .Some(tone_c), radius: 999.0 })
+            v.rect("tone", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+            raktui.words(mut v, t, "ttl", node.title, raktui.WordsSpec { size: .Xs, weight: .Semibold })
+        }
+        if node.status.len() > 0 {
+            raktui.badge(mut v, t, "st", node.status, raktui.BadgeSpec { tone: node.tone })
+        } else if node.category.len() > 0 {
+            raktui.words(mut v, t, "cat", node.category, raktui.WordsSpec { size: .Xs, ink: .Muted })
+        }
+        v.end(move head)
+
+        let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+        v.rect("hr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Ports area
+        let rows = if node.inputs.len() > node.outputs.len() { node.inputs.len() } else { node.outputs.len() }
+        v.col("ports", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: NG_PORT_PAD, bottom: NG_PORT_PAD, left: 6.0, right: 6.0 } }) { v =>
+            for r in 0..rows {
+                v.row("pr-$r", ui.Box { w: .Fill, h: .Fixed { pt: NG_PORT_H }, align: .Center, justify: .SpaceBetween, gap: 6.0 }) { v =>
+                    if r < node.inputs.len() {
+                        let pt = node.inputs[r]
+                        let can_accept = match linking_kind {
+                            .Some(fk) => fk.compatible(pt.kind) && (match state.linking { .Some((fn_id, _)) => fn_id != node.id, .None => false })
+                            .None => false
+                        }
+                        let pc = ng_port_color(t, pt.kind)
+                        let in_btn = v.open_row("in-$r", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(3.0, 0.0) })
+                        v.describe(0u8, "Input ${pt.label} (${pt.kind.label()}) on ${node.title}")
+                        if can_accept {
+                            v.on_click(send(.CompleteLink { node: node.id.clone(), port: pt.id.clone() }))
+                        }
+                        let sock_s = v.style(ui.Style {
+                            bg: .Some(if can_accept { t.tone(.Good).solid } else { pc })
+                            border_w: if can_accept { 2.0 } else { 1.0 }
+                            border: .Some(t.ground())
+                            radius: 999.0
+                        })
+                        v.rect("dot", ui.Box { style: sock_s, w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 } })
+                        raktui.words(mut v, t, "lbl", pt.label, raktui.WordsSpec { size: .Xs, ink: if can_accept { .Default } else { .Secondary } })
+                        v.end(move in_btn)
+                    } else {
+                        v.rect("in-sp", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 } })
+                    }
+                    if r < node.outputs.len() {
+                        let pt = node.outputs[r]
+                        let is_src = state.linking == .Some((node.id.clone(), pt.id.clone()))
+                        let pc = ng_port_color(t, pt.kind)
+                        let out_btn = v.open_row("out-$r", ui.Box { w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, gap: 5.0, pad: ui.Insets.xy(3.0, 0.0) })
+                        v.describe(0u8, "Output ${pt.label} (${pt.kind.label()}) on ${node.title}")
+                        v.on_click(send(.StartLink { node: node.id.clone(), port: pt.id.clone() }))
+                        raktui.words(mut v, t, "lbl", pt.label, raktui.WordsSpec { size: .Xs, weight: if is_src { .Semibold } else { .Plain }, ink: .Secondary })
+                        let sock_s = v.style(ui.Style {
+                            bg: .Some(if is_src { t.accent() } else { pc })
+                            border_w: if is_src { 2.0 } else { 1.0 }
+                            border: .Some(t.ground())
+                            radius: 999.0
+                        })
+                        v.rect("dot", ui.Box { style: sock_s, w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 } })
+                        v.end(move out_btn)
+                    } else {
+                        v.rect("out-sp", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 1.0 } })
+                    }
+                }
+            }
+            if node.subtitle.len() > 0 {
+                v.row("sub", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { top: 4.0, left: 4.0, right: 4.0, bottom: 0.0 } }) { v =>
+                    raktui.words(mut v, t, "s", node.subtitle, raktui.WordsSpec { size: .Xs, ink: .Muted, fit: .Cut })
+                }
+            }
+        }
+        // Custom inline node body slot
+        let nid = node.id.clone()
+        let custom = v.open_col("body", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 6.0 } })
+        body(mut v, move nid)
+        v.end(move custom)
+
+        v.end(move card)
+        v.end(move slot)
+    }
+
+    // 3. Top toolbar & linking banner
+    if spec.show_toolbar {
+        ng_toolbar(mut v, t, state, send)
+    }
+
+    // 4. Bottom-right bird's-eye minimap
+    if spec.minimap && state.nodes.len() > 0 {
+        ng_minimap(mut v, t, state, cw, ch, send)
+    }
+
+    v.end(move outer)
+}
+
+fn ng_draw_wire(mut c: ui.canvas.Ctx, t: raktui.Theme, s: NodeGraphState, w: GraphWire) {
+    let .Some(fi) = s.find_node(w.from_node) else { return }
+    let .Some(ti) = s.find_node(w.to_node) else { return }
+    let fn_node = s.nodes[fi]
+    let tn_node = s.nodes[ti]
+    let .Some((fp_ix, fk)) = find_port_kind(fn_node.outputs, w.from_port) else { return }
+    let .Some((tp_ix, _)) = find_port_kind(tn_node.inputs, w.to_port) else { return }
+
+    let x0 = s.pan_x + (fn_node.x + fn_node.w) * s.zoom
+    let y0 = s.pan_y + (fn_node.y + NG_HEAD_H + NG_PORT_PAD + fp_ix.to_f32() * NG_PORT_H + NG_PORT_H / 2.0) * s.zoom
+    let x3 = s.pan_x + tn_node.x * s.zoom
+    let y3 = s.pan_y + (tn_node.y + NG_HEAD_H + NG_PORT_PAD + tp_ix.to_f32() * NG_PORT_H + NG_PORT_H / 2.0) * s.zoom
+
+    let dx = std.f32.max(std.f32.abs(x3 - x0) * 0.48, 48.0 * s.zoom)
+    let p0 = ui.canvas.Pt.new(x0, y0)
+    let p1 = ui.canvas.Pt.new(x0 + dx, y0)
+    let p2 = ui.canvas.Pt.new(x3 - dx, y3)
+    let p3 = ui.canvas.Pt.new(x3, y3)
+
+    let ink = ng_port_color(t, fk)
+    if w.active {
+        let halo = ui.canvas.StrokeStyle { width: 6.0 * s.zoom, ink: ink.with_alpha(0.22), caps: ui.CAP_ROUND }
+        c.cubic_bezier(p0, p1, p2, p3, halo)
+    }
+    let pen = ui.canvas.StrokeStyle {
+        width: (if w.active { 2.6 } else { 2.0 }) * s.zoom
+        ink: if w.active { ink } else { ink.with_alpha(0.75) }
+        caps: ui.CAP_ROUND
+    }
+    c.cubic_bezier(p0, p1, p2, p3, pen)
+}
+
+fn ng_toolbar<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, state: NodeGraphState, send: |move NodeGraphEvent| -> Msg) {
+    let bar = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: 1.0
+        border: .Some(t.line())
+        radius: 8.0
+    })
+    let pct = "${(state.zoom * 100.0).round().to_u64()}%"
+    v.row("toolbar-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(10.0), align: .Center, justify: .SpaceBetween }) { v =>
+        v.row("bar", ui.Box { style: bar, w: .Hug, h: .Hug, pad: ui.Insets.xy(6.0, 4.0), gap: 4.0, align: .Center }) { v =>
+            raktui.button(mut v, t, "auto", "Auto-layout", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.AutoLayout))
+            raktui.button(mut v, t, "z-out", "−", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Zoom(state.zoom - 0.15)))
+            raktui.words(mut v, t, "zoom", pct, raktui.WordsSpec { size: .Xs, face: .Tabular, ink: .Muted })
+            raktui.button(mut v, t, "z-in", "+", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Zoom(state.zoom + 0.15)))
+            raktui.button(mut v, t, "fit", "Reset", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.FitView))
+            if state.selected.len() > 0 {
+                raktui.button(mut v, t, "del", "Delete", raktui.ButtonSpec { size: .Xs, variant: .Danger }, send(.DeleteSelected))
+            }
+        }
+        if state.linking is .Some((fn_id, fp_id)) {
+            let link_bar = v.style(ui.Style { bg: .Some(t.accent()), radius: 999.0 })
+            let fnt = t.part(raktui.parts.display.TEXT_XS_SEMIBOLD).font()
+            v.row("link-hud", ui.Box { style: link_bar, w: .Hug, h: .Hug, pad: ui.Insets.xy(10.0, 4.0), gap: 6.0, align: .Center }) { v =>
+                v.text("lt", "Wiring $fn_id.$fp_id → click a compatible input", v.style(ui.Style { font: fnt, color: .Some(t.on_accent()) }))
+                raktui.button(mut v, t, "cancel-link", "Cancel", raktui.ButtonSpec { size: .Xs, variant: .Secondary }, send(.CancelLink))
+            }
+        }
+    }
+}
+
+fn ng_minimap<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, state: NodeGraphState, cw: f32, ch: f32, send: |move NodeGraphEvent| -> Msg) {
+    let min_x: f32 = 0.0
+    let min_y: f32 = 0.0
+    let max_x: f32 = 800.0
+    let max_y: f32 = 460.0
+    for n in state.nodes {
+        if n.x < min_x { min_x = n.x }
+        if n.y < min_y { min_y = n.y }
+        if n.x + n.w + 40.0 > max_x { max_x = n.x + n.w + 40.0 }
+        let nh = ng_node_height(n)
+        if n.y + nh + 40.0 > max_y { max_y = n.y + nh + 40.0 }
+    }
+    let marks: Vec<MinimapMark> = []
+    for n in state.nodes {
+        marks.push(MinimapMark {
+            x: n.x, y: n.y, w: n.w, h: ng_node_height(n)
+            color: t.tone(n.tone).solid
+            round: 2.0
+        })
+    }
+    let z = if state.zoom > 0.1 { state.zoom } else { 1.0 }
+    let world = ui.Rect.new(min_x, min_y, max_x - min_x, max_y - min_y)
+    let view_r = ui.Rect.new(-state.pan_x / z, -state.pan_y / z, cw / z, ch / z)
+    v.col("map-pos", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(12.0) }) { v =>
+        raktui.minimap(mut v, t, "ng-map", marks, MinimapSpec { w: 168.0, h: 96.0, pad: 6.0, label: "Node graph overview", world, view: view_r }) { move ev =>
+            match ev {
+                .Look { x, y } => send(.JumpTo { x, y })
+                .Drop => send(.PanEnd)
+            }
+        }
+    }
+}
