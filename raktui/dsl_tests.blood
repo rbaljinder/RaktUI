@@ -1,78 +1,98 @@
-/// Tests for Tier 1 declarative Blood UI DSL (`Dsl`, `El`, `DslEvent`, modifiers, orthogonal `DslSurface`, and headless rendering).
+/// Tests for idiomatic Blood scoped UI builder (`Ui<Msg>`, `raktui.screen`, `AsyncData<T>`, real typed `Msg`, native `if`/`for`/`match`, and `u.raw`).
 namespace raktui.dsl_tests
 
-test "Dsl builds composable trees with modifiers, conditional .when(), and deterministic node counts" {
-    let d = raktui.Dsl {}
-    let show_alert = false
-    let tree = d.page([
-        d.header("Overview", "Live metrics", [
-            d.primary_btn("Increment", "inc").key("btn-inc")
-            d.ghost_btn("Reset", "reset")
-        ])
-        d.callout(.Warning, "Hidden", "Should be omitted").when(show_alert)
-        d.kpis([
-            d.kpi("Services", "14/14", "Healthy", .Good)
-            d.kpi("Latency", "18 ms", "-4 ms", .Info)
-        ])
-        d.panel([
-            d.subheading("Settings")
-            d.input("env", "Environment", "production", "prod / staging")
-            d.switch_("Auto-refresh", true, "toggle-live")
-            d.divider()
-            d.kv("Engine", "Blood 0.0.23")
-        ]).pad(16.0).gap(12.0).corner(.Lg)
-    ])
-
-    // Hidden .when(false) node contributes 0 to node_count
-    assert tree.node_count() == 13
-    assert tree.box.pad_x == 20.0
-    assert tree.box.gap == 14.0
+@derive(Eq, Show)
+enum OpsMsg {
+    Refresh
+    Dispatch
+    Select(u64)
+    SetFilter(str)
+    ToggleLive
 }
 
-struct DslSceneApp { t: raktui.Theme, count: u64, live: bool, env: str }
-
-fn draw_dsl_scene(a: DslSceneApp, mut v: ui.View<raktui.DslEvent>) {
-    let d = raktui.Dsl {}
-    d.page([
-        d.header("Release Console", "Built with Tier 1 RaktUI DSL", [
-            d.badge("Live", .Good).when(a.live)
-            d.primary_btn("Clicks: ${a.count}", "inc").key("inc")
-        ])
-        d.kpis([
-            d.kpi("Active Nodes", "48", "100% online", .Good)
-            d.kpi("P95 Frame", "4.2 ms", "120 fps", .Info)
-            d.kpi("Errors", "0", "Last 24h", .Neutral)
-        ])
-        d.columns([
-            d.card("Canary Rollout", "US-West + EU-Central", [
-                d.callout(.Good, "Checks Passed", "Zero regressions detected across 6 regions.")
-                d.meter("Traffic shifted", 82.0, .Info)
-                d.row([
-                    d.primary_btn("Promote 100%", "promote")
-                    d.btn("Pause", "pause")
-                ])
-            ])
-            d.panel([
-                d.eyebrow("CONFIGURATION")
-                d.input("env", "Target environment", a.env, "production")
-                d.switch_("Live streaming", a.live, "toggle-live")
-                d.check("Auto-rollback on error", true, "toggle-rb")
-                d.divider()
-                d.kv("Look", "lumen / cobalt")
-                d.kv("Mode", "GPU Native")
-                d.code("dsl.blood", "blood", "d.page([ d.header(\"Hi\", \"\", []) ])")
-            ]).styled(raktui.DslSurface { fill: .Surface, edge: .Rule, corner: .Md })
-        ])
-    ]).draw(mut v, a.t, "root") { move ev => ev }
+struct OpsApp {
+    t: raktui.Theme
+    data: raktui.AsyncData<Vec<str>>
+    selected: u64 = 0
+    filter: str = ""
+    live: bool = true
+    saving: bool = false
+    banner: str = ""
 }
 
-test "Tier 1 Dsl renders full multi-column dashboard headless with zero view/theme plumbing" {
+fn draw_ops(a: OpsApp, mut v: ui.View<OpsMsg>) {
+    raktui.screen(mut v, a.t, "ops") { u =>
+        u.header("Blood Bank Dispatch", "Idiomatic Blood scoped builder", "") { u =>
+            if a.live { u.badge("Live", .Good) }
+            u.ghost("Refresh", .Refresh, a.data.is_loading())
+            u.primary("Dispatch Van", .Dispatch, raktui.icons.SPARKLE, a.saving)
+        }
+        u.banner_error(a.banner, .Refresh)
+        match a.data {
+            .Idle => u.empty("Idle", "Press Refresh to fetch queue.")
+            .Loading => u.skeleton_panel("Fetching regional queue...")
+            .Failed(err) => u.callout(.Critical, "Query Failed", err)
+            .Ready(rows) => {
+                u.kpis { u =>
+                    u.kpi("Orders", "${rows.len()}", "Active", .Good)
+                    u.kpi("P95 Frame", "4.1 ms", "120 fps GPU", .Info)
+                }
+                u.columns { u =>
+                    u.panel { u =>
+                        u.eyebrow("DISPATCH QUEUE")
+                        u.input("Filter hospital", a.filter, "Search...") { move txt => .SetFilter(move txt) }
+                        for i in 0..rows.len() {
+                            let name = rows[i]
+                            u.pressable(name, .Select(i), a.selected == i) { u =>
+                                u.subheading(name)
+                                u.muted("O- Negative · ETA 14 min")
+                            }
+                        }
+                    }
+                    u.card("Telemetry", "Scoped + raw interop") { u =>
+                        u.switch_("Live streaming", a.live, .ToggleLive)
+                        u.meter("Cold-Chain", 88.0, .Good)
+                        u.kv("Look", "lumen / cobalt")
+                        u.raw { v =>
+                            raktui.badge(mut v, a.t, "raw-b", "Raw RaktUI Widget", raktui.BadgeSpec { tone: .Accent, pill: true })
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "AsyncData helpers report loading, ready, and error states accurately" {
+    let a: raktui.AsyncData<u64> = .Idle
+    let b: raktui.AsyncData<u64> = .Loading
+    let c: raktui.AsyncData<u64> = .Ready(12)
+    let d: raktui.AsyncData<u64> = .Failed("503 Unavailable")
+    assert !a.is_loading() && !a.is_ready() && a.error() == ""
+    assert b.is_loading() && !b.is_ready()
+    assert !c.is_loading() && c.is_ready()
+    assert !d.is_ready() && d.error() == "503 Unavailable"
+}
+
+test "Scoped Ui<Msg> renders Ready, Loading, and Failed async screens with real typed Msg and u.raw interop" {
     provide { std.sys.Host } {
         let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
-        let sh = ui.Window.headless(.Light)
-        let sc = ui.Scene.new<raktui.DslEvent>(1040.0, 560.0)
-        sc.prefer(.Instant)
-        let _ = sc.step_with(DslSceneApp { t, count: 3, live: true, env: "production" }, mut sh, ui.OutlineText {}, draw_dsl_scene)
-        assert sc.node_count() > 45
+        let sh1 = ui.Window.headless(.Light)
+        let sc_ready = ui.Scene.new<OpsMsg>(1040.0, 620.0)
+        sc_ready.prefer(.Instant)
+        let _ = sc_ready.step_with(OpsApp { t: t.clone(), data: .Ready(["Mercy General", "Harbor Clinic", "North Trauma"]) }, mut sh1, ui.OutlineText {}, draw_ops)
+        assert sc_ready.node_count() > 45
+
+        let sh2 = ui.Window.headless(.Light)
+        let sc_load = ui.Scene.new<OpsMsg>(1040.0, 620.0)
+        sc_load.prefer(.Instant)
+        let _ = sc_load.step_with(OpsApp { t: t.clone(), data: .Loading, saving: true }, mut sh2, ui.OutlineText {}, draw_ops)
+        assert sc_load.node_count() > 14
+
+        let sh3 = ui.Window.headless(.Light)
+        let sc_fail = ui.Scene.new<OpsMsg>(1040.0, 620.0)
+        sc_fail.prefer(.Instant)
+        let _ = sc_fail.step_with(OpsApp { t, data: .Failed("Timeout"), banner: "Retry failed" }, mut sh3, ui.OutlineText {}, draw_ops)
+        assert sc_fail.node_count() > 14
     }
 }
