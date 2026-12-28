@@ -18,6 +18,8 @@ pub struct DiagramState {
     pub y: f32 = 0.0
     /// Where it was when a drag began.
     from: Option<(f32, f32)> = .None
+    /// True while dragging inside the bird's-eye minimap.
+    map_drag: bool = false
     /// Counts the ways it is moved by hand; to a step nearer or further it slides.
     jumps: u64 = 0
 }
@@ -37,6 +39,10 @@ pub enum DiagramAct {
     Pan { dx: f32, dy: f32 }
     Drag { dx: f32, dy: f32 }
     Drop { kept: bool }
+    /// Centers the viewport on a new `(x, y)` pan offset from the minimap.
+    Jump { x: f32, y: f32 }
+    /// Releases minimap scrubbing.
+    MapDrop
 }
 
 const DIAGRAM_LEAST: f32 = 0.3
@@ -73,10 +79,16 @@ pub fn DiagramState.take(mut s: DiagramState, mut t: raktui.Theme, act: DiagramA
             if !kept && s.from is .Some(from) { s.x = from.0; s.y = from.1 }
             s.from = .None
         }
+        .Jump { x, y } => {
+            s.x = x
+            s.y = y
+            s.map_drag = true
+        }
+        .MapDrop => { s.map_drag = false }
     }
 }
 
-fn DiagramState.fit(mut s: DiagramState) { s.zoom = 1.0; s.x = 0.0; s.y = 0.0; s.from = .None }
+fn DiagramState.fit(mut s: DiagramState) { s.zoom = 1.0; s.x = 0.0; s.y = 0.0; s.from = .None; s.map_drag = false }
 
 fn DiagramState.near(mut s: DiagramState, zoom: f32, x: f32, y: f32) {
     let z = std.f32.max(DIAGRAM_LEAST, std.f32.min(DIAGRAM_MOST, zoom))
@@ -128,6 +140,61 @@ fn diagram_copy<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, source: str, variant:
     raktui.icon_button(mut v, t, "copy", if done { t.say("Copied") } else { t.say("Copy") }, if done { raktui.icons.CHECK } else { raktui.icons.COPY }, raktui.ButtonSpec { variant, size: .Sm }, on(DiagramAct.Copy { source: source.clone() }))
 }
 
+/// Converts a laid-out diagram's blocks and shapes into minimap rectangles.
+fn diagram_minimap_marks(t: raktui.Theme, d: raktui.diagrams.Drawing) -> Vec<MinimapMark> {
+    let out: Vec<MinimapMark> = []
+    let base = t.raised()
+    for m in d.marks {
+        match m {
+            .Block { x, y, w, h, round, tone, depth, .. } => {
+                if w < 2.0 || h < 2.0 { continue }
+                let ink = ui.Color.mix_srgb(base, diagram_tone_ink(t, tone), if depth > 0.08 { 0.55 } else { 0.35 })
+                out.push(MinimapMark { x, y, w, h, color: ink, hollow: depth <= 0.08, round: if round > 2.0 { 2.0 } else { 1.0 } })
+            }
+            .Shape { points, tone, .. } => {
+                if points.len() < 3 { continue }
+                let (min_x, max_x, min_y, max_y) = (points[0].x, points[0].x, points[0].y, points[0].y)
+                for q in points {
+                    min_x = std.f32.min(min_x, q.x); max_x = std.f32.max(max_x, q.x)
+                    min_y = std.f32.min(min_y, q.y); max_y = std.f32.max(max_y, q.y)
+                }
+                let ink = ui.Color.mix_srgb(base, diagram_tone_ink(t, tone), 0.55)
+                out.push(MinimapMark { x: min_x, y: min_y, w: max_x - min_x, h: max_y - min_y, color: ink })
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+fn diagram_tone_ink(t: raktui.Theme, tone: raktui.diagrams.Tone) -> ui.Color {
+    match tone {
+        .Lead => t.accent()
+        .Good => t.tone(.Good).solid
+        .Wait => t.tone(.Warning).solid
+        .Bad => t.tone(.Critical).solid
+        .Hue(h) => t.series(h)
+        .Own(rgb) => ui.Color.from_rgb(rgb, 1.0)
+        .Quiet | .Plain => t.ink_muted()
+    }
+}
+
+fn diagram_minimap_overlay<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, marks: Vec<MinimapMark>, world: ui.Rect, view_world: ui.Rect, dragging: bool, dw: f32, dh: f32, scale: f32, on: |move DiagramAct| -> Msg) {
+    v.col("map-pin", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(16.0) }) { v =>
+        let m = raktui.minimap_draw(mut v, t, "minimap", marks, MinimapSpec { w: 176.0, h: 112.0, label: "Diagram overview", world, view: view_world, dragging })
+        v.on_input { move ev =>
+            let (wx, wy) = m.world_pt(ev.x, ev.y)
+            match ev.kind {
+                .Down { .. } => .Send(on(DiagramAct.Jump { x: (dw / 2.0 - wx) * scale, y: (dh / 2.0 - wy) * scale }))
+                .Move if dragging => .Send(on(DiagramAct.Jump { x: (dw / 2.0 - wx) * scale, y: (dh / 2.0 - wy) * scale }))
+                .Up { .. } | .Cancel if dragging => .Send(on(DiagramAct.MapDrop))
+                _ => .Pass
+            }
+        }
+        raktui.grab(mut v, .Any)
+    }
+}
+
 /// The diagram `state` has open, over the window. The wheel of a mouse and a double press make it larger where the pointer is; two fingers on a
 /// trackpad and a drag move it, and with Command or Control the fingers make it larger too. Plus, minus, 0 for all of it, 1 for its own size, the
 /// arrows, and Escape.
@@ -149,6 +216,10 @@ pub fn diagram_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: 
     let zoom = v.spring("zoom/${state.jumps}", state.zoom, EASE_STEP)
     let (x, y) = (v.spring("x/${state.jumps}", state.x, EASE_STEP), v.spring("y/${state.jumps}", state.y, EASE_STEP))
     let near = fit * zoom
+    let world = ui.Rect.new(0.0, 0.0, std.f32.max(d.w, 1.0), std.f32.max(d.h, 1.0))
+    let off_x = (seen.0 - d.w * near) / 2.0 + x
+    let off_y = (seen.1 - d.h * near) / 2.0 + y
+    let view_world = ui.Rect.new((0.0 - off_x) / std.f32.max(near, 0.001), (0.0 - off_y) / std.f32.max(near, 0.001), seen.0 / std.f32.max(near, 0.001), seen.1 / std.f32.max(near, 0.001))
     v.row("head", ui.Box { w: .Fill, h: .Fixed { pt: DIAGRAM_HEAD + 4.0 }, align: .Center, gap: t.space(.S1) }) { v =>
         raktui.text_in(mut v, "title", t.text(.Md, .Semibold), title, .Fill, t.ink())
         let quiet = raktui.ButtonSpec { variant: .Ghost, size: .Sm }
@@ -160,8 +231,11 @@ pub fn diagram_sheet<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: 
         raktui.icon_button(mut v, t, "close", t.say("Close"), raktui.icons.X, quiet, on(DiagramAct.Close))
     }
     v.stack("view", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { v =>
-        let at = DiagramAt { scale: near, x: (seen.0 - d.w * near) / 2.0 + x, y: (seen.1 - d.h * near) / 2.0 + y }
+        let at = DiagramAt { scale: near, x: off_x, y: off_y }
         diagram_drawn(mut v, t, DIAGRAM_VIEW, d, seen.0, seen.1, at, ground)
+        if seen.0 >= 420.0 && seen.1 >= 260.0 && (state.map_drag || minimap_visible(world, view_world)) {
+            diagram_minimap_overlay(mut v, t, diagram_minimap_marks(t, d), world, view_world, state.map_drag, d.w, d.h, scale, on)
+        }
     }
     v.describe(0u8, diagram_said(t, d))
     v.on_drag { ev =>
