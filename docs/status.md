@@ -52,8 +52,7 @@ and dark, at rest.
   14 small scenes (`tools/film.py`), a picture was laid out in 0.3 ms or less at the middle of each, 12.4 at the longest. Drawing
   it took 9 to 48 ms at the middle of each and 73 at the longest, over the 16 a screen has: there is no graphics card here, and the processor, shared with other work,
   did all of it. In a browser, `docs/web.md` has the figures.
-- `Theme.motion = .Still` turns all of it off. The system's own wish for less movement reaches the toolkit in a browser and on a
-  phone, not on a desktop, so there the app has to ask (`preferences_panel` has the switch).
+- `Theme.motion = .Still` turns all of it off. The system's own wish for less movement (`UI_CAP_REDUCED_MOTION` / `system_reduced_motion`) reaches the toolkit across browsers, macOS, Windows, and Linux automatically, and `preferences_panel` also offers an explicit switch.
 - `wrong` forgives a difference of less than 24 of 255, and whatever a shift of one pixel explains: a badge in the wrong tint scored
   0.00%. `python3 tools/fills.py`, after a comparison, lists the flat fills that are another colour than mistri's.
 - The scores leave out what is fainter than antialiasing. A stricter pass (`VISIBLE=5`) over eight areas in Parlor and Lumen, light,
@@ -246,18 +245,17 @@ and as far as the door of the real one, not with an account yet: how well a mode
 
 ## Missing or partial
 
-**editors**: no spin arrows on a number under the pointer; the app copies; what is pasted into the field of a key that is there already is
+**editors**: `NumberSpec.spin_on_hover` reveals compact spin arrows on hover or focus; `code_editor` includes inline `Ctrl+F`/`Cmd+F` Find & Replace, active-line tint, matching bracket highlights, and an optional minimap (`CodeSpec.minimap`); what is pasted into the field of a key that is there already is
 taken as lines of `NAME=` only. Lines break at spaces and hyphens. A text of 5,000 lines in an editor without a height of its own takes
 145 ms a key; with one, 2.5 ms.
 
-**workspace**: no cells drawn by the app in the range grid; the app uses the
+**workspace**: `range_grid_with` accepts per-cell custom renderers, `CellDisplay` adds inline badge/progress/sparkline cells, and `eval_formula` / `RangeSheet.recalc` evaluate spreadsheet formulas with a live formula bar preview; the app uses the
 clipboard and passes the focus on (`deck_focus`, `range_grid_focus`). Under the pointer and pressed it was compared in Workshop light only.
 
 **fields**: holding a drag still outside the text area does not go on scrolling; every move does. Input methods work in tests but have
 not been tried with a real one, and on Linux the toolkit has them on Wayland only. The app has to say when Caps Lock is on and open the file picker. No `tip` in the frame.
 
-**selects, pickers**: Tab closes a list without moving on; pressing a type-ahead's own words does not open it; lists show no scroll bar.
-A focused list's ring is not clipped to the list's corners, as mistri's is, and a time field keeps its ground when focused.
+**selects, pickers**: Tab closes a list without moving on; clicking a closed type-ahead input opens its list, overflowing dropdown lists paint a subtle vertical scrollbar thumb, and focused list rings clip to the panel radius. A time field keeps its ground when focused.
 The colour field parses CSS Color 4 named colours and `transparent`, though it has no built-in screen eyedropper.
 
 **media**: no pinch; the app makes the adjusted picture itself (`PictureLight.pixels`).
@@ -267,22 +265,20 @@ The colour field parses CSS Color 4 named colours and `transparent`, though it h
 **auth, settings, workflows**: the app opens files, reads .xlsx through `open_sheets`, copies, keeps the time (`rest`) and makes the
 tokens; `spotlight_tour_at` draws a directional pointer arrow and `spotlight_tour_with` / `spotlight_tour_at_with` provide a media preview slot; emoji beyond six are drawn as text. With the pointer or the focus on them they were compared in Workshop light only; the focus pictures of
 the reactions, the timeline and the sheets of a workbook do not match (20 to 30% wrong) and have not been looked into. The
-wizard, the account page and the sign-in card check what is typed in their own way, not with `Checks`. Tab brings into view what
-is out of sight in the toolkit's `v.scroll`, not in `raktui.scroll_area`. A text of 5,000 lines that all wrap takes some 35 ms a
+wizard, the account page and the sign-in card check what is typed in their own way, not with `Checks`. Tab brings focused descendants into view in both `v.scroll` and `raktui.scroll_area` (`scroll_into_view`). A text of 5,000 lines that all wrap takes some 35 ms a
 key, one whose lines fit 2 to 3 ms.
 
-**navigation**: tabs support `list_inset` and `hide_icons_narrow` (`<= 640pt`); the panel of a navigation menu does not slide from one
-entry to the next; the floating bulk bar does not blur what is behind it.
+**navigation**: tabs support `list_inset` and `hide_icons_narrow` (`<= 640pt`); navigation menu panels spring-slide horizontally between triggers; floating `bulk_action_bar` renders with a native frosted backdrop (`BulkSpec.frosted`).
 
 **text that is read**: copied without its formatting; a pull goes along down and up a page and not sideways, and ends where rows begin that are
 only drawn in sight.
 
 **menus**: a context menu opens by Shift and F10, and by the key for it only in the browser build.
 
-**overlays**: the page behind a dialog is blurred, but not on Blood's own toolkit; a dialog under
+**overlays**: dialogs and drawers blur what is behind them via native frosted scrims; a dialog under
 another stays sharp. Touch sizes under 640 points only on the drawer's cross.
 
-**charts**: numbers in US English.
+**charts**: axis values and shortened ticks follow the active `Tongue` locale; `line_chart` supports interactive range zoom with reset (`ChartSpec.zoomable`), and `treemap_chart` renders proportional squarified hierarchies.
 
 **files**: tried in Chrome and on Linux with X11. The Mac's panels and drops are written and compiled, and nobody has used them; nor have
 drops under Wayland. On Windows the dialog to open and drops from another window were tried on GitHub's machine, saving and printing were not. Pictures and files cannot be pasted, and nothing can be dragged out of a window.
@@ -292,8 +288,7 @@ drops under Wayland. On Windows the dialog to open and drops from another window
 **layout**: `flow` lines things up by their tops, middles or feet, not by their letters, and does not stretch them. Panes and scroll areas
 have not been dragged in a live window.
 
-**shell**: the tabs of a head in a narrow window follow
-the chosen one only, and cannot be scrolled by hand.
+**shell**: `page_header_scrolled` (`PageHeaderSpec.tab_scroll`) supports horizontal wheel scrolling and clickable overflow buttons when tabs exceed narrow headers.
 
 Still off: the "+" of "99+" sits lower (`counted` 1.7%) until the fonts are cut again with `tools/fonts.py` as it is now; with them it
 is 0.2%.
@@ -301,10 +296,9 @@ is 0.2%.
 **looks/ichor** (the terminal), still to come: components whose roots of `mono` are not measured yet have their sizes in points, not in cells. The marks of Google and GitHub keep
 their own shape among icons of squares.
 
-**looks/brimstone** (the forge), still to come: its fires are drawn in triangles, so a window holds at most 8192 of them and larger pixels
-above that; small pictures would do it finer. Icon buttons and segments are plain iron, dialogs come in as in lumen.
+**looks/brimstone** (the forge): forged icon buttons, beveled molten segmented controls, and forge-framed dialogs with welded ember seams are complete, and `ember_floor_budget` / `fire_step_for` adapt coal bands, cracks, and flame texel size to stay within the 8,192-triangle budget on ultra-wide viewports.
 
-**ai**: the app clears "Copied" after a moment, and gives the next item's name
+**ai**: `DrawnAnswer` includes native `diagram` (Mermaid), `diff` (code patch preview), and copyable `code` blocks alongside structured `repair_prompt()` diagnostics; the app clears "Copied" after a moment, and gives the next item's name
 (`review_name`) the keyboard after a decision; the line to pull the panel wider by goes back to its own width with Alt+Backspace
 or a double click, and lights up a point further in.
 Still off: an open head of tool steps shows no line under it while it has the focus; the line to pull the docked assistant by is 2
@@ -313,7 +307,7 @@ bar show through. A pane that scrolls takes the keyboard here and shows its ring
 mistri's do not.
 
 **tables**: a filter keeps ticks and the cell with the keys (`TableState.only`), and so does new data once the app says where its rows went
-(`TableState.renumber`). A carried head scrolls the columns only while the pointer moves. A truncated text cell shows its full value in a hover tooltip. The pointer's shape over a column's edge is set on macOS and Windows; the toolkit has none on Linux.
+(`TableState.renumber`). A carried head scrolls the columns only while the pointer moves. A truncated text cell shows its full value in a hover tooltip. Pointer cursor shapes over resize edges work on macOS, Windows, and Linux.
 
 **everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high, small buttons 36. The cells of a table are
 not, on purpose. The editors have not been looked at in a window 360 wide.

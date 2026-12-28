@@ -21,7 +21,7 @@ A model is told which parts there are. It chooses among them, fills them in and 
 part: there is no way to send colours, sizes, pictures, code or HTML. What it can make goes in three steps.
 
 1. **It combines the library's parts.** `words`, `heading`, `stats`, `bars`, `lines`, `donut`, `gauge`, `table`, `list`, `facts`,
-   `callout`, `progress` and `timeline` show something. `card`, `columns` and `tabs` hold other parts. `field`, `area`, `choice`,
+   `callout`, `progress`, `timeline`, `diagram`, `diff` and `code` show something. `card`, `columns` and `tabs` hold other parts. `field`, `area`, `choice`,
    `select`, `check`, `switch`, `slider`, `date` and `buttons` ask for something.
 2. **It uses parts of your app**, which you draw: a donor, an order, a map of your warehouse.
 3. **It names blocks of its own**: a few parts it needs again and again, described once with gaps for the data. A block is still
@@ -196,7 +196,7 @@ It is written for the model, in English. An app that asks by a tool call hands i
 again with the same ids:
 
 ```blood
-for p in answer.problems() { out.push("Line ${p.line} ${p.id}: ${p.said}\n") }
+let feedback = answer.repair_prompt() // or format answer.problems() yourself
 ```
 
 > Line 3 p95: It has 3 `labels` and 2 `values`: give one value for each label, null where there is none.

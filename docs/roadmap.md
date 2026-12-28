@@ -31,18 +31,20 @@ anything new. What is known to be off stands in [status](status.md).
 - **Text, diagrams and a whiteboard.** Markdown as it is written, Mermaid's diagrams in the look, and a board to draw on, for people and models.
 - **Data that lasts.** Tables read their rows as they are scrolled to, changes made without a connection are kept and sent later, and a desktop
   app hears what others change as one in a browser does. See [state and data](state.md#a-table-at-its-source).
+- **Bloodpanel & tooling.** Built-in GPU DevTools overlay inspector, live RTL layout flip toggle (`--rtl`), per-story WCAG contrast audit badge, and viewport width presets.
+- **Rich editors, charts & answers.** Code editor Find & Replace + bracket matching + minimap, spreadsheet formulas & custom cell renderers in `range_grid`, chart range zoom + locale formatting + squarified `treemap_chart`, whiteboard alignment guides + peer cursors + expanded Mermaid bridge, and `diagram`/`diff`/`code` blocks with structured self-repair prompts in `DrawnAnswer`.
 
 ## Now
 
 - **Drawn answers with a real model.** `examples/ask` can ask one. How well it keeps to the guide has to be seen, and the guide to be bettered.
 - **Languages, the rest.** The translations read through by people who speak them.
-- **The whiteboard, the rest.** Several people at one board at the same time.
+- **Live multiplayer sync.** The whiteboard renders peer cursors, selections, and presence; hooking it up to a live collaborative transport is next.
 - **Screen readers.** The names and roles are there; nobody has listened yet, with VoiceOver, NVDA or Orca.
 
 ## Then: for real apps
 
 - **Windows and Linux as good as the Mac.** Windows is drawn and used on GitHub's machines: a graphics card, a screen with small dots, typing with an input
-  method and a screen reader are still to be tried there. Wayland, input methods and pointer shapes on Linux.
+  method and a screen reader are still to be tried there. Wayland and input methods on Linux.
 - **Names that stay.** The first version is tagged, 0.0.1, and names may still change after it, until they settle. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
   check sees to it that no public name goes or changes without being in there.
 
