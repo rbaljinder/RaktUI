@@ -190,35 +190,97 @@ fn scroll_moves<Msg>(mut v: ui.View<Msg>, r: ScrollRoom, on: |ScrollAct| -> Msg)
     }
 }
 
+/// Draws a crisp pixel-stepped terminal triangle cap (`0`=▲, `1`=▼, `2`=◄, `3`=►) inside a `w`×`h` box.
+fn scroll_cap_arrow<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, dir: u8, ink: ui.Color) {
+    let s = std.f32.min(w, h)
+    let ox = (w - s) * 0.5
+    let oy = (h - s) * 0.5
+    let rows: u64 = if s >= 8.0 { 4 } else { 3 }
+    let step = std.f32.max(1.0, (s - 2.0) / (rows.to_f32() * 2.0))
+    v.stack(key, ui.Box.fixed(w, h)) { v =>
+        v.decorative()
+        for r in 0..rows {
+            let k = r.to_f32()
+            let span = (1.0 + k * 2.0) * step
+            let off = (s - span) * 0.5
+            let pos = oy + (s - rows.to_f32() * step) * 0.5 + k * step
+            let inv = oy + (s - rows.to_f32() * step) * 0.5 + (rows - 1 - r).to_f32() * step
+            let at = match dir {
+                0u8 => ui.Rect.new(ox + off, pos, span, step)
+                1u8 => ui.Rect.new(ox + off, inv, span, step)
+                2u8 => ui.Rect.new(ox + (s - rows.to_f32() * step) * 0.5 + k * step, oy + off, step, span)
+                _ => ui.Rect.new(ox + (s - rows.to_f32() * step) * 0.5 + (rows - 1 - r).to_f32() * step, oy + off, step, span)
+            }
+            let _ = v.paint_rect(ui.PaintRect { at, fill: ink })
+        }
+    }
+}
+
+/// Clickable terminal scroll-bar end-cap button (`▲`/`▼`/`◄`/`►`) stepping scroll by one increment.
+fn scroll_cap<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, dir: u8, ink: ui.Color, move msg: Msg) {
+    let g = v.open_stack(key, ui.Box.fixed(w, h))
+    v.on_click(move msg)
+    v.decorative()
+    scroll_cap_arrow(mut v, "a", w, h, dir, ink)
+    v.end(move g)
+}
+
 fn scroll_bars<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, id: ui.Id, r: ScrollRoom, on: |ScrollAct| -> Msg) {
-    if !v.hover_within(id) { return }
+    let terminal = t.manner.scroll_way.len() > 0
+    if !terminal && !v.hover_within(id) { return }
     let tall = r.most_y() > 1.0
     let wide = r.most_x() > 1.0
+    if !tall && !wide { return }
     let bar = t.part(raktui.parts.layout.SCROLL_BAR)
     let thumb = t.part(raktui.parts.layout.SCROLL_THUMB)
     let inset = bar.pad.top
+    let cap = if terminal { std.f32.max(thumb.w, 8.0) } else { 0.0 }
     // Where both show, each ends short of the corner they would share.
-    if t.manner.scroll_way.len() > 0 { v.stack("way", ui.Box { h: .Fill }) { v => scroll_way(mut v, t, r, tall, wide, bar, thumb) } }
+    if terminal { v.stack("way", ui.Box { h: .Fill }) { v => scroll_way(mut v, t, r, tall, wide, bar, thumb, cap) } }
     if tall {
-        let long = r.h - (if wide { bar.w } else { 0.0 }) - inset * 2.0
+        let track = ui.nonneg_f32(r.h - (if wide { bar.w } else { 0.0 }) - inset * 2.0)
+        let long = ui.nonneg_f32(track - cap * 2.0)
         let (start, size) = scroll_thumb(long, r.h, r.all_h, r.y, thumb.w)
         let per = if long > size { r.most_y() / (long - size) } else { 0.0 }
-        v.col("tall", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset + start, bottom: 0.0 } }) { v => scroll_grip(mut v, thumb, t.manner.scroll_way.len() > 0, thumb.w, size, 0.0, per, on) }
+        if terminal && track >= cap * 2.0 {
+            v.col("cap-up", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset, bottom: 0.0 } }) { v =>
+                scroll_cap(mut v, "up", thumb.w, cap, 0u8, thumb.fg, on(r.go(r.x, r.y - 40.0)))
+            }
+            v.col("cap-dn", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset + track - cap, bottom: 0.0 } }) { v =>
+                scroll_cap(mut v, "dn", thumb.w, cap, 1u8, thumb.fg, on(r.go(r.x, r.y + 40.0)))
+            }
+        }
+        v.col("tall", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset + cap + start, bottom: 0.0 } }) { v => scroll_grip(mut v, thumb, terminal, thumb.w, size, 0.0, per, on) }
     }
     if wide {
-        let long = r.w - (if tall { bar.w } else { 0.0 }) - inset * 2.0
+        let track = ui.nonneg_f32(r.w - (if tall { bar.w } else { 0.0 }) - inset * 2.0)
+        let long = ui.nonneg_f32(track - cap * 2.0)
         let (start, size) = scroll_thumb(long, r.w, r.all_w, r.x, thumb.w)
         let per = if long > size { r.most_x() / (long - size) } else { 0.0 }
-        v.col("wide", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset + start, right: 0.0, top: 0.0, bottom: inset } }) { v => scroll_grip(mut v, thumb, t.manner.scroll_way.len() > 0, size, thumb.w, per, 0.0, on) }
+        if terminal && track >= cap * 2.0 {
+            v.col("cap-lt", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset, right: 0.0, top: 0.0, bottom: inset } }) { v =>
+                scroll_cap(mut v, "lt", cap, thumb.w, 2u8, thumb.fg, on(r.go(r.x - 40.0, r.y)))
+            }
+            v.col("cap-rt", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset + track - cap, right: 0.0, top: 0.0, bottom: inset } }) { v =>
+                scroll_cap(mut v, "rt", cap, thumb.w, 3u8, thumb.fg, on(r.go(r.x + 40.0, r.y)))
+            }
+        }
+        v.col("wide", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset + cap + start, right: 0.0, top: 0.0, bottom: inset } }) { v => scroll_grip(mut v, thumb, terminal, size, thumb.w, per, 0.0, on) }
     }
 }
 
 /// The way of each bar in the shade a look writes it with.
-fn scroll_way<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, r: ScrollRoom, tall: bool, wide: bool, bar: raktui.Part, thumb: raktui.Part) {
+fn scroll_way<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, r: ScrollRoom, tall: bool, wide: bool, bar: raktui.Part, thumb: raktui.Part, cap: f32) {
     let how: u32 = if t.manner.scroll_way == "▓" { 3 } else if t.manner.scroll_way == "▒" { 2 } else { 1 }
     let inset = bar.pad.top
-    if tall { v.col("tall", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset, bottom: 0.0 } }) { v => raktui.shade_field(mut v, "s", thumb.w, r.h - inset * 2.0 - (if wide { bar.w } else { 0.0 }), how, thumb.fg) } }
-    if wide { v.col("wide", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset, right: 0.0, top: 0.0, bottom: inset } }) { v => raktui.shade_field(mut v, "s", r.w - inset * 2.0 - (if tall { bar.w } else { 0.0 }), thumb.w, how, thumb.fg) } }
+    if tall {
+        let long = ui.nonneg_f32(r.h - inset * 2.0 - (if wide { bar.w } else { 0.0 }) - cap * 2.0)
+        v.col("tall", ui.Box { h: .Fill, align: .End, pad: ui.Insets { left: 0.0, right: inset, top: inset + cap, bottom: 0.0 } }) { v => raktui.shade_field(mut v, "s", thumb.w, long, how, thumb.fg) }
+    }
+    if wide {
+        let long = ui.nonneg_f32(r.w - inset * 2.0 - (if tall { bar.w } else { 0.0 }) - cap * 2.0)
+        v.col("wide", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: inset + cap, right: 0.0, top: 0.0, bottom: inset } }) { v => raktui.shade_field(mut v, "s", long, thumb.w, how, thumb.fg) }
+    }
 }
 
 fn scroll_grip<Msg>(mut v: ui.View<Msg>, p: raktui.Part, square: bool, w: f32, h: f32, per_x: f32, per_y: f32, on: |ScrollAct| -> Msg) {
