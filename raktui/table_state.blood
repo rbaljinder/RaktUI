@@ -22,7 +22,31 @@ pub struct TableColumn {
     pub width: f32 = 0.0
     /// Its cells are edited where they stand.
     pub editable: bool = false
+    /// Optional sticky column-group header label shared across adjacent columns.
+    pub group: str = ""
 }
+
+/// Rectangular spreadsheet cell selection spanning rows `[r0..=r1]` and columns `[c0..=c1]` (in any drag direction).
+@derive(Copy, Eq, Show)
+pub struct TableRange { pub r0: u64, pub c0: u64, pub r1: u64, pub c1: u64 }
+
+pub fn TableRange.contains(r: TableRange, row: u64, col: u64) -> bool {
+    let (rl, rh) = if r.r0 <= r.r1 { (r.r0, r.r1) } else { (r.r1, r.r0) }
+    let (cl, ch) = if r.c0 <= r.c1 { (r.c0, r.c1) } else { (r.c1, r.c0) }
+    row >= rl && row <= rh && col >= cl && col <= ch
+}
+
+/// Live aggregate summary computed over the active `TableState.range`.
+@derive(Copy)
+pub struct TableStats {
+    pub count: u64 = 0
+    pub numeric: u64 = 0
+    pub sum: f64 = 0.0
+    pub min: f64 = 0.0
+    pub max: f64 = 0.0
+}
+
+pub fn TableStats.avg(s: TableStats) -> f64 { if s.numeric > 0 { s.sum / s.numeric.to_f64() } else { 0.0 } }
 
 @derive(Copy, Eq, Show, ui.Choice)
 pub enum TableDensity { Compact, Comfortable, Spacious }
@@ -86,6 +110,9 @@ pub struct TableState {
     /// The cell being edited and its text so far.
     pub editing: Option<(u64, u64)> = .None
     pub draft: str = ""
+    /// Active spreadsheet cell range selection and its computed `Count / Sum / Avg` stats.
+    pub range: Option<TableRange> = .None
+    pub stats: TableStats = TableStats {}
     /// The rows, or their order, groups or page, changed: call `arrange`. Set it when values changed; another number of rows is
     /// noticed without it.
     pub stale: bool = true
@@ -158,6 +185,9 @@ pub enum TableEvent {
     InMenu { ev: raktui.MenuEvent }
     /// A cell becomes the field `field`; it ends with the keyboard at `to`, or in the `next` cell to edit.
     Edit { row: u64, col: u64, said: str, field: ui.Id }
+    /// Spreadsheet range selection: click anchors `(row, col)`, Shift+click extends from the anchor.
+    RangePick { row: u64, col: u64, extend: bool }
+    RangeClear
     Draft { said: str }
     Commit { to: ui.Id, next: Option<TableNext> }
     Leave { to: ui.Id }
@@ -272,6 +302,8 @@ pub struct TableSpec {
     }
     /// Keeps its columns however narrow it is, rather than standing each record in a card of its own.
     pub scrolls: bool = false
+    /// Enables spreadsheet-style rectangular cell range selection with live Count / Sum / Avg footer stats.
+    pub range_select: bool = false
     /// The column a card is headed with, and how many of the others stand side by side in it; 0 for one under another.
     pub card_first: u64 = 0
     pub card_columns: u64 = 0
@@ -296,6 +328,42 @@ pub fn TableState.is_hidden(s: TableState, col: u64) -> bool { col < s.hidden.le
 
 /// How many rows are ticked, on every page.
 pub fn TableState.count(s: TableState) -> u64 { s.ticks.all }
+
+/// Position of data `row` within `s.rows` (display order).
+pub fn TableState.row_index(s: TableState, row: u64) -> Option<u64> {
+    for i in 0..s.rows.len() { if s.rows[i] == row { return .Some(i) } }
+    .None
+}
+
+/// Recomputes live `Count / Sum / Avg / Min / Max` stats over the active spreadsheet cell range.
+pub fn TableState.compute_stats(mut s: TableState, value: |u64, u64| -> TableValue) {
+    let .Some(r) = s.range else {
+        s.stats = TableStats {}
+        return
+    }
+    let (rl, rh) = if r.r0 <= r.r1 { (r.r0, r.r1) } else { (r.r1, r.r0) }
+    let (cl, ch) = if r.c0 <= r.c1 { (r.c0, r.c1) } else { (r.c1, r.c0) }
+    let st = TableStats {}
+    let end_r = if rh < s.rows.len() { rh + 1 } else { s.rows.len() }
+    for ri in rl..end_r {
+        let data_row = s.rows[ri]
+        for ci in cl..ch + 1 {
+            st.count += 1
+            if value(data_row, ci) is .Number(x) {
+                if st.numeric == 0 {
+                    st.min = x
+                    st.max = x
+                } else {
+                    if x < st.min { st.min = x }
+                    if x > st.max { st.max = x }
+                }
+                st.numeric += 1
+                st.sum += x
+            }
+        }
+    }
+    s.stats = st
+}
 
 fn TableState.tally(mut s: TableState) {
     let n = TableTicks {}
@@ -335,7 +403,10 @@ fn table_names(rows: Vec<u64>, from: u64, to: u64, group: |u64| -> str) -> Vec<s
 /// Puts the rows in their order, groups and pages. `value` is what a column sorts a row by, `group` the name of its group.
 pub fn TableState.arrange(mut s: TableState, t: raktui.Theme, count: u64, spec: TableSpec, value: |u64, u64| -> TableValue, group: |u64| -> str) {
     if count != s.count { s.stale = true }
-    if !s.stale && !s.folding { return }
+    if !s.stale && !s.folding {
+        if spec.range_select { s.compute_stats(value) }
+        return
+    }
     let sort = s.stale
     s.count = count
     s.stale = false
@@ -361,6 +432,7 @@ pub fn TableState.arrange(mut s: TableState, t: raktui.Theme, count: u64, spec: 
     }
     s.tally()
     s.measure(t, spec)
+    if spec.range_select { s.compute_stats(value) }
     if s.at is .Some(at) && at.line is .Some(line) { s.near = s.line_ix(line) ?? s.near }
 }
 
@@ -751,6 +823,17 @@ pub fn TableState.take(mut s: TableState, columns: Vec<TableColumn>, spec: Table
         .Land => {
             if s.carry is .Some(c) { s.land(columns, c) }
             s.carry = .None
+        }
+        .RangePick { row, col, extend } => {
+            if extend && s.range is .Some(was) {
+                s.range = .Some(TableRange { r0: was.r0, c0: was.c0, r1: row, c1: col })
+            } else {
+                s.range = .Some(TableRange { r0: row, c0: col, r1: row, c1: col })
+            }
+        }
+        .RangeClear => {
+            s.range = .None
+            s.stats = TableStats {}
         }
         .Bulk { ix } => return .Bulk { ix }
     }
