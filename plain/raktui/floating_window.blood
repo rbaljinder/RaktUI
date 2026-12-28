@@ -1,0 +1,238 @@
+/// Draggable, resizable, z-ordered floating tool windows (`FloatWorkspaceState`, `floating_window_layer`).
+namespace raktui
+
+/// Definition and live geometry of a single floating tool palette window.
+@derive(Eq, Show)
+pub struct FloatWin {
+    pub id: str
+    pub title: str
+    pub icon: str = ""
+    pub x: f32 = 40.0
+    pub y: f32 = 40.0
+    pub w: f32 = 260.0
+    pub h: f32 = 220.0
+    pub min_w: f32 = 180.0
+    pub min_h: f32 = 120.0
+    pub open: bool = true
+    pub collapsed: bool = false
+    pub resizable: bool = true
+    pub closable: bool = true
+    pub tone: raktui.Tone = .Info
+}
+
+/// Events emitted by `floating_window_layer`.
+@derive(Show)
+pub enum FloatWinEvent {
+    Focus(str)
+    Move { id: str, dx: f32, dy: f32 }
+    Resize { id: str, dw: f32, dh: f32 }
+    ToggleCollapse(str)
+    Close(str)
+    Open(str)
+}
+
+/// Z-ordered collection of floating tool windows bounded within a workspace viewport.
+/// Windows are stored back-to-front: the last open window is the focused frontmost window.
+@derive(Show)
+pub struct FloatWorkspaceState {
+    pub windows: Vec<FloatWin> = []
+    pub bounds_w: f32 = 1040.0
+    pub bounds_h: f32 = 540.0
+}
+
+/// Returns the ID of the currently frontmost open floating window, if any.
+pub fn FloatWorkspaceState.focused_id(s: FloatWorkspaceState) -> Option<str> {
+    let out: Option<str> = .None
+    for w in s.windows {
+        if w.open { out = .Some(w.id.clone()) }
+    }
+    out
+}
+
+/// Promotes the window with `id` to the top of the z-order stack.
+pub fn FloatWorkspaceState.bring_to_front(mut s: FloatWorkspaceState, id: str) {
+    let found: Option<FloatWin> = .None
+    let rest: Vec<FloatWin> = []
+    for w in s.windows {
+        if w.id == id {
+            found = .Some(w.clone())
+        } else {
+            rest.push(w.clone())
+        }
+    }
+    if found is .Some(w) {
+        rest.push(w)
+        s.windows = rest
+    }
+}
+
+/// Applies `ev` to `s` with z-order focus promotion and viewport clamping.
+pub fn FloatWorkspaceState.take(mut s: FloatWorkspaceState, ev: FloatWinEvent) {
+    match ev {
+        .Focus(id) => s.bring_to_front(id)
+        .Move { id, dx, dy } => {
+            s.bring_to_front(id)
+            let last = s.windows.len()
+            if last > 0 && s.windows[last - 1].id == id {
+                let ix = last - 1
+                let max_x = std.f32.max(s.bounds_w - 80.0, 0.0)
+                let max_y = std.f32.max(s.bounds_h - 36.0, 0.0)
+                s.windows[ix].x = std.f32.clamp(s.windows[ix].x + dx, 0.0, max_x)
+                s.windows[ix].y = std.f32.clamp(s.windows[ix].y + dy, 0.0, max_y)
+            }
+        }
+        .Resize { id, dw, dh } => {
+            s.bring_to_front(id)
+            let last = s.windows.len()
+            if last > 0 && s.windows[last - 1].id == id {
+                let ix = last - 1
+                if !s.windows[ix].resizable { return }
+                let max_w = std.f32.max(s.bounds_w - s.windows[ix].x, s.windows[ix].min_w)
+                let max_h = std.f32.max(s.bounds_h - s.windows[ix].y, s.windows[ix].min_h)
+                s.windows[ix].w = std.f32.clamp(s.windows[ix].w + dw, s.windows[ix].min_w, max_w)
+                s.windows[ix].h = std.f32.clamp(s.windows[ix].h + dh, s.windows[ix].min_h, max_h)
+            }
+        }
+        .ToggleCollapse(id) => {
+            for i in 0..s.windows.len() {
+                if s.windows[i].id == id {
+                    s.windows[i].collapsed = !s.windows[i].collapsed
+                    break
+                }
+            }
+            s.bring_to_front(id)
+        }
+        .Close(id) => {
+            for i in 0..s.windows.len() {
+                if s.windows[i].id == id {
+                    s.windows[i].open = false
+                    break
+                }
+            }
+        }
+        .Open(id) => {
+            for i in 0..s.windows.len() {
+                if s.windows[i].id == id {
+                    s.windows[i].open = true
+                    break
+                }
+            }
+            s.bring_to_front(id)
+        }
+    }
+}
+
+/// Renders all open floating tool windows in `state` back-to-front over a parent stack.
+/// `render_body` receives the view and the owned window ID.
+pub fn floating_window_layer<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: FloatWorkspaceState,
+    send: |move FloatWinEvent| -> Msg,
+    render_body: |mut ui.View<Msg>, move str| -> (),
+) {
+    let front_id = state.focused_id()
+    let layer = v.open_stack(key, ui.Box { w: .Fill, h: .Fill })
+    for wi in 0..state.windows.len() {
+        let win = state.windows[wi]
+        if !win.open { continue }
+        let is_front = front_id == .Some(win.id.clone())
+        let accent = t.tone(win.tone).solid
+        let title_h: f32 = 34.0
+        let win_h = if win.collapsed { title_h + 2.0 } else { win.h }
+        let border_col = if is_front { t.accent().with_alpha(0.75) } else { t.line() }
+        let head_bg = if is_front {
+            ui.Color.mix_srgb(t.head_ground(), t.accent_soft(), 0.35)
+        } else {
+            t.head_ground()
+        }
+        let card_s = v.style(ui.Style {
+            bg: .Some(t.raised())
+            border_w: if is_front { 1.5 } else { 1.0 }
+            border: .Some(border_col)
+            radius: 8.0
+            clip_children: true
+        })
+        let head_s = v.style(ui.Style { bg: .Some(head_bg) })
+        let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+        let grip_s = v.style(ui.Style { bg: .Some(t.ink_muted().with_alpha(0.35)), radius: 2.0 })
+
+        let pos = ui.Insets {
+            left: std.f32.max(win.x, 0.0)
+            top: std.f32.max(win.y, 0.0)
+            right: 0.0
+            bottom: 0.0
+        }
+        let place = v.open_row("w-$wi", ui.Box { w: .Fill, h: .Fill, pad: pos })
+        let card = v.open_col("card", ui.Box { style: card_s, w: .Fixed { pt: win.w }, h: .Fixed { pt: win_h } })
+        v.describe(0u8, "Floating window ${win.title}")
+        v.on_click(send(.Focus(win.id.clone())))
+
+        // Draggable Title Bar
+        let wid_move = win.id.clone()
+        let bar = v.open_row("bar", ui.Box { style: head_s, w: .Fill, h: .Fixed { pt: title_h }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 0.0), gap: 6.0 })
+        v.describe(0u8, "Move ${win.title} window")
+        v.on_drag { ev =>
+            if ev.kind is .Move && (ev.dx != 0.0 || ev.dy != 0.0) {
+                .Some(send(.Move { id: wid_move.clone(), dx: ev.dx, dy: ev.dy }))
+            } else { .None }
+        }
+        v.row("tl", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 6.0 }) { v =>
+            raktui.icon(mut v, "gp", raktui.icons.DOTS_SIX_VERTICAL, 12.0, t.ink_muted())
+            if win.icon.len() > 0 {
+                raktui.icon(mut v, "ic", win.icon, 13.0, if is_front { accent } else { t.ink_muted() })
+            }
+            raktui.words(mut v, t, "t", win.title, raktui.WordsSpec { size: .Xs, weight: .Semibold, fit: .Cut })
+        }
+        v.row("tr", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { v =>
+            raktui.icon_button(
+                mut v, t, "col",
+                if win.collapsed { "Expand ${win.title}" } else { "Collapse ${win.title}" },
+                if win.collapsed { raktui.icons.CARET_DOWN } else { raktui.icons.CARET_UP },
+                raktui.ButtonSpec { size: .Xs, variant: .Ghost },
+                send(.ToggleCollapse(win.id.clone())),
+            )
+            if win.closable {
+                raktui.icon_button(
+                    mut v, t, "cls",
+                    "Close ${win.title}",
+                    raktui.icons.X,
+                    raktui.ButtonSpec { size: .Xs, variant: .Ghost },
+                    send(.Close(win.id.clone())),
+                )
+            }
+        }
+        v.end(move bar)
+
+        if !win.collapsed {
+            v.rect("rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+            let body_stack = v.open_stack("body-wrap", ui.Box { w: .Fill, h: .Fill })
+            let body_col = v.open_col("body", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(10.0), gap: 8.0 })
+            let wid_body = win.id.clone()
+            render_body(mut v, move wid_body)
+            v.end(move body_col)
+
+            // Bottom-right corner resize handle
+            if win.resizable {
+                let wid_res = win.id.clone()
+                let corner = v.open_col("res-pos", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End, pad: ui.Insets.all(4.0) })
+                let grip = v.open_row("grip", ui.Box { w: .Fixed { pt: 14.0 }, h: .Fixed { pt: 14.0 }, align: .End, justify: .End })
+                v.describe(0u8, "Resize ${win.title} window")
+                v.on_drag { ev =>
+                    if ev.kind is .Move && (ev.dx != 0.0 || ev.dy != 0.0) {
+                        .Some(send(.Resize { id: wid_res.clone(), dw: ev.dx, dh: ev.dy }))
+                    } else { .None }
+                }
+                v.rect("dot", ui.Box { style: grip_s, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+                v.end(move grip)
+                v.end(move corner)
+            }
+            v.end(move body_stack)
+        }
+
+        v.end(move card)
+        v.end(move place)
+    }
+    v.end(move layer)
+}
