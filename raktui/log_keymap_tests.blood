@@ -1,0 +1,113 @@
+/// Tests for structured live log stream (`LogStreamState`, `log_stream`) and context-scoped keymap (`Keymap`, chord dispatch, Command/Shortcut bridges).
+namespace raktui.log_keymap_tests
+
+fn sample_logs() -> Vec<raktui.LogEntry> {
+    [
+        raktui.LogEntry {
+            id: "l1", ts: "12:41:02.104", level: .Info, service: "api-gw"
+            message: "HTTP POST /v1/dispatch 200 OK"
+            fields: [raktui.LogField { key: "status", value: "200" }, raktui.LogField { key: "latency_ms", value: "18" }]
+        }
+        raktui.LogEntry {
+            id: "l2", ts: "12:41:04.512", level: .Warn, service: "gpu-comp"
+            message: "Glyph atlas cache at 86% utilization"
+            fields: [raktui.LogField { key: "atlas_mb", value: "27.5" }, raktui.LogField { key: "evictions", value: "14" }]
+        }
+        raktui.LogEntry {
+            id: "l3", ts: "12:41:06.889", level: .Error, service: "api-gw"
+            message: "Upstream timeout waiting for cold-chain telemetry"
+            fields: [raktui.LogField { key: "status", value: "503" }, raktui.LogField { key: "trace_id", value: "tr_8f91c2a" }, raktui.LogField { key: "region", value: "us-west" }]
+        }
+        raktui.LogEntry {
+            id: "l4", ts: "12:41:07.002", level: .Debug, service: "auth"
+            message: "Refreshed session token cache"
+            fields: [raktui.LogField { key: "ttl_s", value: "900" }]
+        }
+    ]
+}
+
+test "LogStreamState filters by severity toggles, field:value tokens, and text search" {
+    let logs = sample_logs()
+    let s = raktui.LogStreamState {}
+    assert s.filtered_indices(logs).len() == 4
+    assert raktui.log_count_level(logs, .Error) == 1
+
+    // Structured field:value filter
+    s.take(logs, .Search("service:api-gw status:503"))
+    let f1 = s.filtered_indices(logs)
+    assert f1.len() == 1 && logs[f1[0]].id == "l3"
+
+    // Severity toggle hides Debug
+    s.take(logs, .Search(""))
+    s.take(logs, .ToggleLevel(.Debug))
+    assert s.filtered_indices(logs).len() == 3
+
+    // OnlyLevel narrows to Warn
+    s.take(logs, .OnlyLevel(.Warn))
+    let f2 = s.filtered_indices(logs)
+    assert f2.len() == 1 && logs[f2[0]].id == "l2"
+
+    // Expand toggle and follow pause on scroll up
+    s.take(logs, .ToggleExpand("l3"))
+    assert s.expanded.contains("l3")
+    s.take(logs, .ScrollBy(-1))
+    assert !s.follow
+}
+
+test "Keymap resolves multi-key chords, context scopes, conflicts, and exports Command/Shortcut groups" {
+    let km = raktui.Keymap.of([
+        raktui.KeyBinding { id: "cmd.palette", label: "Open command palette", section: "Global", keys: "mod+k" }
+        raktui.KeyBinding { id: "logs.follow", label: "Toggle live tail", section: "Logs", keys: "f", when: "logs !input" }
+        raktui.KeyBinding { id: "global.find", label: "Find anywhere", section: "Global", keys: "f" }
+        raktui.KeyBinding { id: "nav.errors", label: "Jump to errors", section: "Navigation", keys: "g e", when: "logs" }
+        raktui.KeyBinding { id: "nav.dash", label: "Go to dashboard", section: "Navigation", keys: "g then d" }
+    ])
+
+    let st = raktui.KeymapState {}
+
+    // Context-scoped binding beats global binding when "logs" is active and "input" is not
+    assert km.resolve(mut st, "f", ["logs"]) == .Triggered("logs.follow")
+    // When "input" is active, "!input" excludes logs.follow so global fallback matches
+    assert km.resolve(mut st, "f", ["logs", "input"]) == .Triggered("global.find")
+
+    // Multi-key chord resolution: "g" -> Pending, then "e" -> Triggered("nav.errors")
+    assert km.resolve(mut st, "g", ["logs"]) == .Pending("g")
+    assert km.resolve(mut st, "e", ["logs"]) == .Triggered("nav.errors")
+    assert st.pending.len() == 0
+
+    // Escape cancels pending chord
+    assert km.resolve(mut st, "g", []) == .Pending("g")
+    assert km.resolve(mut st, "escape", []) == .None
+    assert st.pending.len() == 0
+
+    // No conflicts in sample map
+    assert km.conflicts().len() == 0
+
+    // Bridges to CommandGroup and ShortcutSection
+    let cgroups = km.to_command_groups()
+    let ssecs = km.to_shortcut_sections()
+    assert cgroups.len() == 3 && ssecs.len() == 3
+}
+
+struct LsApp { t: raktui.Theme, st: raktui.LogStreamState }
+
+fn draw_ls(a: LsApp, mut v: ui.View<raktui.LogStreamEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
+        raktui.log_stream(
+            mut v, a.t, "logs", sample_logs(), a.st,
+            raktui.LogStreamSpec { tall: 380.0, hints: [("f", "Toggle follow"), ("g e", "Errors only")] },
+        ) { move ev => ev }
+    }
+}
+
+test "log_stream renders rows, severity pills, expanded metadata drawer, and keymap hints headless" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = raktui.LogStreamState { expanded: ["l3"] }
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.LogStreamEvent>(980.0, 440.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(LsApp { t, st }, mut sh, ui.OutlineText {}, draw_ls)
+        assert sc.node_count() > 40
+    }
+}
