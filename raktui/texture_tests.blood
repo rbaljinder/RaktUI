@@ -1,0 +1,80 @@
+/// Tests for procedural GPU surface textures, gradient shapes, harmonies, Manner round-trip, and TextureStudio.
+namespace raktui.texture_tests
+
+struct StudioApp {
+    t: raktui.Theme
+    st: raktui.TextureStudioState
+}
+
+fn draw_studio(a: StudioApp, mut v: ui.View<raktui.TextureStudioMsg>) {
+    raktui.texture_studio(mut v, a.t, "studio", a.st, { ev => ev.clone() })
+}
+
+test "all harmonies shapes and surfaces stay within triangle budget" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        for h in raktui.TextureHarmony.all() {
+            for sh in raktui.GradientShape.all() {
+                for sf in raktui.SurfaceTexture.all() {
+                    let spec = raktui.TextureSpec { shape: sh, surface: sf, harmony: h, scale: 1.2, strength: 0.7 }
+                    let pal = raktui.texture_palette(t, spec)
+                    assert pal[0].a > 0.99 && pal[4].a > 0.99
+                    let tris = raktui.texture_triangle_budget(spec, 640.0, 460.0)
+                    assert tris > 0 && tris <= 2400
+                    let compact_tris = raktui.texture_triangle_budget(spec, 136.0, 48.0, true)
+                    assert compact_tris > 0 && compact_tris <= 300
+                }
+            }
+        }
+    }
+}
+
+test "texture slug manner roundtrip and code exports" {
+    for sf in raktui.SurfaceTexture.all() {
+        let slug = sf.slug()
+        let parsed = raktui.SurfaceTexture.parse(slug)
+        assert parsed == .Some(sf)
+    }
+    let m = raktui.Manner { texture: "ribbed", texture_strength: 0.5, texture_scale: 1.25 }
+    let txt = m.written()
+    assert txt.contains("texture ribbed")
+    let back = raktui.Manner.read(txt)
+    assert back.texture == "ribbed"
+    assert (back.texture_strength - 0.5).abs() < 0.02
+    assert (back.texture_scale - 1.25).abs() < 0.02
+
+    let spec = raktui.TextureSpec.preset("cobalt-glass")
+    let blood_code = spec.to_blood()
+    assert blood_code.contains(".RibbedGlass") && blood_code.contains(".Mesh")
+    let prompt = spec.to_prompt()
+    assert prompt.contains("Ribbed glass") && prompt.contains("Mesh")
+}
+
+test "texture studio renders headlessly and respects effects flag" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = raktui.TextureStudioState {}
+        st.take(.Shuffle)
+        st.take(.CopyBlood)
+        assert st.last_copied.contains("TextureSpec")
+        st.take(.Surface(.Dither))
+        assert st.spec.surface == .Dither
+
+        // Headless render with effects on -> produces triangles within frame budget
+        let sh = ui.Window.headless(.Light)
+        let sc_on = ui.Scene.new<raktui.TextureStudioMsg>(960.0, 620.0)
+        sc_on.prefer(.Instant)
+        let _ = sc_on.step_with(StudioApp { t: t.clone(), st: st.clone() }, mut sh, ui.OutlineText {}, draw_studio)
+        assert sc_on.slab.v.decl.tris.len() > 100
+        assert sc_on.slab.v.decl.tris.len() < 4096
+
+        // Headless render with effects off -> zero-cost fallback emits 0 texture triangles
+        let t_off = t.clone()
+        t_off.set_effects(false)
+        let sh2 = ui.Window.headless(.Light)
+        let sc_off = ui.Scene.new<raktui.TextureStudioMsg>(960.0, 620.0)
+        sc_off.prefer(.Instant)
+        let _ = sc_off.step_with(StudioApp { t: t_off, st }, mut sh2, ui.OutlineText {}, draw_studio)
+        assert sc_off.slab.v.decl.tris.len() == 0
+    }
+}
