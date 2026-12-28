@@ -1,0 +1,507 @@
+/// Tier 2 Higher-Level Declarative Form & Validation DSL (`FormDslState`, `FormField`, `FormRule`, `form_dsl`).
+/// Eliminates per-field TEA `Msg` variants, 1-line `match` boilerplate, and duplicated validation keys.
+namespace raktui
+
+/// Declarative validation rule attached to a `FormField`.
+@derive(Eq, Show)
+pub enum FormRule {
+    /// Non-empty trimmed text or selected option.
+    Required(str)
+    /// Basic email address check (`@` and `.` after `@`).
+    Email(str)
+    /// Minimum byte length after trimming.
+    MinLen { n: u64, msg: str }
+    /// Optional or required phone number with at least 10 digits when non-empty.
+    Phone(str)
+    /// Valid date accepted by `raktui.iso_day`.
+    IsoDate(str)
+    /// Numeric value within `[min, max]`.
+    Range { min: f64, max: f64, msg: str }
+    /// Boolean check/switch must be enabled.
+    Checked(str)
+}
+
+/// Typed input control kind and current value for a `FormField`.
+@derive(Eq)
+pub enum FormFieldKind {
+    Text { value: str = "", placeholder: str = "" }
+    Email { value: str = "", placeholder: str = "you@example.com" }
+    Masked { mask: raktui.Mask, value: str = "", placeholder: str = "" }
+    Number { value: str = "", min: str = "", max: str = "" }
+    /// Radio option group: `(label, hint)` pairs.
+    Radio { options: Vec<(str, str)>, chosen: Option<u64> = .None }
+    Check { checked: bool = false }
+    Switch { on: bool = false }
+}
+
+/// Complete declarative definition of one form field (value, label, hint, rules, and control kind).
+@derive(Eq)
+pub struct FormField {
+    pub id: str
+    pub label: str
+    pub hint: str = ""
+    pub section: str = ""
+    pub required: bool = false
+    pub full_width: bool = false
+    pub rules: Vec<FormRule> = []
+    pub kind: FormFieldKind
+}
+
+/// Single unified message type for any `form_dsl` form — no per-field `Msg` enum variants needed.
+@derive(Eq, Show)
+pub enum FormDslEvent {
+    SetText { id: str, text: str }
+    Pick { id: str, ix: u64 }
+    Toggle(str)
+    Submit
+    Reset
+}
+
+/// Complete form state including field values, touch tracking, dirty state, and submission status.
+pub struct FormDslState {
+    pub fields: Vec<FormField> = []
+    pub defaults: Vec<FormField> = []
+    pub touched: Vec<str> = []
+    pub submitted: bool = false
+    pub valid_submit: bool = false
+    pub dirty: bool = false
+}
+
+/// Visual and behavioral configuration for `form_dsl`.
+pub struct FormDslSpec {
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub submit_label: str = "Submit"
+    pub reset_label: str = "Reset"
+    pub show_reset: bool = true
+    pub columns: u64 = 2
+    pub framed: bool = true
+    pub success_title: str = "Submitted"
+    pub success_body: str = "All fields passed validation."
+}
+
+/// Constructs a `FormDslState` from declarative field definitions, saving initial values for Reset.
+pub fn FormDslState.of(fields: Vec<FormField>) -> FormDslState {
+    FormDslState { fields: fields.clone(), defaults: fields.clone() }
+}
+
+/// Reads the string value of a text/email/masked/number field by `id`.
+pub fn FormDslState.text(s: FormDslState, id: str) -> str {
+    for f in s.fields {
+        if f.id == id {
+            return match f.kind {
+                .Text { value, .. } => value.clone()
+                .Email { value, .. } => value.clone()
+                .Masked { value, .. } => value.clone()
+                .Number { value, .. } => value.clone()
+                _ => ""
+            }
+        }
+    }
+    ""
+}
+
+/// Reads the boolean value of a `Check` or `Switch` field by `id`.
+pub fn FormDslState.checked(s: FormDslState, id: str) -> bool {
+    for f in s.fields {
+        if f.id == id {
+            return match f.kind {
+                .Check { checked } => checked
+                .Switch { on } => on
+                _ => false
+            }
+        }
+    }
+    false
+}
+
+/// Reads the selected index of a `Radio` field by `id`.
+pub fn FormDslState.choice(s: FormDslState, id: str) -> Option<u64> {
+    for f in s.fields {
+        if f.id == id {
+            return match f.kind {
+                .Radio { chosen, .. } => chosen
+                _ => .None
+            }
+        }
+    }
+    .None
+}
+
+fn count_digits(s: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 { n += 1 }
+    }
+    n
+}
+
+fn parse_simple_f64(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.len() == 0 { return .None }
+    let neg = false
+    let ix: u64 = 0
+    if t.byte(0) == 45u8 { neg = true; ix = 1 }
+    if ix >= t.len() { return .None }
+    let int_part: f64 = 0.0
+    let frac_part: f64 = 0.0
+    let frac_div: f64 = 1.0
+    let in_frac = false
+    let digits: u64 = 0
+    for i in ix..t.len() {
+        let b = t.byte(i)
+        if b == 46u8 && !in_frac {
+            in_frac = true
+        } else if b >= 48u8 && b <= 57u8 {
+            let d = (b - 48u8).to_f64()
+            if in_frac {
+                frac_div *= 10.0
+                frac_part += d / frac_div
+            } else {
+                int_part = int_part * 10.0 + d
+            }
+            digits += 1
+        } else {
+            return .None
+        }
+    }
+    if digits == 0 { return .None }
+    let v = int_part + frac_part
+    .Some(if neg { -v } else { v })
+}
+
+fn eval_field_rules(f: FormField) -> str {
+    let txt = match f.kind {
+        .Text { value, .. } => value.clone()
+        .Email { value, .. } => value.clone()
+        .Masked { value, .. } => value.clone()
+        .Number { value, .. } => value.clone()
+        _ => ""
+    }
+    let trimmed = txt.trim()
+
+    // Implicit required check if `required: true` and no explicit `.Required` rule provided
+    let has_req_rule = false
+    for r in f.rules {
+        if r is .Required(_) { has_req_rule = true; break }
+    }
+    if f.required && !has_req_rule {
+        match f.kind {
+            .Radio { chosen, .. } => { if chosen is .None { return "Choose an option." } }
+            .Check { checked } => { if !checked { return "This field is required." } }
+            .Switch { on } => { if !on { return "This setting must be enabled." } }
+            _ => { if trimmed.len() == 0 { return "${f.label} is required." } }
+        }
+    }
+
+    for rule in f.rules {
+        match rule {
+            .Required(msg) => {
+                match f.kind {
+                    .Radio { chosen, .. } => { if chosen is .None { return msg.clone() } }
+                    .Check { checked } => { if !checked { return msg.clone() } }
+                    .Switch { on } => { if !on { return msg.clone() } }
+                    _ => { if trimmed.len() == 0 { return msg.clone() } }
+                }
+            }
+            .Email(msg) => {
+                if trimmed.len() > 0 {
+                    let at_pos: Option<u64> = .None
+                    for i in 0..trimmed.len() {
+                        if trimmed.byte(i) == 64u8 { at_pos = .Some(i); break }
+                    }
+                    let ok = match at_pos {
+                        .Some(p) if p > 0 && p + 3 < trimmed.len() => trimmed[(p + 1)..trimmed.len()].contains(".")
+                        _ => false
+                    }
+                    if !ok { return msg.clone() }
+                }
+            }
+            .MinLen { n, msg } => {
+                if trimmed.len() > 0 && trimmed.len() < n { return msg.clone() }
+            }
+            .Phone(msg) => {
+                if trimmed.len() > 0 && count_digits(trimmed) < 10 { return msg.clone() }
+            }
+            .IsoDate(msg) => {
+                if trimmed.len() > 0 && raktui.iso_day(trimmed) == "" { return msg.clone() }
+            }
+            .Range { min, max, msg } => {
+                if trimmed.len() > 0 {
+                    match parse_simple_f64(trimmed) {
+                        .Some(v) if v >= min && v <= max => ()
+                        _ => return msg.clone()
+                    }
+                }
+            }
+            .Checked(msg) => {
+                let ok = match f.kind {
+                    .Check { checked } => checked
+                    .Switch { on } => on
+                    _ => true
+                }
+                if !ok { return msg.clone() }
+            }
+        }
+    }
+    ""
+}
+
+/// Evaluates all validation rules on field `id` regardless of touch/submit state.
+pub fn FormDslState.validate_field(s: FormDslState, id: str) -> str {
+    for f in s.fields {
+        if f.id == id { return eval_field_rules(f) }
+    }
+    ""
+}
+
+/// Returns all `(field_id, message)` validation errors currently present in `s`.
+pub fn FormDslState.errors(s: FormDslState) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for f in s.fields {
+        let err = eval_field_rules(f)
+        if err.len() > 0 { out.push((f.id.clone(), err)) }
+    }
+    out
+}
+
+/// Returns true when every field in `s` satisfies all declarative rules.
+pub fn FormDslState.is_valid(s: FormDslState) -> bool {
+    s.errors().len() == 0
+}
+
+/// Returns the visible validation error for `id` (shown once the form was submitted or `id` was edited).
+pub fn FormDslState.problem(s: FormDslState, id: str) -> str {
+    if !s.submitted && !s.touched.contains(id) { return "" }
+    s.validate_field(id)
+}
+
+fn mark_touched(mut s: FormDslState, id: str) {
+    if !s.touched.contains(id) { s.touched.push(id.clone()) }
+    s.dirty = true
+    s.valid_submit = false
+}
+
+/// Applies `ev` to `s`. Returns `true` when `.Submit` succeeds with zero validation errors.
+pub fn FormDslState.take(mut s: FormDslState, ev: FormDslEvent) -> bool {
+    match ev {
+        .SetText { id, text } => {
+            for i in 0..s.fields.len() {
+                if s.fields[i].id == id {
+                    let cur = s.fields[i].kind.clone()
+                    s.fields[i].kind = match cur {
+                        .Text { placeholder, .. } => .Text { value: text.clone(), placeholder: placeholder.clone() }
+                        .Email { placeholder, .. } => .Email { value: text.clone(), placeholder: placeholder.clone() }
+                        .Masked { mask, placeholder, .. } => .Masked { mask: mask.clone(), value: text.clone(), placeholder: placeholder.clone() }
+                        .Number { min, max, .. } => .Number { value: text.clone(), min: min.clone(), max: max.clone() }
+                        other => other.clone()
+                    }
+                    break
+                }
+            }
+            mark_touched(mut s, id)
+            false
+        }
+        .Pick { id, ix } => {
+            for i in 0..s.fields.len() {
+                if s.fields[i].id == id {
+                    let cur = s.fields[i].kind.clone()
+                    if cur is .Radio { options, .. } {
+                        s.fields[i].kind = .Radio { options: options.clone(), chosen: .Some(ix) }
+                    }
+                    break
+                }
+            }
+            mark_touched(mut s, id)
+            false
+        }
+        .Toggle(id) => {
+            for i in 0..s.fields.len() {
+                if s.fields[i].id == id {
+                    let cur = s.fields[i].kind.clone()
+                    s.fields[i].kind = match cur {
+                        .Check { checked } => .Check { checked: !checked }
+                        .Switch { on } => .Switch { on: !on }
+                        other => other.clone()
+                    }
+                    break
+                }
+            }
+            mark_touched(mut s, id)
+            false
+        }
+        .Submit => {
+            s.submitted = true
+            let ok = s.is_valid()
+            s.valid_submit = ok
+            ok
+        }
+        .Reset => {
+            s.fields = s.defaults.clone()
+            s.touched = []
+            s.submitted = false
+            s.valid_submit = false
+            s.dirty = false
+            false
+        }
+    }
+}
+
+fn render_form_field<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    f: FormField,
+    problem: str,
+    send: |move FormDslEvent| -> Msg,
+) {
+    let fid = f.id.clone()
+    let frame = raktui.FieldFrame {
+        label: f.label.clone()
+        hint: f.hint.clone()
+        problem: problem.clone()
+        required: f.required
+    }
+    match f.kind {
+        .Text { value, placeholder } => {
+            raktui.text_field(mut v, t, fid.clone(), frame, value, raktui.TextFieldSpec { placeholder: placeholder.clone() }) { move txt =>
+                send(.SetText { id: fid.clone(), text: move txt })
+            }
+        }
+        .Email { value, placeholder } => {
+            raktui.text_field(mut v, t, fid.clone(), frame, value, raktui.TextFieldSpec { placeholder: placeholder.clone() }) { move txt =>
+                send(.SetText { id: fid.clone(), text: move txt })
+            }
+        }
+        .Masked { mask, value, placeholder } => {
+            raktui.masked_field(mut v, t, fid.clone(), frame, mask, value, raktui.TextFieldSpec { placeholder: placeholder.clone() }) { move txt =>
+                send(.SetText { id: fid.clone(), text: move txt })
+            }
+        }
+        .Number { value, min, max } => {
+            raktui.field(mut v, t, fid.clone(), frame) { v =>
+                raktui.number_input(mut v, t, "num", f.label, value, raktui.NumberSpec { min: min.clone(), max: max.clone(), framed: true }) { move txt =>
+                    send(.SetText { id: fid.clone(), text: move txt })
+                }
+            }
+        }
+        .Radio { options, chosen } => {
+            let choices: Vec<raktui.Choice> = [raktui.Choice { label: o.0.clone(), hint: o.1.clone() } for o in options]
+            let cspec = raktui.ChoiceGroupSpec {
+                label: f.label.clone()
+                frame: raktui.ChoiceFrame { required: f.required, problem: problem.clone(), hint: f.hint.clone() }
+            }
+            raktui.radio_group(mut v, t, fid.clone(), choices, chosen, cspec) { ix =>
+                send(.Pick { id: fid.clone(), ix })
+            }
+        }
+        .Check { checked } => {
+            let cspec = raktui.CheckboxSpec {
+                frame: raktui.ChoiceFrame { problem: problem.clone(), hint: f.hint.clone() }
+            }
+            raktui.check_field(mut v, t, fid.clone(), f.label, if checked { .On } else { .Off }, cspec, send(.Toggle(fid.clone())))
+        }
+        .Switch { on } => {
+            v.col(fid.clone(), ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { v =>
+                v.row("sw-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                    raktui.switch_(mut v, t, "sw", f.label, on, raktui.SwitchSpec {}, send(.Toggle(fid.clone())))
+                    raktui.words(mut v, t, "lbl", f.label, raktui.WordsSpec { size: .Sm })
+                }
+                if problem.len() > 0 {
+                    raktui.words(mut v, t, "err", problem, raktui.WordsSpec { size: .Xs, ink: .Tone(.Critical) })
+                } else if f.hint.len() > 0 {
+                    raktui.words(mut v, t, "h", f.hint, raktui.WordsSpec { size: .Xs, ink: .Muted })
+                }
+            }
+        }
+    }
+}
+
+/// Renders a complete validated form from `FormDslState` with automatic 1- or 2-column layout,
+/// inline per-field validation errors, submission summary banner, and Reset / Submit actions.
+pub fn form_dsl<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: FormDslState,
+    spec: FormDslSpec,
+    send: |move FormDslEvent| -> Msg,
+) {
+    let errs = state.errors()
+    let box_s = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: if spec.framed { 1.0 } else { 0.0 }
+        border: if spec.framed { .Some(t.line()) } else { .None }
+        radius: if spec.framed { 10.0 } else { 0.0 }
+    })
+    let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+
+    v.col(key, ui.Box { style: box_s, w: .Fill, h: .Hug, pad: ui.Insets.all(if spec.framed { 20.0 } else { 0.0 }), gap: 14.0 }) { v =>
+        if spec.title.len() > 0 {
+            v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { v =>
+                v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                    raktui.heading(mut v, t, "t", .Md, spec.title)
+                    if state.submitted && errs.len() > 0 {
+                        raktui.badge(mut v, t, "eb", "${errs.len()} to fix", raktui.BadgeSpec { tone: .Critical, dot: true })
+                    } else if state.valid_submit {
+                        raktui.badge(mut v, t, "ok", "Valid", raktui.BadgeSpec { tone: .Good, dot: true })
+                    }
+                }
+                if spec.subtitle.len() > 0 {
+                    raktui.words(mut v, t, "sub", spec.subtitle, raktui.WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap })
+                }
+            }
+            v.rect("hr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+        }
+
+        if state.valid_submit && spec.success_title.len() > 0 {
+            raktui.callout(mut v, t, "ok-call", raktui.CalloutSpec { tone: .Good, title: spec.success_title.clone(), said: spec.success_body.clone() }, .None)
+        } else if state.submitted && errs.len() > 0 {
+            raktui.callout(mut v, t, "err-call", raktui.CalloutSpec {
+                tone: .Critical
+                title: "Check ${errs.len()} highlighted ${if errs.len() == 1 { "field" } else { "fields" }}"
+                said: errs[0].1.clone()
+            }, .None)
+        }
+
+        // Render fields in 1 or 2 columns, respecting `full_width` and Radio/Check/Switch full-row placement
+        let i: u64 = 0
+        let n = state.fields.len()
+        while i < n {
+            let f = state.fields[i]
+            let is_wide = spec.columns <= 1 || f.full_width || (f.kind is .Radio { .. }) || (f.kind is .Check { .. }) || (f.kind is .Switch { .. })
+            if is_wide || i + 1 >= n {
+                let p0 = state.problem(f.id)
+                render_form_field(mut v, t, f, p0, send)
+                i += 1
+            } else {
+                let f2 = state.fields[i + 1]
+                let f2_wide = f2.full_width || (f2.kind is .Radio { .. }) || (f2.kind is .Check { .. }) || (f2.kind is .Switch { .. })
+                if f2_wide {
+                    let p0 = state.problem(f.id)
+                    render_form_field(mut v, t, f, p0, send)
+                    i += 1
+                } else {
+                    let p0 = state.problem(f.id)
+                    let p1 = state.problem(f2.id)
+                    v.row("pair-$i", ui.Box { w: .Fill, h: .Hug, gap: 14.0, align: .Start }) { v =>
+                        v.col("l", ui.Box { w: .Fill, h: .Hug }) { v => render_form_field(mut v, t, f, p0, send) }
+                        v.col("r", ui.Box { w: .Fill, h: .Hug }) { v => render_form_field(mut v, t, f2, p1, send) }
+                    }
+                    i += 2
+                }
+            }
+        }
+
+        v.rect("fr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+        v.row("actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+            raktui.words(mut v, t, "st", if state.dirty { "Unsaved changes" } else { "All fields synchronized" }, raktui.WordsSpec { size: .Xs, ink: .Muted })
+            v.row("btns", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                if spec.show_reset {
+                    raktui.button(mut v, t, "reset", spec.reset_label, raktui.ButtonSpec { size: .Sm, variant: .Ghost }, send(.Reset))
+                }
+                raktui.button(mut v, t, "submit", spec.submit_label, raktui.ButtonSpec { size: .Sm, variant: .Primary }, send(.Submit))
+            }
+        }
+    }
+}

@@ -1,0 +1,104 @@
+/// Tests for Tier 2 declarative Form & Validation DSL (`FormDslState`, `FormRule`, `FormDslEvent`, and `form_dsl`).
+namespace raktui.form_dsl_tests
+
+fn sample_form() -> raktui.FormDslState {
+    raktui.FormDslState.of([
+        raktui.FormField {
+            id: "name", label: "Crew Lead", required: true
+            rules: [.Required("Tell us who is asking."), .MinLen { n: 2, msg: "At least 2 characters." }]
+            kind: .Text { placeholder: "Ada Lovelace" }
+        }
+        raktui.FormField {
+            id: "email", label: "Email", required: true
+            rules: [.Required("Email is required."), .Email("Enter a valid email address.")]
+            kind: .Email {}
+        }
+        raktui.FormField {
+            id: "phone", label: "Phone"
+            rules: [.Phone("Enter at least 10 digits.")]
+            kind: .Masked { mask: .Phone }
+        }
+        raktui.FormField {
+            id: "crew", label: "Crew Size", required: true
+            rules: [.Range { min: 1.0, max: 12.0, msg: "Between 1 and 12 crew members." }]
+            kind: .Number { value: "4", min: "1", max: "12" }
+        }
+        raktui.FormField {
+            id: "shift", label: "Shift", required: true
+            rules: [.Required("Choose a shift.")]
+            kind: .Radio { options: [("Morning", "07:00"), ("Afternoon", "13:00"), ("Night", "21:00")] }
+        }
+        raktui.FormField {
+            id: "agree", label: "Site safety verified", required: true
+            rules: [.Checked("Confirm site safety before booking.")]
+            kind: .Check {}
+        }
+    ])
+}
+
+test "FormDslState validates Required, Email, MinLen, Phone, Range, Checked, and Reset cleanly" {
+    let s = sample_form()
+    // Before touch/submit, visible problem() is empty even though errors() finds 4 missing fields
+    assert s.problem("name") == ""
+    assert s.errors().len() == 4
+    assert !s.is_valid()
+
+    // Submit with invalid fields fails and exposes inline errors
+    assert !s.take(.Submit)
+    assert s.submitted && !s.valid_submit
+    assert s.problem("name") == "Tell us who is asking."
+    assert s.problem("email") == "Email is required."
+
+    // Bad email & short phone & out-of-range crew trigger specific rule messages
+    let _ = s.take(.SetText { id: "name", text: "Ada Lovelace" })
+    let _ = s.take(.SetText { id: "email", text: "not-an-email" })
+    let _ = s.take(.SetText { id: "phone", text: "555-12" })
+    let _ = s.take(.SetText { id: "crew", text: "20" })
+    assert s.problem("name") == ""
+    assert s.problem("email") == "Enter a valid email address."
+    assert s.problem("phone") == "Enter at least 10 digits."
+    assert s.problem("crew") == "Between 1 and 12 crew members."
+
+    // Fixing all fields makes Submit return true
+    let _ = s.take(.SetText { id: "email", text: "ada@example.com" })
+    let _ = s.take(.SetText { id: "phone", text: "4155550199" })
+    let _ = s.take(.SetText { id: "crew", text: "6" })
+    let _ = s.take(.Pick { id: "shift", ix: 1 })
+    let _ = s.take(.Toggle("agree"))
+    assert s.text("email") == "ada@example.com"
+    assert s.choice("shift") == .Some(1)
+    assert s.checked("agree")
+    assert s.take(.Submit)
+    assert s.valid_submit && s.is_valid()
+
+    // Reset restores defaults and clears submitted/dirty flags
+    let _ = s.take(.Reset)
+    assert s.text("name") == "" && s.text("crew") == "4"
+    assert !s.submitted && !s.dirty && !s.valid_submit
+}
+
+struct FormDslApp { t: raktui.Theme, st: raktui.FormDslState }
+
+fn draw_form_dsl(a: FormDslApp, mut v: ui.View<raktui.FormDslEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
+        raktui.form_dsl(
+            mut v, a.t, "f", a.st,
+            raktui.FormDslSpec { title: "Book a Crew", subtitle: "Declarative Tier 2 Form DSL", submit_label: "Book Crew" },
+        ) { move ev => ev }
+    }
+}
+
+test "form_dsl renders 2-column validated form with inline error callout headless" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = sample_form()
+        let _ = st.take(.SetText { id: "name", text: "Ada Lovelace" })
+        let _ = st.take(.SetText { id: "email", text: "ada@invalid" })
+        let _ = st.take(.Submit)
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.FormDslEvent>(820.0, 620.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(FormDslApp { t, st }, mut sh, ui.OutlineText {}, draw_form_dsl)
+        assert sc.node_count() > 40
+    }
+}
