@@ -21,7 +21,7 @@ A model is told which parts there are. It chooses among them, fills them in and 
 part: there is no way to send colours, sizes, pictures, code or HTML. What it can make goes in three steps.
 
 1. **It combines the library's parts.** `words`, `heading`, `stats`, `bars`, `lines`, `donut`, `gauge`, `table`, `list`, `facts`,
-   `callout`, `progress`, `timeline`, `diagram`, `diff` and `code` show something. `card`, `columns` and `tabs` hold other parts. `field`, `area`, `choice`,
+   `callout`, `progress`, `timeline`, `diagram` (rendered natively via `drawn_answer_diagrams` / `drawn_answer_with_diagrams`), `diff` and `code` show something. `card`, `columns` and `tabs` hold other parts. `field`, `area`, `choice`,
    `select`, `check`, `switch`, `slider`, `date` and `buttons` ask for something.
 2. **It uses parts of your app**, which you draw: a donor, an order, a map of your warehouse.
 3. **It names blocks of its own**: a few parts it needs again and again, described once with gaps for the data. A block is still
