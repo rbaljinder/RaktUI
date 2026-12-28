@@ -1,104 +1,134 @@
-/// Tests for Tier 2 declarative Form & Validation DSL (`FormDslState`, `FormRule`, `FormDslEvent`, and `form_dsl`).
+/// Tests for idiomatic Blood typed scoped Form<Msg> builder (`FormChecks`, `FormStatus`, `FormSpec`, `form_scope`).
 namespace raktui.form_dsl_tests
 
-fn sample_form() -> raktui.FormDslState {
-    raktui.FormDslState.of([
-        raktui.FormField {
-            id: "name", label: "Crew Lead", required: true
-            rules: [.Required("Tell us who is asking."), .MinLen { n: 2, msg: "At least 2 characters." }]
-            kind: .Text { placeholder: "Ada Lovelace" }
-        }
-        raktui.FormField {
-            id: "email", label: "Email", required: true
-            rules: [.Required("Email is required."), .Email("Enter a valid email address.")]
-            kind: .Email {}
-        }
-        raktui.FormField {
-            id: "phone", label: "Phone"
-            rules: [.Phone("Enter at least 10 digits.")]
-            kind: .Masked { mask: .Phone }
-        }
-        raktui.FormField {
-            id: "crew", label: "Crew Size", required: true
-            rules: [.Range { min: 1.0, max: 12.0, msg: "Between 1 and 12 crew members." }]
-            kind: .Number { value: "4", min: "1", max: "12" }
-        }
-        raktui.FormField {
-            id: "shift", label: "Shift", required: true
-            rules: [.Required("Choose a shift.")]
-            kind: .Radio { options: [("Morning", "07:00"), ("Afternoon", "13:00"), ("Night", "21:00")] }
-        }
-        raktui.FormField {
-            id: "agree", label: "Site safety verified", required: true
-            rules: [.Checked("Confirm site safety before booking.")]
-            kind: .Check {}
-        }
-    ])
+fn default_bags() -> Vec<(str, str)> { [("O-", "8"), ("A+", "4")] }
+
+struct DriveDraft {
+    hospital: str = "Mercy General"
+    email: str = "bad-email"
+    phone: str = "4155550199"
+    units: str = "12"
+    window: u64 = 0
+    siren_code: str = ""
+    bags: Vec<(str, str)> = default_bags()
+    agree: bool = false
 }
 
-test "FormDslState validates Required, Email, MinLen, Phone, Range, Checked, and Reset cleanly" {
-    let s = sample_form()
-    // Before touch/submit, visible problem() is empty even though errors() finds 4 missing fields
-    assert s.problem("name") == ""
-    assert s.errors().len() == 4
-    assert !s.is_valid()
-
-    // Submit with invalid fields fails and exposes inline errors
-    assert !s.take(.Submit)
-    assert s.submitted && !s.valid_submit
-    assert s.problem("name") == "Tell us who is asking."
-    assert s.problem("email") == "Email is required."
-
-    // Bad email & short phone & out-of-range crew trigger specific rule messages
-    let _ = s.take(.SetText { id: "name", text: "Ada Lovelace" })
-    let _ = s.take(.SetText { id: "email", text: "not-an-email" })
-    let _ = s.take(.SetText { id: "phone", text: "555-12" })
-    let _ = s.take(.SetText { id: "crew", text: "20" })
-    assert s.problem("name") == ""
-    assert s.problem("email") == "Enter a valid email address."
-    assert s.problem("phone") == "Enter at least 10 digits."
-    assert s.problem("crew") == "Between 1 and 12 crew members."
-
-    // Fixing all fields makes Submit return true
-    let _ = s.take(.SetText { id: "email", text: "ada@example.com" })
-    let _ = s.take(.SetText { id: "phone", text: "4155550199" })
-    let _ = s.take(.SetText { id: "crew", text: "6" })
-    let _ = s.take(.Pick { id: "shift", ix: 1 })
-    let _ = s.take(.Toggle("agree"))
-    assert s.text("email") == "ada@example.com"
-    assert s.choice("shift") == .Some(1)
-    assert s.checked("agree")
-    assert s.take(.Submit)
-    assert s.valid_submit && s.is_valid()
-
-    // Reset restores defaults and clears submitted/dirty flags
-    let _ = s.take(.Reset)
-    assert s.text("name") == "" && s.text("crew") == "4"
-    assert !s.submitted && !s.dirty && !s.valid_submit
+fn DriveDraft.check(d: DriveDraft) -> raktui.FormChecks {
+    let c = raktui.FormChecks {}
+    c.req("hospital", d.hospital, "Hospital is required.")
+    c.min_len("hospital", d.hospital, 3, "At least 3 characters.")
+    c.req("email", d.email, "Email is required.")
+    c.email("email", d.email, "Enter a valid work email.")
+    c.phone("phone", d.phone, "10-digit phone required.")
+    if d.window == 0 {
+        c.req("siren_code", d.siren_code, "STAT dispatch requires an auth code.")
+    }
+    c.must("agree", d.agree, "Verify cold-chain before dispatch.")
+    c
 }
 
-struct FormDslApp { t: raktui.Theme, st: raktui.FormDslState }
+@derive(Eq, Show)
+enum DriveMsg {
+    SetHospital(str)
+    SetEmail(str)
+    SetPhone(str)
+    SetUnits(str)
+    PickWindow(u64)
+    SetSiren(str)
+    AddBag
+    RemoveBag(u64)
+    ToggleAgree
+    Save
+    Reset
+}
 
-fn draw_form_dsl(a: FormDslApp, mut v: ui.View<raktui.FormDslEvent>) {
-    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
-        raktui.form_dsl(
-            mut v, a.t, "f", a.st,
-            raktui.FormDslSpec { title: "Book a Crew", subtitle: "Declarative Tier 2 Form DSL", submit_label: "Book Crew" },
-        ) { move ev => ev }
+struct FormApp {
+    t: raktui.Theme
+    draft: DriveDraft
+    status: raktui.FormStatus
+}
+
+fn draw_drive_form(a: FormApp, mut v: ui.View<DriveMsg>) {
+    let checks = a.draft.check()
+    raktui.form_scope(mut v, a.t, "drive", raktui.FormSpec {
+        title: "Schedule Blood Drive"
+        subtitle: "Typed Blood struct + scoped Form<Msg> builder."
+        submit_label: "Save Drive"
+        submitting_label: "Saving..."
+    }, checks, a.status, .Save, .Reset) { f =>
+        f.steps(["Clinic", "Cold Storage", "Dispatch"], 1)
+        f.pair { f =>
+            f.text("hospital", "Hospital", a.draft.hospital, "Hospital name", "", true) { move s => .SetHospital(move s) }
+            f.email("email", "Dispatcher Email", a.draft.email, "you@hospital.org", "", true) { move s => .SetEmail(move s) }
+        }
+        f.pair { f =>
+            f.masked("phone", "Emergency Phone", raktui.Mask.Phone, a.draft.phone) { move s => .SetPhone(move s) }
+            f.number("units", "O- Units", a.draft.units, "1", "50") { move s => .SetUnits(move s) }
+        }
+        f.radio("window", "Delivery Window", [("STAT (< 20m)", "Siren clearance"), ("Standard", "2-hour route")], .Some(a.draft.window)) { ix => .PickWindow(ix) }
+        if a.draft.window == 0 {
+            f.text("siren_code", "STAT Siren Auth Code", a.draft.siren_code, "AUTH-404", "", true) { move s => .SetSiren(move s) }
+        }
+        f.section("BLOOD BAGS (${a.draft.bags.len()})") { f =>
+            for i in 0..a.draft.bags.len() {
+                let (grp, cnt) = a.draft.bags[i]
+                f.row { u =>
+                    u.badge(grp, .Accent)
+                    u.words("$cnt units")
+                    u.spacer()
+                    u.ghost("Remove", .RemoveBag(i))
+                }
+            }
+            f.soft("Add Blood Group", .AddBag)
+        }
+        f.check("agree", "Cold-chain verified", a.draft.agree, .ToggleAgree)
     }
 }
 
-test "form_dsl renders 2-column validated form with inline error callout headless" {
+test "FormChecks validates conditional rules and FormStatus handles submit, server conflicts, and auto-clear" {
+    let d = DriveDraft {}
+    let st = raktui.FormStatus {}
+
+    // Initial draft has invalid email, missing conditional STAT siren_code, and unchecked agree
+    let c1 = d.check()
+    assert !c1.is_valid() && c1.count() == 3
+    assert !st.try_submit(c1)
+    assert st.problem(c1, "email") == "Enter a valid work email."
+    assert st.problem(c1, "siren_code") == "STAT dispatch requires an auth code."
+
+    // Switching window to Standard removes the conditional siren_code requirement automatically
+    d.window = 1
+    d.email = "dispatch@mercy.org"
+    d.agree = true
+    let c2 = d.check()
+    assert c2.is_valid() && st.try_submit(c2)
+
+    // In-flight submit + backend server conflict + auto-clear on touch
+    st.begin_submit()
+    assert st.submitting && !st.try_submit(c2)
+    st.finish_error("Conflict saving drive.")
+    st.set_server_error("email", "Already booked on active route #204.")
+    assert st.problem(c2, "email") == "Already booked on active route #204."
+    st.touch("email")
+    assert st.problem(c2, "email") == "" && st.banner_error == ""
+
+    // Successful save clears dirty and stores notice
+    st.begin_submit()
+    st.finish_ok("Drive #408 scheduled.")
+    assert !st.submitting && !st.dirty && st.saved_notice == "Drive #408 scheduled."
+}
+
+test "Typed scoped Form<Msg> renders 2-col pairs, conditional fields, dynamic repeaters, and inline errors headless" {
     provide { std.sys.Host } {
         let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
-        let st = sample_form()
-        let _ = st.take(.SetText { id: "name", text: "Ada Lovelace" })
-        let _ = st.take(.SetText { id: "email", text: "ada@invalid" })
-        let _ = st.take(.Submit)
+        let d = DriveDraft {}
+        let st = raktui.FormStatus {}
+        let _ = st.try_submit(d.check())
         let sh = ui.Window.headless(.Light)
-        let sc = ui.Scene.new<raktui.FormDslEvent>(820.0, 620.0)
+        let sc = ui.Scene.new<DriveMsg>(860.0, 740.0)
         sc.prefer(.Instant)
-        let _ = sc.step_with(FormDslApp { t, st }, mut sh, ui.OutlineText {}, draw_form_dsl)
-        assert sc.node_count() > 40
+        let _ = sc.step_with(FormApp { t, draft: d, status: st }, mut sh, ui.OutlineText {}, draw_drive_form)
+        assert sc.node_count() > 45
     }
 }

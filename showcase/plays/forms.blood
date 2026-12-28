@@ -13,44 +13,40 @@ pub struct State {
     tried: bool = false
     saving: bool = false
     saved: bool = false
-    dsl_form: raktui.FormDslState = seed_dsl_form()
+    draft: CrewDraft = CrewDraft {}
+    form_status: raktui.FormStatus = seed_form_status()
 }
 
-fn seed_dsl_form() -> raktui.FormDslState {
-    let s = raktui.FormDslState.of([
-        raktui.FormField {
-            id: "name", label: "Crew Lead", required: true
-            rules: [.Required("Tell us who is asking.")]
-            kind: .Text { value: "Ada Lovelace", placeholder: "Full name" }
-        }
-        raktui.FormField {
-            id: "email", label: "Contact Email", required: true
-            rules: [.Required("Email is required."), .Email("Must be a valid email (e.g. ada@example.com).")]
-            kind: .Email { value: "ada@invalid" }
-        }
-        raktui.FormField {
-            id: "phone", label: "Phone"
-            rules: [.Phone("Enter at least 10 digits.")]
-            kind: .Masked { mask: .Phone, value: "4155550199" }
-        }
-        raktui.FormField {
-            id: "crew", label: "Crew Size", required: true
-            rules: [.Range { min: 1.0, max: 12.0, msg: "Choose between 1 and 12." }]
-            kind: .Number { value: "4", min: "1", max: "12" }
-        }
-        raktui.FormField {
-            id: "shift", label: "Preferred Shift", required: true
-            rules: [.Required("Pick a shift window.")]
-            kind: .Radio { options: [("Morning", "07:00 – 13:00"), ("Afternoon", "13:00 – 19:00"), ("Night", "19:00 – 01:00")], chosen: .Some(0) }
-        }
-        raktui.FormField {
-            id: "agree", label: "Site safety checklist verified", required: true
-            rules: [.Checked("Verify site safety before dispatch.")]
-            kind: .Check { checked: true }
-        }
-    ])
-    let _ = s.take(.Submit)
-    s
+fn default_crew_bags() -> Vec<(str, str)> { [("O- Negative", "8"), ("A+ Positive", "4")] }
+
+struct CrewDraft {
+    lead: str = "Ada Lovelace"
+    email: str = "ada@invalid"
+    phone: str = "4155550199"
+    crew: str = "4"
+    shift: u64 = 0
+    siren_code: str = "STAT-904"
+    bags: Vec<(str, str)> = default_crew_bags()
+    agree: bool = true
+}
+
+fn CrewDraft.check(d: CrewDraft) -> raktui.FormChecks {
+    let c = raktui.FormChecks {}
+    c.req("lead", d.lead, "Tell us who is leading the crew.")
+    c.req("email", d.email, "Email is required.")
+    c.email("email", d.email, "Must be a valid email (e.g. ada@example.com).")
+    c.phone("phone", d.phone, "Enter at least 10 digits.")
+    if d.shift == 0 {
+        c.req("siren_code", d.siren_code, "Morning STAT shifts require a clearance code.")
+    }
+    c.must("agree", d.agree, "Verify site safety before dispatch.")
+    c
+}
+
+fn seed_form_status() -> raktui.FormStatus {
+    let st = raktui.FormStatus {}
+    let _ = st.try_submit(CrewDraft {}.check())
+    st
 }
 
 @derive(Show)
@@ -62,7 +58,17 @@ pub enum Msg {
     Group(raktui.Picked)
     Note(raktui.Draft)
     Eaten
-    Dsl(raktui.FormDslEvent)
+    CrewLead(str)
+    CrewEmail(str)
+    CrewPhone(str)
+    CrewSize(str)
+    CrewShift(u64)
+    CrewSiren(str)
+    CrewAddBag
+    CrewRemoveBag(u64)
+    CrewAgree
+    CrewSave
+    CrewReset
     Send
     Sent
     Back
@@ -84,7 +90,29 @@ pub fn on(mut s: State, mut _t: raktui.Theme, mut now: bloodpanel.Values, msg: M
         }
         .Note(d) => { s.note = d.clone() }
         .Eaten => { s.eaten = !s.eaten }
-        .Dsl(ev) => { let _ = s.dsl_form.take(ev.clone()); return }
+        .CrewLead(t) => { s.draft.lead = t.clone(); s.form_status.touch("lead"); return }
+        .CrewEmail(t) => { s.draft.email = t.clone(); s.form_status.touch("email"); return }
+        .CrewPhone(t) => { s.draft.phone = t.clone(); s.form_status.touch("phone"); return }
+        .CrewSize(t) => { s.draft.crew = t.clone(); s.form_status.touch("crew"); return }
+        .CrewShift(ix) => { s.draft.shift = ix; s.form_status.touch("shift"); return }
+        .CrewSiren(t) => { s.draft.siren_code = t.clone(); s.form_status.touch("siren_code"); return }
+        .CrewAddBag => { s.draft.bags.push(("B- Negative", "2")); s.form_status.touch("bags"); return }
+        .CrewRemoveBag(ix) => {
+            let next: Vec<(str, str)> = []
+            for i in 0..s.draft.bags.len() { if i != ix { next.push(s.draft.bags[i].clone()) } }
+            s.draft.bags = move next
+            s.form_status.touch("bags")
+            return
+        }
+        .CrewAgree => { s.draft.agree = !s.draft.agree; s.form_status.touch("agree"); return }
+        .CrewSave => {
+            let checks = s.draft.check()
+            if s.form_status.try_submit(checks) {
+                s.form_status.finish_ok("Crew booked for ${s.draft.lead} (${s.draft.bags.len()} blood groups).")
+            }
+            return
+        }
+        .CrewReset => { s.draft = CrewDraft {}; s.form_status.reset(); return }
         .Send => {
             s.tried = true
             s.saved = false
@@ -136,16 +164,48 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
     match now.story {
         "forms/form" => v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(24.0) }) { v => v.col("in", ui.Box { max_w: 640.0, gap: 16.0 }) { v => whole(mut v, t, s, now) } }
         "forms/dsl" => v.scroll("page", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.all(20.0) }) { v =>
-            v.col("in", ui.Box { max_w: 680.0 }) { v =>
-                raktui.form_dsl(
-                    mut v, t, "dsl-form", s.dsl_form,
-                    raktui.FormDslSpec {
-                        title: "Book a Crew"
-                        subtitle: "Tier 2 Form DSL — zero per-field Msg variants or manual validation keys"
-                        submit_label: "Book Crew"
-                        columns: if now.on("two_columns") { 2 } else { 1 }
-                    },
-                ) { move ev => .Dsl(move ev) }
+            v.col("in", ui.Box { max_w: 720.0 }) { v =>
+                let checks = s.draft.check()
+                raktui.form_scope(mut v, t, "dsl-form", raktui.FormSpec {
+                    title: "Book a Crew"
+                    subtitle: "Idiomatic Blood typed struct + scoped Form<Msg> — conditional fields, repeaters, live validation"
+                    submit_label: "Book Crew"
+                    submitting_label: "Booking..."
+                }, checks, s.form_status, .CrewSave, .CrewReset) { f =>
+                    f.steps(["Crew", "Cold-Chain", "Dispatch"], 1)
+                    if now.on("two_columns") {
+                        f.pair { f =>
+                            f.text("lead", "Crew Lead", s.draft.lead, "Full name", "", true) { move x => .CrewLead(move x) }
+                            f.email("email", "Contact Email", s.draft.email, "ada@example.com", "", true) { move x => .CrewEmail(move x) }
+                        }
+                        f.pair { f =>
+                            f.masked("phone", "Phone", .Phone, s.draft.phone) { move x => .CrewPhone(move x) }
+                            f.number("crew", "Crew Size", s.draft.crew, "1", "12", "", true) { move x => .CrewSize(move x) }
+                        }
+                    } else {
+                        f.text("lead", "Crew Lead", s.draft.lead, "Full name", "", true) { move x => .CrewLead(move x) }
+                        f.email("email", "Contact Email", s.draft.email, "ada@example.com", "", true) { move x => .CrewEmail(move x) }
+                        f.masked("phone", "Phone", .Phone, s.draft.phone) { move x => .CrewPhone(move x) }
+                        f.number("crew", "Crew Size", s.draft.crew, "1", "12", "", true) { move x => .CrewSize(move x) }
+                    }
+                    f.radio("shift", "Preferred Shift", [("Morning STAT", "07:00 – 13:00"), ("Afternoon", "13:00 – 19:00"), ("Night", "19:00 – 01:00")], .Some(s.draft.shift), "", true) { ix => .CrewShift(ix) }
+                    if s.draft.shift == 0 {
+                        f.text("siren_code", "STAT Clearance Code", s.draft.siren_code, "STAT-904", "Shown only for Morning STAT shifts", true) { move x => .CrewSiren(move x) }
+                    }
+                    f.section("BLOOD BAGS (${s.draft.bags.len()})") { f =>
+                        for i in 0..s.draft.bags.len() {
+                            let (grp, cnt) = s.draft.bags[i]
+                            f.row { u =>
+                                u.badge(grp, .Accent)
+                                u.words("$cnt units")
+                                u.spacer()
+                                u.ghost("Remove", .CrewRemoveBag(i))
+                            }
+                        }
+                        f.soft("+ Add Blood Group", .CrewAddBag)
+                    }
+                    f.check("agree", "Site safety checklist verified", s.draft.agree, .CrewAgree)
+                }
             }
         }
         "forms/section" => showcase.middle(mut v, 0.0) { v =>
@@ -309,19 +369,22 @@ fn review_story() -> bloodpanel.Story {
 fn form_dsl_story() -> bloodpanel.Story {
     bloodpanel.Story {
         id: "forms/dsl"
-        title: "Form DSL"
-        about: "Tier 2 declarative form and validation builder with zero per-field Msg variants or manual error wiring."
+        title: "Scoped Form Builder"
+        about: "Idiomatic Blood typed struct + scoped Form<Msg> builder with 2-col pairs, conditional fields (`if`), dynamic repeaters (`for`), and live client/server validation."
         w: 780.0
-        h: 700.0
+        h: 1040.0
         controls: [bloodpanel.toggle("two_columns", true)]
         source: """
-            // One FormDslState + one Msg.Dsl(raktui.FormDslEvent) handles every field & validator:
-            raktui.form_dsl(mut v, t, "f", s.form, raktui.FormDslSpec { title: "Book a Crew", columns: 2 }) { move ev => .Dsl(move ev) }
-
-            // In `on`:
-            if s.form.take(ev) { save(s.form.text("name"), s.form.text("email")) }
+            let checks = s.draft.check()
+            raktui.form_scope(mut v, t, "f", raktui.FormSpec { title: "Book a Crew" }, checks, s.status, .Save, .Reset) { f =>
+                f.pair { f =>
+                    f.text("lead", "Crew Lead", s.draft.lead, required: true) { move x => .CrewLead(move x) }
+                    f.email("email", "Contact Email", s.draft.email, required: true) { move x => .CrewEmail(move x) }
+                }
+                if s.draft.shift == 0 { f.text("siren_code", "STAT Code", s.draft.siren_code) { move x => .CrewSiren(move x) } }
+            }
             """
-        notes: "Attach declarative `FormRule` validators (`Required`, `Email`, `MinLen`, `Phone`, `IsoDate`, `Range`, `Checked`) right on each `FormField` definition."
+        notes: "Your draft lives in a plain typed Blood struct—zero stringly-typed `text(\"email\")` lookups, full cross-field validation via `FormChecks`, and native Blood `if`/`for`/`match` inside `{ f => ... }`."
     }
 }
 
