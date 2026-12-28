@@ -1,0 +1,86 @@
+/// Tests for code_editor Find & Replace, active-line & matching bracket highlight, and minimap strip.
+namespace raktui.code_editor_pro_tests
+
+test "code_matches and replace helpers handle case sensitivity and replace all" {
+    let d = raktui.Draft { text: "SELECT id FROM drives WHERE Drives.open = 1" }
+    let ci = raktui.code_matches(d.text, "drives", false)
+    assert ci.len() == 2
+    let cs = raktui.code_matches(d.text, "drives", true)
+    assert cs.len() == 1
+    let sel = raktui.code_select_match(d, "drives", false, 1)
+    assert d.text[sel.from()..sel.to()] == "Drives"
+    let one = raktui.code_replace_one(d, "drives", "camps", false, 0)
+    assert one.text == "SELECT id FROM camps WHERE Drives.open = 1"
+    let all = raktui.code_replace_all(d, "drives", "camps", false)
+    assert all.text == "SELECT id FROM camps WHERE camps.open = 1"
+    // Multi-byte UTF-8 characters (minus sign, em-dash, ellipsis) never trap on slice boundaries.
+    let utf = raktui.Draft { text: "O− runs out — check Drives…" }
+    let uh = raktui.code_matches(utf.text, "drives", false)
+    assert uh.len() == 1
+    let usel = raktui.code_select_match(utf, "drives", false, 0)
+    assert utf.text[usel.from()..usel.to()] == "Drives"
+}
+
+test "code_matching_bracket balances nested parentheses, brackets, and braces" {
+    let s = "fn f(a: [i32]) { return (a[0] + 1) }"
+    // Outer '(' at index 4 matches ')' at index 13.
+    assert raktui.code_matching_bracket(s, 4) == .Some((4, 13))
+    // Caret right after ')' at index 14 also matches (4, 13).
+    assert raktui.code_matching_bracket(s, 14) == .Some((4, 13))
+    // Inner '[' at index 8 matches ']' at index 12.
+    assert raktui.code_matching_bracket(s, 8) == .Some((8, 12))
+    // Outer '{' at index 15 matches '}' at index 35.
+    assert raktui.code_matching_bracket(s, 15) == .Some((15, 35))
+    // Unbalanced returns None.
+    assert raktui.code_matching_bracket("fn broken(", 9) == .None
+}
+
+enum Msg { Edit(raktui.CodeEdit) }
+
+struct EdApp { t: raktui.Theme, code: raktui.CodeState }
+
+fn draw_ed(a: EdApp, mut v: ui.View<Msg>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
+        raktui.code_editor(
+            mut v, a.t, "ed", raktui.FieldFrame {}, a.code,
+            raktui.CodeSpec { language: "sql", filename: "q.sql", minimap: true, searchable: true },
+            { move e => .Edit(move e) }
+        ) { _v => }
+    }
+}
+
+fn on_ed(mut a: EdApp, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    if msg is .Edit(.State(st)) { a.code = st }
+    cmds
+}
+
+test "Ctrl+F opens Find bar, Escape closes it, and minimap strip renders" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = raktui.CodeState.of("SELECT COUNT(*)\nFROM drives\nWHERE (status = 'open')\nORDER BY drives.day;")
+        let app = EdApp { t, code: st }
+        let w = ui.Scene.open<Msg>(256u64, 720.0, 420.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        for _ in 0..3 {
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_ed)
+            let _ = app.t.follow(w)
+            w.invalidate()
+        }
+        // Minimap renders in body.
+        let map_id = ui.key("page").child("ed").child("editor").child("in").child("body").child("map-slot").child("minimap").child("overview")
+        assert w.rect_of(map_id) is .Some(mr) && mr.w >= 60.0
+        // Focus code input and press Ctrl+F -> find_open becomes true.
+        let input_id = raktui.code_input(ui.key("page"), "ed", false)
+        w.input_with(mut app, .Focus { id: input_id }, draw_ed, on_ed)
+        w.input_with(mut app, .Key { key: .Char { ch: 'f' }, mods: ui.Mods { ctrl: true } }, draw_ed, on_ed)
+        assert app.code.find_open
+        // Render with find bar open and confirm it has layout bounds.
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_ed)
+        let fb_id = ui.key("page").child("ed").child("editor").child("in").child("findbar").child("wrap")
+        assert w.rect_of(fb_id) is .Some(fr) && fr.h > 24.0
+        // Escape closes find bar without setting leaving.
+        w.input_with(mut app, .Key { key: .Escape }, draw_ed, on_ed)
+        assert !app.code.find_open && !app.code.leaving
+    }
+}
