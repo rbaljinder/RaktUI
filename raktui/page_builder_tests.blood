@@ -1,0 +1,86 @@
+/// Tests for Puck-style visual page builder (`PageBuilderState`, Undo/Redo, JSONL + Blood codegen, and `page_builder`).
+namespace raktui.page_builder_tests
+
+fn sample_page() -> raktui.PageBuilderState {
+    raktui.PageBuilderState {
+        page_title: "Release Readiness"
+        selected: .Some("b3")
+        next_id: 6
+        blocks: [
+            raktui.PageBlock { id: "b1", kind: .Heading, title: "Q4 Release Readiness", note: "Live operational overview · updated 2m ago" }
+            raktui.PageBlock { id: "b2", kind: .Stats, title: "KPIs", items: [("Services", "14/14"), ("Error Rate", "0.02%"), ("P95", "18 ms")] }
+            raktui.PageBlock { id: "b3", kind: .Callout, title: "Canary Healthy", body: "All 6 regions passed smoke checks with zero regressions.", tone: .Good }
+            raktui.PageBlock { id: "b4", kind: .Progress, title: "Rollout Progress", value: 80.0, max: 100.0, tone: .Info }
+            raktui.PageBlock { id: "b5", kind: .Buttons, primary_label: "Promote to 100%", secondary_label: "Rollback" }
+        ]
+    }
+}
+
+test "PageBuilderState inserts, reorders, duplicates, deletes, edits props, and Undo/Redo restores cleanly" {
+    let s = sample_page()
+    assert s.blocks.len() == 5
+
+    // Add block inserts right after selected ("b3" at index 2 -> index 3)
+    s.take(.AddBlock(.Code))
+    assert s.blocks.len() == 6 && s.blocks[3].kind == .Code
+
+    // MoveUp swaps index 3 and 2
+    let cid = s.blocks[3].id.clone()
+    s.take(.MoveUp(cid.clone()))
+    assert s.blocks[2].id == cid
+
+    // Property edit updates title
+    s.take(.SetTitle { id: cid.clone(), text: "rollout.blood" })
+    assert s.blocks[2].title == "rollout.blood"
+
+    // Undo reverts title edit, then Undo reverts MoveUp, then Redo restores MoveUp
+    s.take(.Undo)
+    assert s.blocks[2].title == "deploy.blood"
+    s.take(.Undo)
+    assert s.blocks[3].id == cid
+    s.take(.Redo)
+    assert s.blocks[2].id == cid
+
+    // Duplicate & Delete
+    s.take(.Duplicate(cid.clone()))
+    assert s.blocks.len() == 7
+    s.take(.Delete(cid.clone()))
+    assert s.blocks.len() == 6
+}
+
+test "PageBuilderState exports zero-problem DrawnAnswer JSONL and runnable Blood source code" {
+    let s = sample_page()
+    // Also add Bars and Text so every supported kind is validated against DrawnAnswer schema
+    s.take(.AddBlock(.Bars))
+    s.take(.AddBlock(.Text))
+    s.take(.AddBlock(.Code))
+
+    let jsonl = s.to_jsonl()
+    let ans = raktui.DrawnAnswer.of(jsonl)
+    assert ans.parts.len() == 8
+    assert ans.problems().len() == 0
+
+    let blood_src = s.to_blood()
+    assert blood_src.len() > 80
+    assert blood_src.contains("raktui.")
+}
+
+struct PbApp { t: raktui.Theme, st: raktui.PageBuilderState }
+
+fn draw_pb(a: PbApp, mut v: ui.View<raktui.PageBuilderEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0) }) { v =>
+        raktui.page_builder(mut v, a.t, "pb", a.st, raktui.PageBuilderSpec { tall: 520.0 }) { move ev => ev }
+    }
+}
+
+test "page_builder renders palette, live canvas, selection bar, and property inspector headless" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = sample_page()
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.PageBuilderEvent>(1120.0, 560.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(PbApp { t, st }, mut sh, ui.OutlineText {}, draw_pb)
+        assert sc.node_count() > 50
+    }
+}
