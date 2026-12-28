@@ -9,10 +9,95 @@ pub struct ScreenDslError {
     pub message: str
 }
 
-/// Output of `screen_dsl_parse`: a populated `PageBuilderState` plus any line-numbered diagnostics.
+/// Declarative data query declared in a `.rakt` screen (`query "name" source="..."`).
+@derive(Eq, Show)
+pub struct ScreenQuery {
+    pub name: str
+    pub source: str
+}
+
+/// Declarative mutation action declared in a `.rakt` screen (`mutate "name" action="..."`).
+@derive(Eq, Show)
+pub struct ScreenMutation {
+    pub name: str
+    pub action: str
+}
+
+/// Explicit action identifiers bound to a `buttons` block (`on_primary`, `on_secondary`).
+@derive(Eq, Show)
+pub struct ScreenButtonAction {
+    pub block_id: str
+    pub primary_action: str
+    pub secondary_action: str
+}
+
+/// Key-value runtime data store used to interpolate `{{key}}` bindings in `.rakt` screens.
+@derive(Eq, Show)
+pub struct ScreenDslData {
+    pub values: Vec<(str, str)> = []
+}
+
+/// Inserts or updates a key-value binding in `ScreenDslData`.
+pub fn ScreenDslData.set(mut d: ScreenDslData, key: str, value: str) {
+    for i in 0..d.values.len() {
+        if d.values[i].0 == key {
+            d.values[i] = (key.clone(), value.clone())
+            return
+        }
+    }
+    d.values.push((key.clone(), value.clone()))
+}
+
+/// Looks up a binding value by `key`.
+pub fn ScreenDslData.get(d: ScreenDslData, key: str) -> Option<str> {
+    for (k, v) in d.values {
+        if k == key { return .Some(v.clone()) }
+    }
+    .None
+}
+
+/// UTF-8-safe interpolation of `{{key}}` placeholders against `data` (unknown keys are preserved verbatim).
+pub fn screen_dsl_interpolate(src: str, data: ScreenDslData) -> str {
+    let out = ""
+    let n = src.len()
+    let seg: u64 = 0
+    let i: u64 = 0
+    while i + 3 < n {
+        if src.byte(i) == 123u8 && src.byte(i + 1) == 123u8 {
+            let j = i + 2
+            let close: Option<u64> = .None
+            while j + 1 < n {
+                if src.byte(j) == 125u8 && src.byte(j + 1) == 125u8 {
+                    close = .Some(j)
+                    break
+                }
+                if src.byte(j) == 10u8 { break }
+                j += 1
+            }
+            if close is .Some(end_k) {
+                let key = src[(i + 2)..end_k].trim()
+                if data.get(key) is .Some(val) {
+                    if i > seg { out.push(src[seg..i]) }
+                    out.push(val)
+                    seg = end_k + 2
+                    i = end_k + 2
+                    continue
+                }
+            }
+        }
+        i += 1
+    }
+    if seg < n { out.push(src[seg..n]) }
+    out
+}
+
+/// Output of `screen_dsl_parse`: a populated `PageBuilderState`, declared queries/mutations, action bindings, and diagnostics.
 @derive(Show)
 pub struct ScreenDslResult {
     pub page: raktui.PageBuilderState
+    pub queries: Vec<ScreenQuery> = []
+    pub mutations: Vec<ScreenMutation> = []
+    pub actions: Vec<ScreenButtonAction> = []
     pub errors: Vec<ScreenDslError> = []
 }
 
@@ -210,6 +295,9 @@ fn parse_ratio(tok: str) -> (f64, f64) {
 /// Parses declarative `.rakt` screen markup into a `PageBuilderState` plus line-numbered diagnostics.
 pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
     let page = raktui.PageBuilderState { page_title: "Untitled Screen", blocks: [], next_id: 1 }
+    let queries: Vec<ScreenQuery> = []
+    let mutations: Vec<ScreenMutation> = []
+    let actions: Vec<ScreenButtonAction> = []
     let errors: Vec<ScreenDslError> = []
     let lines = split_lines(src)
 
@@ -224,6 +312,22 @@ pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
         if kw == "screen" {
             if pos.len() >= 2 { page.page_title = pos[1].clone() }
             else { errors.push(ScreenDslError { line: line_no, message: "screen expects a title string" }) }
+        } else if kw == "query" {
+            if pos.len() >= 2 {
+                let source = kv_get(kvs, "source")
+                let src_final = if source.len() > 0 { source } else if pos.len() >= 3 { pos[2].clone() } else { "" }
+                queries.push(ScreenQuery { name: pos[1].clone(), source: src_final })
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "query expects a name string" })
+            }
+        } else if kw == "mutate" {
+            if pos.len() >= 2 {
+                let act = kv_get(kvs, "action")
+                let act_final = if act.len() > 0 { act } else if pos.len() >= 3 { pos[2].clone() } else { pos[1].clone() }
+                mutations.push(ScreenMutation { name: pos[1].clone(), action: act_final })
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "mutate expects a name string" })
+            }
         } else if kw == "heading" {
             let id = "blk_${page.next_id}"; page.next_id += 1
             let title = if pos.len() >= 2 { pos[1].clone() } else { "Heading" }
@@ -302,6 +406,13 @@ pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
             let sec = kv_get(kvs, "secondary")
             let p_final = if pri.len() > 0 { pri } else if pos.len() >= 2 { pos[1].clone() } else { "Continue" }
             let s_final = if sec.len() > 0 { sec } else if pos.len() >= 3 { pos[2].clone() } else { "" }
+            let p_act = kv_get(kvs, "on_primary")
+            let s_act = kv_get(kvs, "on_secondary")
+            actions.push(ScreenButtonAction {
+                block_id: id.clone()
+                primary_action: if p_act.len() > 0 { p_act } else { "primary_$id" }
+                secondary_action: if s_act.len() > 0 { s_act } else { "secondary_$id" }
+            })
             page.blocks.push(raktui.PageBlock { id, kind: .Buttons, primary_label: p_final, secondary_label: s_final })
         } else {
             errors.push(ScreenDslError { line: line_no, message: "unknown directive `$kw`" })
@@ -309,7 +420,7 @@ pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
     }
 
     if page.blocks.len() > 0 { page.selected = .Some(page.blocks[0].id.clone()) }
-    ScreenDslResult { page, errors }
+    ScreenDslResult { page, queries, mutations, actions, errors }
 }
 
 /// Serializes any `PageBuilderState` into clean, human- and LLM-readable `.rakt` screen markup.
@@ -512,6 +623,48 @@ fn render_dsl_preview_block<Msg: std.Clone>(
             v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
                 if blk.primary_label.len() > 0 { raktui.button(mut v, t, "p", blk.primary_label, raktui.ButtonSpec { size: .Sm, variant: .Primary }, send(.SetView(.Blood))) }
                 if blk.secondary_label.len() > 0 { raktui.button(mut v, t, "s", blk.secondary_label, raktui.ButtonSpec { size: .Sm, variant: .Outline }, send(.SetView(.Jsonl))) }
+            }
+        }
+    }
+}
+
+fn find_button_actions(actions: Vec<ScreenButtonAction>, block_id: str) -> (str, str) {
+    for a in actions {
+        if a.block_id == block_id { return (a.primary_action.clone(), a.secondary_action.clone()) }
+    }
+    ("primary_$block_id", "secondary_$block_id")
+}
+
+/// Renders a live data-bound `.rakt` screen: interpolates `{{key}}` placeholders from `data`,
+/// parses the screen, and routes button clicks to `on_action(action_id)` for MVU / `LiveApp` mutations.
+pub fn screen_dsl_render<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    src: str,
+    data: ScreenDslData,
+    on_action: (str) -> Msg,
+) {
+    let hydrated = screen_dsl_interpolate(src, data)
+    let parsed = screen_dsl_parse(hydrated)
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { v =>
+        for bi in 0..parsed.page.blocks.len() {
+            let blk = parsed.page.blocks[bi]
+            match blk.kind {
+                .Buttons => {
+                    let (p_act, s_act) = find_button_actions(parsed.actions, blk.id)
+                    v.row("rb-$bi", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                        if blk.primary_label.len() > 0 {
+                            raktui.button(mut v, t, "p", blk.primary_label, raktui.ButtonSpec { size: .Sm, variant: .Primary }, on_action(p_act))
+                        }
+                        if blk.secondary_label.len() > 0 {
+                            raktui.button(mut v, t, "s", blk.secondary_label, raktui.ButtonSpec { size: .Sm, variant: .Outline }, on_action(s_act))
+                        }
+                    }
+                }
+                _ => {
+                    render_dsl_preview_block(mut v, t, "rb-$bi", blk) { move _ => on_action("") }
+                }
             }
         }
     }

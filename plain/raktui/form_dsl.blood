@@ -57,7 +57,7 @@ pub enum FormDslEvent {
     Reset
 }
 
-/// Complete form state including field values, touch tracking, dirty state, and submission status.
+/// Complete form state including field values, touch tracking, dirty state, async mutation status, and server errors.
 pub struct FormDslState {
     pub fields: Vec<FormField> = []
     pub defaults: Vec<FormField> = []
@@ -65,6 +65,14 @@ pub struct FormDslState {
     pub submitted: bool = false
     pub valid_submit: bool = false
     pub dirty: bool = false
+    /// True while an async backend save/mutation is currently in flight.
+    pub submitting: bool = false
+    /// Backend field-level validation errors `(field_id, message)` injected via `set_field_error`.
+    pub server_errors: Vec<(str, str)> = []
+    /// Top-level backend error banner set via `finish_error`.
+    pub banner_error: str = ""
+    /// Custom success message set via `finish_ok`.
+    pub saved_notice: str = ""
 }
 
 /// Visual and behavioral configuration for `form_dsl`.
@@ -72,6 +80,7 @@ pub struct FormDslSpec {
     pub title: str = ""
     pub subtitle: str = ""
     pub submit_label: str = "Submit"
+    pub submitting_label: str = "Saving..."
     pub reset_label: str = "Reset"
     pub show_reset: bool = true
     pub columns: u64 = 2
@@ -271,16 +280,114 @@ pub fn FormDslState.is_valid(s: FormDslState) -> bool {
     s.errors().len() == 0
 }
 
-/// Returns the visible validation error for `id` (shown once the form was submitted or `id` was edited).
+/// Returns any server-injected error for `id` (or `""`).
+pub fn FormDslState.server_error(s: FormDslState, id: str) -> str {
+    for (k, msg) in s.server_errors {
+        if k == id { return msg.clone() }
+    }
+    ""
+}
+
+/// Returns the visible validation error for `id` (server errors always show immediately; client errors show once submitted or edited).
 pub fn FormDslState.problem(s: FormDslState, id: str) -> str {
+    let srv = s.server_error(id)
+    if srv.len() > 0 { return srv }
     if !s.submitted && !s.touched.contains(id) { return "" }
     s.validate_field(id)
+}
+
+/// Hydrates text/email/masked/number fields from a loaded query record and resets dirty/error baselines.
+pub fn FormDslState.hydrate(mut s: FormDslState, values: Vec<(str, str)>) {
+    for (id, val) in values {
+        for i in 0..s.fields.len() {
+            if s.fields[i].id == id {
+                let cur = s.fields[i].kind.clone()
+                s.fields[i].kind = match cur {
+                    .Text { placeholder, .. } => .Text { value: val.clone(), placeholder: placeholder.clone() }
+                    .Email { placeholder, .. } => .Email { value: val.clone(), placeholder: placeholder.clone() }
+                    .Masked { mask, placeholder, .. } => .Masked { mask: mask.clone(), value: val.clone(), placeholder: placeholder.clone() }
+                    .Number { min, max, .. } => .Number { value: val.clone(), min: min.clone(), max: max.clone() }
+                    other => other.clone()
+                }
+                break
+            }
+        }
+    }
+    s.defaults = s.fields.clone()
+    s.touched = []
+    s.submitted = false
+    s.valid_submit = false
+    s.dirty = false
+    s.submitting = false
+    s.server_errors = []
+    s.banner_error = ""
+    s.saved_notice = ""
+}
+
+/// Enters in-flight submission state (disables Submit/Reset and shows spinner).
+pub fn FormDslState.begin_submit(mut s: FormDslState) {
+    s.submitting = true
+    s.server_errors = []
+    s.banner_error = ""
+    s.saved_notice = ""
+}
+
+/// Marks an async save mutation as succeeded, syncing `defaults` and clearing `dirty`.
+pub fn FormDslState.finish_ok(mut s: FormDslState, notice: str) {
+    s.submitting = false
+    s.valid_submit = true
+    s.dirty = false
+    s.server_errors = []
+    s.banner_error = ""
+    s.saved_notice = notice.clone()
+    s.defaults = s.fields.clone()
+}
+
+/// Marks an async save mutation as failed with a top-level banner error.
+pub fn FormDslState.finish_error(mut s: FormDslState, banner: str) {
+    s.submitting = false
+    s.valid_submit = false
+    s.saved_notice = ""
+    s.banner_error = banner.clone()
+}
+
+/// Attaches a backend validation error directly to field `id` (auto-cleared when the user edits `id`).
+pub fn FormDslState.set_field_error(mut s: FormDslState, id: str, msg: str) {
+    s.submitting = false
+    s.valid_submit = false
+    let next: Vec<(str, str)> = []
+    let updated = false
+    for (k, v) in s.server_errors {
+        if k == id {
+            if msg.len() > 0 { next.push((k.clone(), msg.clone())) }
+            updated = true
+        } else {
+            next.push((k.clone(), v.clone()))
+        }
+    }
+    if !updated && msg.len() > 0 { next.push((id.clone(), msg.clone())) }
+    s.server_errors = move next
+}
+
+/// Clears all backend field errors and top-level error banner.
+pub fn FormDslState.clear_server_errors(mut s: FormDslState) {
+    s.server_errors = []
+    s.banner_error = ""
 }
 
 fn mark_touched(mut s: FormDslState, id: str) {
     if !s.touched.contains(id) { s.touched.push(id.clone()) }
     s.dirty = true
     s.valid_submit = false
+    s.saved_notice = ""
+    s.banner_error = ""
+    if s.server_errors.len() > 0 {
+        let kept: Vec<(str, str)> = []
+        for (k, v) in s.server_errors {
+            if k != id { kept.push((k.clone(), v.clone())) }
+        }
+        s.server_errors = move kept
+    }
 }
 
 /// Applies `ev` to `s`. Returns `true` when `.Submit` succeeds with zero validation errors.
@@ -332,7 +439,10 @@ pub fn FormDslState.take(mut s: FormDslState, ev: FormDslEvent) -> bool {
             false
         }
         .Submit => {
+            if s.submitting { return false }
             s.submitted = true
+            s.server_errors = []
+            s.banner_error = ""
             let ok = s.is_valid()
             s.valid_submit = ok
             ok
@@ -343,6 +453,10 @@ pub fn FormDslState.take(mut s: FormDslState, ev: FormDslEvent) -> bool {
             s.submitted = false
             s.valid_submit = false
             s.dirty = false
+            s.submitting = false
+            s.server_errors = []
+            s.banner_error = ""
+            s.saved_notice = ""
             false
         }
     }
@@ -441,10 +555,14 @@ pub fn form_dsl<Msg: std.Clone + std.Storable>(
             v.col("head", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { v =>
                 v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
                     raktui.heading(mut v, t, "t", .Md, spec.title)
-                    if state.submitted && errs.len() > 0 {
+                    if state.submitting {
+                        raktui.badge(mut v, t, "sv", spec.submitting_label, raktui.BadgeSpec { tone: .Info, dot: true })
+                    } else if state.banner_error.len() > 0 || state.server_errors.len() > 0 {
+                        raktui.badge(mut v, t, "se", "Server error", raktui.BadgeSpec { tone: .Critical, dot: true })
+                    } else if state.submitted && errs.len() > 0 {
                         raktui.badge(mut v, t, "eb", "${errs.len()} to fix", raktui.BadgeSpec { tone: .Critical, dot: true })
                     } else if state.valid_submit {
-                        raktui.badge(mut v, t, "ok", "Valid", raktui.BadgeSpec { tone: .Good, dot: true })
+                        raktui.badge(mut v, t, "ok", "Saved", raktui.BadgeSpec { tone: .Good, dot: true })
                     }
                 }
                 if spec.subtitle.len() > 0 {
@@ -454,8 +572,11 @@ pub fn form_dsl<Msg: std.Clone + std.Storable>(
             v.rect("hr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
         }
 
-        if state.valid_submit && spec.success_title.len() > 0 {
-            raktui.callout(mut v, t, "ok-call", raktui.CalloutSpec { tone: .Good, title: spec.success_title.clone(), said: spec.success_body.clone() }, .None)
+        if state.banner_error.len() > 0 {
+            raktui.callout(mut v, t, "srv-call", raktui.CalloutSpec { tone: .Critical, title: "Save failed", said: state.banner_error.clone() }, .None)
+        } else if state.valid_submit && (state.saved_notice.len() > 0 || spec.success_title.len() > 0) {
+            let body = if state.saved_notice.len() > 0 { state.saved_notice.clone() } else { spec.success_body.clone() }
+            raktui.callout(mut v, t, "ok-call", raktui.CalloutSpec { tone: .Good, title: spec.success_title.clone(), said: body }, .None)
         } else if state.submitted && errs.len() > 0 {
             raktui.callout(mut v, t, "err-call", raktui.CalloutSpec {
                 tone: .Critical
@@ -495,12 +616,16 @@ pub fn form_dsl<Msg: std.Clone + std.Storable>(
 
         v.rect("fr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
         v.row("actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
-            raktui.words(mut v, t, "st", if state.dirty { "Unsaved changes" } else { "All fields synchronized" }, raktui.WordsSpec { size: .Xs, ink: .Muted })
+            let status_txt = if state.submitting { spec.submitting_label.clone() }
+                else if state.dirty { "Unsaved changes" }
+                else { "All fields synchronized" }
+            raktui.words(mut v, t, "st", status_txt, raktui.WordsSpec { size: .Xs, ink: .Muted })
             v.row("btns", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { v =>
                 if spec.show_reset {
-                    raktui.button(mut v, t, "reset", spec.reset_label, raktui.ButtonSpec { size: .Sm, variant: .Ghost }, send(.Reset))
+                    raktui.button(mut v, t, "reset", spec.reset_label, raktui.ButtonSpec { size: .Sm, variant: .Ghost, disabled: state.submitting }, send(.Reset))
                 }
-                raktui.button(mut v, t, "submit", spec.submit_label, raktui.ButtonSpec { size: .Sm, variant: .Primary }, send(.Submit))
+                let sub_lbl = if state.submitting { spec.submitting_label.clone() } else { spec.submit_label.clone() }
+                raktui.button(mut v, t, "submit", sub_lbl, raktui.ButtonSpec { size: .Sm, variant: .Primary, loading: state.submitting, disabled: state.submitting }, send(.Submit))
             }
         }
     }

@@ -9,11 +9,39 @@ pub struct State {
     dock: raktui.DockState = sample_dock()
     open: bool = true
     pressed: u64 = 0
+    /// Live Data & Mutations DSL demo state (Tiers 1, 2, and 3 composed together).
+    live_query: raktui.AsyncStatus = .Ready
+    live_selected: u64 = 0
+    live_filter: str = ""
+    live_saving: bool = false
+    live_banner: str = ""
+    live_form: raktui.FormDslState = sample_dispatch_form(0)
 }
 
 fn first_open() -> raktui.Folds { raktui.Folds.new([0]) }
 fn three() -> raktui.Panes { raktui.Panes.new([0.3, 0.45, 0.25]) }
 fn narrow() -> raktui.SplitWidth { raktui.SplitWidth.new(340.0) }
+
+fn dispatch_rows() -> Vec<(str, str, str, str, str)> {
+    [
+        ("Mercy General", "O- Negative", "12", "14 min", "dispatch@mercy.org")
+        ("Harbor Clinic", "A+ Positive", "8", "22 min", "lab@harborclinic.org")
+        ("North Trauma", "O- Negative", "6", "9 min", "trauma@northmed.org")
+    ]
+}
+
+fn sample_dispatch_form(ix: u64) -> raktui.FormDslState {
+    let rows = dispatch_rows()
+    let row = rows[ix % rows.len()]
+    let f = raktui.FormDslState.of([
+        raktui.FormField { id: "hospital", label: "Hospital", required: true, kind: .Text { placeholder: "Hospital name" } }
+        raktui.FormField { id: "email", label: "Contact Email", required: true, rules: [.Email("Enter a valid dispatcher email.")], kind: .Email {} }
+        raktui.FormField { id: "units", label: "Units", required: true, rules: [.Range { min: 1.0, max: 40.0, msg: "Between 1 and 40 units." }], kind: .Number { min: "1", max: "40" } }
+        raktui.FormField { id: "siren", label: "Priority cold-chain clearance", kind: .Switch { on: true } }
+    ])
+    f.hydrate([("hospital", row.0.clone()), ("email", row.4.clone()), ("units", row.2.clone())])
+    f
+}
 
 fn sample_dock() -> raktui.DockState {
     let s = raktui.DockState.leaf([
@@ -41,12 +69,15 @@ pub enum Msg {
     Side(raktui.SplitAct)
     Scroll(raktui.ScrollAct)
     Dock(raktui.DockEvent)
+    LiveDsl(raktui.DslEvent)
+    LiveForm(raktui.FormDslEvent)
+    LiveAction(str)
     Toggle
     Pressed
 }
 
 pub fn stories() -> Vec<bloodpanel.Story> {
-    [card_story(), press_story(), accordion_story(), collapsible_story(), panes_story(), side_story(), dock_story(), dsl_story(), scroll_story(), grid_story(), flow_story(), beside_story(), separator_story(), plate_story()]
+    [card_story(), press_story(), accordion_story(), collapsible_story(), panes_story(), side_story(), dock_story(), dsl_story(), dsl_live_story(), scroll_story(), grid_story(), flow_story(), beside_story(), separator_story(), plate_story()]
 }
 
 pub fn open(mut s: State, _t: raktui.Theme, now: bloodpanel.Values, anew: bool) {
@@ -62,6 +93,40 @@ pub fn on(mut s: State, mut _t: raktui.Theme, mut now: bloodpanel.Values, msg: M
         .Side(act) => s.side.take(act)
         .Scroll(act) => s.scrolled.take(act)
         .Dock(ev) => s.dock.take(ev)
+        .LiveDsl(ev) => {
+            match ev {
+                .Click("q-ready") => { s.live_query = .Ready; s.live_banner = ""; s.live_saving = false }
+                .Click("q-loading") => { s.live_query = .Loading; s.live_banner = "" }
+                .Click("q-fail") => { s.live_query = .Failed("Upstream dispatch API returned 503 Service Unavailable.") }
+                .Click("sim-conflict") => {
+                    s.live_query = .Ready
+                    s.live_form.finish_error("Dispatcher conflict — email already assigned to Van #2.")
+                    s.live_form.set_field_error("email", "Already booked on active route #204.")
+                }
+                .Click("sel-0") => { s.live_selected = 0; s.live_form = sample_dispatch_form(0); s.live_banner = "" }
+                .Click("sel-1") => { s.live_selected = 1; s.live_form = sample_dispatch_form(1); s.live_banner = "" }
+                .Click("sel-2") => { s.live_selected = 2; s.live_form = sample_dispatch_form(2); s.live_banner = "" }
+                .Click("refresh") => { s.live_query = .Ready; s.live_banner = "" }
+                .Input { id: "filter", text } => { s.live_filter = text.clone() }
+                _ => ()
+            }
+        }
+        .LiveForm(ev) => {
+            if s.live_form.take(ev) {
+                s.live_form.finish_ok("Dispatch updated for ${s.live_form.text("hospital")} (${s.live_form.text("units")} units).")
+                s.pressed += 1
+            }
+        }
+        .LiveAction(act) => {
+            if act == "dispatch_van" {
+                s.live_saving = !s.live_saving
+                s.pressed += 1
+                s.live_form.finish_ok("Van dispatched to ${s.live_form.text("hospital")}.")
+            } else if act == "hold_order" {
+                s.live_saving = false
+                s.live_banner = "Order placed on cold-chain hold for supervisor review."
+            }
+        }
         .Toggle => { s.open = !s.open }
         .Pressed => { s.pressed += 1 }
     }
@@ -159,6 +224,83 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
                 match ev {
                     .Click("deploy") => .Pressed
                     _ => .Toggle
+                }
+            }
+        }
+        "layout/dsl-live" => {
+            let d = raktui.Dsl {}
+            let rows = dispatch_rows()
+            let cur = rows[s.live_selected % rows.len()]
+            let q_items: Vec<raktui.El> = [
+                d.eyebrow("LIVE QUERY QUEUE (${rows.len()} ORDERS)")
+                d.input("filter", "Filter hospital", s.live_filter, "Mercy, Harbor, North...")
+            ]
+            for i in 0..rows.len() {
+                let r = rows[i]
+                let picked = s.live_selected == i
+                let card_el = d.pressable(r.0, "sel-$i",
+                    d.row([
+                        d.col([
+                            d.subheading(r.0)
+                            d.muted("${r.1} · ${r.2} units · ETA ${r.3}")
+                        ]).gap(2.0)
+                        d.badge(if picked { "Selected" } else { r.1 }, if picked { .Accent } else { .Neutral })
+                    ]).justify(.SpaceBetween).align(.Center)
+                ).pad_xy(12.0, 10.0).styled(raktui.DslSurface {
+                    fill: if picked { .AccentSoft } else { .Surface }
+                    edge: if picked { .Accent } else { .Rule }
+                    corner: .Md
+                })
+                q_items.push(move card_el)
+            }
+            v.col("live-root", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(20.0), gap: 14.0 }) { v =>
+                d.col([
+                    d.header("Blood Bank Dispatch Console", "Tiers 1, 2 & 3 wired to live query states, form hydration, and .rakt action bindings", [
+                        d.ghost_btn("Ready", "q-ready")
+                        d.ghost_btn("Loading", "q-loading")
+                        d.ghost_btn("Error", "q-fail")
+                        d.soft_btn("Simulate Conflict", "sim-conflict")
+                    ])
+                    d.banner_error(s.live_banner, "refresh")
+                ]).gap(10.0).draw(mut v, t, "top") { move ev => .LiveDsl(move ev) }
+
+                v.row("split", ui.Box { w: .Fill, h: .Hug, gap: 16.0, align: .Start }) { v =>
+                    // Left column: Tier 1 AsyncBoundary + Tier 3 live-bound .rakt card
+                    v.col("left-col", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { v =>
+                        d.async_state(s.live_query, "Fetching dispatch queue...", "refresh", [
+                            d.panel(move q_items).corner(.Lg)
+                        ]).draw(mut v, t, "queue") { move ev => .LiveDsl(move ev) }
+
+                        let rakt_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 10.0 })
+                        v.col("tier3-card", ui.Box { style: rakt_s, w: .Fill, h: .Hug, pad: ui.Insets.all(16.0), gap: 8.0 }) { v =>
+                            raktui.words(mut v, t, "t3", "TIER 3 · LIVE BOUND .RAKT SCREEN", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                            let rdata = raktui.ScreenDslData {}
+                            rdata.set("hospital", cur.0.clone())
+                            rdata.set("group", cur.1.clone())
+                            rdata.set("eta", cur.3.clone())
+                            rdata.set("units", "${s.live_form.text("units")} units")
+                            rdata.set("pct", if s.live_selected == 0 { "88" } else if s.live_selected == 1 { "64" } else { "95" })
+                            let tmpl = """
+                                screen "Cold Chain"
+                                  query "dispatch" source="/api/dispatch/live"
+                                  mutate "send" action="dispatch_van"
+                                  heading "{{hospital}}" note="{{group}} · ETA {{eta}}"
+                                  progress good "Cold-Chain Load ({{units}})" {{pct}}/100
+                                  buttons primary="Dispatch Van" on_primary="dispatch_van" secondary="Hold Order" on_secondary="hold_order"
+                                """
+                            raktui.screen_dsl_render(mut v, t, "bound", tmpl, rdata, { act => .LiveAction(act.clone()) })
+                        }
+                    }
+                    // Right column: Tier 2 Form DSL hydrated from selected order
+                    v.col("right-col", ui.Box { w: .Fill, h: .Hug }) { v =>
+                        raktui.form_dsl(mut v, t, "dispatch-form", s.live_form, raktui.FormDslSpec {
+                            title: "Tier 2 · Hydrated Dispatch Form"
+                            subtitle: "Select any hospital on the left to hydrate; edit email or trigger conflict to test server errors."
+                            submit_label: "Save Dispatch"
+                            submitting_label: "Saving..."
+                            columns: 1
+                        }) { move ev => .LiveForm(move ev) }
+                    }
                 }
             }
         }
@@ -476,5 +618,27 @@ fn dsl_story() -> bloodpanel.Story {
         notes: "Eliminates manual `(mut v, t, key)`, `ui.Box`, `ui.Insets`, `v.style(ui.Style { ... })`, and empty `*Spec {}` literals while keeping 100% native Blood type safety."
     }
 }
+
+fn dsl_live_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "layout/dsl-live"
+        title: "DSL Live Data & Mutations"
+        about: "End-to-end Tiers 1, 2 & 3 working together with AsyncData boundaries, hydrated forms with server field errors, and live {{bound}} .rakt screens."
+        w: 1120.0
+        h: 720.0
+        controls: []
+        source: """
+            // Tier 1: async query boundary + mutation busy/error states
+            d.async_state(s.orders.status(), "Loading orders...", "refresh", [ ... ])
+            // Tier 2: hydrate form from query + inject backend conflict error
+            s.form.hydrate([("hospital", rec.name), ("email", rec.email)])
+            s.form.set_field_error("email", "Already booked on active route.")
+            // Tier 3: live {{bindings}} + on_primary/on_secondary action routing
+            raktui.screen_dsl_render(mut v, t, "card", TMPL, rdata, { act => .LiveAction(act.clone()) })
+            """
+        notes: "Click Ready / Loading / Error / Simulate Conflict in the top bar, pick different hospitals to re-hydrate the Tier 2 form and Tier 3 .rakt card, or press Save Dispatch / Dispatch Van."
+    }
+}
+
 
 

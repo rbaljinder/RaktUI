@@ -41,6 +41,45 @@ pub struct DslSurface {
     pub corner: DslCorner = .Md
 }
 
+/// Non-generic status projection of an async query for declarative `d.async_state(...)` boundaries.
+@derive(Eq, Show)
+pub enum AsyncStatus {
+    Idle
+    Loading
+    Ready
+    Failed(str)
+}
+
+/// Generic async query container for MVU / `LiveApp` state (`Idle -> Loading -> Ready(T) | Failed(str)`).
+@derive(Eq, Show)
+pub enum AsyncData<T> {
+    Idle
+    Loading
+    Ready(T)
+    Failed(str)
+}
+
+/// Projects `AsyncData<T>` into a non-generic `AsyncStatus` for `d.async_state(...)`.
+pub fn AsyncData.status<T>(a: AsyncData<T>) -> AsyncStatus {
+    match a {
+        .Idle => .Idle
+        .Loading => .Loading
+        .Ready(_) => .Ready
+        .Failed(msg) => .Failed(msg.clone())
+    }
+}
+
+/// True while an async query is currently in flight.
+pub fn AsyncData.is_loading<T>(a: AsyncData<T>) -> bool { a is .Loading }
+
+/// True when loaded data is ready.
+pub fn AsyncData.is_ready<T>(a: AsyncData<T>) -> bool { a is .Ready(_) }
+
+/// Returns the error string if `.Failed`, otherwise `""`.
+pub fn AsyncData.error<T>(a: AsyncData<T>) -> str {
+    match a { .Failed(msg) => msg.clone(), _ => "" }
+}
+
 /// Events emitted by interactive controls inside a declarative `El` tree.
 @derive(Eq, Show)
 pub enum DslEvent {
@@ -87,11 +126,13 @@ pub enum ElKind {
     Kv { label: str, value: str }
     Code { title: str, language: str, body: str }
     EmptyState { title: str, subtitle: str }
-    Button { label: str, variant: raktui.ButtonVariant, size: raktui.ControlSize, icon: str, disabled: bool, action: str }
-    IconButton { name: str, glyph: str, variant: raktui.ButtonVariant, size: raktui.ControlSize, disabled: bool, action: str }
+    BannerError { message: str, retry_action: str }
+    AsyncBoundary { status: AsyncStatus, loading_label: str, retry_action: str, children: Vec<El> }
+    Button { label: str, variant: raktui.ButtonVariant, size: raktui.ControlSize, icon: str, disabled: bool, busy: bool, action: str }
+    IconButton { name: str, glyph: str, variant: raktui.ButtonVariant, size: raktui.ControlSize, disabled: bool, busy: bool, action: str }
     Check { label: str, on: bool, action: str }
     Switch { label: str, on: bool, action: str }
-    Input { id: str, label: str, value: str, placeholder: str }
+    Input { id: str, label: str, value: str, placeholder: str, err: str, disabled: bool }
     Pressable { name: str, action: str, child: Vec<El> }
 }
 
@@ -266,36 +307,47 @@ pub fn Dsl.empty(_d: Dsl, title: str, subtitle: str) -> El {
     El { kind: .EmptyState { title: title.clone(), subtitle: subtitle.clone() } }
 }
 
+/// Top-level mutation/query error banner with optional Retry action. Collapses to empty when `message` is empty.
+pub fn Dsl.banner_error(_d: Dsl, message: str, retry_action: str = "") -> El {
+    if message.len() == 0 { return El { kind: .Empty } }
+    El { kind: .BannerError { message: message.clone(), retry_action: retry_action.clone() } }
+}
+
+/// Async query boundary: renders idle placeholder, loading indicator, error + retry banner, or `ready_children`.
+pub fn Dsl.async_state(_d: Dsl, status: AsyncStatus, loading_label: str, retry_action: str, move ready_children: Vec<El>) -> El {
+    El { kind: .AsyncBoundary { status: status.clone(), loading_label: loading_label.clone(), retry_action: retry_action.clone(), children: move ready_children } }
+}
+
 // --- Interactive Control Constructors ---
 
 /// Standard secondary button emitting `DslEvent.Click(action)`.
 pub fn Dsl.btn(_d: Dsl, label: str, action: str) -> El {
-    El { kind: .Button { label: label.clone(), variant: .Outline, size: .Sm, icon: "", disabled: false, action: action.clone() } }
+    El { kind: .Button { label: label.clone(), variant: .Outline, size: .Sm, icon: "", disabled: false, busy: false, action: action.clone() } }
 }
 
 /// Primary accent button emitting `DslEvent.Click(action)`.
 pub fn Dsl.primary_btn(_d: Dsl, label: str, action: str) -> El {
-    El { kind: .Button { label: label.clone(), variant: .Primary, size: .Sm, icon: "", disabled: false, action: action.clone() } }
+    El { kind: .Button { label: label.clone(), variant: .Primary, size: .Sm, icon: "", disabled: false, busy: false, action: action.clone() } }
 }
 
 /// Primary accent button with leading icon emitting `DslEvent.Click(action)`.
 pub fn Dsl.primary_icon_btn(_d: Dsl, label: str, icon: str, action: str) -> El {
-    El { kind: .Button { label: label.clone(), variant: .Primary, size: .Sm, icon: icon.clone(), disabled: false, action: action.clone() } }
+    El { kind: .Button { label: label.clone(), variant: .Primary, size: .Sm, icon: icon.clone(), disabled: false, busy: false, action: action.clone() } }
 }
 
 /// Soft-tinted action button emitting `DslEvent.Click(action)`.
 pub fn Dsl.soft_btn(_d: Dsl, label: str, action: str) -> El {
-    El { kind: .Button { label: label.clone(), variant: .Soft, size: .Sm, icon: "", disabled: false, action: action.clone() } }
+    El { kind: .Button { label: label.clone(), variant: .Soft, size: .Sm, icon: "", disabled: false, busy: false, action: action.clone() } }
 }
 
 /// Ghost button emitting `DslEvent.Click(action)`.
 pub fn Dsl.ghost_btn(_d: Dsl, label: str, action: str) -> El {
-    El { kind: .Button { label: label.clone(), variant: .Ghost, size: .Sm, icon: "", disabled: false, action: action.clone() } }
+    El { kind: .Button { label: label.clone(), variant: .Ghost, size: .Sm, icon: "", disabled: false, busy: false, action: action.clone() } }
 }
 
 /// Accessible icon-only button emitting `DslEvent.Click(action)`.
 pub fn Dsl.icon_btn(_d: Dsl, name: str, glyph: str, action: str) -> El {
-    El { kind: .IconButton { name: name.clone(), glyph: glyph.clone(), variant: .Ghost, size: .Sm, disabled: false, action: action.clone() } }
+    El { kind: .IconButton { name: name.clone(), glyph: glyph.clone(), variant: .Ghost, size: .Sm, disabled: false, busy: false, action: action.clone() } }
 }
 
 /// Checkbox toggle control emitting `DslEvent.Toggle(action)`.
@@ -310,7 +362,7 @@ pub fn Dsl.switch_(_d: Dsl, label: str, on: bool, action: str) -> El {
 
 /// Single-line text input emitting `DslEvent.Input { id, text }`.
 pub fn Dsl.input(_d: Dsl, id: str, label: str, value: str, placeholder: str) -> El {
-    El { key: id.clone(), kind: .Input { id: id.clone(), label: label.clone(), value: value.clone(), placeholder: placeholder.clone() } }
+    El { key: id.clone(), kind: .Input { id: id.clone(), label: label.clone(), value: value.clone(), placeholder: placeholder.clone(), err: "", disabled: false } }
 }
 
 /// Wraps a child element as an accessible clickable card/surface emitting `DslEvent.Click(action)`.
@@ -319,6 +371,36 @@ pub fn Dsl.pressable(_d: Dsl, name: str, action: str, move child: El) -> El {
 }
 
 // --- Chainable SwiftUI-style Modifiers on El ---
+
+/// Marks a button or icon button as busy/in-flight (shows spinner and prevents double-submit).
+pub fn El.busy(move e: El, on: bool) -> El {
+    let next_kind: ElKind = match e.kind {
+        .Button { label, variant, size, icon, disabled, action, .. } => .Button { label: label.clone(), variant, size, icon: icon.clone(), disabled, busy: on, action: action.clone() }
+        .IconButton { name, glyph, variant, size, disabled, action, .. } => .IconButton { name: name.clone(), glyph: glyph.clone(), variant, size, disabled, busy: on, action: action.clone() }
+        other => other.clone()
+    }
+    El { key: e.key.clone(), box: e.box, kind: move next_kind }
+}
+
+/// Disables a button, icon button, or text input.
+pub fn El.disabled(move e: El, on: bool) -> El {
+    let next_kind: ElKind = match e.kind {
+        .Button { label, variant, size, icon, busy, action, .. } => .Button { label: label.clone(), variant, size, icon: icon.clone(), disabled: on, busy, action: action.clone() }
+        .IconButton { name, glyph, variant, size, busy, action, .. } => .IconButton { name: name.clone(), glyph: glyph.clone(), variant, size, disabled: on, busy, action: action.clone() }
+        .Input { id, label, value, placeholder, err, .. } => .Input { id: id.clone(), label: label.clone(), value: value.clone(), placeholder: placeholder.clone(), err: err.clone(), disabled: on }
+        other => other.clone()
+    }
+    El { key: e.key.clone(), box: e.box, kind: move next_kind }
+}
+
+/// Attaches an inline validation or server error message to a `d.input(...)` node.
+pub fn El.error(move e: El, msg: str) -> El {
+    let next_kind: ElKind = match e.kind {
+        .Input { id, label, value, placeholder, disabled, .. } => .Input { id: id.clone(), label: label.clone(), value: value.clone(), placeholder: placeholder.clone(), err: msg.clone(), disabled }
+        other => other.clone()
+    }
+    El { key: e.key.clone(), box: e.box, kind: move next_kind }
+}
 
 /// Assigns an explicit stable key for focus preservation and testing.
 pub fn El.key(move e: El, k: str) -> El { El { key: k.clone(), ..move e } }
@@ -498,6 +580,8 @@ fn dsl_input_render<Msg: std.Clone + std.Storable>(
     label: str,
     value: str,
     placeholder: str,
+    err: str,
+    disabled: bool,
     send: |move DslEvent| -> Msg,
 ) {
     let fid = id.clone()
@@ -505,8 +589,16 @@ fn dsl_input_render<Msg: std.Clone + std.Storable>(
         if label.len() > 0 {
             raktui.words(mut v, t, "lbl", label, raktui.WordsSpec { size: .Xs, weight: .Medium, ink: .Secondary })
         }
-        raktui.input(mut v, t, "in", if label.len() > 0 { label } else { id }, value, raktui.InputSpec { placeholder: placeholder.clone(), size: .Sm }) { move txt =>
+        raktui.input(mut v, t, "in", if label.len() > 0 { label } else { id }, value, raktui.InputSpec {
+            placeholder: placeholder.clone()
+            size: .Sm
+            disabled
+            wrong: err.len() > 0
+        }) { move txt =>
             send(.Input { id: fid.clone(), text: move txt })
+        }
+        if err.len() > 0 {
+            raktui.words(mut v, t, "err", err, raktui.WordsSpec { size: .Xs, ink: .Tone(.Critical) })
         }
     }
 }
@@ -638,11 +730,60 @@ pub fn El.draw<Msg: std.Clone + std.Storable>(
         .EmptyState { title, subtitle } => {
             raktui.empty_state(mut v, t, k, raktui.EmptyStateSpec { title: title.clone(), said: subtitle.clone() })
         }
-        .Button { label, variant, size, icon, disabled, action } => {
-            raktui.button(mut v, t, k, label, raktui.ButtonSpec { variant, size, leading: icon.clone(), disabled }, send(.Click(action.clone())))
+        .BannerError { message, retry_action } => {
+            let bs = v.style(ui.Style { bg: .Some(t.tone(.Critical).soft), border_w: 1.0, border: .Some(t.tone(.Critical).solid), radius: 8.0 })
+            v.row(k, ui.Box { style: bs, w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 10.0), align: .Center, justify: .SpaceBetween, gap: 10.0 }) { v =>
+                v.row("l", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                    raktui.icon(mut v, "ic", raktui.icons.X_CIRCLE, 16.0, t.tone(.Critical).solid)
+                    raktui.words(mut v, t, "msg", message, raktui.WordsSpec { size: .Sm, ink: .Tone(.Critical), fit: .Wrap })
+                }
+                if retry_action.len() > 0 {
+                    raktui.button(mut v, t, "retry", "Retry", raktui.ButtonSpec { variant: .Outline, size: .Xs }, send(.Click(retry_action.clone())))
+                }
+            }
         }
-        .IconButton { name, glyph, variant, size, disabled, action } => {
-            raktui.icon_button(mut v, t, k, name, glyph, raktui.ButtonSpec { variant, size, disabled }, send(.Click(action.clone())))
+        .AsyncBoundary { status, loading_label, retry_action, children } => {
+            match status {
+                .Idle => {
+                    raktui.empty_state(mut v, t, k, raktui.EmptyStateSpec { title: "Waiting for data", said: loading_label.clone() })
+                }
+                .Loading => {
+                    let ls = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 10.0 })
+                    let bar_s = v.style(ui.Style { bg: .Some(t.line()), radius: 4.0 })
+                    v.col(k, ui.Box { style: ls, w: .Fill, h: .Hug, pad: ui.Insets.all(18.0), gap: 10.0 }) { v =>
+                        v.row("hd", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                            raktui.badge(mut v, t, "sp", "Loading", raktui.BadgeSpec { tone: .Info, dot: true })
+                            raktui.words(mut v, t, "lbl", if loading_label.len() > 0 { loading_label } else { "Loading..." }, raktui.WordsSpec { size: .Sm, weight: .Medium })
+                        }
+                        v.rect("sk1", ui.Box { style: bar_s, w: .Fill, h: .Fixed { pt: 12.0 } })
+                        v.rect("sk2", ui.Box { style: bar_s, w: .Fixed { pt: 280.0 }, h: .Fixed { pt: 12.0 } })
+                        v.rect("sk3", ui.Box { style: bar_s, w: .Fixed { pt: 210.0 }, h: .Fixed { pt: 12.0 } })
+                    }
+                }
+                .Failed(err) => {
+                    let es = v.style(ui.Style { bg: .Some(t.tone(.Critical).soft), border_w: 1.0, border: .Some(t.tone(.Critical).solid), radius: 10.0 })
+                    v.row(k, ui.Box { style: es, w: .Fill, h: .Hug, pad: ui.Insets.all(16.0), align: .Center, justify: .SpaceBetween, gap: 12.0 }) { v =>
+                        v.col("em", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }) { v =>
+                            raktui.words(mut v, t, "t", "Could not load data", raktui.WordsSpec { size: .Sm, weight: .Semibold, ink: .Tone(.Critical) })
+                            raktui.words(mut v, t, "b", err, raktui.WordsSpec { size: .Xs, ink: .Secondary, fit: .Wrap })
+                        }
+                        if retry_action.len() > 0 {
+                            raktui.button(mut v, t, "rt", "Retry", raktui.ButtonSpec { variant: .Primary, size: .Sm }, send(.Click(retry_action.clone())))
+                        }
+                    }
+                }
+                .Ready => {
+                    let o = v.open_col(k, ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+                    for i in 0..children.len() { children[i].draw(mut v, t, "ar$i", send) }
+                    v.end(move o)
+                }
+            }
+        }
+        .Button { label, variant, size, icon, disabled, busy, action } => {
+            raktui.button(mut v, t, k, label, raktui.ButtonSpec { variant, size, leading: icon.clone(), disabled: disabled || busy, loading: busy }, send(.Click(action.clone())))
+        }
+        .IconButton { name, glyph, variant, size, disabled, busy, action } => {
+            raktui.icon_button(mut v, t, k, name, glyph, raktui.ButtonSpec { variant, size, disabled: disabled || busy, loading: busy }, send(.Click(action.clone())))
         }
         .Check { label, on, action } => {
             raktui.check_field(mut v, t, k, label, if on { .On } else { .Off }, raktui.CheckboxSpec {}, send(.Toggle(action.clone())))
@@ -655,8 +796,8 @@ pub fn El.draw<Msg: std.Clone + std.Storable>(
                 }
             }
         }
-        .Input { id, label, value, placeholder } => {
-            dsl_input_render(mut v, t, k, id, label, value, placeholder, send)
+        .Input { id, label, value, placeholder, err, disabled } => {
+            dsl_input_render(mut v, t, k, id, label, value, placeholder, err, disabled, send)
         }
         .Pressable { name, action, child } => {
             let bx = make_box(mut v, t, e.box)

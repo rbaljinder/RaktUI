@@ -1,0 +1,170 @@
+/// Tests for dynamic data sources, reactive bindings, and mutation states across Tiers 1, 2, and 3 DSLs.
+namespace raktui.dsl_data_tests
+
+struct LiveDslApp {
+    t: raktui.Theme
+    status: raktui.AsyncStatus
+    busy: bool
+    err: str
+}
+
+fn draw_live_dsl(a: LiveDslApp, mut v: ui.View<raktui.DslEvent>) {
+    let d = raktui.Dsl {}
+    d.page([
+        d.header("Dispatch Console", "Live telemetry", [
+            d.primary_btn("Save", "save").busy(a.busy)
+            d.ghost_btn("Cancel", "cancel").disabled(a.busy)
+        ])
+        d.banner_error(a.err, "retry")
+        d.async_state(a.status, "Loading orders...", "refresh", [
+            d.panel([
+                d.input("hospital", "Hospital", "St. Jude", "Name").error(a.err)
+                d.kpi("O- Units", "14", "Healthy", .Good)
+            ]).raised()
+        ])
+    ]).draw(mut v, a.t, "live") { move ev => ev }
+}
+
+test "Tier 1 AsyncData projections, busy/disabled/error modifiers, and AsyncBoundary headless rendering" {
+    let idle: raktui.AsyncData<u64> = .Idle
+    let loading: raktui.AsyncData<u64> = .Loading
+    let ready: raktui.AsyncData<u64> = .Ready(42)
+    let failed: raktui.AsyncData<u64> = .Failed("Timeout after 5s")
+    assert idle.status() == .Idle && !idle.is_loading() && !idle.is_ready()
+    assert loading.status() == .Loading && loading.is_loading()
+    assert ready.status() == .Ready && ready.is_ready()
+    assert failed.status() == .Failed("Timeout after 5s") && failed.error() == "Timeout after 5s"
+
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let sh1 = ui.Window.headless(.Light)
+        let sc_load = ui.Scene.new<raktui.DslEvent>(880.0, 520.0)
+        sc_load.prefer(.Instant)
+        let _ = sc_load.step_with(LiveDslApp { t: t.clone(), status: .Loading, busy: true, err: "" }, mut sh1, ui.OutlineText {}, draw_live_dsl)
+        assert sc_load.node_count() > 12
+
+        let sh2 = ui.Window.headless(.Light)
+        let sc_fail = ui.Scene.new<raktui.DslEvent>(880.0, 520.0)
+        sc_fail.prefer(.Instant)
+        let _ = sc_fail.step_with(LiveDslApp { t: t.clone(), status: .Failed("503 Unavailable"), busy: false, err: "Rate limited" }, mut sh2, ui.OutlineText {}, draw_live_dsl)
+        assert sc_fail.node_count() > 14
+
+        let sh3 = ui.Window.headless(.Light)
+        let sc_ready = ui.Scene.new<raktui.DslEvent>(880.0, 520.0)
+        sc_ready.prefer(.Instant)
+        let _ = sc_ready.step_with(LiveDslApp { t, status: .Ready, busy: false, err: "" }, mut sh3, ui.OutlineText {}, draw_live_dsl)
+        assert sc_ready.node_count() > 20
+    }
+}
+
+struct LiveFormApp {
+    t: raktui.Theme
+    form: raktui.FormDslState
+}
+
+fn draw_live_form(a: LiveFormApp, mut v: ui.View<raktui.FormDslEvent>) {
+    raktui.form_dsl(mut v, a.t, "f", a.form, raktui.FormDslSpec {
+        title: "Dispatch Crew"
+        submit_label: "Save Dispatch"
+        submitting_label: "Saving..."
+    }) { move ev => ev }
+}
+
+test "Tier 2 FormDslState hydrate, async submit lifecycle, server field errors, and auto-clear on edit" {
+    let f = raktui.FormDslState.of([
+        raktui.FormField { id: "lead", label: "Lead", required: true, kind: .Text {} }
+        raktui.FormField { id: "email", label: "Email", required: true, rules: [.Email("Valid email required.")], kind: .Email {} }
+    ])
+    // Hydrate from server query record
+    f.hydrate([("lead", "Amina Patel"), ("email", "amina@bloodbank.org")])
+    assert f.text("lead") == "Amina Patel"
+    assert f.text("email") == "amina@bloodbank.org"
+    assert !f.dirty && f.is_valid()
+
+    // Submit -> enter in-flight submitting state (blocks duplicate submits)
+    assert f.take(.Submit)
+    f.begin_submit()
+    assert f.submitting
+    assert !f.take(.Submit)
+
+    // Backend returns field-level conflict error
+    f.finish_error("Conflict saving dispatch.")
+    f.set_field_error("email", "Dispatcher email already booked for this slot.")
+    assert !f.submitting
+    assert f.problem("email") == "Dispatcher email already booked for this slot."
+    assert f.banner_error == "Conflict saving dispatch."
+
+    // Editing the offending field auto-clears its server error
+    let _ = f.take(.SetText { id: "email", text: "ops@bloodbank.org" })
+    assert f.problem("email") == ""
+    assert f.banner_error == ""
+
+    // Successful save syncs baseline & clears dirty
+    f.begin_submit()
+    f.finish_ok("Dispatch #408 saved.")
+    assert !f.submitting && !f.dirty && f.valid_submit && f.saved_notice == "Dispatch #408 saved."
+
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.FormDslEvent>(720.0, 480.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(LiveFormApp { t, form: f }, mut sh, ui.OutlineText {}, draw_live_form)
+        assert sc.node_count() > 20
+    }
+}
+
+const LIVE_RAKT: str = """
+    screen "Live Dispatch"
+      query "dispatch" source="/api/dispatch/408"
+      mutate "promote" action="dispatch_van"
+      mutate "hold" action="hold_order"
+      heading "{{hospital}}" note="{{group}} · {{eta}}"
+      stats
+        metric "Units" "{{units}}"
+        metric "Battery" "{{battery}}"
+      callout good "Cold-Chain Verified" "Bay temp {{temp}} °C"
+      progress info "Load Progress" {{pct}}/100
+      buttons primary="Dispatch Van" on_primary="dispatch_van" secondary="Hold" on_secondary="hold_order"
+    """
+
+struct BoundRaktApp {
+    t: raktui.Theme
+    data: raktui.ScreenDslData
+}
+
+fn draw_bound_rakt(a: BoundRaktApp, mut v: ui.View<str>) {
+    raktui.screen_dsl_render(mut v, a.t, "live-rakt", LIVE_RAKT, a.data, { act => act.clone() })
+}
+
+test "Tier 3 .rakt parses query/mutate, interpolates UTF-8 bindings, and renders bound screen with actions" {
+    let data = raktui.ScreenDslData {}
+    data.set("hospital", "Mercy General")
+    data.set("group", "O- Negative")
+    data.set("eta", "14 min")
+    data.set("units", "12")
+    data.set("battery", "94%")
+    data.set("temp", "3.8")
+    data.set("pct", "85")
+
+    let hydrated = raktui.screen_dsl_interpolate(LIVE_RAKT, data)
+    assert hydrated.contains("Mercy General")
+    assert hydrated.contains("O- Negative · 14 min")
+    assert hydrated.contains("Bay temp 3.8 °C")
+    assert hydrated.contains("85/100")
+
+    let res = raktui.screen_dsl_parse(hydrated)
+    assert res.errors.len() == 0
+    assert res.queries.len() == 1 && res.queries[0].name == "dispatch" && res.queries[0].source == "/api/dispatch/408"
+    assert res.mutations.len() == 2 && res.mutations[0].action == "dispatch_van"
+    assert res.actions.len() == 1 && res.actions[0].primary_action == "dispatch_van" && res.actions[0].secondary_action == "hold_order"
+
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<str>(760.0, 520.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(BoundRaktApp { t, data }, mut sh, ui.OutlineText {}, draw_bound_rakt)
+        assert sc.node_count() > 20
+    }
+}
