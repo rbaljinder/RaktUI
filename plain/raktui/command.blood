@@ -120,6 +120,15 @@ fn next_command(groups: Vec<CommandGroup>, shown: Vec<(u64, u64)>, from: u64, ba
     from
 }
 
+/// The currently highlighted command under `s.query`, if any.
+pub fn CommandState.current(s: CommandState, groups: Vec<CommandGroup>) -> Option<Command> {
+    let shown = commands_found(groups, s.query)
+    let lit = s.at(groups, shown)
+    if lit >= shown.len() { return .None }
+    let (g, i) = shown[lit]
+    .Some(groups[g].items[i].clone())
+}
+
 pub struct CommandSpec {
     /// Names the field and the list for assistive technology.
     pub name: str = "Commands"
@@ -129,10 +138,15 @@ pub struct CommandSpec {
     /// A line under the list; empty for none. The palette's names its keys.
     pub footer: str = ""
     pub search_icon: bool = true
+    /// Width of the right-hand live preview pane in `command_palette_with` and `command_box_with`.
+    pub preview_w: f32 = 264.0
 }
 
 /// The list may be this tall before it scrolls.
 const COMMAND_LIST_MOST: f32 = 320.0
+
+/// Minimum container width before showing the split-pane live preview beside the command list.
+const COMMAND_PREVIEW_MIN_W: f32 = 560.0
 
 /// A field with the commands it finds under it, as wide as its row.
 pub fn command_box<Msg>(
@@ -141,6 +155,34 @@ pub fn command_box<Msg>(
     let p = t.part(raktui.parts.menus.BOX)
     raktui.box(mut v, t, key, p, .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
         command_parts(mut v, t, groups, state, spec, t.part(raktui.parts.menus.HEAD), t.part(raktui.parts.menus.GROUP), t.part(raktui.parts.menus.NOTHING), COMMAND_LIST_MOST, send)
+        if spec.footer.len() > 0 {
+            let f = t.part(raktui.parts.menus.FOOT)
+            raktui.foot(mut v, t, f, p, .Start) { v => raktui.text(mut v, "words", f, spec.footer) }
+        }
+    }
+}
+
+/// A searched command list paired with a live preview pane on the right (automatically collapsing on narrow widths).
+pub fn command_box_with<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, groups: Vec<CommandGroup>, state: CommandState, spec: CommandSpec, send: |move CommandEvent| -> Msg, preview: |mut ui.View<Msg>, move Option<Command>| -> (),
+) {
+    let p = t.part(raktui.parts.menus.BOX)
+    let current = state.current(groups)
+    let room = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let split = spec.preview_w > 0.0 && room >= COMMAND_PREVIEW_MIN_W
+    raktui.box(mut v, t, key, p, .Col, ui.Box { w: .Fill, h: .Hug }) { v =>
+        if split {
+            let pw = std.f32.min(spec.preview_w, room * 0.46)
+            v.row("split", ui.Box { w: .Fill, h: .Hug }) { v =>
+                v.col("left", ui.Box { w: .Fill, h: .Hug }) { v =>
+                    command_parts(mut v, t, groups, state, spec, t.part(raktui.parts.menus.HEAD), t.part(raktui.parts.menus.GROUP), t.part(raktui.parts.menus.NOTHING), COMMAND_LIST_MOST, send)
+                }
+                v.rect("divider", ui.Box { style: v.style(ui.Style { bg: .Some(t.line()) }), w: .Fixed { pt: 1.0 }, h: .Fill })
+                command_preview_pane(mut v, t, pw, current.clone(), preview)
+            }
+        } else {
+            command_parts(mut v, t, groups, state, spec, t.part(raktui.parts.menus.HEAD), t.part(raktui.parts.menus.GROUP), t.part(raktui.parts.menus.NOTHING), COMMAND_LIST_MOST, send)
+        }
         if spec.footer.len() > 0 {
             let f = t.part(raktui.parts.menus.FOOT)
             raktui.foot(mut v, t, f, p, .Start) { v => raktui.text(mut v, "words", f, spec.footer) }
@@ -178,6 +220,60 @@ pub fn command_palette<Msg: std.Clone>(
     v.end(move frame)
     v.end(move mid)
     raktui.close_layer(mut v, move layer)
+}
+
+/// Command palette with a split-pane live preview on the right for the highlighted command.
+/// Automatically collapses to a single-column palette on narrow windows (`< 560pt`).
+pub fn command_palette_with<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, groups: Vec<CommandGroup>, state: CommandState, spec: CommandSpec, on_close: Msg, send: |move CommandEvent| -> Msg, preview: |mut ui.View<Msg>, move Option<Command>| -> (),
+) {
+    let p = t.part(raktui.parts.menus.PALETTE)
+    let layer = raktui.open_layer(mut v, t, key, true)
+    raktui.scrim(mut v, t)
+    raktui.dismiss(mut v, on_close)
+    let win = ui.Size { w: v.width(), h: v.height() }
+    let top = if win.h * 0.14 < 96.0 { win.h * 0.14 } else { 96.0 }
+    let split = spec.preview_w > 0.0 && win.w >= COMMAND_PREVIEW_MIN_W
+    let want_w = if split { p.w + spec.preview_w } else { p.w }
+    let w = if want_w < win.w - 32.0 { want_w } else { ui.nonneg_f32(win.w - 32.0) }
+    let pw = if split { std.f32.min(spec.preview_w, w * 0.44) } else { 0.0 }
+    let current = state.current(groups)
+    let mid = v.open_col("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, pad: ui.Insets { left: 0.0, top, right: 0.0, bottom: 0.0 } })
+    let st = v.style(ui.Style { overlay: true, blocks_input: true, ..raktui.arriving(raktui.EASE_POPOVER, 0.0, 6.0) })
+    let frame = v.open_stack("frame", ui.Box { style: st, w: .Fixed { pt: w }, h: .Hug })
+    v.describe_dialog()
+    v.describe(0u8, t.say(spec.name))
+    let d = raktui.open(mut v, t, "box", p, .Col, ui.Box { w: .Fill, h: .Hug }, raktui.Wear {})
+    let head = t.part(raktui.parts.menus.PALETTE_HEAD)
+    let foot = t.part(raktui.parts.menus.PALETTE_FOOT)
+    let blank = t.part(raktui.parts.menus.PALETTE_NOTHING)
+    let most = p.h - p.edge.top - p.edge.bottom - head.h - foot.h
+    if split {
+        v.row("split", ui.Box { w: .Fill, h: .Hug }) { v =>
+            v.col("left", ui.Box { w: .Fill, h: .Hug }) { v =>
+                command_parts(mut v, t, groups, state, spec, head, t.part(raktui.parts.menus.PALETTE_GROUP), blank, most, send)
+            }
+            v.rect("divider", ui.Box { style: v.style(ui.Style { bg: .Some(t.line()) }), w: .Fixed { pt: 1.0 }, h: .Fill })
+            command_preview_pane(mut v, t, pw, current.clone(), preview)
+        }
+    } else {
+        command_parts(mut v, t, groups, state, spec, head, t.part(raktui.parts.menus.PALETTE_GROUP), blank, most, send)
+    }
+    raktui.foot(mut v, t, foot, p, .Start) { v =>
+        if spec.footer.len() > 0 { raktui.text(mut v, "words", foot, spec.footer) } else { palette_hints(mut v, t) }
+    }
+    raktui.close(mut v, move d, p, raktui.Wear {})
+    v.end(move frame)
+    v.end(move mid)
+    raktui.close_layer(mut v, move layer)
+}
+
+fn command_preview_pane<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, pw: f32, move current: Option<Command>, preview: |mut ui.View<Msg>, move Option<Command>| -> ()) {
+    let bg = ui.Color.mix_srgb(t.surface(), t.raised(), 0.45)
+    v.col("preview", ui.Box { style: v.style(ui.Style { bg: .Some(bg) }), w: .Fixed { pt: pw }, h: .Fill, pad: ui.Insets.all(16.0), gap: 10.0 }) { v =>
+        v.describe(0u8, t.say("Preview"))
+        preview(mut v, move current)
+    }
 }
 
 fn palette_hints<Msg>(mut v: ui.View<Msg>, t: raktui.Theme) {

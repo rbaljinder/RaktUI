@@ -49,10 +49,45 @@ pub fn navigation_menu<Msg: std.Clone>(
     let bar = if upright { n } else { menu_fit(mut v, t, entries, room, list.gap) }
     let here = false
     for i in bar..n { if entries[i].current { here = true } }
+    // Track horizontal slide anchor smoothly across entries while keeping each panel at its own entry scope.
+    let slide_target: f32 = 0.0
+    let has_slide = false
+    let ind_x: f32 = 0.0
+    let ind_w: f32 = 0.0
+    let has_ind = false
+    let active_ix: Option<u64> = match open {
+        .Some(at) => .Some(if at >= bar && bar < n { n } else { at })
+        .None => {
+            let cur: Option<u64> = .None
+            for i in 0..bar { if entries[i].current { cur = .Some(i) } }
+            if cur.is_none() && here && bar < n { cur = .Some(n) }
+            cur
+        }
+    }
+    if !upright {
+        if open is .Some(ax) {
+            let slot = if ax >= bar && bar < n { n } else { ax }
+            if t.place_of(v.scope_id().child(key).child(WALK_ACROSS).index(slot).child("entry")) is .Some(r) {
+                slide_target = r.x
+                has_slide = true
+            }
+        }
+        if active_ix is .Some(slot) {
+            if t.place_of(v.scope_id().child(key)) is .Some(root_r) {
+                if t.place_of(v.scope_id().child(key).child(WALK_ACROSS).index(slot).child("entry")) is .Some(er) {
+                    ind_x = er.x - root_r.x
+                    ind_w = er.w
+                    has_ind = true
+                }
+            }
+        }
+    }
     // A stack, whose width is known when it is drawn again.
     let whole = v.open_stack(key, ui.Box { h: .Hug })
     v.describe(0u8, name)
     raktui.stands_as(mut v, .Navigation)
+    let slide_x = if has_slide { v.spring("nav-slide", slide_target, raktui.EASE_POPOVER) } else { slide_target }
+    let slide_dx = if has_slide { slide_x - slide_target } else { 0.0 }
     let row = if upright { v.open_col(WALK_DOWN, ui.Box { h: .Hug, gap: list.gap }) } else { v.open_row(WALK_ACROSS, ui.Box { h: .Hug, gap: list.gap, align: .Center }) }
     let from = v.scope_id()
     // The entries with a panel that can be opened, by the pointer that is on the way from one to another too.
@@ -65,7 +100,7 @@ pub fn navigation_menu<Msg: std.Clone>(
                 let rested = open.is_none() && !entries[i].disabled && menu_rested(mut v, t)
                 menu_trigger(mut v, t, entries[i], shown, upright, ask(if shown { .Close } else { .Open { entry: i } }))
                 if rested { menu_opens(mut v, ask(.Open { entry: i })) }
-                if shown { menu_panel(mut v, t, entries, i, bar, from, opens, upright, ask) }
+                if shown { menu_panel(mut v, t, entries, i, bar, from, opens, upright, slide_dx, ask) }
             } else {
                 menu_link(mut v, t, entries[i], upright, ask(.Go { entry: i }))
             }
@@ -77,10 +112,22 @@ pub fn navigation_menu<Msg: std.Clone>(
             let rested = open.is_none() && menu_rested(mut v, t)
             menu_trigger(mut v, t, MenuEntry { label: if bar > 0 { t.say(MENU_MORE) } else { name.clone() }, current: here }, shown, false, ask(if shown { .Close } else { .Open { entry: n } }))
             if rested { menu_opens(mut v, ask(.Open { entry: n })) }
-            if shown { menu_panel(mut v, t, entries, n, bar, from, opens, false, ask) }
+            if shown { menu_panel(mut v, t, entries, n, bar, from, opens, false, slide_dx, ask) }
         }
     }
     v.end(move row)
+    if !upright && has_ind && ind_w > 0.0 {
+        let sx = v.spring("ind-x", ind_x, raktui.EASE_POPOVER)
+        let sw = v.spring("ind-w", ind_w, raktui.EASE_POPOVER)
+        if sx != ind_x || sw != ind_w {
+            let trig_h = t.part(raktui.parts.navigation.MENU_TRIGGER).h
+            let bar_st = v.style(ui.Style { bg: .Some(t.accent()), radius: 1.0 })
+            v.col("slide-ind", ui.Box { w: .Fixed { pt: sx + sw }, h: .Fixed { pt: trig_h }, pad: ui.Insets { left: sx, top: ui.nonneg_f32(trig_h - 2.0), right: 0.0, bottom: 0.0 } }) { v =>
+                v.rect("bar", ui.Box { style: bar_st, w: .Fill, h: .Fixed { pt: 2.0 } })
+                v.decorative()
+            }
+        }
+    }
     v.end(move whole)
 }
 
@@ -169,7 +216,7 @@ fn menu_link<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: MenuEntry, upright: b
 
 /// The panel of an entry, or after the last that of the entries from the `bar`th on. The layer it stands in keeps the pointer from the bar, whose
 /// entries `opens` have a stand-in there: the pointer goes from one to the next with the panel, and stays on its own.
-fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, entries: [MenuEntry], entry: u64, bar: u64, from: ui.Id, opens: Vec<u64>, upright: bool, ask: |MenuAsk| -> Msg) {
+fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, entries: [MenuEntry], entry: u64, bar: u64, from: ui.Id, opens: Vec<u64>, upright: bool, slide_dx: f32, ask: |MenuAsk| -> Msg) {
     let p = t.part(raktui.parts.navigation.MENU_PANEL)
     let anchor = v.scope_id().child("entry")
     let layer = raktui.open_layer(mut v, t, "panel", true)
@@ -187,7 +234,12 @@ fn menu_panel<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, entries: [Me
             if i != entry { v.on_input { move e => if e.kind is .Move { .Send(ask(.Open { entry: i })) } else { .Pass } } }
         }
     }
-    let held = open_spot(mut v, t, anchor, raktui.AnchorSpec { side: if upright { .Right } else { .Bottom }, gap: 6.0 })
+    let anchor_rect = match t.place_of(anchor) {
+        .Some(r) if !upright && slide_dx != 0.0 => ui.Rect.new(ui.nonneg_f32(r.x + slide_dx), r.y, r.w, r.h)
+        .Some(r) => r
+        .None => ui.Rect.zero()
+    }
+    let held = open_spot_at(mut v, t, anchor_rect, raktui.AnchorSpec { side: if upright { .Right } else { .Bottom }, gap: 6.0 })
     let d = raktui.open(mut v, t, "box", p, .Scroll, ui.Box { w: .Hug, h: .Hug, max_h: held.room.max_h }, raktui.Wear {})
     if entry < entries.len() { menu_grid(mut v, t, entries, entry, ask) } else { menu_rest(mut v, t, entries, bar, ask) }
     raktui.close(mut v, move d, p, raktui.Wear {})

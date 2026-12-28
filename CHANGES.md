@@ -6,6 +6,11 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 ## Next, after `v0.0.1`
 
+**Something else to write**
+
+- `raktui.DiagramAct` has `Jump` and `MapDrop`, for panning a diagram from its bird's-eye minimap.
+- `raktui.TableEvent` has `RangePick` and `RangeClear`, for selecting and clearing cell ranges in a spreadsheet table.
+
 **Looks different or does something else**
 
 - `raktui.calendar_view`: a timed event outside the hours shown is no longer pushed into the first or the last of them. It stands over the week's

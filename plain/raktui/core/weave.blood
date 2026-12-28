@@ -2,6 +2,12 @@
 /// It lies under everything and is told to nobody.
 namespace raktui
 
+/// True when look-native micro-shaders and dynamic visual effects are enabled (respecting reduced motion `.Still`).
+pub fn Theme.effects_active(t: Theme) -> bool { t.effects && t.motion != .Still }
+
+/// Enables or disables optional look-native micro-shaders (scanlines, paper grain, parallax, ink-bleed) at runtime.
+pub fn Theme.set_effects(mut t: Theme, on: bool) { t.effects = on }
+
 /// Draws it over the window's `w` by `h`.
 fn woven_ground<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32) {
     let m = t.manner
@@ -15,20 +21,62 @@ fn woven_ground<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32) {
             "sprinkles" => strewn(mut v, t, w, h, step, m.weave_ink, true)
             _ => ()
         }
+        if t.effects && m.grain > 0.0 { paper_grain(mut v, t, w, h, m.grain) }
     }
 }
 
 fn woven_grid<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, step: f32, much: f32) {
     let ink = t.part(raktui.parts.tokens.LINE_LINE_STRONG).ink[0] ?? t.ink()
+    let (ox, oy): (f32, f32) = if t.effects_active() && t.manner.parallax > 0.0 {
+        let p = t.manner.parallax
+        let dx = std.f32.max(0.0 - step, std.f32.min(step, (t.live.pointer_x - w * 0.5) * p))
+        let dy = std.f32.max(0.0 - step, std.f32.min(step, (t.live.pointer_y - h * 0.5) * p))
+        (dx, dy)
+    } else { (0.0, 0.0) }
     v.stack("grid", ui.Box.fixed(w, h)) { v =>
         for across in [true, false] {
-            for i in 1..((if across { w } else { h }) / step).ceil().to_u64() {
-                let at = i.to_f32() * step
+            let limit = ((if across { w } else { h }) / step).ceil().to_u64() + 1
+            for i in 1..limit {
+                let at = i.to_f32() * step + (if across { ox } else { oy })
+                if at < 0.0 || at > (if across { w } else { h }) { continue }
                 let fill = ink.with_alpha(if i % 5 == 0 { much } else { much * 0.42 })
                 let _ = v.paint_rect(ui.PaintRect { at: if across { ui.Rect.new(at, 0.0, 0.5, h) } else { ui.Rect.new(0.0, at, w, 0.5) }, fill })
             }
         }
     }
+}
+
+/// Subtle deterministic paper-fiber grain for tactile print looks (`riso`, `parlor`). Zero-cost when `grain == 0.0` or `!t.effects`.
+pub fn paper_grain<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, strength: f32) {
+    if !t.effects || strength <= 0.0 || w <= 0.0 || h <= 0.0 { return }
+    let step: f32 = 44.0
+    let (across, down) = (std.f32.min(34.0, (w / step).ceil()).to_u64(), std.f32.min(22.0, (h / step).ceil()).to_u64())
+    let base = t.ink()
+    let alpha = std.f32.min(0.16, strength * (if t.mode == .Dark { 0.45 } else { 0.35 }))
+    v.canvas("grain", ui.Size { w, h }) { c, _ =>
+        let emitted: u64 = 0
+        for j in 0..down {
+            for i in 0..across {
+                if emitted >= 220 { break }
+                let (a, b) = (i.to_i64(), j.to_i64())
+                let r = chance(a * 19 + 5, b * 23 + 11)
+                if r < 0.68 { continue }
+                let x = (i.to_f32() + chance(a + 3, b + 47)) * step
+                let y = (j.to_f32() + chance(a + 83, b + 7)) * step
+                let len = if r > 0.88 { 4.0 + chance(a + 13, b) * 5.0 } else { 1.25 }
+                let ink = base.with_alpha(alpha * (0.45 + 0.55 * chance(a + 29, b + 37)))
+                c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + len, y), ui.canvas.StrokeStyle { width: 0.85, ink })
+                emitted += 1
+            }
+        }
+    }
+}
+
+/// Subtle warm ink-bleed hover halo for looks declaring `Manner.ink_bleed > 0.0` (e.g. `blood`). Zero-cost when off or `.Still`.
+pub fn ink_bleed_shadow(t: raktui.Theme, active: bool) -> Option<raktui.Shadow> {
+    if !active || !t.effects_active() || t.manner.ink_bleed <= 0.0 { return .None }
+    let a = std.f32.min(0.38, t.manner.ink_bleed)
+    .Some(raktui.Shadow { x: 0.0, y: 0.0, blur: 10.0, spread: 1.5, color: t.accent().with_alpha(a), inset: false })
 }
 
 /// Rows of dots set in one another's gaps, that grow from nothing at half the height to the foot.

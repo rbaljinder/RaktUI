@@ -1,0 +1,284 @@
+/// Spreadsheet-grade data table helpers: sticky column-group super-headers, live range selection summary footer
+/// (`Count / Sum / Avg / Min–Max`), and column-value facet & numeric range filters.
+namespace raktui
+
+/// A distinct value found in a table column together with how many rows carry it.
+pub struct ColumnFacet {
+    pub value: str
+    pub count: u64
+}
+
+/// Per-column filter combining multi-select value facets and an optional numeric `[min, max]` range.
+pub struct ColumnFilter {
+    pub col: u64
+    /// When non-empty, only rows whose formatted column value appears here pass.
+    pub allowed: Vec<str> = []
+    /// Inclusive lower bound for numeric values in this column.
+    pub min: Option<f64> = .None
+    /// Inclusive upper bound for numeric values in this column.
+    pub max: Option<f64> = .None
+}
+
+/// True when any facet selection or numeric bound is active on this column filter.
+pub fn ColumnFilter.active(f: ColumnFilter) -> bool {
+    f.allowed.len() > 0 || f.min is .Some(_) || f.max is .Some(_)
+}
+
+/// Events produced by `column_filter_popover`.
+@derive(Show)
+pub enum ColumnFilterEvent {
+    Toggle { value: str }
+    Min { text: str }
+    Max { text: str }
+    Clear
+    Close
+}
+
+/// Parses a plain decimal number from `text`, or `.None` when empty or not a number.
+fn sheet_parse_f64(text: str) -> Option<f64> {
+    let trimmed = std.text.trim(text)
+    if trimmed.len() == 0 { return .None }
+    let (units, scale) = number_scaled(trimmed)?
+    .Some(units.to_f64() / std.f64.pow(10.0, scale.to_f64()))
+}
+
+/// Formats a spreadsheet aggregate value cleanly (integers without decimals, otherwise up to 2 places).
+fn sheet_format_num(x: f64) -> str {
+    if !std.f64.is_finite(x) { return "0" }
+    if (x - x.round()).abs() < 1.0e-6 { grouped_amount(x.round(), 0) } else { grouped_amount(x, 2) }
+}
+
+/// Updates a `ColumnFilter` from a `ColumnFilterEvent`. Returns `true` if the popover should close.
+pub fn ColumnFilter.take(mut f: ColumnFilter, move ev: ColumnFilterEvent) -> bool {
+    match move ev {
+        .Toggle { value } => {
+            let found = false
+            let next: Vec<str> = []
+            for s in f.allowed {
+                if s == value { found = true } else { next.push(s.clone()) }
+            }
+            if !found { next.push(move value) }
+            f.allowed = move next
+            false
+        }
+        .Min { text } => {
+            f.min = sheet_parse_f64(text)
+            false
+        }
+        .Max { text } => {
+            f.max = sheet_parse_f64(text)
+            false
+        }
+        .Clear => {
+            f.allowed = []
+            f.min = .None
+            f.max = .None
+            false
+        }
+        .Close => true
+    }
+}
+
+/// Formats a `TableValue` into a canonical facet label.
+fn sheet_value_label(v: TableValue) -> str {
+    match v {
+        .None => ""
+        .Text(s) => s.clone()
+        .Number(x) => sheet_format_num(x)
+    }
+}
+
+/// Collects distinct values in column `col` across `0..count` rows with live occurrence counts (stable first-seen order).
+pub fn table_column_facets(count: u64, col: u64, value: |u64, u64| -> TableValue) -> Vec<ColumnFacet> {
+    let out: Vec<ColumnFacet> = []
+    for row in 0..count {
+        let label = sheet_value_label(value(row, col))
+        if label.len() == 0 { continue }
+        let matched = false
+        for i in 0..out.len() {
+            if out[i].value == label {
+                out[i].count += 1
+                matched = true
+                break
+            }
+        }
+        if !matched { out.push(ColumnFacet { value: move label, count: 1 }) }
+    }
+    out
+}
+
+/// Evaluates `filters` over `0..count` rows and returns the matching row indices suitable for `TableState.only`.
+pub fn table_apply_filters(count: u64, filters: Vec<ColumnFilter>, value: |u64, u64| -> TableValue) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for row in 0..count {
+        let ok = true
+        for f in filters {
+            if !f.active() { continue }
+            let v = value(row, f.col)
+            if f.allowed.len() > 0 {
+                let label = sheet_value_label(v.clone())
+                let hit = false
+                for allow in f.allowed {
+                    if allow == label { hit = true; break }
+                }
+                if !hit { ok = false; break }
+            }
+            if f.min is .Some(lo) {
+                match v {
+                    .Number(x) => if x < lo { ok = false; break }
+                    _ => { ok = false; break }
+                }
+            }
+            if f.max is .Some(hi) {
+                match v {
+                    .Number(x) => if x > hi { ok = false; break }
+                    _ => { ok = false; break }
+                }
+            }
+        }
+        if ok { out.push(row) }
+    }
+    out
+}
+
+/// Height of the sticky column-group super-header row.
+const TABLE_GROUP_HEAD_H: f32 = 26.0
+
+/// True when any visible column specifies a non-empty `group` label.
+fn table_has_groups(columns: Vec<TableColumn>, shown: Vec<u64>) -> bool {
+    for c in shown {
+        if c < columns.len() && columns[c].group.len() > 0 { return true }
+    }
+    false
+}
+
+/// Sticky column-group super-header row merging adjacent visible columns that share the same `TableColumn.group`.
+fn table_group_header<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, g: TableGeo) {
+    let head = t.part(raktui.parts.tables.HEAD)
+    let th = t.part(raktui.parts.tables.TH_COMPACT)
+    let line = t.part(raktui.parts.tokens.LINE_LINE).ink[0] ?? t.ink().with_alpha(0.14)
+    let subtle = t.ink().with_alpha(0.68)
+    v.stack("group-head", ui.Box { style: v.style(ui.Style { bg: head.bg, clip_children: true }), h: .Fixed { pt: TABLE_GROUP_HEAD_H } }) { v =>
+        let n = g.cols.len()
+        let i: u64 = 0
+        while i < n {
+            let name = columns[g.cols[i]].group.clone()
+            let j = i + 1
+            while j < n && columns[g.cols[j]].group == name { j += 1 }
+            // Compute visual span of the merged group [i..j).
+            let x0 = g.at(columns, i)
+            let span: f32 = 0.0
+            for k in i..j { span += g.w[k] }
+            if x0 + span > 0.0 {
+                v.row_at("grp", i, ui.Box { w: .Fixed { pt: x0 + span }, h: .Fill, justify: .End }) { v =>
+                    v.stack("in", ui.Box { w: .Fixed { pt: span }, h: .Fill }) { v =>
+                        if name.len() > 0 {
+                            v.row("lbl", ui.Box { h: .Fill, align: .Center, justify: .Center, pad: ui.Insets { left: 8.0, right: 8.0, top: 0.0, bottom: 0.0 } }) { v =>
+                                raktui.text_in(mut v, "t", th, name, .Hug, subtle)
+                            }
+                        }
+                        if j < n {
+                            v.row("sep", ui.Box { h: .Fill, justify: .End, pad: ui.Insets { left: 0.0, right: 0.0, top: 4.0, bottom: 4.0 } }) { v =>
+                                v.decorative()
+                                v.rect("r", ui.Box { style: v.style(ui.Style { bg: .Some(line) }), w: .Fixed { pt: 1.0 }, h: .Fill })
+                            }
+                        }
+                    }
+                }
+            }
+            i = j
+        }
+        table_rule(mut v, "grp-rule", 1.0, 0.0, false, line)
+    }
+}
+
+/// Live spreadsheet selection footer showing `N cells · Sum · Avg · Min–Max` and a quick clear button.
+fn table_range_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, state: TableState, send: |move TableEvent| -> Msg) {
+    let foot = t.part(raktui.parts.tables.FOOT)
+    let said = t.part(raktui.parts.tables.FOOT_SAID)
+    let count_p = t.part(raktui.parts.tables.FOOT_COUNT)
+    let st = state.stats
+    let line = t.part(raktui.parts.tokens.LINE_LINE).ink[0] ?? t.ink().with_alpha(0.14)
+    v.stack("range-bar", ui.Box { style: v.style(ui.Style { bg: foot.bg }), h: .Fixed { pt: foot.h } }) { v =>
+        table_rule(mut v, "top", 1.0, 0.0, true, line)
+        v.row("in", ui.Box { h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets { left: foot.pad.left, right: foot.pad.right, top: 0.0, bottom: 0.0 } }) { v =>
+            v.row("stats", ui.Box { w: .Hug, align: .Center, gap: 14.0 }) { v =>
+                v.row("count", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { v =>
+                    raktui.text(mut v, "n", count_p, "${st.count}")
+                    raktui.text(mut v, "u", said, if st.count == 1 { t.say("cell") } else { t.say("cells") })
+                }
+                if st.numeric > 0 {
+                    v.row("sum", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { v =>
+                        raktui.text(mut v, "k", said, t.say("Sum"))
+                        raktui.text(mut v, "v", count_p, sheet_format_num(st.sum))
+                    }
+                    v.row("avg", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { v =>
+                        raktui.text(mut v, "k", said, t.say("Avg"))
+                        raktui.text(mut v, "v", count_p, sheet_format_num(st.avg()))
+                    }
+                    if st.numeric > 1 {
+                        v.row("span", ui.Box { w: .Hug, align: .Center, gap: 4.0 }) { v =>
+                            raktui.text(mut v, "k", said, t.say("Range"))
+                            raktui.text(mut v, "v", count_p, "${sheet_format_num(st.min)}–${sheet_format_num(st.max)}")
+                        }
+                    }
+                }
+            }
+            table_tap(mut v, t, "clear-range", t.say("Clear cell selection"), raktui.parts.tables.BULK_CLEAR, raktui.icons.X, t.part(raktui.parts.tables.BULK_GLYPH).w, false, send(.RangeClear))
+        }
+    }
+}
+
+/// Look-native anchored column filter popover combining value facets (with live row counts) and optional numeric range inputs.
+pub fn column_filter_popover<Msg: std.Clone>(
+    mut v: ui.View<Msg>, t: raktui.Theme, key: str, anchor: ui.Id, title: str,
+    facets: Vec<ColumnFacet>, filter: ColumnFilter, numeric: bool, send: |move ColumnFilterEvent| -> Msg,
+) {
+    let p = t.part(raktui.parts.tables.COLUMNS_PANEL)
+    let w = if p.w > 240.0 { p.w } else { 256.0 }
+    raktui.anchored(mut v, t, key, anchor, raktui.AnchorSpec { along: .Start, gap: 6.0, min_w: w, max_w: w }, send(.Close)) { v, move _room =>
+        v.describe_dialog()
+        v.describe(0u8, t.say_of("Filter {col}", [("col", title.clone())]))
+        raktui.box(mut v, t, "box", p, .Col, ui.Box { w: .Fixed { pt: w }, h: .Hug, gap: 10.0 }) { v =>
+            let head = t.part(raktui.parts.tables.COLUMNS_HEAD)
+            v.row("head", ui.Box { align: .Center, justify: .SpaceBetween }) { v =>
+                raktui.text(mut v, "title", head, title)
+                if filter.active() {
+                    raktui.button(mut v, t, "clear", t.say("Clear"), raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Clear))
+                }
+            }
+            if numeric {
+                let min_s = match filter.min { .Some(x) => sheet_format_num(x), .None => "" }
+                let max_s = match filter.max { .Some(x) => sheet_format_num(x), .None => "" }
+                v.row("bounds", ui.Box { gap: 8.0 }) { v =>
+                    v.col("lo", ui.Box { w: .Fill, h: .Hug }) { v =>
+                        raktui.input(mut v, t, "min", t.say("Min"), min_s, raktui.InputSpec { size: .Sm, placeholder: t.say("Min") }) { move s => send(.Min { text: move s }) }
+                    }
+                    v.col("hi", ui.Box { w: .Fill, h: .Hug }) { v =>
+                        raktui.input(mut v, t, "max", t.say("Max"), max_s, raktui.InputSpec { size: .Sm, placeholder: t.say("Max") }) { move s => send(.Max { text: move s }) }
+                    }
+                }
+            }
+            if facets.len() > 0 {
+                let lbl_p = t.part(raktui.parts.tables.COLUMNS_LABEL)
+                let cnt_p = t.part(raktui.parts.tables.FOOT_SAID)
+                v.col("facets", ui.Box { gap: 4.0, h: .Hug }) { v =>
+                    let cap = if facets.len() > 10 { 10 } else { facets.len() }
+                    for i in 0..cap {
+                        let fc = facets[i]
+                        let on = false
+                        for a in filter.allowed { if a == fc.value { on = true; break } }
+                        let val = fc.value.clone()
+                        v.row_ix(i, ui.Box { align: .Center, justify: .SpaceBetween, gap: 8.0 }) { v =>
+                            v.row("pick", ui.Box { w: .Fill, align: .Center, gap: 8.0 }) { v =>
+                                raktui.checkbox(mut v, t, "cb", val.clone(), if on { .On } else { .Off }, raktui.CheckboxSpec { size: .Sm }, send(.Toggle { value: val.clone() }))
+                                raktui.text_in(mut v, "lbl", lbl_p, val, .Fill, lbl_p.fg)
+                            }
+                            raktui.text(mut v, "n", cnt_p, "${fc.count}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

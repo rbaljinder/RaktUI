@@ -1,0 +1,173 @@
+/// A reusable GPU bird's-eye overview map for canvases, zoomed diagrams, wide boards, and long diffs.
+namespace raktui
+
+/// One rectangle plotted inside a `minimap`, in world coordinates.
+@derive(Copy)
+pub struct MinimapMark {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub color: ui.Color
+    pub hollow: bool = false
+    pub round: f32 = 1.0
+}
+
+/// Geometry and appearance for a `minimap`.
+pub struct MinimapSpec {
+    pub w: f32 = 176.0
+    pub h: f32 = 112.0
+    pub pad: f32 = 10.0
+    pub label: str = "Overview map"
+    /// Bounding rectangle of all world content.
+    pub world: ui.Rect = ui.Rect.new(0.0, 0.0, 1.0, 1.0)
+    /// Currently visible viewport rectangle, in the same world coordinates.
+    pub view: ui.Rect = ui.Rect.new(0.0, 0.0, 1.0, 1.0)
+    /// True while the pointer is scrubbing inside the minimap.
+    pub dragging: bool = false
+    /// When false, hides the interactive viewport lens (used for read-only change-density rails).
+    pub shows_view: bool = true
+}
+
+@derive(Copy, Show)
+pub enum MinimapEvent {
+    /// Pointer pressed or dragged to world point `(x, y)` (target viewport center).
+    Look { x: f32, y: f32 }
+    /// Pointer released or canceled after scrubbing.
+    Drop
+}
+
+/// True when any edge of `world` extends beyond the currently visible `view`.
+pub fn minimap_visible(world: ui.Rect, view: ui.Rect) -> bool {
+    world.w > 0.5 && world.h > 0.5 && (
+        view.x > world.x + 1.0
+            || view.y > world.y + 1.0
+            || view.x + view.w < world.x + world.w - 1.0
+            || view.y + view.h < world.y + world.h - 1.0
+    )
+}
+
+/// Coordinate transform between minimap local points and world space.
+@derive(Copy)
+pub struct MinimapGeo { pub mid_x: f32, pub mid_y: f32, pub world_cx: f32, pub world_cy: f32, pub k: f32 }
+
+fn map_scale(spec: MinimapSpec) -> MinimapGeo {
+    let inner_w = std.f32.max(spec.w - 2.0 * spec.pad, 1.0)
+    let inner_h = std.f32.max(spec.h - 2.0 * spec.pad, 1.0)
+    let k = std.f32.min(inner_w / std.f32.max(spec.world.w, 1.0), inner_h / std.f32.max(spec.world.h, 1.0))
+    MinimapGeo {
+        mid_x: spec.w / 2.0
+        mid_y: spec.h / 2.0
+        world_cx: spec.world.x + spec.world.w / 2.0
+        world_cy: spec.world.y + spec.world.h / 2.0
+        k: if k > 0.0 { k } else { 1.0 }
+    }
+}
+
+fn MinimapGeo.rect(m: MinimapGeo, x: f32, y: f32, w: f32, h: f32) -> ui.Rect {
+    ui.Rect.new(m.mid_x + (x - m.world_cx) * m.k, m.mid_y + (y - m.world_cy) * m.k, w * m.k, h * m.k)
+}
+
+/// Converts a minimap-local pointer coordinate `(px, py)` into world coordinates `(wx, wy)`.
+pub fn MinimapGeo.world_pt(m: MinimapGeo, px: f32, py: f32) -> (f32, f32) {
+    (m.world_cx + (px - m.mid_x) / m.k, m.world_cy + (py - m.mid_y) / m.k)
+}
+
+/// Draws the minimap box, marks, and viewport lens, returning `MinimapGeo` so callers can attach `v.on_input` directly.
+pub fn minimap_draw<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, marks: Vec<MinimapMark>, spec: MinimapSpec) -> MinimapGeo {
+    let m = map_scale(spec)
+    let card = v.style(ui.Style {
+        bg: .Some(t.raised().with_alpha(0.94))
+        border_w: 1.0
+        border: .Some(t.line_strong())
+        radius: 6.0
+        clip_children: true
+        blocks_input: true
+    })
+    let g = v.open_stack(key, ui.Box { style: card, w: .Fixed { pt: spec.w }, h: .Fixed { pt: spec.h } })
+    v.describe(0u8, t.say(spec.label))
+    v.stack_ix(0, ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.decorative()
+        let limit = if marks.len() > 400 { 400 } else { marks.len() }
+        for i in 0..limit {
+            let mk = marks[i]
+            let r = m.rect(mk.x, mk.y, mk.w, mk.h)
+            let rw = std.f32.max(r.w, 1.5)
+            let rh = std.f32.max(r.h, 1.5)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(r.x, r.y, rw, rh)
+                fill: if mk.hollow { ui.Color.clear() } else { mk.color }
+                border_w: if mk.hollow { 1.0 } else { 0.0 }
+                border_color: mk.color
+                radius: std.f32.min(mk.round, std.f32.min(rw, rh) / 2.0)
+            })
+        }
+    }
+    if spec.shows_view {
+        v.stack_ix(1, ui.Box { w: .Fill, h: .Fill }) { v =>
+            v.decorative()
+            let r = m.rect(spec.view.x, spec.view.y, spec.view.w, spec.view.h)
+            let l = std.f32.max(r.x, 1.0)
+            let u = std.f32.max(r.y, 1.0)
+            let right = std.f32.min(r.x + r.w, spec.w - 1.0)
+            let low = std.f32.min(r.y + r.h, spec.h - 1.0)
+            if right > l && low > u {
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(l, u, right - l, low - u)
+                    fill: t.accent().with_alpha(0.10)
+                    radius: 2.0
+                    border_w: 1.5
+                    border_color: t.accent()
+                })
+            }
+        }
+    }
+    v.end(move g)
+    m
+}
+
+/// Interactive bird's-eye overview map. Clicking or dragging scrubs the viewport center in world coordinates.
+pub fn minimap<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, marks: Vec<MinimapMark>, spec: MinimapSpec, on: |move MinimapEvent| -> Msg) {
+    let dragging = spec.dragging
+    let m = minimap_draw(mut v, t, key, marks, spec)
+    v.on_input { move ev =>
+        let (wx, wy) = m.world_pt(ev.x, ev.y)
+        match ev.kind {
+            .Down { .. } => .Send(on(.Look { x: wx, y: wy }))
+            .Move if dragging => .Send(on(.Look { x: wx, y: wy }))
+            .Up { .. } | .Cancel if dragging => .Send(on(.Drop))
+            _ => .Pass
+        }
+    }
+    raktui.grab(mut v, .Any)
+}
+
+/// Read-only overview rail (e.g. a diff change-density bar) that plots `marks` proportionally inside `w x h`.
+pub fn minimap_rail<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, marks: Vec<MinimapMark>, w: f32, h: f32, world_h: f32, label: str) {
+    let rail = v.style(ui.Style {
+        bg: .Some(t.raised())
+        border_w: 1.0
+        border: .Some(t.line())
+        radius: 4.0
+        clip_children: true
+    })
+    let safe_h = std.f32.max(world_h, 1.0)
+    let pad: f32 = 3.0
+    let inner_h = std.f32.max(h - 2.0 * pad, 1.0)
+    let inner_w = std.f32.max(w - 4.0, 2.0)
+    v.stack(key, ui.Box { style: rail, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { v =>
+        v.describe(0u8, t.say(label))
+        v.decorative()
+        let limit = if marks.len() > 600 { 600 } else { marks.len() }
+        for i in 0..limit {
+            let mk = marks[i]
+            let y = pad + (mk.y / safe_h) * inner_h
+            let rh = std.f32.max((mk.h / safe_h) * inner_h, 2.0)
+            let _ = v.paint_rect(ui.PaintRect {
+                at: ui.Rect.new(2.0, y, inner_w, rh)
+                fill: mk.color
+                radius: 1.0
+            })
+        }
+    }
+}
