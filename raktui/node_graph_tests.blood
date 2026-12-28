@@ -1,0 +1,96 @@
+/// Tests for interactive node-graph editor (`NodeGraphState`, typed ports, auto-layout, and `node_graph`).
+namespace raktui.node_graph_tests
+
+fn sample_graph() -> raktui.NodeGraphState {
+    let nodes: Vec<raktui.GraphNode> = [
+        raktui.GraphNode {
+            id: "prompt", title: "Prompt Input", category: "Source", tone: .Info, x: 24.0, y: 80.0
+            outputs: [raktui.GraphPort { id: "text", label: "Prompt", kind: .Text }]
+        }
+        raktui.GraphNode {
+            id: "embed", title: "Embedder", category: "Model", tone: .Accent, x: 300.0, y: 40.0
+            inputs: [raktui.GraphPort { id: "in", label: "Text", kind: .Text }]
+            outputs: [raktui.GraphPort { id: "vec", label: "Vector", kind: .Number }]
+        }
+        raktui.GraphNode {
+            id: "llm", title: "Synthesize", category: "LLM", tone: .Good, x: 580.0, y: 100.0
+            inputs: [
+                raktui.GraphPort { id: "ctx", label: "Context", kind: .Number }
+                raktui.GraphPort { id: "sys", label: "Prompt", kind: .Text }
+            ]
+            outputs: [raktui.GraphPort { id: "out", label: "Screen", kind: .Json }]
+        }
+    ]
+    raktui.NodeGraphState.of(nodes, [])
+}
+
+test "PortType compatibility, typed wire validation, deduplication, and deletion work" {
+    assert raktui.PortType.Text.compatible(.Text)
+    assert raktui.PortType.Any.compatible(.Number)
+    assert !raktui.PortType.Text.compatible(.Number)
+
+    let g = sample_graph()
+    // Valid Text -> Text wire
+    assert g.connect("prompt", "text", "embed", "in")
+    // Duplicate wire rejected
+    assert !g.connect("prompt", "text", "embed", "in")
+    // Type mismatch (Text -> Number) rejected
+    assert !g.connect("prompt", "text", "llm", "ctx")
+    // Self-loop rejected
+    assert !g.connect("embed", "vec", "embed", "in")
+    // Valid Number -> Number wire
+    assert g.connect("embed", "vec", "llm", "ctx")
+    assert g.wires.len() == 2
+
+    // Deleting a selected node cleans up incident wires
+    g.take(.Select { node: "embed", add: false })
+    g.take(.DeleteSelected)
+    assert g.nodes.len() == 2 && g.wires.len() == 0
+}
+
+test "auto_layout layers DAG left-to-right and MoveNode snaps to grid" {
+    let g = sample_graph()
+    assert g.connect("prompt", "text", "embed", "in")
+    assert g.connect("embed", "vec", "llm", "ctx")
+    g.take(.AutoLayout)
+    assert g.nodes[0].x < g.nodes[1].x && g.nodes[1].x < g.nodes[2].x
+
+    let before_x = g.nodes[0].x
+    g.take(.MoveNode { node: "prompt", dx: 33.0, dy: 17.0 })
+    g.take(.MoveEnd)
+    // Snapped to 16pt grid
+    assert g.nodes[0].x != before_x
+    assert ((g.nodes[0].x / 16.0).round() * 16.0 - g.nodes[0].x) == 0.0
+}
+
+struct NgApp { t: raktui.Theme, graph: raktui.NodeGraphState }
+
+fn draw_ng(a: NgApp, mut v: ui.View<raktui.NodeGraphEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { v =>
+        raktui.node_graph_with(mut v, a.t, "ng", a.graph, raktui.NodeGraphSpec {}, { move ev => ev }) { v, move nid =>
+            if nid == "llm" {
+                raktui.badge(mut v, a.t, "b", "Temp 0.2", raktui.BadgeSpec { tone: .Good })
+            }
+        }
+    }
+}
+
+test "node_graph_with renders nodes, cubic Bezier wires, toolbar, and minimap in headless scene" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let g = sample_graph()
+        let _ = g.connect("prompt", "text", "embed", "in")
+        let _ = g.connect("embed", "vec", "llm", "ctx")
+        g.wires[0].active = true
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.NodeGraphEvent>(1020.0, 560.0)
+        sc.prefer(.Instant)
+        let app = NgApp { t, graph: g }
+        for _ in 0..3 {
+            let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_ng)
+            let _ = app.t.follow(sc)
+            sc.invalidate()
+        }
+        assert sc.node_count() > 25
+    }
+}

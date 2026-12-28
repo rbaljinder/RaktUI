@@ -1,0 +1,231 @@
+/// Typed cross-pane drag-and-drop protocol (`DragSession`, `drag_source`, `drop_zone`, `drag_ghost_overlay`).
+namespace raktui
+
+/// Typed payload carried during a cross-pane drag operation.
+@derive(Eq, Show)
+pub struct DragPayload {
+    pub kind: str
+    pub id: str
+    pub label: str
+    pub data: str = ""
+    pub tone: raktui.Tone = .Info
+    pub icon: str = ""
+}
+
+/// Events emitted by `drag_source` and `drop_zone`.
+@derive(Show)
+pub enum DragEvent {
+    Begin { payload: DragPayload, x: f32, y: f32 }
+    Move { x: f32, y: f32 }
+    HoverZone(str)
+    LeaveZone(str)
+    Drop { zone: str, payload: DragPayload }
+    Cancel
+}
+
+/// Shared drag-and-drop session state stored by the workbench or application.
+@derive(Show)
+pub struct DragSession {
+    pub active: Option<DragPayload> = .None
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub hovered_zone: Option<str> = .None
+    pub last_drop_zone: Option<str> = .None
+    pub last_dropped: Option<DragPayload> = .None
+}
+
+/// Returns true while a payload is currently being dragged.
+pub fn DragSession.is_dragging(s: DragSession) -> bool {
+    s.active is .Some(_)
+}
+
+/// Returns true if the active drag payload matches one of `accepted_kinds` (or any kind when empty).
+pub fn DragSession.can_drop(s: DragSession, accepted_kinds: Vec<str>) -> bool {
+    match s.active {
+        .Some(p) => {
+            if accepted_kinds.len() == 0 { return true }
+            for k in accepted_kinds {
+                if k == p.kind { return true }
+            }
+            false
+        }
+        .None => false
+    }
+}
+
+/// Updates `s` for `ev`. Returns `.Some((zone_id, payload))` when a valid drop completes.
+pub fn DragSession.take(mut s: DragSession, ev: DragEvent) -> Option<(str, DragPayload)> {
+    match ev {
+        .Begin { payload, x, y } => {
+            s.active = .Some(payload.clone())
+            s.x = x
+            s.y = y
+            s.hovered_zone = .None
+            .None
+        }
+        .Move { x, y } => {
+            s.x = x
+            s.y = y
+            .None
+        }
+        .HoverZone(z) => {
+            if s.active is .Some(_) { s.hovered_zone = .Some(z.clone()) }
+            .None
+        }
+        .LeaveZone(z) => {
+            if s.hovered_zone == .Some(z.clone()) { s.hovered_zone = .None }
+            .None
+        }
+        .Drop { zone, payload } => {
+            let dropped = payload.clone()
+            s.last_drop_zone = .Some(zone.clone())
+            s.last_dropped = .Some(dropped.clone())
+            s.active = .None
+            s.hovered_zone = .None
+            .Some((zone.clone(), dropped))
+        }
+        .Cancel => {
+            s.active = .None
+            s.hovered_zone = .None
+            .None
+        }
+    }
+}
+
+/// Wraps `body` as a draggable source carrying `payload`.
+/// Supports pointer drag and click-to-pick-up for keyboard/accessible cross-pane transfer.
+pub fn drag_source<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    payload: DragPayload,
+    session: DragSession,
+    send: |move DragEvent| -> Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let is_picked = match session.active {
+        .Some(a) => a.id == payload.id && a.kind == payload.kind
+        .None => false
+    }
+    let solid = t.tone(payload.tone).solid
+    let wrap_s = v.style(ui.Style {
+        bg: if is_picked { .Some(t.accent_soft()) } else { .None }
+        border_w: if is_picked { 1.5 } else { 0.0 }
+        border: if is_picked { .Some(solid) } else { .None }
+        radius: 6.0
+    })
+
+    let p_click = payload.clone()
+    let p_drag = payload.clone()
+    let hovered = session.hovered_zone.clone()
+    let open = v.open_col(key, ui.Box { style: wrap_s, w: .Fill, h: .Hug })
+    v.describe(0u8, if is_picked { "Cancel dragging ${payload.label}" } else { "Drag ${payload.label}" })
+    v.on_click(if is_picked {
+        send(.Cancel)
+    } else {
+        send(.Begin { payload: p_click.clone(), x: 120.0, y: 120.0 })
+    })
+    v.on_drag { ev =>
+        match ev.kind {
+            .Start => .Some(send(.Begin { payload: p_drag.clone(), x: ev.x, y: ev.y }))
+            .Move => .Some(send(.Move { x: ev.x, y: ev.y }))
+            .End => {
+                if hovered is .Some(z) {
+                    .Some(send(.Drop { zone: z.clone(), payload: p_drag.clone() }))
+                } else {
+                    .Some(send(.Cancel))
+                }
+            }
+            .Cancel => .Some(send(.Cancel))
+        }
+    }
+    body(mut v)
+    v.end(move open)
+}
+
+/// Renders a typed cross-pane drop target container with visual highlight when a compatible drag is active.
+pub fn drop_zone<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    zone_id: str,
+    accepted_kinds: Vec<str>,
+    session: DragSession,
+    prompt: str,
+    send: |move DragEvent| -> Msg,
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let can_accept = session.can_drop(accepted_kinds)
+    let is_over = can_accept && session.hovered_zone == .Some(zone_id.clone())
+    let border_col = if is_over {
+        t.accent()
+    } else if can_accept {
+        t.accent().with_alpha(0.65)
+    } else {
+        t.line()
+    }
+    let bg_col = if is_over {
+        t.accent_soft().with_alpha(0.55)
+    } else if can_accept {
+        t.accent_soft().with_alpha(0.22)
+    } else {
+        t.surface().with_alpha(0.4)
+    }
+    let zone_s = v.style(ui.Style {
+        bg: .Some(bg_col)
+        border_w: if can_accept { 1.5 } else { 1.0 }
+        border: .Some(border_col)
+        radius: 8.0
+    })
+
+    let open = v.open_col(key, ui.Box { style: zone_s, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 10.0 })
+    if can_accept && session.active is .Some(p) {
+        let zid = zone_id.clone()
+        let p_drop = p.clone()
+        v.describe(0u8, "Drop ${p.label} into $prompt")
+        v.on_click(send(.Drop { zone: zid, payload: p_drop }))
+        let banner_s = v.style(ui.Style {
+            bg: .Some(t.accent_soft())
+            border_w: 1.0
+            border: .Some(t.accent().with_alpha(0.45))
+            radius: 6.0
+        })
+        v.row("drop-hint", ui.Box { style: banner_s, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 6.0), gap: 8.0 }) { v =>
+            v.row("l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                raktui.icon(mut v, "ic", raktui.icons.PLUS_CIRCLE, 14.0, t.accent())
+                raktui.words(mut v, t, "txt", "Drop \"${p.label}\" into $prompt", raktui.WordsSpec { size: .Xs, weight: .Semibold })
+            }
+            raktui.badge(mut v, t, "kd", p.kind, raktui.BadgeSpec { tone: p.tone })
+        }
+    }
+    body(mut v)
+    v.end(move open)
+}
+
+/// Renders a floating drag ghost pill near the pointer while `session.active` is set.
+pub fn drag_ghost_overlay<Msg>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    session: DragSession,
+) {
+    let .Some(p) = session.active else { return }
+    let solid = t.tone(p.tone).solid
+    let ghost_s = v.style(ui.Style {
+        bg: .Some(t.raised())
+        border_w: 1.5
+        border: .Some(solid)
+        radius: 8.0
+    })
+    let left = std.f32.max(session.x + 12.0, 8.0)
+    let top = std.f32.max(session.y + 12.0, 8.0)
+    v.row(key, ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left, top, right: 0.0, bottom: 0.0 } }) { v =>
+        v.row("pill", ui.Box { style: ghost_s, w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(10.0, 6.0), gap: 6.0 }) { v =>
+            if p.icon.len() > 0 {
+                raktui.icon(mut v, "ic", p.icon, 14.0, solid)
+            }
+            raktui.words(mut v, t, "lbl", p.label, raktui.WordsSpec { size: .Xs, weight: .Semibold })
+            raktui.badge(mut v, t, "kd", p.kind, raktui.BadgeSpec { tone: p.tone })
+        }
+    }
+}

@@ -14,6 +14,72 @@ pub struct State {
     editing_board: bool = false
     /// Mermaid snapshot taken on entering whiteboard edit mode so unmodified boards leave source untouched.
     board_baseline: str = ""
+    /// Interactive node-graph pipeline state.
+    graph: raktui.NodeGraphState = sample_node_graph()
+}
+
+fn sample_node_graph() -> raktui.NodeGraphState {
+    let nodes: Vec<raktui.GraphNode> = [
+        raktui.GraphNode {
+            id: "prompt", title: "Prompt Input", category: "Source", tone: .Info, x: 24.0, y: 120.0, w: 204.0
+            outputs: [
+                raktui.GraphPort { id: "query", label: "Query", kind: .Text }
+                raktui.GraphPort { id: "trigger", label: "Run", kind: .Signal }
+            ]
+            subtitle: "\"O- stock forecast\""
+        }
+        raktui.GraphNode {
+            id: "embed", title: "Vector Search", category: "Index", tone: .Accent, x: 276.0, y: 40.0, w: 208.0
+            inputs: [raktui.GraphPort { id: "text", label: "Query", kind: .Text }]
+            outputs: [raktui.GraphPort { id: "hits", label: "Top-K", kind: .Json }]
+            status: "18 ms"
+        }
+        raktui.GraphNode {
+            id: "sql", title: "Inventory SQL", category: "Data", tone: .Warning, x: 276.0, y: 210.0, w: 208.0
+            inputs: [raktui.GraphPort { id: "run", label: "Exec", kind: .Signal }]
+            outputs: [
+                raktui.GraphPort { id: "rows", label: "Rows", kind: .Json }
+                raktui.GraphPort { id: "units", label: "Units", kind: .Number }
+            ]
+            status: "4 rows"
+        }
+        raktui.GraphNode {
+            id: "llm", title: "LLM Synthesize", category: "Model", tone: .Good, x: 536.0, y: 96.0, w: 220.0
+            inputs: [
+                raktui.GraphPort { id: "ctx", label: "Context", kind: .Json }
+                raktui.GraphPort { id: "data", label: "Table", kind: .Json }
+                raktui.GraphPort { id: "thresh", label: "Units", kind: .Number }
+            ]
+            outputs: [
+                raktui.GraphPort { id: "ui", label: "Screen", kind: .Json }
+                raktui.GraphPort { id: "ok", label: "Valid", kind: .Bool }
+            ]
+            status: "Live"
+        }
+        raktui.GraphNode {
+            id: "screen", title: "Drawn Screen", category: "View", tone: .Accent, x: 804.0, y: 120.0, w: 196.0
+            inputs: [
+                raktui.GraphPort { id: "spec", label: "JSONL", kind: .Json }
+                raktui.GraphPort { id: "gate", label: "Ready", kind: .Bool }
+            ]
+            subtitle: "4 components"
+        }
+    ]
+    let g = raktui.NodeGraphState.of(nodes, [])
+    let _ = g.connect("prompt", "query", "embed", "text")
+    let _ = g.connect("prompt", "trigger", "sql", "run")
+    let _ = g.connect("embed", "hits", "llm", "ctx")
+    let _ = g.connect("sql", "rows", "llm", "data")
+    let _ = g.connect("sql", "units", "llm", "thresh")
+    let _ = g.connect("llm", "ui", "screen", "spec")
+    let _ = g.connect("llm", "ok", "screen", "gate")
+    if g.wires.len() >= 6 {
+        g.wires[0].active = true
+        g.wires[2].active = true
+        g.wires[5].active = true
+    }
+    g.selected = ["llm"]
+    g
 }
 
 @derive(Copy, Eq, Show, ui.Choice)
@@ -36,6 +102,7 @@ pub enum Msg {
     Write(raktui.Draft)
     Mark(raktui.MarkdownAct)
     Diagram(raktui.DiagramAct)
+    NodeGraph(raktui.NodeGraphEvent)
     More
     Again
     /// Copies the whiteboard (or its selected shapes) as Mermaid flowchart syntax.
@@ -48,7 +115,7 @@ pub enum Msg {
     ApplyBoard
 }
 
-pub fn stories() -> Vec<bloodpanel.Story> { [board_story(), told_story(), slides_story(), ready_story(), markdown_story(), stream_story(), diagram_story()] }
+pub fn stories() -> Vec<bloodpanel.Story> { [board_story(), told_story(), slides_story(), ready_story(), node_graph_story(), markdown_story(), stream_story(), diagram_story()] }
 
 const PLAN: str = "words 1 \"How a bag gets there\" at 0,-90\nbox 2 \"${showcase.CENTRE}\" at 0,0 size 170x90 red filled\noval 3 \"Van\" at 280,0 size 150x90 orange hatched\ndiamond 4 \"Cold enough?\" at 520,-20 size 190x130 blue\nbox 5 \"Hospital\" at 830,0 size 170x90 green filled\nnote 6 \"Ask about the freezer before Friday\" at 240,190 size 170x170 yellow turned 356\nnote 7 \"Biscuits!\" at 440,210 size 130x130 violet turned 5\nbox 8 \"Back home\" at 720,230 size 170x80 dashed\narrow 9 2 -> 3 \"twice a day\"\narrow 10 3 -> 4 curved\narrow 11 4 -> 5 \"yes\" thick teal\narrow 12 4 -> 8 \"no\" elbow red\nline 13 6 -> 3 dashed\nsticker 14 \"drop\" at -56,-52 size 84x84 turned 348\nsticker 15 \"biscuit\" at 548,284 size 84x84 turned 12"
 const ADDED: str = "note 90 \"The freezer is fine. I asked.\" at 1040,190 size 170x170 teal\narrow 91 90 -> 5 curved dashed"
@@ -101,6 +168,7 @@ pub fn on(mut s: State, mut t: raktui.Theme, mut _now: bloodpanel.Values, msg: M
             s.mark.take(mut t, act.clone())
         }
         .Diagram(act) => s.diagram.take(mut t, act.clone())
+        .NodeGraph(ev) => s.graph.take(ev.clone())
         .More => {
             if s.come >= ANSWER.len() { return }
             // A few letters at a time, as a model writes.
@@ -161,6 +229,16 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
     let small = v.width() <= 760.0
     let left = ui.Box { w: if small { .Fill } else { .Fixed { pt: std.f32.min(380.0, v.width() * 0.38) } }, h: .Hug, gap: 12.0 }
     match now.story {
+        "drawing/node-graph" => v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
+            raktui.node_graph_with(mut v, t, "ng", s.graph, raktui.NodeGraphSpec { minimap: now.on("minimap"), show_toolbar: now.on("toolbar"), show_grid: now.on("grid") }, { move ev => .NodeGraph(move ev) }) { v, move nid =>
+                if nid == "llm" {
+                    v.row("meta", ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center }) { v =>
+                        raktui.badge(mut v, t, "temp", "Temp 0.2", raktui.BadgeSpec { tone: .Neutral })
+                        raktui.badge(mut v, t, "tok", "1.2k tok/s", raktui.BadgeSpec { tone: .Good })
+                    }
+                }
+            }
+        }
         "drawing/whiteboard" => {
             let demo_peers: Vec<raktui.WhiteboardPeer> = if now.on("peers") {
                 let first_id = if s.board.easel.sheet.shapes.len() > 0 { s.board.easel.sheet.shapes[0].id } else { 0 }
@@ -375,3 +453,21 @@ fn diagram_story() -> bloodpanel.Story {
         notes: "Laid out and drawn by RaktUI itself, in the look's own colours and letters. Change the text and it is drawn again. What cannot be read is shown as text, with what is wrong with it.\n\nOpened large, a drag moves it, the wheel and the plus and minus keys zoom, 0 fits it again and Escape closes it."
     }
 }
+
+fn node_graph_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "drawing/node-graph"
+        title: "Node graph"
+        about: "Interactive flow and pipeline editor with typed ports, GPU cubic Bezier wires, draggable nodes, topological auto-layout, and bird's-eye minimap."
+        w: 1120.0
+        h: 580.0
+        controls: [bloodpanel.toggle("minimap", true), bloodpanel.toggle("toolbar", true), bloodpanel.toggle("grid", true)]
+        source: """
+            raktui.node_graph_with(mut v, t, "ng", s.graph, raktui.NodeGraphSpec { minimap: {minimap}, show_toolbar: {toolbar}, show_grid: {grid} }, { move ev => .NodeGraph(move ev) }) { v, move nid =>
+                draw_node_controls(mut v, t, nid)
+            }
+            """
+        notes: "Drag node headers to move (snapped to grid), click an output port then a compatible input port to wire nodes, or press Auto-layout to arrange layers."
+    }
+}
+

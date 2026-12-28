@@ -1,0 +1,724 @@
+/// Recursive docking and tiling workbench: arbitrary nested horizontal/vertical splits,
+/// tabbed panes, interactive splitter resizing, drag-tab-to-dock with 5-zone drop overlays,
+/// pane maximize/restore, and JSON layout serialization.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum DockDir {
+    Horizontal
+    Vertical
+}
+
+@derive(Copy, Eq, Show)
+pub enum DockDropZone {
+    Center
+    Left
+    Right
+    Top
+    Bottom
+}
+
+/// One tab inside a docked leaf pane.
+@derive(Eq)
+pub struct DockTab {
+    pub id: str
+    pub title: str
+    pub icon: str = ""
+    pub closable: bool = true
+    pub dirty: bool = false
+}
+
+/// Either a tabbed leaf pane or a binary split of two child node indices.
+@derive(Eq)
+pub enum DockKind {
+    Leaf { tabs: Vec<DockTab>, active: u64 = 0 }
+    Split { dir: DockDir, ratio: f32 = 0.5, first: u64, second: u64 }
+}
+
+/// One arena node in a `DockState` layout tree.
+@derive(Eq)
+pub struct DockNode {
+    pub id: u64
+    pub kind: DockKind
+}
+
+/// Active tab-docking drag session across panes.
+@derive(Eq)
+pub struct DockDrag {
+    pub tab_id: str
+    pub from_pane: u64
+    pub over_pane: Option<u64> = .None
+    pub zone: DockDropZone = .Center
+}
+
+/// User actions emitted by `dock_layout`.
+@derive(Eq, Show)
+pub enum DockEvent {
+    FocusPane(u64)
+    SelectTab { pane: u64, tab: u64 }
+    CloseTab { pane: u64, tab_id: str }
+    SplitPane { pane: u64, dir: DockDir }
+    ToggleMaximize(u64)
+    Resize { split: u64, by: f32 }
+    ResizeStep { split: u64, by: f32 }
+    ResizeEnd { split: u64, kept: bool }
+    DragStart { pane: u64, tab_id: str }
+    DragOver { pane: u64, zone: DockDropZone }
+    DragDrop { pane: u64, zone: DockDropZone }
+    DragCancel
+}
+
+/// Full layout state for a recursive docking workbench.
+pub struct DockState {
+    pub nodes: Vec<DockNode> = []
+    pub root: u64 = 0
+    pub focused_pane: u64 = 0
+    pub maximized: Option<u64> = .None
+    pub drag: Option<DockDrag> = .None
+    drag_base: Option<(u64, f32)> = .None
+}
+
+/// Creates a workbench starting with a single tabbed leaf pane (node id 0).
+pub fn DockState.leaf(tabs: Vec<DockTab>) -> DockState {
+    DockState {
+        nodes: [DockNode { id: 0, kind: .Leaf { tabs: tabs.clone(), active: 0 } }]
+        root: 0
+        focused_pane: 0
+    }
+}
+
+fn DockState.find_ix(s: DockState, id: u64) -> Option<u64> {
+    for i in 0..s.nodes.len() {
+        if s.nodes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn DockState.next_id(s: DockState) -> u64 {
+    let best: u64 = 0
+    for n in s.nodes {
+        if n.id >= best { best = n.id + 1 }
+    }
+    best
+}
+
+fn DockState.replace_child(mut s: DockState, old_id: u64, new_id: u64) {
+    if s.root == old_id {
+        s.root = new_id
+        return
+    }
+    for i in 0..s.nodes.len() {
+        match s.nodes[i].kind {
+            .Split { dir, ratio, first, second } => {
+                if first == old_id { s.nodes[i].kind = .Split { dir, ratio, first: new_id, second }; return }
+                if second == old_id { s.nodes[i].kind = .Split { dir, ratio, first, second: new_id }; return }
+            }
+            _ => ()
+        }
+    }
+}
+
+fn DockState.find_parent(s: DockState, child_id: u64) -> Option<(u64, bool)> {
+    for n in s.nodes {
+        match n.kind {
+            .Split { first, second, .. } => {
+                if first == child_id { return .Some((n.id, true)) }
+                if second == child_id { return .Some((n.id, false)) }
+            }
+            _ => ()
+        }
+    }
+    .None
+}
+
+/// Splits an existing pane `pane_id` along `dir` with `ratio`, placing `new_tabs` in the new second pane.
+/// Returns the new leaf pane's node ID.
+pub fn DockState.split_pane(mut s: DockState, pane_id: u64, dir: DockDir, ratio: f32, new_tabs: Vec<DockTab>) -> u64 {
+    let clamped = if ratio < 0.15 { 0.15 } else if ratio > 0.85 { 0.85 } else { ratio }
+    let leaf_id = s.next_id()
+    let split_id = leaf_id + 1
+    s.nodes.push(DockNode { id: leaf_id, kind: .Leaf { tabs: new_tabs.clone(), active: 0 } })
+    s.nodes.push(DockNode { id: split_id, kind: .Split { dir, ratio: clamped, first: pane_id, second: leaf_id } })
+    s.replace_child(pane_id, split_id)
+    s.focused_pane = leaf_id
+    leaf_id
+}
+
+/// Splits an existing pane `pane_id`, placing `new_tabs` in the FIRST child (left or top) when `before` is true.
+pub fn DockState.split_pane_at(mut s: DockState, pane_id: u64, dir: DockDir, ratio: f32, before: bool, new_tabs: Vec<DockTab>) -> u64 {
+    let clamped = if ratio < 0.15 { 0.15 } else if ratio > 0.85 { 0.85 } else { ratio }
+    let leaf_id = s.next_id()
+    let split_id = leaf_id + 1
+    s.nodes.push(DockNode { id: leaf_id, kind: .Leaf { tabs: new_tabs.clone(), active: 0 } })
+    let (first, second) = if before { (leaf_id, pane_id) } else { (pane_id, leaf_id) }
+    s.nodes.push(DockNode { id: split_id, kind: .Split { dir, ratio: clamped, first, second } })
+    s.replace_child(pane_id, split_id)
+    s.focused_pane = leaf_id
+    leaf_id
+}
+
+/// Appends and activates `tab` inside leaf `pane_id`.
+pub fn DockState.add_tab(mut s: DockState, pane_id: u64, tab: DockTab) {
+    let .Some(ix) = s.find_ix(pane_id) else { return }
+    if s.nodes[ix].kind is .Leaf { tabs, .. } {
+        let next = tabs.clone()
+        next.push(tab.clone())
+        let active = next.len() - 1
+        s.nodes[ix].kind = .Leaf { tabs: move next, active }
+        s.focused_pane = pane_id
+    }
+}
+
+/// Removes `tab_id` from `pane_id`. Collapses the parent split if `pane_id` becomes empty and has a sibling.
+pub fn DockState.close_tab(mut s: DockState, pane_id: u64, tab_id: str) {
+    let .Some(ix) = s.find_ix(pane_id) else { return }
+    let kept: Vec<DockTab> = []
+    let prev_active: u64 = 0
+    if s.nodes[ix].kind is .Leaf { tabs, active } {
+        prev_active = active
+        for tb in tabs {
+            if tb.id != tab_id { kept.push(tb.clone()) }
+        }
+    } else { return }
+    if kept.len() > 0 {
+        let next_active = if prev_active >= kept.len() { kept.len() - 1 } else { prev_active }
+        s.nodes[ix].kind = .Leaf { tabs: move kept, active: next_active }
+        return
+    }
+    // Pane is now empty — collapse its parent split if it has a sibling.
+    if s.maximized == .Some(pane_id) { s.maximized = .None }
+    if s.find_parent(pane_id) is .Some((parent_id, was_first)) {
+        if s.find_ix(parent_id) is .Some(pix) {
+            if s.nodes[pix].kind is .Split { first, second, .. } {
+                let sibling = if was_first { second } else { first }
+                s.replace_child(parent_id, sibling)
+                if s.focused_pane == pane_id { s.focused_pane = s.first_leaf(sibling) }
+                return
+            }
+        }
+    }
+    s.nodes[ix].kind = .Leaf { tabs: [], active: 0 }
+}
+
+fn DockState.first_leaf(s: DockState, node_id: u64) -> u64 {
+    let .Some(ix) = s.find_ix(node_id) else { return node_id }
+    match s.nodes[ix].kind {
+        .Leaf { .. } => node_id
+        .Split { first, .. } => s.first_leaf(first)
+    }
+}
+
+/// Moves `tab_id` from `from_pane` onto `to_pane` at drop zone `zone`.
+pub fn DockState.move_tab(mut s: DockState, from_pane: u64, tab_id: str, to_pane: u64, zone: DockDropZone) {
+    if from_pane == to_pane && zone == .Center { return }
+    let .Some(fix) = s.find_ix(from_pane) else { return }
+    let found: Option<DockTab> = .None
+    let from_count: u64 = 0
+    if s.nodes[fix].kind is .Leaf { tabs, .. } {
+        from_count = tabs.len()
+        for tb in tabs {
+            if tb.id == tab_id { found = .Some(tb.clone()); break }
+        }
+    }
+    let .Some(tab) = found else { return }
+    // Don't split a single-tab pane with itself.
+    if from_pane == to_pane && from_count <= 1 { return }
+    s.close_tab(from_pane, tab_id)
+    match zone {
+        .Center => s.add_tab(to_pane, tab)
+        .Left => { let _ = s.split_pane_at(to_pane, .Horizontal, 0.5, true, [tab]) }
+        .Right => { let _ = s.split_pane_at(to_pane, .Horizontal, 0.5, false, [tab]) }
+        .Top => { let _ = s.split_pane_at(to_pane, .Vertical, 0.5, true, [tab]) }
+        .Bottom => { let _ = s.split_pane_at(to_pane, .Vertical, 0.5, false, [tab]) }
+    }
+}
+
+/// Active tab id in leaf `pane_id`, if any.
+pub fn DockState.active_tab(s: DockState, pane_id: u64) -> Option<str> {
+    let .Some(ix) = s.find_ix(pane_id) else { return .None }
+    if s.nodes[ix].kind is .Leaf { tabs, active } {
+        if tabs.len() == 0 { return .None }
+        let at = if active < tabs.len() { active } else { 0 }
+        return .Some(tabs[at].id.clone())
+    }
+    .None
+}
+
+/// Number of reachable leaf panes in the active layout tree.
+pub fn DockState.pane_count(s: DockState) -> u64 { s.count_leaves(s.root) }
+
+fn DockState.count_leaves(s: DockState, id: u64) -> u64 {
+    let .Some(ix) = s.find_ix(id) else { return 0 }
+    match s.nodes[ix].kind {
+        .Leaf { .. } => 1
+        .Split { first, second, .. } => s.count_leaves(first) + s.count_leaves(second)
+    }
+}
+
+/// Total number of tabs across all reachable leaf panes.
+pub fn DockState.tab_count(s: DockState) -> u64 { s.count_tabs(s.root) }
+
+fn DockState.count_tabs(s: DockState, id: u64) -> u64 {
+    let .Some(ix) = s.find_ix(id) else { return 0 }
+    match s.nodes[ix].kind {
+        .Leaf { tabs, .. } => tabs.len()
+        .Split { first, second, .. } => s.count_tabs(first) + s.count_tabs(second)
+    }
+}
+
+/// Serializes the active dock tree to JSON for layout persistence.
+pub fn DockState.to_json(s: DockState) -> str { s.node_json(s.root) }
+
+fn DockState.node_json(s: DockState, id: u64) -> str {
+    let .Some(ix) = s.find_ix(id) else { return "null" }
+    match s.nodes[ix].kind {
+        .Leaf { tabs, active } => {
+            let items: Vec<str> = []
+            for tb in tabs {
+                items.push("{\"id\":${dock_json_str(tb.id)},\"title\":${dock_json_str(tb.title)}}")
+            }
+            "{\"type\":\"leaf\",\"id\":$id,\"active\":$active,\"tabs\":[${std.text.join(items, ",")}]}"
+        }
+        .Split { dir, ratio, first, second } => {
+            let d = if dir == .Horizontal { "horizontal" } else { "vertical" }
+            let pct = (ratio * 1000.0).round().to_i64()
+            let whole = if pct < 0 { 0 } else { pct / 1000 }
+            let frac = if pct < 0 { 0 } else { pct % 1000 }
+            let pad = if frac < 10 { "00" } else if frac < 100 { "0" } else { "" }
+            let r_str = "$whole.$pad$frac"
+            "{\"type\":\"split\",\"id\":$id,\"dir\":\"$d\",\"ratio\":$r_str,\"first\":${s.node_json(first)},\"second\":${s.node_json(second)}}"
+        }
+    }
+}
+
+fn dock_json_str(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else { out.push_byte(b) }
+    }
+    out.push("\"")
+    out
+}
+
+/// Applies a `DockEvent` to `s`, clamping split ratios to `[min_ratio, 1 - min_ratio]`.
+pub fn DockState.take(mut s: DockState, ev: DockEvent, min_ratio: f32 = 0.15) {
+    let lo = if min_ratio < 0.08 { 0.08 } else if min_ratio > 0.45 { 0.45 } else { min_ratio }
+    let hi = 1.0 - lo
+    match ev {
+        .FocusPane(pid) => { s.focused_pane = pid }
+        .SelectTab { pane, tab } => {
+            s.focused_pane = pane
+            if s.find_ix(pane) is .Some(ix) {
+                if s.nodes[ix].kind is .Leaf { tabs, .. } {
+                    let at = if tab < tabs.len() { tab } else { 0 }
+                    s.nodes[ix].kind = .Leaf { tabs: tabs.clone(), active: at }
+                }
+            }
+        }
+        .CloseTab { pane, tab_id } => s.close_tab(pane, tab_id)
+        .SplitPane { pane, dir } => {
+            let .Some(ix) = s.find_ix(pane) else { return }
+            if s.nodes[ix].kind is .Leaf { tabs, active } {
+                if tabs.len() > 1 {
+                    let at = if active < tabs.len() { active } else { 0 }
+                    let move_id = tabs[at].id.clone()
+                    let zone: DockDropZone = if dir == .Horizontal { .Right } else { .Bottom }
+                    s.move_tab(pane, move_id, pane, zone)
+                } else if tabs.len() == 1 {
+                    let base = tabs[0].clone()
+                    let dup = DockTab { id: "${base.id}-${s.next_id()}", title: base.title.clone(), icon: base.icon.clone(), closable: true, dirty: false }
+                    let _ = s.split_pane(pane, dir, 0.5, [dup])
+                }
+            }
+        }
+        .ToggleMaximize(pane) => {
+            s.focused_pane = pane
+            s.maximized = if s.maximized == .Some(pane) { .None } else { .Some(pane) }
+        }
+        .Resize { split, by } => {
+            if s.find_ix(split) is .Some(ix) {
+                if s.nodes[ix].kind is .Split { dir, ratio, first, second } {
+                    let base = match s.drag_base {
+                        .Some((sid, r)) if sid == split => r
+                        _ => {
+                            s.drag_base = .Some((split, ratio))
+                            ratio
+                        }
+                    }
+                    let next = base + by
+                    let clamped = if next < lo { lo } else if next > hi { hi } else { next }
+                    s.nodes[ix].kind = .Split { dir, ratio: clamped, first, second }
+                }
+            }
+        }
+        .ResizeStep { split, by } => {
+            s.drag_base = .None
+            if s.find_ix(split) is .Some(ix) {
+                if s.nodes[ix].kind is .Split { dir, ratio, first, second } {
+                    let next = ratio + by
+                    let clamped = if next < lo { lo } else if next > hi { hi } else { next }
+                    s.nodes[ix].kind = .Split { dir, ratio: clamped, first, second }
+                }
+            }
+        }
+        .ResizeEnd { split, kept } => {
+            if !kept {
+                if s.drag_base is .Some((sid, r)) && sid == split {
+                    if s.find_ix(split) is .Some(ix) {
+                        if s.nodes[ix].kind is .Split { dir, first, second, .. } {
+                            s.nodes[ix].kind = .Split { dir, ratio: r, first, second }
+                        }
+                    }
+                }
+            }
+            s.drag_base = .None
+        }
+        .DragStart { pane, tab_id } => {
+            s.focused_pane = pane
+            s.drag = .Some(DockDrag { tab_id: tab_id.clone(), from_pane: pane, over_pane: .None, zone: .Center })
+        }
+        .DragOver { pane, zone } => {
+            if s.drag is .Some(d) {
+                s.drag = .Some(DockDrag { over_pane: .Some(pane), zone, ..d })
+            }
+        }
+        .DragDrop { pane, zone } => {
+            if s.drag is .Some(d) {
+                let from = d.from_pane
+                let tid = d.tab_id.clone()
+                s.drag = .None
+                s.move_tab(from, tid, pane, zone)
+            }
+        }
+        .DragCancel => { s.drag = .None }
+    }
+}
+
+/// Appearance and interaction options for `dock_layout`.
+pub struct DockSpec {
+    pub label: str = "Workspace dock"
+    pub min_ratio: f32 = 0.15
+    pub show_actions: bool = true
+    pub framed: bool = true
+}
+
+const DOCK_BAR_W: f32 = 4.0
+
+/// Renders a recursive docking workbench filling its container.
+/// `render` draws the active tab body given its `DockTab.id`.
+pub fn dock_layout<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: DockState,
+    spec: DockSpec,
+    send: |move DockEvent| -> Msg,
+    render: |mut ui.View<Msg>, move str| -> (),
+) {
+    let frame = t.part(raktui.parts.layout.PANES)
+    let skin = frame.to_owned()
+    if !spec.framed {
+        skin.edge = ui.Insets.zero()
+        skin.radii = ui.CornerRadii.new(0.0, 0.0, 0.0, 0.0)
+    }
+    let root_id = v.scope_id().child(key)
+    let edge = if spec.framed { frame.edge.top } else { 0.0 }
+    let (avail_w, avail_h) = match t.size_of(root_id) {
+        .Some(sz) => (ui.nonneg_f32(sz.0 - edge * 2.0), ui.nonneg_f32(sz.1 - edge * 2.0))
+        .None => (ui.nonneg_f32(v.width() - edge * 2.0), ui.nonneg_f32(v.height() - edge * 2.0))
+    }
+    let d = raktui.open(mut v, t, key, skin, .Stack, ui.Box { w: .Fill, h: .Fill }, raktui.Wear { clip: true })
+    v.describe(0u8, t.say(spec.label))
+    match state.maximized {
+        .Some(pid) => dock_draw_node(mut v, t, state, pid, avail_w, avail_h, spec, send, render, 0)
+        .None => dock_draw_node(mut v, t, state, state.root, avail_w, avail_h, spec, send, render, 0)
+    }
+    if state.drag is .Some(drag) {
+        dock_drag_banner(mut v, t, drag, send)
+    }
+    raktui.close(mut v, move d, skin, raktui.Wear { clip: true })
+}
+
+fn dock_drag_banner<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, drag: DockDrag, send: |move DockEvent| -> Msg) {
+    let pill = v.style(ui.Style {
+        bg: .Some(t.accent())
+        border_w: 1.0
+        border: .Some(t.on_accent())
+        radius: 999.0
+    })
+    let lbl_font = t.part(raktui.parts.display.TEXT_XS_SEMIBOLD).font()
+    v.row("dock-drag-hud", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(8.0), justify: .Center }) { v =>
+        v.row("pill", ui.Box { style: pill, w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(12.0, 5.0) }) { v =>
+            v.text("lbl", "Docking \"${drag.tab_id}\" — choose a target zone", v.style(ui.Style { font: lbl_font, color: .Some(t.on_accent()) }))
+            raktui.button(mut v, t, "cancel", "Cancel", raktui.ButtonSpec { size: .Xs, variant: .Secondary }, send(.DragCancel))
+        }
+    }
+}
+
+fn dock_draw_node<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    state: DockState,
+    node_id: u64,
+    avail_w: f32,
+    avail_h: f32,
+    spec: DockSpec,
+    send: |move DockEvent| -> Msg,
+    render: |mut ui.View<Msg>, move str| -> (),
+    depth: u64,
+) {
+    if depth > 16 { return }
+    let .Some(ix) = state.find_ix(node_id) else { return }
+    match state.nodes[ix].kind {
+        .Leaf { tabs, active } => dock_draw_leaf(mut v, t, state, node_id, tabs, active, spec, send, render)
+        .Split { dir, ratio, first, second } => {
+            let split_key = "split-$node_id"
+            let vert = dir == .Vertical
+            let whole = if vert { avail_h } else { avail_w }
+            let room = ui.nonneg_f32(whole - DOCK_BAR_W)
+            let first_pt = (room * ratio).floor()
+            let second_pt = ui.nonneg_f32(room - first_pt)
+            let (w1, h1, w2, h2) = if vert {
+                (avail_w, first_pt, avail_w, second_pt)
+            } else {
+                (first_pt, avail_h, second_pt, avail_h)
+            }
+            let clip = v.style(ui.Style { clip_children: true })
+            let outer = if vert {
+                v.open_col(split_key, ui.Box { w: .Fill, h: .Fill })
+            } else {
+                v.open_row(split_key, ui.Box { w: .Fill, h: .Fill })
+            }
+            let first_sizing: ui.Sizing = if room > 0.0 { .Fixed { pt: first_pt } } else { .Fill }
+            let a_box = v.open_stack("a", if vert { ui.Box { style: clip, w: .Fill, h: first_sizing } } else { ui.Box { style: clip, w: first_sizing, h: .Fill } })
+            dock_draw_node(mut v, t, state, first, w1, h1, spec, send, render, depth + 1)
+            v.end(move a_box)
+
+            dock_splitter(mut v, t, node_id, dir, ratio, room, send)
+
+            let b_box = v.open_stack("b", ui.Box { style: clip, w: .Fill, h: .Fill })
+            dock_draw_node(mut v, t, state, second, w2, h2, spec, send, render, depth + 1)
+            v.end(move b_box)
+            v.end(move outer)
+        }
+    }
+}
+
+fn dock_splitter<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    split_id: u64,
+    dir: DockDir,
+    ratio: f32,
+    room: f32,
+    send: |move DockEvent| -> Msg,
+) {
+    let vert = dir == .Vertical
+    let skin = if vert { raktui.parts.layout.PANES_BAR_TALL } else { raktui.parts.layout.PANES_BAR }
+    let bar_id = v.scope_id().child("bar-$split_id")
+    let st = t.state(mut v, bar_id)
+    let p = t.part_in(skin, st)
+    let lit = st != .Rest
+    let hit_bg = if lit { t.accent() } else { t.line() }
+    let strip = v.style(ui.Style { bg: .Some(t.surface()) })
+    let line_style = v.style(ui.Style { bg: .Some(hit_bg) })
+    let g = v.open_stack("bar-$split_id", if vert {
+        ui.Box { style: strip, w: .Fill, h: .Fixed { pt: DOCK_BAR_W } }
+    } else {
+        ui.Box { style: strip, w: .Fixed { pt: DOCK_BAR_W }, h: .Fill }
+    })
+    let pct = "${(ratio * 100.0).round().to_u64()}%"
+    v.describe(0u8, "Resize dock split ($pct)")
+    v.on_drag { ev =>
+        let denom = if room > 1.0 { room } else { 400.0 }
+        match ev.kind {
+            .Start => .None
+            .Move => .Some(send(.Resize { split: split_id, by: (if vert { ev.dy } else { ev.dx }) / denom }))
+            .End => .Some(send(.ResizeEnd { split: split_id, kept: true }))
+            .Cancel => .Some(send(.ResizeEnd { split: split_id, kept: false }))
+        }
+    }
+    let less: ui.KeyIn = if vert { .Up } else { .Left }
+    let more: ui.KeyIn = if vert { .Down } else { .Right }
+    v.on_key(less, ui.Mods {}, send(.ResizeStep { split: split_id, by: -0.05 }))
+    v.on_key(more, ui.Mods {}, send(.ResizeStep { split: split_id, by: 0.05 }))
+    v.on_key(less, ui.Mods { shift: true }, send(.ResizeStep { split: split_id, by: -0.1 }))
+    v.on_key(more, ui.Mods { shift: true }, send(.ResizeStep { split: split_id, by: 0.1 }))
+    let _ = p
+    v.row("line", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+        v.rect("rule", if vert {
+            ui.Box { style: line_style, w: .Fill, h: .Fixed { pt: if lit { 2.0 } else { 1.0 } } }
+        } else {
+            ui.Box { style: line_style, w: .Fixed { pt: if lit { 2.0 } else { 1.0 } }, h: .Fill }
+        })
+    }
+    v.end(move g)
+}
+
+fn dock_draw_leaf<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    state: DockState,
+    pane_id: u64,
+    tabs: Vec<DockTab>,
+    active: u64,
+    spec: DockSpec,
+    send: |move DockEvent| -> Msg,
+    render: |mut ui.View<Msg>, move str| -> (),
+) {
+    let focused = state.focused_pane == pane_id
+    let is_max = state.maximized == .Some(pane_id)
+    let pane_bg = v.style(ui.Style { bg: .Some(t.ground()), clip_children: true })
+    let head_bg = v.style(ui.Style { bg: .Some(t.surface()) })
+    let accent_bar = v.style(ui.Style { bg: .Some(if focused { t.accent() } else { t.line() }) })
+    let rule = v.style(ui.Style { bg: .Some(t.line()) })
+    let outer = v.open_stack("pane-$pane_id", ui.Box { style: pane_bg, w: .Fill, h: .Fill })
+    let col = v.open_col("layout", ui.Box { w: .Fill, h: .Fill })
+    // Top focus indicator bar
+    v.rect("focus-bar", ui.Box { style: accent_bar, w: .Fill, h: .Fixed { pt: if focused { 2.0 } else { 1.0 } } })
+    // Tab header bar
+    v.row("head", ui.Box { style: head_bg, w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets { left: 4.0, right: 6.0, top: 0.0, bottom: 0.0 }, gap: 2.0 }) { v =>
+        v.row("tabs", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 2.0 }) { v =>
+            for i in 0..tabs.len() {
+                dock_tab_chip(mut v, t, pane_id, i, tabs[i], i == active, focused, send)
+            }
+        }
+        if spec.show_actions {
+            v.row("acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { v =>
+                if tabs.len() > 0 {
+                    let active_ix = if active < tabs.len() { active } else { 0 }
+                    raktui.icon_button(mut v, t, "dock-move", "Move active tab to another pane", raktui.icons.ARROWS_LEFT_RIGHT, raktui.ButtonSpec { variant: .Ghost, size: .Xs }, send(.DragStart { pane: pane_id, tab_id: tabs[active_ix].id.clone() }))
+                }
+                raktui.icon_button(mut v, t, "split-h", "Split pane right", raktui.icons.COLUMNS, raktui.ButtonSpec { variant: .Ghost, size: .Xs }, send(.SplitPane { pane: pane_id, dir: .Horizontal }))
+                raktui.icon_button(mut v, t, "split-v", "Split pane down", raktui.icons.STACK, raktui.ButtonSpec { variant: .Ghost, size: .Xs }, send(.SplitPane { pane: pane_id, dir: .Vertical }))
+                raktui.icon_button(
+                    mut v, t, "max",
+                    if is_max { "Restore pane" } else { "Maximize pane" },
+                    if is_max { raktui.icons.ARROWS_IN_LINE_VERTICAL } else { raktui.icons.ARROWS_OUT_SIMPLE },
+                    raktui.ButtonSpec { variant: .Ghost, size: .Xs },
+                    send(.ToggleMaximize(pane_id)),
+                )
+            }
+        }
+    }
+    v.rect("head-rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+    // Active tab viewport
+    let body_clip = v.style(ui.Style { clip_children: true })
+    let body = v.open_stack("body", ui.Box { style: body_clip, w: .Fill, h: .Fill })
+    if tabs.len() > 0 {
+        let at = if active < tabs.len() { active } else { 0 }
+        let tid = tabs[at].id.clone()
+        render(mut v, move tid)
+    } else {
+        v.col("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+            raktui.words(mut v, t, "none", "Empty pane", raktui.WordsSpec { size: .Sm, ink: .Muted })
+        }
+    }
+    v.end(move body)
+    v.end(move col)
+    // Drop-zone overlay while dragging a tab
+    if state.drag is .Some(drag) {
+        dock_drop_overlay(mut v, t, pane_id, drag, send)
+    }
+    v.end(move outer)
+}
+
+fn dock_tab_chip<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    pane_id: u64,
+    ix: u64,
+    tab: DockTab,
+    is_active: bool,
+    _pane_focused: bool,
+    send: |move DockEvent| -> Msg,
+) {
+    let chip_style = v.style(ui.Style {
+        bg: if is_active { .Some(t.ground()) } else { .None }
+        border_w: if is_active { 1.0 } else { 0.0 }
+        border: if is_active { .Some(t.line()) } else { .None }
+        radii: .Some(ui.CornerRadii.new(5.0, 5.0, 0.0, 0.0))
+    })
+    v.row("tab-$ix", ui.Box { style: chip_style, w: .Hug, h: .Fixed { pt: 28.0 }, align: .Center, gap: 4.0, pad: ui.Insets { left: 8.0, right: 4.0, top: 0.0, bottom: 0.0 } }) { v =>
+        let sel = v.open_row("sel", ui.Box { w: .Hug, h: .Fill, align: .Center, gap: 5.0 })
+        v.describe(0u8, "Tab ${tab.title}")
+        v.on_click(send(.SelectTab { pane: pane_id, tab: ix }))
+        if tab.icon.len() > 0 {
+            raktui.icon(mut v, "ic", tab.icon, 13.0, if is_active { t.accent() } else { t.ink_muted() })
+        }
+        raktui.words(mut v, t, "lbl", tab.title, raktui.WordsSpec {
+            size: .Xs
+            weight: if is_active { .Semibold } else { .Plain }
+            ink: if is_active { .Default } else { .Muted }
+        })
+        if tab.dirty {
+            let dot = v.style(ui.Style { bg: .Some(t.accent()), radius: 999.0 })
+            v.rect("dirty", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+        }
+        v.end(move sel)
+        if tab.closable {
+            raktui.icon_button(mut v, t, "close", "Close ${tab.title}", raktui.icons.X, raktui.ButtonSpec { variant: .Ghost, size: .Xs }, send(.CloseTab { pane: pane_id, tab_id: tab.id.clone() }))
+        }
+    }
+}
+
+fn dock_drop_overlay<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    pane_id: u64,
+    drag: DockDrag,
+    send: |move DockEvent| -> Msg,
+) {
+    let over_here = drag.over_pane == .Some(pane_id)
+    let scrim = v.style(ui.Style { bg: .Some(ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 0.08 }) })
+    let preview_fill = ui.Color.mix_srgb(t.ground(), t.accent(), 0.24)
+    let preview_style = v.style(ui.Style {
+        bg: .Some(ui.Color { r: preview_fill.r, g: preview_fill.g, b: preview_fill.b, a: 0.55 })
+        border_w: 2.0
+        border: .Some(t.accent())
+        radius: 6.0
+    })
+    v.stack("drop-overlay", ui.Box { style: scrim, w: .Fill, h: .Fill, pad: ui.Insets { top: 38.0, left: 8.0, right: 8.0, bottom: 8.0 } }) { v =>
+        if over_here {
+            let pad = match drag.zone {
+                .Left => ui.Insets { right: 90.0, left: 0.0, top: 0.0, bottom: 0.0 }
+                .Right => ui.Insets { left: 90.0, right: 0.0, top: 0.0, bottom: 0.0 }
+                .Top => ui.Insets { bottom: 60.0, left: 0.0, right: 0.0, top: 0.0 }
+                .Bottom => ui.Insets { top: 60.0, left: 0.0, right: 0.0, bottom: 0.0 }
+                .Center => ui.Insets.all(6.0)
+            }
+            v.stack("preview-wrap", ui.Box { w: .Fill, h: .Fill, pad }) { v =>
+                v.rect("preview", ui.Box { style: preview_style, w: .Fill, h: .Fill })
+            }
+        }
+        v.col("zones", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0 }) { v =>
+            dock_zone_btn(mut v, t, pane_id, .Top, "Top", over_here && drag.zone == .Top, send)
+            v.row("mid", ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { v =>
+                dock_zone_btn(mut v, t, pane_id, .Left, "Left", over_here && drag.zone == .Left, send)
+                dock_zone_btn(mut v, t, pane_id, .Center, "Tab", over_here && drag.zone == .Center, send)
+                dock_zone_btn(mut v, t, pane_id, .Right, "Right", over_here && drag.zone == .Right, send)
+            }
+            dock_zone_btn(mut v, t, pane_id, .Bottom, "Bottom", over_here && drag.zone == .Bottom, send)
+        }
+    }
+}
+
+fn dock_zone_btn<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    pane_id: u64,
+    zone: DockDropZone,
+    label: str,
+    lit: bool,
+    send: |move DockEvent| -> Msg,
+) {
+    raktui.button(
+        mut v, t, "z-$label", label,
+        raktui.ButtonSpec { size: .Xs, variant: if lit { .Primary } else { .Secondary } },
+        send(.DragDrop { pane: pane_id, zone }),
+    )
+}

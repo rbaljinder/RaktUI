@@ -1,0 +1,462 @@
+/// Virtualized high-throughput structured log stream with severity pills, `field:value` search, and expandable JSON/KV drawers.
+namespace raktui
+
+/// Severity level of a structured log entry.
+@derive(Copy, Eq, Show)
+pub enum LogLevel {
+    Debug
+    Info
+    Warn
+    Error
+}
+
+/// Short uppercase severity label (`DBG`, `INF`, `WRN`, `ERR`).
+pub fn LogLevel.tag(l: LogLevel) -> str {
+    match l {
+        .Debug => "DBG"
+        .Info => "INF"
+        .Warn => "WRN"
+        .Error => "ERR"
+    }
+}
+
+/// Full display name for severity pills and filter tokens.
+pub fn LogLevel.name(l: LogLevel) -> str {
+    match l {
+        .Debug => "Debug"
+        .Info => "Info"
+        .Warn => "Warn"
+        .Error => "Error"
+    }
+}
+
+/// Semantic tone mapped to each log level.
+pub fn LogLevel.tone(l: LogLevel) -> raktui.Tone {
+    match l {
+        .Debug => .Neutral
+        .Info => .Info
+        .Warn => .Warning
+        .Error => .Critical
+    }
+}
+
+/// A structured key-value attribute attached to a `LogEntry`.
+@derive(Eq, Show)
+pub struct LogField {
+    pub key: str
+    pub value: str
+}
+
+/// A single structured log record in the stream.
+@derive(Eq, Show)
+pub struct LogEntry {
+    pub id: str
+    pub ts: str
+    pub level: LogLevel = .Info
+    pub service: str = ""
+    pub message: str
+    pub fields: Vec<LogField> = []
+}
+
+/// Events emitted by `log_stream`.
+@derive(Show)
+pub enum LogStreamEvent {
+    Search(str)
+    ToggleLevel(LogLevel)
+    OnlyLevel(LogLevel)
+    ToggleFollow
+    ToggleExpand(str)
+    ScrollBy(i64)
+    Clear
+}
+
+/// Filter, live-tail, expansion, and scroll state for `log_stream`.
+@derive(Show)
+pub struct LogStreamState {
+    pub query: str = ""
+    pub show_debug: bool = true
+    pub show_info: bool = true
+    pub show_warn: bool = true
+    pub show_error: bool = true
+    pub follow: bool = true
+    pub expanded: Vec<str> = []
+    pub scroll_row: u64 = 0
+}
+
+/// Layout and chrome options for `log_stream`.
+pub struct LogStreamSpec {
+    pub label: str = "Log stream"
+    pub tall: f32 = 430.0
+    pub row_height: f32 = 32.0
+    pub framed: bool = true
+    /// Optional shortcut hints displayed in the footer bar (e.g. from `Keymap`).
+    pub hints: Vec<(str, str)> = []
+}
+
+fn level_enabled(s: LogStreamState, lvl: LogLevel) -> bool {
+    match lvl {
+        .Debug => s.show_debug
+        .Info => s.show_info
+        .Warn => s.show_warn
+        .Error => s.show_error
+    }
+}
+
+fn split_query_tokens(q: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let trimmed = q.trim()
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 32u8 || b == 9u8 {
+            if cur.len() > 0 { out.push(cur.clone()); cur = "" }
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    if cur.len() > 0 { out.push(cur) }
+    out
+}
+
+fn find_colon(tok: str) -> Option<u64> {
+    for i in 0..tok.len() {
+        if tok.byte(i) == 58u8 { return .Some(i) }
+    }
+    .None
+}
+
+fn entry_matches_token(e: LogEntry, tok: str) -> bool {
+    if find_colon(tok) is .Some(ci) && ci > 0 && ci + 1 < tok.len() {
+        let fk = tok[0..ci].lower()
+        let fv = tok[(ci + 1)..tok.len()].lower()
+        if fk == "level" || fk == "lvl" {
+            return e.level.name().lower().contains(fv) || e.level.tag().lower() == fv
+        }
+        if fk == "service" || fk == "svc" {
+            return e.service.lower().contains(fv)
+        }
+        for f in e.fields {
+            if f.key.lower() == fk && f.value.lower().contains(fv) { return true }
+        }
+        return false
+    }
+    let needle = tok.lower()
+    if e.message.lower().contains(needle) || e.service.lower().contains(needle) || e.ts.lower().contains(needle) {
+        return true
+    }
+    for f in e.fields {
+        if f.key.lower().contains(needle) || f.value.lower().contains(needle) { return true }
+    }
+    false
+}
+
+/// Returns indices of `entries` matching the active severity toggles and structured `field:value` / text query.
+pub fn LogStreamState.filtered_indices(s: LogStreamState, entries: Vec<LogEntry>) -> Vec<u64> {
+    let tokens = split_query_tokens(s.query)
+    let out: Vec<u64> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        if !level_enabled(s, e.level) { continue }
+        let ok = true
+        for tok in tokens {
+            if !entry_matches_token(e, tok) { ok = false; break }
+        }
+        if ok { out.push(i) }
+    }
+    out
+}
+
+/// Counts entries of a given `LogLevel` across `entries`.
+pub fn log_count_level(entries: Vec<LogEntry>, lvl: LogLevel) -> u64 {
+    let n: u64 = 0
+    for e in entries {
+        if e.level == lvl { n += 1 }
+    }
+    n
+}
+
+/// Applies `ev` to `s`.
+pub fn LogStreamState.take(mut s: LogStreamState, entries: Vec<LogEntry>, ev: LogStreamEvent) {
+    match ev {
+        .Search(q) => {
+            s.query = q.clone()
+            s.scroll_row = 0
+        }
+        .ToggleLevel(lvl) => {
+            match lvl {
+                .Debug => { s.show_debug = !s.show_debug }
+                .Info => { s.show_info = !s.show_info }
+                .Warn => { s.show_warn = !s.show_warn }
+                .Error => { s.show_error = !s.show_error }
+            }
+            s.scroll_row = 0
+        }
+        .OnlyLevel(lvl) => {
+            s.show_debug = lvl == .Debug
+            s.show_info = lvl == .Info
+            s.show_warn = lvl == .Warn
+            s.show_error = lvl == .Error
+            s.scroll_row = 0
+        }
+        .ToggleFollow => { s.follow = !s.follow }
+        .ToggleExpand(id) => {
+            if s.expanded.contains(id) {
+                s.expanded = [x.clone() for x in s.expanded if x != id]
+            } else {
+                s.expanded.push(id.clone())
+            }
+        }
+        .ScrollBy(delta) => {
+            let total = s.filtered_indices(entries).len()
+            if delta < 0 {
+                let back = (-delta).to_u64()
+                s.scroll_row = if s.scroll_row > back { s.scroll_row - back } else { 0 }
+                s.follow = false
+            } else {
+                let next = s.scroll_row + delta.to_u64()
+                let cap = if total > 0 { total - 1 } else { 0 }
+                s.scroll_row = std.num.min(next, cap)
+            }
+        }
+        .Clear => {
+            s.expanded = []
+            s.scroll_row = 0
+        }
+    }
+}
+
+/// Renders a virtualized structured log stream with severity filter pills,
+/// `field:value` query search, live-tail toggle, and expandable metadata drawers.
+pub fn log_stream<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    entries: Vec<LogEntry>,
+    state: LogStreamState,
+    spec: LogStreamSpec,
+    send: |move LogStreamEvent| -> Msg,
+) {
+    let vis = state.filtered_indices(entries)
+    let row_h = std.f32.max(spec.row_height, 26.0)
+    let foot_h: f32 = if spec.hints.len() > 0 { 30.0 } else { 0.0 }
+    let body_h = std.f32.max(spec.tall - 48.0 - foot_h, row_h * 4.0)
+    let page_rows = std.num.max((body_h / row_h).floor().to_u64(), 1)
+    let max_scroll = if vis.len() > page_rows { vis.len() - page_rows } else { 0 }
+    let start = if state.follow && state.expanded.len() == 0 {
+        max_scroll
+    } else if state.scroll_row > max_scroll {
+        max_scroll
+    } else {
+        state.scroll_row
+    }
+    let end = std.num.min(start + page_rows + 1, vis.len())
+
+    let box_s = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: if spec.framed { 1.0 } else { 0.0 }
+        border: if spec.framed { .Some(t.line()) } else { .None }
+        radius: if spec.framed { 8.0 } else { 0.0 }
+        clip_children: true
+    })
+    let surf_s = v.style(ui.Style { bg: .Some(t.surface()) })
+    let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+    let drawer_s = v.style(ui.Style {
+        bg: .Some(t.surface())
+        border_w: 1.0
+        border: .Some(t.line())
+        radius: 6.0
+    })
+
+    v.col(key, ui.Box { style: box_s, w: .Fill, h: .Hug }) { v =>
+        v.describe(0u8, t.say(spec.label))
+
+        // Top Filter & Severity Bar
+        v.row("bar", ui.Box { style: surf_s, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 8.0), gap: 10.0 }) { v =>
+            v.row("left", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                v.row("search", ui.Box { w: .Fixed { pt: 270.0 }, h: .Hug }) { v =>
+                    raktui.input(
+                        mut v, t, "q", "Filter logs", state.query,
+                        raktui.InputSpec { placeholder: "Filter logs (service:api)…", size: .Sm, leading: raktui.icons.MAGNIFYING_GLASS, clearable: true },
+                    ) { move txt => send(.Search(move txt)) }
+                }
+                log_level_pill(mut v, t, "lv-dbg", .Debug, state.show_debug, log_count_level(entries, .Debug), send(.ToggleLevel(.Debug)))
+                log_level_pill(mut v, t, "lv-inf", .Info, state.show_info, log_count_level(entries, .Info), send(.ToggleLevel(.Info)))
+                log_level_pill(mut v, t, "lv-wrn", .Warn, state.show_warn, log_count_level(entries, .Warn), send(.ToggleLevel(.Warn)))
+                log_level_pill(mut v, t, "lv-err", .Error, state.show_error, log_count_level(entries, .Error), send(.ToggleLevel(.Error)))
+            }
+            v.row("right", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                raktui.words(mut v, t, "cnt", "${vis.len()}/${entries.len()}", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                let tail_dot = v.style(ui.Style { bg: .Some(if state.follow { t.tone(.Good).solid } else { t.ink_muted().with_alpha(0.4) }), radius: 999.0 })
+                let tail_s = v.style(ui.Style {
+                    bg: .Some(if state.follow { t.tone(.Good).soft } else { t.ground() })
+                    border_w: 1.0
+                    border: .Some(if state.follow { t.tone(.Good).line } else { t.line() })
+                    radius: 6.0
+                })
+                let tail = v.open_row("tail", ui.Box { style: tail_s, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0), gap: 6.0 })
+                v.describe(0u8, if state.follow { "Pause live tail" } else { "Follow live tail" })
+                v.on_click(send(.ToggleFollow))
+                v.rect("d", ui.Box { style: tail_dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                raktui.words(mut v, t, "tl", if state.follow { "Live tail" } else { "Paused" }, raktui.WordsSpec { size: .Xs, weight: .Semibold })
+                v.end(move tail)
+                raktui.button(mut v, t, "clr", "Clear", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Clear))
+            }
+        }
+        v.rect("b-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Virtualized Log Rows Viewport
+        let body = v.open_stack("body", ui.Box { w: .Fill, h: .Fixed { pt: body_h }, style: v.style(ui.Style { clip_children: true }) })
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => {
+                    let step: i64 = if dy > 0.0 { 2 } else if dy < 0.0 { -2 } else { 0 }
+                    if step == 0 { .Pass } else { .Send(send(.ScrollBy(step))) }
+                }
+                _ => .Pass
+            }
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { v =>
+            if vis.len() == 0 {
+                v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+                    raktui.words(mut v, t, "none", "No log entries match the active filters", raktui.WordsSpec { size: .Sm, ink: .Muted })
+                }
+            } else {
+                for vi in start..end {
+                    let e = entries[vis[vi]]
+                    let is_open = state.expanded.contains(e.id)
+                    let tint = t.tone(e.level.tone())
+                    let row_bg = if e.level == .Error {
+                        tint.soft.with_alpha(0.32)
+                    } else if e.level == .Warn {
+                        tint.soft.with_alpha(0.22)
+                    } else if is_open {
+                        t.chosen()
+                    } else {
+                        t.ground()
+                    }
+                    let row_s = v.style(ui.Style { bg: .Some(row_bg) })
+                    let pill_s = v.style(ui.Style {
+                        bg: .Some(tint.soft)
+                        border_w: 1.0
+                        border: .Some(tint.line)
+                        radius: 4.0
+                    })
+                    let pill_txt = v.style(ui.Style {
+                        font: t.part(raktui.parts.display.TEXT_XS_SEMIBOLD).font()
+                        color: .Some(tint.ink)
+                    })
+                    let svc_s = v.style(ui.Style {
+                        bg: .Some(t.surface())
+                        border_w: 1.0
+                        border: .Some(t.line())
+                        radius: 4.0
+                    })
+
+                    v.col("r-$vi", ui.Box { w: .Fill, h: .Hug }) { v =>
+                        let ro = v.open_row("ln", ui.Box { style: row_s, w: .Fill, h: .Fixed { pt: row_h - 1.0 }, align: .Center, pad: ui.Insets.xy(10.0, 0.0), gap: 8.0 })
+                        v.describe(0u8, "Log ${e.ts} ${e.level.tag()} ${e.message}")
+                        if e.fields.len() > 0 {
+                            v.on_click(send(.ToggleExpand(e.id.clone())))
+                            raktui.icon(mut v, "ch", if is_open { raktui.icons.CARET_DOWN } else { raktui.icons.CARET_RIGHT }, 11.0, t.ink_muted())
+                        } else {
+                            v.rect("sp", ui.Box { w: .Fixed { pt: 11.0 }, h: .Fixed { pt: 1.0 } })
+                        }
+                        v.row("ts", ui.Box { w: .Fixed { pt: 88.0 }, h: .Hug }) { v =>
+                            raktui.words(mut v, t, "t", e.ts, raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Mono })
+                        }
+                        v.row("lv", ui.Box { style: pill_s, w: .Fixed { pt: 36.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center }) { v =>
+                            v.text("g", e.level.tag(), pill_txt)
+                        }
+                        if e.service.len() > 0 {
+                            v.row("svc", ui.Box { style: svc_s, w: .Fixed { pt: 76.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center, pad: ui.Insets.xy(5.0, 0.0) }) { v =>
+                                raktui.words(mut v, t, "s", e.service, raktui.WordsSpec { size: .Xs, ink: .Secondary, face: .Mono, fit: .Cut })
+                            }
+                        }
+                        v.row("msg", ui.Box { w: .Fill, h: .Hug }) { v =>
+                            raktui.words(mut v, t, "m", e.message, raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Cut })
+                        }
+                        if !is_open && e.fields.len() > 0 {
+                            let f0 = e.fields[0]
+                            raktui.words(mut v, t, "pv", "${f0.key}=${f0.value}", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Mono })
+                        }
+                        v.end(move ro)
+
+                        // Structured metadata drawer when expanded
+                        if is_open && e.fields.len() > 0 {
+                            v.row("dr-pad", ui.Box { style: row_s, w: .Fill, h: .Hug, pad: ui.Insets { left: 32.0, right: 14.0, top: 2.0, bottom: 8.0 } }) { v =>
+                                v.col("dr", ui.Box { style: drawer_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0), gap: 4.0 }) { v =>
+                                    raktui.words(mut v, t, "dh", "STRUCTURED FIELDS", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                                    for fi in 0..e.fields.len() {
+                                        let fld = e.fields[fi]
+                                        v.row("f-$fi", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { v =>
+                                            v.row("k", ui.Box { w: .Fixed { pt: 120.0 }, h: .Hug }) { v =>
+                                                raktui.words(mut v, t, "kt", fld.key, raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Mono })
+                                            }
+                                            raktui.words(mut v, t, "vt", fld.value, raktui.WordsSpec { size: .Xs, weight: .Medium, face: .Mono })
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        v.rect("rr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+                    }
+                }
+            }
+        }
+        // Subtle virtualization scrollbar thumb
+        if max_scroll > 0 {
+            let ratio = page_rows.to_f32() / vis.len().to_f32()
+            let thumb_h = std.f32.max(body_h * ratio, 28.0)
+            let track = ui.nonneg_f32(body_h - thumb_h - 8.0)
+            let top = 4.0 + track * (start.to_f32() / max_scroll.to_f32())
+            let thumb_s = v.style(ui.Style { bg: .Some(t.ink_muted().with_alpha(0.35)), radius: 999.0 })
+            v.col("sb", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { top, right: 3.0, left: 0.0, bottom: 0.0 } }) { v =>
+                v.rect("thumb", ui.Box { style: thumb_s, w: .Fixed { pt: 4.0 }, h: .Fixed { pt: thumb_h } })
+            }
+        }
+        v.end(move body)
+
+        // Optional Keymap Hints Footer
+        if spec.hints.len() > 0 {
+            v.rect("f-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+            v.row("foot", ui.Box { style: surf_s, w: .Fill, h: .Fixed { pt: foot_h }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 16.0 }) { v =>
+                for hi in 0..spec.hints.len() {
+                    let (keys, desc) = spec.hints[hi]
+                    v.row("h-$hi", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 5.0 }) { v =>
+                        let cap_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 4.0 })
+                        v.row("cap", ui.Box { style: cap_s, w: .Hug, h: .Hug, pad: ui.Insets.xy(5.0, 1.0) }) { v =>
+                            raktui.words(mut v, t, "k", keys, raktui.WordsSpec { size: .Xs, weight: .Semibold, face: .Mono })
+                        }
+                        raktui.words(mut v, t, "d", desc, raktui.WordsSpec { size: .Xs, ink: .Muted })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn log_level_pill<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    lvl: LogLevel,
+    on: bool,
+    count: u64,
+    move msg: Msg,
+) {
+    let tint = t.tone(lvl.tone())
+    let s = v.style(ui.Style {
+        bg: .Some(if on { tint.soft } else { t.ground() })
+        border_w: 1.0
+        border: .Some(if on { tint.line } else { t.line() })
+        radius: 6.0
+    })
+    let dot_s = v.style(ui.Style { bg: .Some(if on { tint.solid } else { t.ink_muted().with_alpha(0.3) }), radius: 999.0 })
+    let o = v.open_row(key, ui.Box { style: s, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 5.0 })
+    v.describe(0u8, "Toggle ${lvl.name()} logs")
+    v.on_click(move msg)
+    v.rect("d", ui.Box { style: dot_s, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+    raktui.words(mut v, t, "l", lvl.name(), raktui.WordsSpec { size: .Xs, weight: if on { .Semibold } else { .Plain }, ink: if on { .Default } else { .Muted } })
+    raktui.words(mut v, t, "c", "$count", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+    v.end(move o)
+}

@@ -1,0 +1,670 @@
+/// Dense studio property inspector (`property_grid` / `PropertyGridState`):
+/// collapsible sections, filterable search, drag-to-scrub numeric fields, linked X/Y or W/H
+/// tuples with aspect-ratio lock, color swatches, enum pills, per-field dirty override dots,
+/// one-click reset-to-default, and multi-selection `"Mixed"` state handling.
+namespace raktui
+
+/// Value and schema configuration for one property row.
+@derive(Eq)
+pub enum PropValue {
+    Number { value: f64, default: f64 = 0.0, min: f64 = -10000.0, max: f64 = 10000.0, step: f64 = 1.0, unit: str = "" }
+    Vec2 { x: f64, y: f64, default_x: f64 = 0.0, default_y: f64 = 0.0, x_label: str = "X", y_label: str = "Y", step: f64 = 1.0, unit: str = "", locked: bool = false }
+    Text { value: str, default: str = "", placeholder: str = "" }
+    Toggle { value: bool, default: bool = false }
+    Choice { value: u64, default: u64 = 0, options: Vec<str> }
+    Color { hex: str, default: str = "#2563EB" }
+}
+
+/// One row inside a `PropSection`.
+@derive(Eq)
+pub struct PropField {
+    pub id: str
+    pub label: str
+    pub value: PropValue
+    /// When true, displays a `"Mixed"` multi-selection state until edited.
+    pub mixed: bool = false
+    pub read_only: bool = false
+}
+
+/// Returns true when the field's current value differs from its default (and is not mixed).
+pub fn PropField.is_dirty(f: PropField) -> bool {
+    if f.mixed { return false }
+    match f.value {
+        .Number { value, default, .. } => std.f64.abs(value - default) > 0.0001
+        .Vec2 { x, y, default_x, default_y, .. } => std.f64.abs(x - default_x) > 0.0001 || std.f64.abs(y - default_y) > 0.0001
+        .Text { value, default, .. } => value != default
+        .Toggle { value, default } => value != default
+        .Choice { value, default, .. } => value != default
+        .Color { hex, default } => hex.upper() != default.upper()
+    }
+}
+
+/// Collapsible group of related properties.
+@derive(Eq)
+pub struct PropSection {
+    pub id: str
+    pub title: str
+    pub fields: Vec<PropField> = []
+}
+
+/// Events emitted by `property_grid`.
+@derive(Eq, Show)
+pub enum PropertyEvent {
+    ToggleSection(str)
+    Search(str)
+    SetNumber { id: str, value: f64 }
+    ScrubNumber { id: str, dx: f32 }
+    ScrubVec2 { id: str, axis: u64, dx: f32 }
+    ScrubEnd
+    StepVec2 { id: str, axis: u64, delta: f64 }
+    ToggleLock(str)
+    SetText { id: str, value: str }
+    SetToggle { id: str, value: bool }
+    SetChoice { id: str, value: u64 }
+    SetColor { id: str, hex: str }
+    ResetField(str)
+    ResetAll
+}
+
+/// Mutable state for `property_grid`.
+pub struct PropertyGridState {
+    pub sections: Vec<PropSection> = []
+    pub collapsed: Vec<str> = []
+    pub query: str = ""
+    scrub_base: Option<(str, f64, f64)> = .None
+}
+
+/// Creates a `PropertyGridState` from sections.
+pub fn PropertyGridState.of(sections: Vec<PropSection>) -> PropertyGridState {
+    PropertyGridState { sections: sections.clone() }
+}
+
+/// Number of modified (dirty) properties across all sections.
+pub fn PropertyGridState.dirty_count(s: PropertyGridState) -> u64 {
+    let n: u64 = 0
+    for sec in s.sections {
+        for f in sec.fields {
+            if f.is_dirty() { n += 1 }
+        }
+    }
+    n
+}
+
+/// Reads the current numeric value for `id`.
+pub fn PropertyGridState.number(s: PropertyGridState, id: str) -> Option<f64> {
+    for sec in s.sections {
+        for f in sec.fields {
+            if f.id == id {
+                if f.value is .Number { value, .. } { return .Some(value) }
+            }
+        }
+    }
+    .None
+}
+
+/// Reads the current `(x, y)` tuple for `id`.
+pub fn PropertyGridState.vec2(s: PropertyGridState, id: str) -> Option<(f64, f64)> {
+    for sec in s.sections {
+        for f in sec.fields {
+            if f.id == id {
+                if f.value is .Vec2 { x, y, .. } { return .Some((x, y)) }
+            }
+        }
+    }
+    .None
+}
+
+/// Reads the current color hex string for `id`.
+pub fn PropertyGridState.color_hex(s: PropertyGridState, id: str) -> Option<str> {
+    for sec in s.sections {
+        for f in sec.fields {
+            if f.id == id {
+                if f.value is .Color { hex, .. } { return .Some(hex.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+/// Parses the current color for `id` with opacity `alpha` (`0.0..=1.0`).
+pub fn PropertyGridState.color(s: PropertyGridState, id: str, alpha: f32 = 1.0) -> Option<ui.Color> {
+    let .Some(hex) = s.color_hex(id) else { return .None }
+    match raktui.color_read(hex) {
+        .Some(c) => .Some(c.ink(alpha))
+        .None => .None
+    }
+}
+
+/// Reads the current text string for `id`.
+pub fn PropertyGridState.text(s: PropertyGridState, id: str) -> Option<str> {
+    for sec in s.sections {
+        for f in sec.fields {
+            if f.id == id {
+                if f.value is .Text { value, .. } { return .Some(value.clone()) }
+            }
+        }
+    }
+    .None
+}
+
+/// Reads the current toggle boolean for `id`.
+pub fn PropertyGridState.on(s: PropertyGridState, id: str) -> bool {
+    for sec in s.sections {
+        for f in sec.fields {
+            if f.id == id {
+                if f.value is .Toggle { value, .. } { return value }
+            }
+        }
+    }
+    false
+}
+
+/// Reads the current choice index for `id`.
+pub fn PropertyGridState.choice(s: PropertyGridState, id: str) -> u64 {
+    for sec in s.sections {
+        for f in sec.fields {
+            if f.id == id {
+                if f.value is .Choice { value, .. } { return value }
+            }
+        }
+    }
+    0
+}
+
+fn clamp_f64(v: f64, lo: f64, hi: f64) -> f64 {
+    if v < lo { lo } else if v > hi { hi } else { v }
+}
+
+fn snap_f64(v: f64, step: f64) -> f64 {
+    if step <= 0.00001 { v } else { (v / step).round() * step }
+}
+
+fn reset_prop_value(v: PropValue) -> PropValue {
+    match v {
+        .Number { default, min, max, step, unit, .. } => .Number { value: default, default, min, max, step, unit: unit.clone() }
+        .Vec2 { default_x, default_y, x_label, y_label, step, unit, locked, .. } => .Vec2 { x: default_x, y: default_y, default_x, default_y, x_label: x_label.clone(), y_label: y_label.clone(), step, unit: unit.clone(), locked }
+        .Text { default, placeholder, .. } => .Text { value: default.clone(), default: default.clone(), placeholder: placeholder.clone() }
+        .Toggle { default, .. } => .Toggle { value: default, default }
+        .Choice { default, options, .. } => .Choice { value: default, default, options: options.clone() }
+        .Color { default, .. } => .Color { hex: default.clone(), default: default.clone() }
+    }
+}
+
+/// Resets one property `id` back to its default value.
+pub fn PropertyGridState.reset_field(mut s: PropertyGridState, id: str) {
+    for si in 0..s.sections.len() {
+        for fi in 0..s.sections[si].fields.len() {
+            if s.sections[si].fields[fi].id == id {
+                let next = reset_prop_value(s.sections[si].fields[fi].value)
+                s.sections[si].fields[fi].value = move next
+                s.sections[si].fields[fi].mixed = false
+                return
+            }
+        }
+    }
+}
+
+/// Resets every property across all sections back to its default value.
+pub fn PropertyGridState.reset_all(mut s: PropertyGridState) {
+    for si in 0..s.sections.len() {
+        for fi in 0..s.sections[si].fields.len() {
+            let next = reset_prop_value(s.sections[si].fields[fi].value)
+            s.sections[si].fields[fi].value = move next
+            s.sections[si].fields[fi].mixed = false
+        }
+    }
+}
+
+/// Applies a `PropertyEvent` to `s`.
+pub fn PropertyGridState.take(mut s: PropertyGridState, ev: PropertyEvent) {
+    match ev {
+        .ToggleSection(sid) => {
+            if s.collapsed.contains(sid) {
+                s.collapsed = [x.clone() for x in s.collapsed if x != sid]
+            } else {
+                s.collapsed.push(sid.clone())
+            }
+        }
+        .Search(q) => { s.query = q.clone() }
+        .SetNumber { id, value } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Number { default, min, max, step, unit, .. } {
+                            let next = clamp_f64(snap_f64(value, step), min, max)
+                            s.sections[si].fields[fi].value = .Number { value: next, default, min, max, step, unit: unit.clone() }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .ScrubNumber { id, dx } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Number { value, default, min, max, step, unit } {
+                            let base = match s.scrub_base {
+                                .Some((bid, bv, _)) if bid == id => bv
+                                _ => { s.scrub_base = .Some((id.clone(), value, 0.0)); value }
+                            }
+                            let delta = (dx.to_f64() / 4.0) * step
+                            let next = clamp_f64(snap_f64(base + delta, step), min, max)
+                            s.sections[si].fields[fi].value = .Number { value: next, default, min, max, step, unit: unit.clone() }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .ScrubVec2 { id, axis, dx } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Vec2 { x, y, default_x, default_y, x_label, y_label, step, unit, locked } {
+                            let (bx, by) = match s.scrub_base {
+                                .Some((bid, ox, oy)) if bid == id => (ox, oy)
+                                _ => { s.scrub_base = .Some((id.clone(), x, y)); (x, y) }
+                            }
+                            let delta = (dx.to_f64() / 4.0) * step
+                            let nx = if axis == 0 { snap_f64(bx + delta, step) } else { bx }
+                            let ny = if axis == 1 { snap_f64(by + delta, step) } else { by }
+                            if locked {
+                                if axis == 0 && std.f64.abs(bx) > 0.0001 {
+                                    ny = snap_f64(by * (nx / bx), step)
+                                } else if axis == 1 && std.f64.abs(by) > 0.0001 {
+                                    nx = snap_f64(bx * (ny / by), step)
+                                }
+                            }
+                            s.sections[si].fields[fi].value = .Vec2 { x: nx, y: ny, default_x, default_y, x_label: x_label.clone(), y_label: y_label.clone(), step, unit: unit.clone(), locked }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .ScrubEnd => { s.scrub_base = .None }
+        .StepVec2 { id, axis, delta } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Vec2 { x, y, default_x, default_y, x_label, y_label, step, unit, locked } {
+                            let nx = if axis == 0 { snap_f64(x + delta, step) } else { x }
+                            let ny = if axis == 1 { snap_f64(y + delta, step) } else { y }
+                            if locked {
+                                if axis == 0 && std.f64.abs(x) > 0.0001 {
+                                    ny = snap_f64(y * (nx / x), step)
+                                } else if axis == 1 && std.f64.abs(y) > 0.0001 {
+                                    nx = snap_f64(x * (ny / y), step)
+                                }
+                            }
+                            s.sections[si].fields[fi].value = .Vec2 { x: nx, y: ny, default_x, default_y, x_label: x_label.clone(), y_label: y_label.clone(), step, unit: unit.clone(), locked }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .ToggleLock(id) => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id {
+                        if s.sections[si].fields[fi].value is .Vec2 { x, y, default_x, default_y, x_label, y_label, step, unit, locked } {
+                            s.sections[si].fields[fi].value = .Vec2 { x, y, default_x, default_y, x_label: x_label.clone(), y_label: y_label.clone(), step, unit: unit.clone(), locked: !locked }
+                        }
+                    }
+                }
+            }
+        }
+        .SetText { id, value } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Text { default, placeholder, .. } {
+                            s.sections[si].fields[fi].value = .Text { value: value.clone(), default: default.clone(), placeholder: placeholder.clone() }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .SetToggle { id, value } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Toggle { default, .. } {
+                            s.sections[si].fields[fi].value = .Toggle { value, default }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .SetChoice { id, value } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Choice { default, options, .. } {
+                            let ix = if value < options.len() { value } else { 0 }
+                            s.sections[si].fields[fi].value = .Choice { value: ix, default, options: options.clone() }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .SetColor { id, hex } => {
+            for si in 0..s.sections.len() {
+                for fi in 0..s.sections[si].fields.len() {
+                    if s.sections[si].fields[fi].id == id && !s.sections[si].fields[fi].read_only {
+                        if s.sections[si].fields[fi].value is .Color { default, .. } {
+                            s.sections[si].fields[fi].value = .Color { hex: hex.clone(), default: default.clone() }
+                            s.sections[si].fields[fi].mixed = false
+                        }
+                    }
+                }
+            }
+        }
+        .ResetField(id) => s.reset_field(id)
+        .ResetAll => s.reset_all()
+    }
+}
+
+/// Appearance options for `property_grid`.
+pub struct PropertyGridSpec {
+    pub title: str = "Inspector"
+    pub subtitle: str = ""
+    pub searchable: bool = true
+    pub label_width: f32 = 104.0
+    pub framed: bool = true
+}
+
+fn fmt_prop_num(v: f64, unit: str) -> str {
+    let whole = v.round()
+    let base = if std.f64.abs(v - whole) < 0.005 {
+        "${whole.to_i64()}"
+    } else {
+        let scaled = (v * 10.0).round().to_i64()
+        let neg = scaled < 0
+        let mag = if neg { -scaled } else { scaled }
+        "${if neg { "-" } else { "" }}${mag / 10}.${mag % 10}"
+    }
+    if unit.len() > 0 { "$base $unit" } else { base }
+}
+
+fn prop_matches_query(sec_title: str, f: PropField, q_low: str) -> bool {
+    if q_low.len() == 0 { return true }
+    f.label.lower().contains(q_low) || f.id.lower().contains(q_low) || sec_title.lower().contains(q_low)
+}
+
+/// Renders a studio property inspector panel with collapsible sections, scrubbable numerics,
+/// linked tuples, color swatches, enum pills, dirty indicators, and mixed-value badges.
+pub fn property_grid<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: PropertyGridState,
+    spec: PropertyGridSpec,
+    send: |move PropertyEvent| -> Msg,
+) {
+    let box_style = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: if spec.framed { 1.0 } else { 0.0 }
+        border: if spec.framed { .Some(t.line()) } else { .None }
+        radius: if spec.framed { 8.0 } else { 0.0 }
+        clip_children: true
+    })
+    let rule = v.style(ui.Style { bg: .Some(t.line()) })
+    let dirty_total = state.dirty_count()
+    let q_low = state.query.trim().lower()
+
+    v.col(key, ui.Box { style: box_style, w: .Fill, h: .Hug }) { v =>
+        v.describe(0u8, spec.title)
+        // Header bar
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 10.0), gap: 8.0 }) { v =>
+            v.col("t", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { v =>
+                raktui.words(mut v, t, "title", spec.title, raktui.WordsSpec { size: .Sm, weight: .Semibold })
+                if spec.subtitle.len() > 0 {
+                    raktui.words(mut v, t, "sub", spec.subtitle, raktui.WordsSpec { size: .Xs, ink: .Muted })
+                }
+            }
+            if dirty_total > 0 {
+                v.row("dirty-act", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                    raktui.badge(mut v, t, "cnt", "$dirty_total edited", raktui.BadgeSpec { tone: .Info })
+                    raktui.button(mut v, t, "reset-all", "Reset all", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.ResetAll))
+                }
+            }
+        }
+        if spec.searchable {
+            v.row("search-wrap", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets { left: 10.0, right: 10.0, top: 0.0, bottom: 8.0 } }) { v =>
+                raktui.input(
+                    mut v, t, "q", "Filter properties", state.query,
+                    raktui.InputSpec { placeholder: "Filter properties…", size: .Sm, leading: raktui.icons.MAGNIFYING_GLASS, clearable: true },
+                ) { move txt => send(.Search(move txt)) }
+            }
+        }
+        v.rect("top-rule", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Sections
+        let shown_any = false
+        for si in 0..state.sections.len() {
+            let sec = state.sections[si]
+            let visible: Vec<u64> = []
+            let sec_dirty: u64 = 0
+            for fi in 0..sec.fields.len() {
+                if sec.fields[fi].is_dirty() { sec_dirty += 1 }
+                if prop_matches_query(sec.title, sec.fields[fi], q_low) { visible.push(fi) }
+            }
+            if visible.len() == 0 { continue }
+            shown_any = true
+            let open = !state.collapsed.contains(sec.id) || q_low.len() > 0
+            let sec_head_s = v.style(ui.Style { bg: .Some(t.surface()) })
+            v.col("sec-$si", ui.Box { w: .Fill, h: .Hug }) { v =>
+                let hdr = v.open_row("sh", ui.Box { style: sec_head_s, w: .Fill, h: .Fixed { pt: 30.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 0.0), gap: 6.0 })
+                v.describe(0u8, "Section ${sec.title}")
+                v.on_click(send(.ToggleSection(sec.id.clone())))
+                v.row("l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                    raktui.icon(mut v, "ch", if open { raktui.icons.CARET_DOWN } else { raktui.icons.CARET_RIGHT }, 12.0, t.ink_muted())
+                    raktui.words(mut v, t, "st", sec.title.upper(), raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                }
+                if sec_dirty > 0 {
+                    let dot = v.style(ui.Style { bg: .Some(t.accent()), radius: 999.0 })
+                    v.rect("sd", ui.Box { style: dot, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+                }
+                v.end(move hdr)
+                v.rect("sr", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+                if open {
+                    v.col("fields", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 6.0), gap: 6.0 }) { v =>
+                        for fi in visible {
+                            prop_row(mut v, t, sec.fields[fi], spec.label_width, send)
+                        }
+                    }
+                    v.rect("er", ui.Box { style: rule, w: .Fill, h: .Fixed { pt: 1.0 } })
+                }
+            }
+        }
+        if !shown_any {
+            v.row("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(16.0), justify: .Center }) { v =>
+                raktui.words(mut v, t, "none", "No matching properties", raktui.WordsSpec { size: .Sm, ink: .Muted })
+            }
+        }
+    }
+}
+
+fn prop_row<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    f: PropField,
+    label_w: f32,
+    send: |move PropertyEvent| -> Msg,
+) {
+    let dirty = f.is_dirty()
+    let is_num = f.value is .Number { .. }
+    v.row("f-${f.id}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+        // Label column (draggable to scrub when numeric!)
+        let lbl = v.open_row("lbl", ui.Box { w: .Fixed { pt: label_w }, h: .Fixed { pt: 26.0 }, align: .Center, gap: 5.0 })
+        if is_num && !f.read_only {
+            v.describe(0u8, "Scrub ${f.label}")
+            v.on_drag { ev =>
+                match ev.kind {
+                    .Start => .None
+                    .Move => .Some(send(.ScrubNumber { id: f.id.clone(), dx: ev.dx }))
+                    .End | .Cancel => .Some(send(.ScrubEnd))
+                }
+            }
+        }
+        if dirty {
+            let dot = v.style(ui.Style { bg: .Some(t.accent()), radius: 999.0 })
+            v.rect("dirty", ui.Box { style: dot, w: .Fixed { pt: 5.0 }, h: .Fixed { pt: 5.0 } })
+        }
+        raktui.words(mut v, t, "name", f.label, raktui.WordsSpec {
+            size: .Xs
+            weight: if dirty { .Semibold } else { .Plain }
+            ink: if dirty { .Default } else { .Secondary }
+            fit: .Cut
+        })
+        v.end(move lbl)
+
+        // Editor column
+        v.row("ed", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 4.0 }) { v =>
+            if f.mixed {
+                let mix_s = v.style(ui.Style {
+                    bg: .Some(t.surface())
+                    border_w: 1.0
+                    border: .Some(t.line())
+                    radius: 5.0
+                })
+                let m = v.open_row("mixed", ui.Box { style: mix_s, w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(8.0, 0.0) })
+                v.describe(0u8, "Mixed value for ${f.label}, click to reset")
+                v.on_click(send(.ResetField(f.id.clone())))
+                raktui.words(mut v, t, "mt", "Mixed", raktui.WordsSpec { size: .Xs, ink: .Muted })
+                raktui.words(mut v, t, "mh", "Set", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Secondary })
+                v.end(move m)
+            } else {
+                prop_editor(mut v, t, f, send)
+            }
+        }
+
+        // One-click reset button when dirty
+        if dirty && !f.read_only {
+            raktui.icon_button(mut v, t, "rst", "Reset ${f.label} to default", raktui.icons.ARROW_COUNTER_CLOCKWISE, raktui.ButtonSpec { variant: .Ghost, size: .Xs }, send(.ResetField(f.id.clone())))
+        } else {
+            v.rect("rst-sp", ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 } })
+        }
+    }
+}
+
+fn prop_editor<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    f: PropField,
+    send: |move PropertyEvent| -> Msg,
+) {
+    let pill = v.style(ui.Style {
+        bg: .Some(t.field_ground())
+        border_w: 1.0
+        border: .Some(t.line())
+        radius: 5.0
+    })
+    match f.value {
+        .Number { value, step, unit, .. } => {
+            v.row("num", ui.Box { style: pill, w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(4.0, 0.0), gap: 4.0 }) { v =>
+                raktui.button(mut v, t, "dec", "−", raktui.ButtonSpec { size: .Xs, variant: .Ghost, disabled: f.read_only }, send(.SetNumber { id: f.id.clone(), value: value - step }))
+                let scrub = v.open_row("val", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center })
+                v.describe(0u8, "${f.label}: ${fmt_prop_num(value, unit)}")
+                if !f.read_only {
+                    v.on_drag { ev =>
+                        match ev.kind {
+                            .Start => .None
+                            .Move => .Some(send(.ScrubNumber { id: f.id.clone(), dx: ev.dx }))
+                            .End | .Cancel => .Some(send(.ScrubEnd))
+                        }
+                    }
+                }
+                raktui.words(mut v, t, "txt", fmt_prop_num(value, unit), raktui.WordsSpec { size: .Xs, face: .Tabular })
+                v.end(move scrub)
+                raktui.button(mut v, t, "inc", "+", raktui.ButtonSpec { size: .Xs, variant: .Ghost, disabled: f.read_only }, send(.SetNumber { id: f.id.clone(), value: value + step }))
+            }
+        }
+        .Vec2 { x, y, x_label, y_label, step, unit, locked, .. } => {
+            v.row("vec2", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, gap: 4.0 }) { v =>
+                prop_axis(mut v, t, f.id, 0, x_label, x, step, unit, f.read_only, pill, send)
+                prop_axis(mut v, t, f.id, 1, y_label, y, step, unit, f.read_only, pill, send)
+                raktui.icon_button(
+                    mut v, t, "lock",
+                    if locked { "Unlock ${f.label} aspect ratio" } else { "Lock ${f.label} aspect ratio" },
+                    if locked { raktui.icons.LOCK_SIMPLE } else { raktui.icons.LINK },
+                    raktui.ButtonSpec { variant: if locked { .Primary } else { .Ghost }, size: .Xs, disabled: f.read_only },
+                    send(.ToggleLock(f.id.clone())),
+                )
+            }
+        }
+        .Text { value, placeholder, .. } => {
+            raktui.input(
+                mut v, t, "txt", f.label, value,
+                raktui.InputSpec { placeholder: placeholder.clone(), size: .Sm, disabled: f.read_only },
+            ) { move txt => send(.SetText { id: f.id.clone(), value: move txt }) }
+        }
+        .Toggle { value, .. } => {
+            v.row("tog", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween }) { v =>
+                raktui.words(mut v, t, "st", if value { "Enabled" } else { "Off" }, raktui.WordsSpec { size: .Xs, ink: if value { .Default } else { .Muted } })
+                raktui.switch_(mut v, t, "sw", f.label, value, raktui.SwitchSpec { disabled: f.read_only }, send(.SetToggle { id: f.id.clone(), value: !value }))
+            }
+        }
+        .Choice { value, options, .. } => {
+            v.row("ch", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, gap: 3.0 }) { v =>
+                for i in 0..options.len() {
+                    let active = i == value
+                    raktui.button(
+                        mut v, t, "o-$i", options[i],
+                        raktui.ButtonSpec { size: .Xs, variant: if active { .Primary } else { .Secondary }, disabled: f.read_only },
+                        send(.SetChoice { id: f.id.clone(), value: i }),
+                    )
+                }
+            }
+        }
+        .Color { hex, .. } => {
+            let swatch_c = match raktui.color_read(hex) { .Some(c) => c.ink(1.0), .None => t.accent() }
+            let sw_s = v.style(ui.Style { bg: .Some(swatch_c), border_w: 1.0, border: .Some(t.line()), radius: 4.0 })
+            v.row("col", ui.Box { w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, gap: 6.0 }) { v =>
+                v.rect("sw", ui.Box { style: sw_s, w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 22.0 } })
+                raktui.input(
+                    mut v, t, "hex", "${f.label} hex", hex,
+                    raktui.InputSpec { placeholder: "#2563EB", size: .Sm, disabled: f.read_only },
+                ) { move txt => send(.SetColor { id: f.id.clone(), hex: move txt }) }
+            }
+        }
+    }
+}
+
+fn prop_axis<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    fid: str,
+    axis: u64,
+    tag: str,
+    val: f64,
+    step: f64,
+    unit: str,
+    read_only: bool,
+    pill: ui.StyleId,
+    send: |move PropertyEvent| -> Msg,
+) {
+    let g = v.open_row("ax-$axis", ui.Box { style: pill, w: .Fill, h: .Fixed { pt: 26.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(6.0, 0.0), gap: 4.0 })
+    v.describe(0u8, "$tag axis: ${fmt_prop_num(val, unit)}")
+    if !read_only {
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .None
+                .Move => .Some(send(.ScrubVec2 { id: fid.clone(), axis, dx: ev.dx }))
+                .End | .Cancel => .Some(send(.ScrubEnd))
+            }
+        }
+        v.on_key(.Up, ui.Mods {}, send(.StepVec2 { id: fid.clone(), axis, delta: step }))
+        v.on_key(.Down, ui.Mods {}, send(.StepVec2 { id: fid.clone(), axis, delta: -step }))
+    }
+    raktui.words(mut v, t, "k", tag, raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+    raktui.words(mut v, t, "v", fmt_prop_num(val, unit), raktui.WordsSpec { size: .Xs, face: .Tabular })
+    v.end(move g)
+}

@@ -1,0 +1,271 @@
+/// Declarative context-scoped keymap with multi-key chord dispatch and Command/Shortcut bridges.
+namespace raktui
+
+/// A single keybinding entry that can target a specific focus context (`when`) and multi-key chord (`keys`).
+@derive(Eq, Show)
+pub struct KeyBinding {
+    pub id: str
+    pub label: str
+    pub section: str = "General"
+    /// Written as `"mod+k"`, `"f"`, or a multi-key chord like `"g d"` or `"g then d"`.
+    pub keys: str
+    /// Space-separated focus context predicates (e.g. `"logs !input"`). Empty matches everywhere.
+    pub when: str = ""
+    pub icon: str = ""
+    pub badge: str = ""
+    pub keywords: Vec<str> = []
+}
+
+/// Result of dispatching a single normalized keystroke into a `Keymap`.
+@derive(Eq, Show)
+pub enum KeymapMatch {
+    /// A binding completed; carries `KeyBinding.id`.
+    Triggered(str)
+    /// One or more multi-key chords share this prefix; carries human-readable pending chord.
+    Pending(str)
+    /// No binding matched in the active focus contexts.
+    None
+}
+
+/// Mutable chord-buffer state held by the app alongside a `Keymap`.
+@derive(Eq, Show)
+pub struct KeymapState {
+    pub pending: Vec<str> = []
+}
+
+/// Declarative registry of keyboard shortcuts and chords with Command Palette and Shortcuts Modal bridges.
+@derive(Eq, Show)
+pub struct Keymap {
+    pub bindings: Vec<KeyBinding> = []
+}
+
+/// Constructs a `Keymap` from `bindings`.
+pub fn Keymap.of(bindings: Vec<KeyBinding>) -> Keymap {
+    Keymap { bindings: bindings.clone() }
+}
+
+/// Splits a chord specification like `"g d"`, `"g then d"`, or `"mod+k mod+s"` into normalized strokes.
+pub fn keymap_strokes(keys: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur = ""
+    let low = keys.trim().lower()
+    for i in 0..low.len() {
+        let b = low.byte(i)
+        if b == 32u8 || b == 9u8 {
+            if cur.len() > 0 {
+                if cur != "then" { out.push(cur.clone()) }
+                cur = ""
+            }
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    if cur.len() > 0 && cur != "then" { out.push(cur) }
+    out
+}
+
+/// Returns whether a `when` predicate holds given `active_contexts`.
+/// Supports space-separated terms and `!context` negations.
+pub fn keymap_context_matches(when: str, active_contexts: Vec<str>) -> bool {
+    let trimmed = when.trim()
+    if trimmed.len() == 0 { return true }
+    let terms: Vec<str> = []
+    let cur = ""
+    for i in 0..trimmed.len() {
+        let b = trimmed.byte(i)
+        if b == 32u8 || b == 44u8 {
+            if cur.len() > 0 { terms.push(cur.clone()); cur = "" }
+        } else {
+            cur.push_byte(b)
+        }
+    }
+    if cur.len() > 0 { terms.push(cur) }
+
+    for term in terms {
+        if term.len() > 1 && term.byte(0) == 33u8 {
+            // Negated context "!input"
+            let name = term[1..term.len()].lower()
+            for c in active_contexts {
+                if c.lower() == name { return false }
+            }
+        } else {
+            let name = term.lower()
+            let has = false
+            for c in active_contexts {
+                if c.lower() == name { has = true; break }
+            }
+            if !has { return false }
+        }
+    }
+    true
+}
+
+fn strokes_equal(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn strokes_prefix(prefix: Vec<str>, full: Vec<str>) -> bool {
+    if prefix.len() >= full.len() { return false }
+    for i in 0..prefix.len() {
+        if prefix[i] != full[i] { return false }
+    }
+    true
+}
+
+fn join_strokes(parts: Vec<str>, sep: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(sep) }
+        out.push(parts[i])
+    }
+    out
+}
+
+fn match_sequence(km: Keymap, seq: Vec<str>, active_contexts: Vec<str>) -> KeymapMatch {
+    let best_id: Option<str> = .None
+    let best_scoped = false
+    let has_prefix = false
+
+    for b in km.bindings {
+        if !keymap_context_matches(b.when, active_contexts) { continue }
+        let strokes = keymap_strokes(b.keys)
+        if strokes.len() == 0 { continue }
+        if strokes_equal(seq, strokes) {
+            let scoped = b.when.trim().len() > 0
+            // Context-scoped bindings take precedence over global bindings
+            if best_id is .None || (scoped && !best_scoped) {
+                best_id = .Some(b.id.clone())
+                best_scoped = scoped
+            }
+        } else if strokes_prefix(seq, strokes) {
+            has_prefix = true
+        }
+    }
+
+    if best_id is .Some(id) { return .Triggered(id) }
+    if has_prefix { return .Pending(join_strokes(seq, " ")) }
+    .None
+}
+
+/// Dispatches a single normalized stroke (e.g. `"g"`, `"d"`, `"mod+k"`) against `km`,
+/// advancing or resetting `st.pending` for multi-key chords.
+pub fn Keymap.resolve(km: Keymap, mut st: KeymapState, stroke: str, active_contexts: Vec<str>) -> KeymapMatch {
+    let norm = stroke.trim().lower()
+    if norm.len() == 0 { return .None }
+    if norm == "escape" && st.pending.len() > 0 {
+        st.pending = []
+        return .None
+    }
+
+    let seq = st.pending.clone()
+    seq.push(norm.clone())
+    match match_sequence(km, seq.clone(), active_contexts) {
+        .Triggered(id) => {
+            st.pending = []
+            .Triggered(id)
+        }
+        .Pending(lbl) => {
+            st.pending = seq
+            .Pending(lbl)
+        }
+        .None => {
+            if st.pending.len() > 0 {
+                // Retry fresh as a single stroke after clearing stale chord buffer
+                st.pending = []
+                let fresh: Vec<str> = [norm.clone()]
+                match match_sequence(km, fresh.clone(), active_contexts) {
+                    .Triggered(id) => .Triggered(id)
+                    .Pending(lbl) => { st.pending = fresh; .Pending(lbl) }
+                    .None => .None
+                }
+            } else {
+                .None
+            }
+        }
+    }
+}
+
+/// Clears any pending chord sequence in `st`.
+pub fn KeymapState.reset(mut st: KeymapState) {
+    st.pending = []
+}
+
+/// Returns pairs of binding IDs that share identical normalized key chords and identical `when` scopes.
+pub fn Keymap.conflicts(km: Keymap) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in 0..km.bindings.len() {
+        let a = km.bindings[i]
+        let sa = join_strokes(keymap_strokes(a.keys), " ")
+        let wa = a.when.trim().lower()
+        for j in (i + 1)..km.bindings.len() {
+            let b = km.bindings[j]
+            let sb = join_strokes(keymap_strokes(b.keys), " ")
+            let wb = b.when.trim().lower()
+            if sa.len() > 0 && sa == sb && wa == wb {
+                out.push((a.id.clone(), b.id.clone()))
+            }
+        }
+    }
+    out
+}
+
+/// Exports `km` into grouped `raktui.CommandGroup` entries for direct use with `command_palette`.
+pub fn Keymap.to_command_groups(km: Keymap) -> Vec<raktui.CommandGroup> {
+    let groups: Vec<raktui.CommandGroup> = []
+    for b in km.bindings {
+        let sec = if b.section.len() > 0 { b.section.clone() } else { "General" }
+        let strokes = keymap_strokes(b.keys)
+        let fmt_keys = if strokes.len() > 1 { join_strokes(strokes, " then ") } else { b.keys.clone() }
+        let cmd = raktui.Command {
+            id: b.id.clone()
+            label: b.label.clone()
+            keywords: b.keywords.clone()
+            icon: b.icon.clone()
+            shortcut: fmt_keys
+            badge: b.badge.clone()
+        }
+        let placed = false
+        for gi in 0..groups.len() {
+            if groups[gi].heading == sec {
+                groups[gi].items.push(cmd.clone())
+                placed = true
+                break
+            }
+        }
+        if !placed {
+            groups.push(raktui.CommandGroup { heading: sec, items: [cmd] })
+        }
+    }
+    groups
+}
+
+/// Exports `km` into `raktui.ShortcutSection` entries for direct use with `shortcuts_modal`.
+pub fn Keymap.to_shortcut_sections(km: Keymap) -> Vec<raktui.ShortcutSection> {
+    let sections: Vec<raktui.ShortcutSection> = []
+    for b in km.bindings {
+        let sec = if b.section.len() > 0 { b.section.clone() } else { "General" }
+        let strokes = keymap_strokes(b.keys)
+        let fmt_keys = if strokes.len() > 1 { join_strokes(strokes, " then ") } else { b.keys.clone() }
+        let item = raktui.ShortcutItem {
+            keys: fmt_keys
+            description: b.label.clone()
+            scope: b.when.clone()
+        }
+        let placed = false
+        for si in 0..sections.len() {
+            if sections[si].title == sec {
+                sections[si].shortcuts.push(item.clone())
+                placed = true
+                break
+            }
+        }
+        if !placed {
+            sections.push(raktui.ShortcutSection { title: sec, shortcuts: [item] })
+        }
+    }
+    sections
+}

@@ -1,0 +1,96 @@
+/// Tests for recursive docking and tiling workbench (`DockState` and `dock_layout`).
+namespace raktui.dock_layout_tests
+
+test "DockState splits panes, switches and closes tabs, collapses empty siblings, and serializes JSON" {
+    let s = raktui.DockState.leaf([
+        raktui.DockTab { id: "main", title: "main.blood" }
+        raktui.DockTab { id: "theme", title: "theme.blood", dirty: true }
+    ])
+    assert s.pane_count() == 1 && s.tab_count() == 2
+    assert s.active_tab(0) == .Some("main")
+
+    let right = s.split_pane(0, .Horizontal, 0.3, [raktui.DockTab { id: "insp", title: "Inspector" }])
+    let bottom = s.split_pane(right, .Vertical, 0.65, [raktui.DockTab { id: "term", title: "Terminal" }])
+    assert s.pane_count() == 3 && s.tab_count() == 4
+
+    // Select second tab in pane 0
+    s.take(.SelectTab { pane: 0, tab: 1 })
+    assert s.active_tab(0) == .Some("theme")
+
+    // Move "theme" tab into the bottom pane as a tab
+    s.move_tab(0, "theme", bottom, .Center)
+    assert s.pane_count() == 3 && s.tab_count() == 4
+    assert s.active_tab(bottom) == .Some("theme")
+
+    // Close both tabs in bottom pane -> collapses split cleanly back to 2 panes
+    s.take(.CloseTab { pane: bottom, tab_id: "theme" })
+    assert s.pane_count() == 3
+    s.take(.CloseTab { pane: bottom, tab_id: "term" })
+    assert s.pane_count() == 2 && s.tab_count() == 2
+
+    // Maximize & restore
+    s.take(.ToggleMaximize(right))
+    assert s.maximized == .Some(right)
+    s.take(.ToggleMaximize(right))
+    assert s.maximized is .None
+
+    // JSON serialization captures tree structure
+    let j = s.to_json()
+    assert j.contains("\"type\":\"split\"") && j.contains("main.blood") && j.contains("Inspector")
+}
+
+test "DockState drag-drop splits target pane along requested edge and resize clamps ratios" {
+    let s = raktui.DockState.leaf([
+        raktui.DockTab { id: "a", title: "A" }
+        raktui.DockTab { id: "b", title: "B" }
+    ])
+    s.take(.DragStart { pane: 0, tab_id: "b" })
+    assert s.drag is .Some(_)
+    s.take(.DragOver { pane: 0, zone: .Right })
+    s.take(.DragDrop { pane: 0, zone: .Right })
+    assert s.drag is .None && s.pane_count() == 2
+
+    // Step resize clamps at min_ratio
+    let split_id = s.root
+    s.take(.ResizeStep { split: split_id, by: -0.9 }, 0.2)
+    let j = s.to_json()
+    assert j.contains("0.200") || j.contains("0.2")
+}
+
+struct DockApp { t: raktui.Theme, dock: raktui.DockState }
+
+fn draw_dock(a: DockApp, mut v: ui.View<raktui.DockEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(12.0) }) { v =>
+        raktui.dock_layout(mut v, a.t, "dock", a.dock, raktui.DockSpec {}, { move ev => ev }) { v, move tab_id =>
+            raktui.words(mut v, a.t, "content", "Pane body: $tab_id", raktui.WordsSpec {})
+        }
+    }
+}
+
+test "dock_layout renders multi-pane workbench and drag overlay cleanly in headless scene" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let dock = raktui.DockState.leaf([raktui.DockTab { id: "files", title: "Explorer", icon: raktui.icons.FOLDER }])
+        let ed = dock.split_pane(0, .Horizontal, 0.24, [
+            raktui.DockTab { id: "main", title: "main.blood", icon: raktui.icons.FILE_CODE, dirty: true }
+            raktui.DockTab { id: "theme", title: "theme.blood", icon: raktui.icons.CODE }
+        ])
+        let _ = dock.split_pane(ed, .Vertical, 0.68, [raktui.DockTab { id: "term", title: "Terminal", icon: raktui.icons.TERMINAL }])
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.DockEvent>(1000.0, 620.0)
+        sc.prefer(.Instant)
+        let app = DockApp { t, dock }
+        for _ in 0..3 {
+            let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_dock)
+            let _ = app.t.follow(sc)
+            sc.invalidate()
+        }
+        let base_nodes = sc.node_count()
+        assert base_nodes > 20
+        // Starting a drag mounts the 5-zone drop overlay across panes
+        app.dock.take(.DragStart { pane: ed, tab_id: "theme" })
+        sc.invalidate()
+        let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_dock)
+        assert sc.node_count() > base_nodes
+    }
+}

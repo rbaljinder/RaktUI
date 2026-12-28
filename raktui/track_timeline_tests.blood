@@ -1,0 +1,102 @@
+/// Tests for multi-track playhead timeline (`TrackTimelineState`, snap/trim/mute/solo/loop, and `track_timeline`).
+namespace raktui.track_timeline_tests
+
+fn sample_timeline() -> raktui.TrackTimelineState {
+    raktui.TrackTimelineState {
+        duration: 8.0
+        playhead: 2.0
+        snap: false
+        tracks: [
+            raktui.TrackLane {
+                id: "cam"
+                name: "Hero Camera"
+                kind: "Transform"
+                tone: .Info
+                clips: [
+                    raktui.TrackClip { id: "c1", label: "Dolly In", start: 0.5, duration: 2.5, tone: .Info }
+                    raktui.TrackClip { id: "c2", label: "Orbit", start: 3.5, duration: 2.0, tone: .Good }
+                ]
+                keyframes: [raktui.TrackKeyframe { id: "k0", time: 1.5 }]
+            }
+            raktui.TrackLane {
+                id: "fx"
+                name: "Glow Shader"
+                kind: "Post FX"
+                tone: .Warning
+                clips: [
+                    raktui.TrackClip { id: "f1", label: "Bloom Ramp", start: 2.0, duration: 3.0, tone: .Warning }
+                ]
+            }
+        ]
+    }
+}
+
+test "timeline_format_time formats seconds, millis, and frames" {
+    assert raktui.timeline_format_time(2.4, .Seconds) == "00:02.40"
+    assert raktui.timeline_format_time(65.05, .Seconds) == "01:05.05"
+    assert raktui.timeline_format_time(1.25, .Millis) == "1250 ms"
+    assert raktui.timeline_format_time(2.5, .Frames { fps: 60 }) == "00:02:30"
+}
+
+test "TrackTimelineState steps, loops, moves, trims, snaps, and enforces locks/mute/solo" {
+    let s = sample_timeline()
+    // Play + loop wrapping
+    s.take(.PlayToggle)
+    assert s.playing
+    s.take(.Step(7.0)) // 2.0 + 7.0 = 9.0 -> wraps to 1.0
+    assert s.playhead > 0.99 && s.playhead < 1.01
+
+    // Move and trim clip
+    s.take(.MoveClip { track: "cam", clip: "c1", delta_sec: 1.0 })
+    assert s.tracks[0].clips[0].start > 1.49 && s.tracks[0].clips[0].start < 1.51
+    s.take(.TrimStart { track: "cam", clip: "c1", delta_sec: 0.5 })
+    assert s.tracks[0].clips[0].start > 1.99 && s.tracks[0].clips[0].duration > 1.99 && s.tracks[0].clips[0].duration < 2.01
+    s.take(.TrimEnd { track: "cam", clip: "c1", delta_sec: 0.5 })
+    assert s.tracks[0].clips[0].duration > 2.49 && s.tracks[0].clips[0].duration < 2.51
+
+    // Lock prevents edits
+    s.take(.ToggleLock("cam"))
+    s.take(.MoveClip { track: "cam", clip: "c1", delta_sec: 2.0 })
+    assert s.tracks[0].clips[0].start < 2.05
+
+    // Mute and Solo audibility rules
+    assert s.is_track_active("cam") && s.is_track_active("fx")
+    s.take(.ToggleSolo("fx"))
+    assert !s.is_track_active("cam") && s.is_track_active("fx")
+    s.take(.ToggleMute("fx"))
+    assert !s.is_track_active("fx")
+
+    // Add and remove keyframe on unlocked track
+    s.take(.AddKeyframe { track: "fx", time: 4.0 })
+    assert s.tracks[1].keyframes.len() == 1
+    let kid = s.tracks[1].keyframes[0].id.clone()
+    s.take(.RemoveKeyframe { track: "fx", id: kid })
+    assert s.tracks[1].keyframes.len() == 0
+
+    // Snap pulls nearby position to playhead (1.0)
+    s.take(.SnapToggle)
+    let snapped = s.snap_time(1.04, "c2")
+    assert snapped > 0.99 && snapped < 1.01
+}
+
+struct TlApp { t: raktui.Theme, st: raktui.TrackTimelineState }
+
+fn draw_tl(a: TlApp, mut v: ui.View<raktui.TrackTimelineEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
+        raktui.track_timeline(mut v, a.t, "tl", a.st, raktui.TrackTimelineSpec { label: "Sequencer" }) { move ev => ev }
+    }
+}
+
+test "track_timeline renders headless without panic" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = sample_timeline()
+        st.selected_track = .Some("cam")
+        st.selected_clip = .Some("c1")
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.TrackTimelineEvent>(1040.0, 420.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(TlApp { t, st }, mut sh, ui.OutlineText {}, draw_tl)
+        assert sc.node_count() > 40
+    }
+}

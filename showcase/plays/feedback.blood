@@ -10,6 +10,8 @@ pub struct State {
     list: raktui.ChecklistState = raktui.ChecklistState.of(setup())
     tour: raktui.TourState = raktui.TourState {}
     action: raktui.ConfirmedAction = raktui.ConfirmedAction {}
+    logs: Vec<raktui.LogEntry> = []
+    log_state: raktui.LogStreamState = raktui.LogStreamState {}
     said: str = ""
 }
 
@@ -23,18 +25,71 @@ pub enum Msg {
     Loaded { id: u64 }
     List(raktui.ChecklistEvent)
     Tour(raktui.TourEvent)
+    Logs(raktui.LogStreamEvent)
     Save
     Saved { run: u64 }
     More
 }
 
 pub fn stories() -> Vec<bloodpanel.Story> {
-    [alert_story(), toast_story(), empty_story(), progress_story(), waiting_story(), skeleton_story(), why_story(), action_story(), checklist_story(), tour_story()]
+    [alert_story(), toast_story(), empty_story(), progress_story(), waiting_story(), skeleton_story(), why_story(), action_story(), checklist_story(), tour_story(), log_stream_story()]
+}
+
+fn seed_logs() -> Vec<raktui.LogEntry> {
+    [
+        raktui.LogEntry {
+            id: "l1", ts: "12:41:02.104", level: .Info, service: "api-gw"
+            message: "POST /v1/drives/schedule 200 OK"
+            fields: [raktui.LogField { key: "status", value: "200" }, raktui.LogField { key: "latency_ms", value: "14" }]
+        }
+        raktui.LogEntry {
+            id: "l2", ts: "12:41:03.218", level: .Debug, service: "auth"
+            message: "Verified OAuth session key rotation"
+            fields: [raktui.LogField { key: "ttl_sec", value: "3600" }, raktui.LogField { key: "key_id", value: "kid_2026_q4" }]
+        }
+        raktui.LogEntry {
+            id: "l3", ts: "12:41:04.512", level: .Warn, service: "gpu-comp"
+            message: "Glyph atlas cache reached 86% high-water mark"
+            fields: [raktui.LogField { key: "atlas_mb", value: "27.5" }, raktui.LogField { key: "evictions", value: "14" }]
+        }
+        raktui.LogEntry {
+            id: "l4", ts: "12:41:06.889", level: .Error, service: "api-gw"
+            message: "Upstream timeout waiting for cold-chain sensor telemetry"
+            fields: [
+                raktui.LogField { key: "status", value: "503" }
+                raktui.LogField { key: "trace_id", value: "tr_8f91c2a7d4" }
+                raktui.LogField { key: "region", value: "us-west-2" }
+                raktui.LogField { key: "retry_in_ms", value: "1500" }
+            ]
+        }
+        raktui.LogEntry {
+            id: "l5", ts: "12:41:08.041", level: .Info, service: "scheduler"
+            message: "Dispatched mobile van #4 route to Eastquay Hub"
+            fields: [raktui.LogField { key: "units", value: "48" }, raktui.LogField { key: "eta_min", value: "12" }]
+        }
+        raktui.LogEntry {
+            id: "l6", ts: "12:41:09.310", level: .Info, service: "cold-chain"
+            message: "Unit temperature nominal after sensor reconnect"
+            fields: [raktui.LogField { key: "celsius", value: "3.8" }, raktui.LogField { key: "node", value: "bay-02" }]
+        }
+    ]
+}
+
+fn log_keymap() -> raktui.Keymap {
+    raktui.Keymap.of([
+        raktui.KeyBinding { id: "logs.search", label: "Focus filter", section: "Logs", keys: "/", when: "logs !input" }
+        raktui.KeyBinding { id: "logs.follow", label: "Toggle live tail", section: "Logs", keys: "f", when: "logs !input" }
+        raktui.KeyBinding { id: "logs.errors", label: "Errors only", section: "Logs", keys: "g e", when: "logs !input" }
+        raktui.KeyBinding { id: "logs.clear", label: "Clear stream", section: "Logs", keys: "mod+k", when: "logs" }
+    ])
 }
 
 pub fn open(mut s: State, _t: raktui.Theme, now: bloodpanel.Values, anew: bool) {
     if !anew { return }
-    s = State {}
+    s = State {
+        logs: seed_logs()
+        log_state: raktui.LogStreamState { expanded: ["l4"], follow: true }
+    }
     // One is up already, for the story to show what it is about.
     if now.story == "feedback/toast" { let _ = s.toasts.show(toast_of(now, .Good)) }
 }
@@ -61,6 +116,10 @@ pub fn on(mut s: State, mut _t: raktui.Theme, mut now: bloodpanel.Values, msg: M
         }
         .List(ev) => s.list.take(mut s.steps, ev)
         .Tour(ev) => { let _ = s.tour.take(TOUR.len(), ev) }
+        .Logs(ev) => {
+            if ev is .Clear { s.logs = [] }
+            s.log_state.take(s.logs, ev.clone())
+        }
         .Save => { if s.action.begin() is .Some(run) { cmds.after(std.time.millis(1200), .Saved { run }) } }
         .Saved { run } => {
             if !now.on("fails") { let _ = s.action.confirm(run) }
@@ -149,6 +208,14 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
         "feedback/checklist" => showcase.middle(mut v, 620.0) { v =>
             if s.list.gone { showcase.note(mut v, t, "It was sent away. The arrow beside the size of the story starts it again.") }
             else { raktui.checklist(mut v, t, "setup", now.text("title"), now.text("lead"), s.steps, s.list) { ev => .List(ev) } }
+        }
+        "feedback/log-stream" => showcase.page(mut v) { v =>
+            let km = log_keymap()
+            let hints: Vec<(str, str)> = [(b.keys.clone(), b.label.clone()) for b in km.bindings]
+            raktui.log_stream(
+                mut v, t, "logs", s.logs, s.log_state,
+                raktui.LogStreamSpec { label: "Live telemetry logs", tall: 420.0, hints },
+            ) { move ev => .Logs(move ev) }
         }
         _ => v.col("stage", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: if now.on("media") { .Start } else { .Center }, pad: ui.Insets { left: 0.0, right: 0.0, top: if now.on("media") { 40.0 } else { 0.0 }, bottom: 0.0 } }) { v =>
             let anchor = v.scope_id().child("plan")
@@ -377,3 +444,21 @@ fn tour_story() -> bloodpanel.Story {
         notes: "Three cards at most, for what somebody would not find alone. Press the button to begin again."
     }
 }
+
+fn log_stream_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "feedback/log-stream"
+        title: "Log stream & keymap"
+        about: "A virtualized structured log viewer with severity pills, field:value filtering, metadata drawers, and context-scoped keymap hints."
+        w: 1060.0
+        h: 470.0
+        controls: []
+        source: """
+            let km = raktui.Keymap.of([...])
+            let hints = [(b.keys.clone(), b.label.clone()) for b in km.bindings]
+            raktui.log_stream(mut v, t, "logs", s.logs, s.log_state, raktui.LogStreamSpec { hints }) { move ev => .Logs(move ev) }
+            """
+        notes: "Filter with plain text or structured `field:value` tokens like `service:api-gw status:503`, click any row to inspect its structured metadata drawer, toggle severity pills, or pause live tailing."
+    }
+}
+

@@ -1,0 +1,799 @@
+/// Multi-track playhead timeline / sequencer for animation, video, audio, and GPU-frame tooling.
+namespace raktui
+
+/// Timecode formatting mode for the transport readout and ruler labels.
+@derive(Copy, Eq, Show)
+pub enum TimelineTimeFormat {
+    Seconds
+    Millis
+    Frames { fps: u64 }
+}
+
+/// A single keyframe marker placed on a track lane at `time` seconds.
+@derive(Eq, Show)
+pub struct TrackKeyframe {
+    pub id: str
+    pub time: f32
+    pub label: str = ""
+}
+
+/// A draggable, trimmable clip span inside a `TrackLane`.
+@derive(Eq, Show)
+pub struct TrackClip {
+    pub id: str
+    pub label: str
+    pub start: f32
+    pub duration: f32
+    pub tone: raktui.Tone = .Info
+    pub detail: str = ""
+}
+
+/// One horizontal lane in the timeline with mute/solo/lock controls, clips, and keyframes.
+@derive(Eq, Show)
+pub struct TrackLane {
+    pub id: str
+    pub name: str
+    pub kind: str = ""
+    pub icon: str = ""
+    pub tone: raktui.Tone = .Info
+    pub muted: bool = false
+    pub solo: bool = false
+    pub locked: bool = false
+    pub collapsed: bool = false
+    pub clips: Vec<TrackClip> = []
+    pub keyframes: Vec<TrackKeyframe> = []
+}
+
+/// Events emitted by `track_timeline`.
+@derive(Show)
+pub enum TrackTimelineEvent {
+    PlayToggle
+    JumpStart
+    JumpEnd
+    LoopToggle
+    SnapToggle
+    Step(f32)
+    Seek(f32)
+    Zoom(f32)
+    SelectTrack(str)
+    SelectClip { track: str, clip: str }
+    ClearSelection
+    MoveClip { track: str, clip: str, delta_sec: f32 }
+    TrimStart { track: str, clip: str, delta_sec: f32 }
+    TrimEnd { track: str, clip: str, delta_sec: f32 }
+    ToggleMute(str)
+    ToggleSolo(str)
+    ToggleLock(str)
+    ToggleCollapse(str)
+    AddKeyframe { track: str, time: f32 }
+    RemoveKeyframe { track: str, id: str }
+}
+
+/// Stateful model for a multi-track playhead timeline.
+@derive(Show)
+pub struct TrackTimelineState {
+    pub tracks: Vec<TrackLane> = []
+    pub playhead: f32 = 0.0
+    pub duration: f32 = 10.0
+    pub playing: bool = false
+    pub looping: bool = true
+    pub snap: bool = true
+    pub px_per_sec: f32 = 88.0
+    pub scroll_sec: f32 = 0.0
+    pub selected_track: Option<str> = .None
+    pub selected_clip: Option<str> = .None
+    pub next_kf: u64 = 1
+}
+
+/// Visual and layout options for `track_timeline`.
+pub struct TrackTimelineSpec {
+    pub label: str = "Timeline"
+    pub header_width: f32 = 232.0
+    pub lane_height: f32 = 48.0
+    pub format: TimelineTimeFormat = .Seconds
+    pub framed: bool = true
+}
+
+/// Formats `sec` seconds using `fmt` (e.g. `00:02.40`, `2400 ms`, or `00:02:14`).
+pub fn timeline_format_time(sec: f32, fmt: TimelineTimeFormat) -> str {
+    let clamped = std.f32.max(sec, 0.0)
+    match fmt {
+        .Seconds => {
+            let total_cs = (clamped * 100.0).round().to_u64()
+            let mins = total_cs / 6000
+            let secs = (total_cs % 6000) / 100
+            let cs = total_cs % 100
+            "${pad2(mins)}:${pad2(secs)}.${pad2(cs)}"
+        }
+        .Millis => {
+            let ms = (clamped * 1000.0).round().to_u64()
+            "$ms ms"
+        }
+        .Frames { fps } => {
+            let rate = if fps == 0 { 60 } else { fps }
+            let total_f = (clamped * rate.to_f32()).round().to_u64()
+            let mins = total_f / (rate * 60)
+            let secs = (total_f / rate) % 60
+            let fr = total_f % rate
+            "${pad2(mins)}:${pad2(secs)}:${pad2(fr)}"
+        }
+    }
+}
+
+fn pad2(n: u64) -> str {
+    if n < 10 { "0$n" } else { "$n" }
+}
+
+fn fmt_dur_short(sec: f32) -> str {
+    let tenths = (std.f32.max(sec, 0.0) * 10.0).round().to_u64()
+    "${tenths / 10}.${tenths % 10}s"
+}
+
+/// Returns whether `track` is currently active under Mute and Solo rules.
+pub fn TrackTimelineState.is_track_active(s: TrackTimelineState, track_id: str) -> bool {
+    let any_solo = false
+    for tr in s.tracks {
+        if tr.solo { any_solo = true; break }
+    }
+    for tr in s.tracks {
+        if tr.id == track_id {
+            if tr.muted { return false }
+            if any_solo && !tr.solo { return false }
+            return true
+        }
+    }
+    false
+}
+
+/// Snaps `raw` seconds to the playhead, neighboring clip edges, or 0.25s grid when snap is enabled.
+pub fn TrackTimelineState.snap_time(s: TrackTimelineState, raw: f32, exclude_clip: str) -> f32 {
+    let clamped = std.f32.clamp(raw, 0.0, s.duration)
+    if !s.snap { return clamped }
+    let thresh = std.f32.max(8.0 / std.f32.max(s.px_per_sec, 12.0), 0.06)
+    let best = clamped
+    let best_d = thresh + 1.0
+
+    // Snap to playhead
+    let dp = std.f32.abs(clamped - s.playhead)
+    if dp <= thresh && dp < best_d {
+        best = s.playhead
+        best_d = dp
+    }
+
+    // Snap to clip start/end boundaries across all tracks
+    for tr in s.tracks {
+        for c in tr.clips {
+            if c.id == exclude_clip { continue }
+            let d0 = std.f32.abs(clamped - c.start)
+            if d0 <= thresh && d0 < best_d {
+                best = c.start
+                best_d = d0
+            }
+            let end_t = c.start + c.duration
+            let d1 = std.f32.abs(clamped - end_t)
+            if d1 <= thresh && d1 < best_d {
+                best = end_t
+                best_d = d1
+            }
+        }
+    }
+
+    // Fallback: snap to quarter-second grid if close
+    if best_d > thresh {
+        let grid = (clamped * 4.0).round() / 4.0
+        if std.f32.abs(clamped - grid) <= thresh * 0.75 {
+            best = std.f32.clamp(grid, 0.0, s.duration)
+        }
+    }
+    best
+}
+
+/// Applies `ev` to the timeline state `s`.
+pub fn TrackTimelineState.take(mut s: TrackTimelineState, ev: TrackTimelineEvent) {
+    match ev {
+        .PlayToggle => { s.playing = !s.playing }
+        .JumpStart => { s.playhead = 0.0 }
+        .JumpEnd => { s.playhead = s.duration }
+        .LoopToggle => { s.looping = !s.looping }
+        .SnapToggle => { s.snap = !s.snap }
+        .Step(dt) => {
+            if !s.playing || dt <= 0.0 { return }
+            let next = s.playhead + dt
+            if next >= s.duration {
+                if s.looping && s.duration > 0.0 {
+                    let rem = next - s.duration
+                    while rem >= s.duration { rem -= s.duration }
+                    s.playhead = rem
+                } else {
+                    s.playhead = s.duration
+                    s.playing = false
+                }
+            } else {
+                s.playhead = next
+            }
+        }
+        .Seek(sec) => {
+            s.playhead = std.f32.clamp(sec, 0.0, s.duration)
+        }
+        .Zoom(factor) => {
+            s.px_per_sec = std.f32.clamp(s.px_per_sec * factor, 28.0, 320.0)
+        }
+        .SelectTrack(tid) => {
+            s.selected_track = .Some(tid.clone())
+            s.selected_clip = .None
+        }
+        .SelectClip { track, clip } => {
+            s.selected_track = .Some(track.clone())
+            s.selected_clip = .Some(clip.clone())
+        }
+        .ClearSelection => {
+            s.selected_track = .None
+            s.selected_clip = .None
+        }
+        .MoveClip { track, clip, delta_sec } => {
+            let found_ti: Option<u64> = .None
+            let found_ci: Option<u64> = .None
+            let cur_start: f32 = 0.0
+            let cur_dur: f32 = 0.0
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == track {
+                    if s.tracks[ti].locked { return }
+                    for ci in 0..s.tracks[ti].clips.len() {
+                        if s.tracks[ti].clips[ci].id == clip {
+                            found_ti = .Some(ti)
+                            found_ci = .Some(ci)
+                            cur_start = s.tracks[ti].clips[ci].start
+                            cur_dur = s.tracks[ti].clips[ci].duration
+                            break
+                        }
+                    }
+                    break
+                }
+            }
+            if found_ti is .Some(ti) && found_ci is .Some(ci) {
+                let snapped = s.snap_time(cur_start + delta_sec, clip)
+                let max_start = std.f32.max(s.duration - cur_dur, 0.0)
+                s.tracks[ti].clips[ci].start = std.f32.clamp(snapped, 0.0, max_start)
+            }
+        }
+        .TrimStart { track, clip, delta_sec } => {
+            let found_ti: Option<u64> = .None
+            let found_ci: Option<u64> = .None
+            let cur_start: f32 = 0.0
+            let cur_end: f32 = 0.0
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == track {
+                    if s.tracks[ti].locked { return }
+                    for ci in 0..s.tracks[ti].clips.len() {
+                        if s.tracks[ti].clips[ci].id == clip {
+                            found_ti = .Some(ti)
+                            found_ci = .Some(ci)
+                            cur_start = s.tracks[ti].clips[ci].start
+                            cur_end = cur_start + s.tracks[ti].clips[ci].duration
+                            break
+                        }
+                    }
+                    break
+                }
+            }
+            if found_ti is .Some(ti) && found_ci is .Some(ci) {
+                let min_dur: f32 = 0.2
+                let max_start = std.f32.max(cur_end - min_dur, 0.0)
+                let target = s.snap_time(cur_start + delta_sec, clip)
+                let new_start = std.f32.clamp(target, 0.0, max_start)
+                s.tracks[ti].clips[ci].start = new_start
+                s.tracks[ti].clips[ci].duration = std.f32.max(cur_end - new_start, min_dur)
+            }
+        }
+        .TrimEnd { track, clip, delta_sec } => {
+            let found_ti: Option<u64> = .None
+            let found_ci: Option<u64> = .None
+            let cur_start: f32 = 0.0
+            let cur_end: f32 = 0.0
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == track {
+                    if s.tracks[ti].locked { return }
+                    for ci in 0..s.tracks[ti].clips.len() {
+                        if s.tracks[ti].clips[ci].id == clip {
+                            found_ti = .Some(ti)
+                            found_ci = .Some(ci)
+                            cur_start = s.tracks[ti].clips[ci].start
+                            cur_end = cur_start + s.tracks[ti].clips[ci].duration
+                            break
+                        }
+                    }
+                    break
+                }
+            }
+            if found_ti is .Some(ti) && found_ci is .Some(ci) {
+                let min_dur: f32 = 0.2
+                let target = s.snap_time(cur_end + delta_sec, clip)
+                let new_end = std.f32.clamp(target, cur_start + min_dur, s.duration)
+                s.tracks[ti].clips[ci].duration = std.f32.max(new_end - cur_start, min_dur)
+            }
+        }
+        .ToggleMute(tid) => {
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == tid {
+                    s.tracks[ti].muted = !s.tracks[ti].muted
+                    break
+                }
+            }
+        }
+        .ToggleSolo(tid) => {
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == tid {
+                    s.tracks[ti].solo = !s.tracks[ti].solo
+                    break
+                }
+            }
+        }
+        .ToggleLock(tid) => {
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == tid {
+                    s.tracks[ti].locked = !s.tracks[ti].locked
+                    break
+                }
+            }
+        }
+        .ToggleCollapse(tid) => {
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == tid {
+                    s.tracks[ti].collapsed = !s.tracks[ti].collapsed
+                    break
+                }
+            }
+        }
+        .AddKeyframe { track, time } => {
+            let clamped = std.f32.clamp(time, 0.0, s.duration)
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == track {
+                    if s.tracks[ti].locked { return }
+                    let id = "kf-${s.next_kf}"
+                    s.next_kf += 1
+                    s.tracks[ti].keyframes.push(TrackKeyframe { id, time: clamped })
+                    break
+                }
+            }
+        }
+        .RemoveKeyframe { track, id } => {
+            for ti in 0..s.tracks.len() {
+                if s.tracks[ti].id == track {
+                    if s.tracks[ti].locked { return }
+                    s.tracks[ti].keyframes = [k.clone() for k in s.tracks[ti].keyframes if k.id != id]
+                    break
+                }
+            }
+        }
+    }
+}
+
+/// Renders a multi-track playhead timeline with transport bar, zoomable ruler,
+/// Mute/Solo/Lock track headers, draggable/trimmable clips, keyframes, and playhead needle.
+pub fn track_timeline<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: TrackTimelineState,
+    spec: TrackTimelineSpec,
+    send: |move TrackTimelineEvent| -> Msg,
+) {
+    let head_w = std.f32.max(spec.header_width, 160.0)
+    let lane_h = std.f32.max(spec.lane_height, 34.0)
+    let pps = std.f32.max(state.px_per_sec, 28.0)
+    let ruler_h: f32 = 28.0
+
+    let root_id = v.scope_id().child(key)
+    let avail_w = match t.size_of(root_id) {
+        .Some((w, _)) if w > head_w + 120.0 => w - head_w - 2.0
+        _ => std.f32.max(v.width() - head_w - 64.0, 560.0)
+    }
+    let content_w = std.f32.max(state.duration * pps, avail_w)
+    let track_w = std.f32.min(avail_w, content_w)
+    let playhead_x = std.f32.clamp((state.playhead - state.scroll_sec) * pps, 0.0, track_w)
+
+    let box_s = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: if spec.framed { 1.0 } else { 0.0 }
+        border: if spec.framed { .Some(t.line()) } else { .None }
+        radius: if spec.framed { 8.0 } else { 0.0 }
+        clip_children: true
+    })
+    let surf_s = v.style(ui.Style { bg: .Some(t.surface()) })
+    let head_s = v.style(ui.Style { bg: .Some(t.head_ground()) })
+    let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+    let time_pill_s = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: 1.0
+        border: .Some(t.line())
+        radius: 6.0
+    })
+
+    // Compute total body height for vertical grid & playhead needle
+    let body_h: f32 = 0.0
+    for tr in state.tracks {
+        body_h += if tr.collapsed { 30.0 } else { lane_h }
+    }
+    body_h = std.f32.max(body_h, lane_h)
+
+    v.col(key, ui.Box { style: box_s, w: .Fill, h: .Hug }) { v =>
+        v.describe(0u8, t.say(spec.label))
+
+        // Transport toolbar
+        v.row("transport", ui.Box { style: surf_s, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 8.0), gap: 10.0 }) { v =>
+            v.row("left", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                raktui.icon_button(mut v, t, "start", "Jump to start", raktui.icons.ARROW_LINE_UP, raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.JumpStart))
+                raktui.button(
+                    mut v, t, "play",
+                    if state.playing { "Pause" } else { "Play" },
+                    raktui.ButtonSpec {
+                        size: .Xs
+                        variant: if state.playing { .Primary } else { .Soft }
+                        leading: if state.playing { raktui.icons.STOP } else { raktui.icons.CARET_RIGHT }
+                    },
+                    send(.PlayToggle),
+                )
+                raktui.icon_button(mut v, t, "end", "Jump to end", raktui.icons.SKIP_FORWARD, raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.JumpEnd))
+                raktui.button(
+                    mut v, t, "loop", "Loop",
+                    raktui.ButtonSpec { size: .Xs, variant: if state.looping { .Soft } else { .Ghost }, leading: raktui.icons.ARROW_CLOCKWISE },
+                    send(.LoopToggle),
+                )
+                raktui.button(
+                    mut v, t, "snap", "Snap",
+                    raktui.ButtonSpec { size: .Xs, variant: if state.snap { .Soft } else { .Ghost }, leading: raktui.icons.DIAMOND },
+                    send(.SnapToggle),
+                )
+                if state.selected_track is .Some(tid) {
+                    raktui.button(
+                        mut v, t, "add-kf", "Keyframe",
+                        raktui.ButtonSpec { size: .Xs, variant: .Outline, leading: raktui.icons.PLUS },
+                        send(.AddKeyframe { track: tid.clone(), time: state.playhead }),
+                    )
+                }
+            }
+
+            // Center timecode readout
+            v.row("time", ui.Box { style: time_pill_s, w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(10.0, 4.0), gap: 6.0 }) { v =>
+                raktui.icon(mut v, "ic", raktui.icons.CLOCK, 13.0, t.accent())
+                raktui.words(mut v, t, "now", timeline_format_time(state.playhead, spec.format), raktui.WordsSpec { size: .Xs, weight: .Semibold, face: .Mono })
+                raktui.words(mut v, t, "sep", "/", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Mono })
+                raktui.words(mut v, t, "dur", timeline_format_time(state.duration, spec.format), raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Mono })
+            }
+
+            // Right zoom controls
+            let zoom_pct = (pps / 88.0 * 100.0).round().to_u64()
+            v.row("zoom", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { v =>
+                raktui.icon_button(mut v, t, "zout", "Zoom out timeline", raktui.icons.MINUS, raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Zoom(0.8)))
+                raktui.words(mut v, t, "zpct", "$zoom_pct%", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                raktui.icon_button(mut v, t, "zin", "Zoom in timeline", raktui.icons.PLUS, raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Zoom(1.25)))
+            }
+        }
+        v.rect("t-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Main grid: left track headers column + right ruler/lanes/playhead stack
+        v.row("grid", ui.Box { w: .Fill, h: .Hug }) { v =>
+            // Left column: header corner + track headers
+            v.col("headers", ui.Box { style: surf_s, w: .Fixed { pt: head_w }, h: .Hug }) { v =>
+                v.row("corner", ui.Box { style: head_s, w: .Fill, h: .Fixed { pt: ruler_h }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0) }) { v =>
+                    raktui.words(mut v, t, "tlbl", "Tracks", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                    raktui.words(mut v, t, "tcnt", "${state.tracks.len()}", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                }
+                v.rect("c-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+                for ti in 0..state.tracks.len() {
+                    let tr = state.tracks[ti]
+                    let rh = if tr.collapsed { 30.0 } else { lane_h }
+                    let is_sel = state.selected_track == .Some(tr.id.clone())
+                    let accent = t.tone(tr.tone).solid
+                    let bg = if is_sel { t.chosen() } else { t.surface() }
+                    let tr_s = v.style(ui.Style { bg: .Some(bg) })
+                    let stripe_s = v.style(ui.Style { bg: .Some(if tr.muted { t.line() } else { accent }) })
+
+                    v.col("th-$ti", ui.Box { w: .Fill, h: .Fixed { pt: rh } }) { v =>
+                        let row_open = v.open_row("in", ui.Box { style: tr_s, w: .Fill, h: .Fixed { pt: rh - 1.0 }, align: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, right: 6.0, top: 0.0, bottom: 0.0 } })
+                        v.describe(0u8, "Select track ${tr.name}")
+                        v.on_click(send(.SelectTrack(tr.id.clone())))
+
+                        v.rect("bar", ui.Box { style: stripe_s, w: .Fixed { pt: 3.0 }, h: .Fill })
+                        raktui.icon_button(
+                            mut v, t, "fold",
+                            if tr.collapsed { "Expand ${tr.name}" } else { "Collapse ${tr.name}" },
+                            if tr.collapsed { raktui.icons.CARET_RIGHT } else { raktui.icons.CARET_DOWN },
+                            raktui.ButtonSpec { size: .Xs, variant: .Ghost },
+                            send(.ToggleCollapse(tr.id.clone())),
+                        )
+                        if tr.icon.len() > 0 {
+                            raktui.icon(mut v, "ic", tr.icon, 13.0, if tr.muted { t.ink_muted() } else { accent })
+                        }
+                        v.col("meta", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }) { v =>
+                            raktui.words(mut v, t, "nm", tr.name, raktui.WordsSpec {
+                                size: .Xs
+                                weight: .Semibold
+                                ink: if tr.muted { .Muted } else { .Default }
+                                fit: .Cut
+                            })
+                            if !tr.collapsed && tr.kind.len() > 0 {
+                                raktui.words(mut v, t, "kd", tr.kind, raktui.WordsSpec { size: .Xs, ink: .Muted, fit: .Cut })
+                            }
+                        }
+
+                        // Compact M / S / Lock controls
+                        v.row("ctl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { v =>
+                            track_flag_btn(mut v, t, "m", "Mute ${tr.name}", "M", tr.muted, t.tone(.Critical).solid, send(.ToggleMute(tr.id.clone())))
+                            track_flag_btn(mut v, t, "s", "Solo ${tr.name}", "S", tr.solo, t.tone(.Warning).solid, send(.ToggleSolo(tr.id.clone())))
+                            raktui.icon_button(
+                                mut v, t, "lk",
+                                if tr.locked { "Unlock ${tr.name}" } else { "Lock ${tr.name}" },
+                                if tr.locked { raktui.icons.LOCK } else { raktui.icons.LOCK_SIMPLE_OPEN },
+                                raktui.ButtonSpec { size: .Xs, variant: if tr.locked { .Soft } else { .Ghost } },
+                                send(.ToggleLock(tr.id.clone())),
+                            )
+                        }
+                        v.end(move row_open)
+                        v.rect("r", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+                    }
+                }
+            }
+
+            // Divider between track headers and timeline canvas
+            v.rect("v-rule", ui.Box { style: rule_s, w: .Fixed { pt: 1.0 }, h: .Fill })
+
+            // Right timeline canvas: ruler + lanes + full-height playhead needle
+            let total_h = ruler_h + 1.0 + body_h
+            let stage_open = v.open_stack("stage", ui.Box { w: .Fill, h: .Fixed { pt: total_h }, style: v.style(ui.Style { clip_children: true }) })
+
+            // Layer 1: Background vertical second-grid lines + subtle alternating lane tint
+            let grid_line = t.line().with_alpha(0.55)
+            let sub_line = t.line().with_alpha(0.22)
+            v.col("bg-wrap", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: ruler_h + 1.0, left: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+                v.canvas_static("grid-bg", ui.Size { w: track_w, h: body_h }) { c =>
+                    let sec: f32 = 0.0
+                    let steps = (state.duration * 4.0).ceil().to_u64()
+                    for i in 0..(steps + 1) {
+                        sec = i.to_f32() * 0.25
+                        let x = (sec - state.scroll_sec) * pps
+                        if x >= 0.0 && x <= track_w {
+                            let major = i % 4 == 0
+                            c.line(
+                                ui.canvas.Pt { x, y: 0.0 },
+                                ui.canvas.Pt { x, y: body_h },
+                                ui.canvas.StrokeStyle { width: 1.0, ink: if major { grid_line } else { sub_line } },
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Layer 2: Ruler + Interactive Track Lanes
+            v.col("content", ui.Box { w: .Fill, h: .Fill }) { v =>
+                // Interactive Time Ruler
+                let ruler_open = v.open_stack("ruler", ui.Box { style: head_s, w: .Fill, h: .Fixed { pt: ruler_h } })
+                v.describe(0u8, "Timeline ruler")
+                v.on_drag { ev =>
+                    if ev.kind is .Cancel || ev.rect.w <= 0.0 { return .None }
+                    .Some(send(.Seek(state.scroll_sec + (ev.x - ev.rect.x) / pps)))
+                }
+                let tick_major = t.ink_muted().with_alpha(0.7)
+                let tick_minor = t.line()
+                v.canvas_static("ticks", ui.Size { w: track_w, h: ruler_h }) { c =>
+                    let steps = (state.duration * 4.0).ceil().to_u64()
+                    for i in 0..(steps + 1) {
+                        let sec = i.to_f32() * 0.25
+                        let x = (sec - state.scroll_sec) * pps
+                        if x >= 0.0 && x <= track_w {
+                            let major = i % 4 == 0
+                            let top = if major { 14.0 } else { 21.0 }
+                            c.line(
+                                ui.canvas.Pt { x, y: top },
+                                ui.canvas.Pt { x, y: ruler_h },
+                                ui.canvas.StrokeStyle { width: 1.0, ink: if major { tick_major } else { tick_minor } },
+                            )
+                        }
+                    }
+                }
+                // Second labels along top of ruler
+                let max_sec = state.duration.ceil().to_u64()
+                for s_ix in 0..(max_sec + 1) {
+                    let x = (s_ix.to_f32() - state.scroll_sec) * pps
+                    if x >= 0.0 && x < track_w - 22.0 {
+                        let lbl_pad = ui.Insets { left: x + 4.0, top: 2.0, right: 0.0, bottom: 0.0 }
+                        v.row("rl-$s_ix", ui.Box { w: .Fill, h: .Fill, pad: lbl_pad }) { v =>
+                            raktui.words(mut v, t, "t", "${s_ix}s", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                        }
+                    }
+                }
+                // Clickable ruler step targets per second for accessible seeking
+                v.row("r-hits", ui.Box { w: .Fill, h: .Fill }) { v =>
+                    let segs = std.num.max(max_sec, 1)
+                    for s_ix in 0..segs {
+                        let hit = v.open_row("rh-$s_ix", ui.Box { w: .Fixed { pt: pps }, h: .Fill })
+                        v.describe(0u8, "Seek to ${s_ix}s")
+                        v.on_click(send(.Seek(s_ix.to_f32())))
+                        v.end(move hit)
+                    }
+                }
+                v.end(move ruler_open)
+                v.rect("r-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+                // Track lanes
+                for ti in 0..state.tracks.len() {
+                    let tr = state.tracks[ti]
+                    let rh = if tr.collapsed { 30.0 } else { lane_h }
+                    let active = state.is_track_active(tr.id)
+                    let lane_tint = if state.selected_track == .Some(tr.id.clone()) {
+                        t.accent_soft().with_alpha(0.22)
+                    } else if ti % 2 == 1 {
+                        t.surface().with_alpha(0.35)
+                    } else {
+                        ui.Color.clear()
+                    }
+                    let lane_s = v.style(ui.Style { bg: .Some(lane_tint) })
+
+                    v.col("tl-$ti", ui.Box { w: .Fill, h: .Fixed { pt: rh } }) { v =>
+                        let lane_open = v.open_stack("in", ui.Box { style: lane_s, w: .Fill, h: .Fixed { pt: rh - 1.0 } })
+
+                        // Render clips
+                        for ci in 0..tr.clips.len() {
+                            let clip = tr.clips[ci]
+                            let cx = (clip.start - state.scroll_sec) * pps
+                            let cw = std.f32.max(clip.duration * pps, 26.0)
+                            if cx + cw < 0.0 || cx > track_w { continue }
+
+                            let left_pad = std.f32.max(cx, 0.0)
+                            let has_kf = !tr.collapsed && tr.keyframes.len() > 0
+                            let clip_h = if tr.collapsed { 18.0 } else if has_kf { rh - 19.0 } else { rh - 12.0 }
+                            let top_pad = if has_kf { 4.0 } else { (rh - 1.0 - clip_h) * 0.5 }
+                            let is_sel = state.selected_clip == .Some(clip.id.clone())
+                            let solid = t.tone(clip.tone).solid
+                            let alpha = if active { 1.0 } else { 0.4 }
+                            let clip_bg = ui.Color.mix_srgb(t.ground(), solid, if is_sel { 0.24 } else { 0.14 }).with_alpha(alpha)
+                            let clip_border = if is_sel { solid } else { solid.with_alpha(0.55 * alpha) }
+                            let clip_s = v.style(ui.Style {
+                                bg: .Some(clip_bg)
+                                border_w: if is_sel { 1.5 } else { 1.0 }
+                                border: .Some(clip_border)
+                                radius: 5.0
+                                clip_children: true
+                            })
+                            let cap_s = v.style(ui.Style { bg: .Some(solid.with_alpha(alpha)) })
+
+                            v.row("cl-$ci", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: left_pad, top: top_pad, right: 0.0, bottom: 0.0 } }) { v =>
+                                let box_open = v.open_row("b", ui.Box { style: clip_s, w: .Fixed { pt: cw }, h: .Fixed { pt: clip_h }, align: .Center })
+                                v.describe(0u8, "Clip ${clip.label} on ${tr.name}")
+                                v.on_click(send(.SelectClip { track: tr.id.clone(), clip: clip.id.clone() }))
+                                if !tr.locked {
+                                    let tid = tr.id.clone()
+                                    let cid = clip.id.clone()
+                                    v.on_drag { ev =>
+                                        if ev.kind is .Move && ev.dx != 0.0 {
+                                            .Some(send(.MoveClip { track: tid.clone(), clip: cid.clone(), delta_sec: ev.dx / pps }))
+                                        } else { .None }
+                                    }
+                                }
+
+                                // Left trim handle
+                                let lh = v.open_row("tl", ui.Box { style: cap_s, w: .Fixed { pt: 5.0 }, h: .Fill })
+                                if !tr.locked {
+                                    let tid = tr.id.clone()
+                                    let cid = clip.id.clone()
+                                    v.describe(0u8, "Trim start of ${clip.label}")
+                                    v.on_drag { ev =>
+                                        if ev.kind is .Move && ev.dx != 0.0 {
+                                            .Some(send(.TrimStart { track: tid.clone(), clip: cid.clone(), delta_sec: ev.dx / pps }))
+                                        } else { .None }
+                                    }
+                                }
+                                v.end(move lh)
+
+                                // Clip body label + duration
+                                v.row("mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(7.0, 0.0), gap: 6.0 }) { v =>
+                                    raktui.words(mut v, t, "lbl", clip.label, raktui.WordsSpec {
+                                        size: .Xs
+                                        weight: .Semibold
+                                        ink: if active { .Default } else { .Muted }
+                                        fit: .Cut
+                                    })
+                                    if !tr.collapsed && cw >= 92.0 {
+                                        raktui.words(mut v, t, "dur", fmt_dur_short(clip.duration), raktui.WordsSpec {
+                                            size: .Xs
+                                            ink: .Muted
+                                            face: .Tabular
+                                        })
+                                    }
+                                }
+
+                                // Right trim handle
+                                let rh_s = v.style(ui.Style { bg: .Some(solid.with_alpha(0.32 * alpha)) })
+                                let rh_open = v.open_row("tr", ui.Box { style: rh_s, w: .Fixed { pt: 5.0 }, h: .Fill })
+                                if !tr.locked {
+                                    let tid = tr.id.clone()
+                                    let cid = clip.id.clone()
+                                    v.describe(0u8, "Trim end of ${clip.label}")
+                                    v.on_drag { ev =>
+                                        if ev.kind is .Move && ev.dx != 0.0 {
+                                            .Some(send(.TrimEnd { track: tid.clone(), clip: cid.clone(), delta_sec: ev.dx / pps }))
+                                        } else { .None }
+                                    }
+                                }
+                                v.end(move rh_open)
+
+                                v.end(move box_open)
+                            }
+                        }
+
+                        // Render diamond keyframe markers along the bottom keyframe rail
+                        for ki in 0..tr.keyframes.len() {
+                            let kf = tr.keyframes[ki]
+                            let kx = (kf.time - state.scroll_sec) * pps
+                            if kx < 0.0 || kx > track_w { continue }
+                            let kpad = ui.Insets {
+                                left: std.f32.max(kx - 6.0, 0.0)
+                                top: if tr.collapsed { (rh - 13.0) * 0.5 } else { rh - 15.0 }
+                                right: 0.0
+                                bottom: 0.0
+                            }
+                            v.row("kf-$ki", ui.Box { w: .Fill, h: .Fill, pad: kpad }) { v =>
+                                let ko = v.open_row("dot", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, align: .Center, justify: .Center })
+                                v.describe(0u8, "Keyframe at ${timeline_format_time(kf.time, spec.format)} on ${tr.name}")
+                                v.on_click(send(.Seek(kf.time)))
+                                raktui.icon(mut v, "d", raktui.icons.DIAMOND, 11.0, t.tone(.Warning).solid)
+                                v.end(move ko)
+                            }
+                        }
+
+                        v.end(move lane_open)
+                        v.rect("lr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+                    }
+                }
+            }
+
+            // Layer 3: Full-height Playhead Needle + Ruler Cap
+            let needle_col = t.accent()
+            v.canvas_static("playhead", ui.Size { w: track_w, h: total_h }) { c =>
+                let px = playhead_x
+                c.line(
+                    ui.canvas.Pt { x: px, y: 8.0 },
+                    ui.canvas.Pt { x: px, y: total_h },
+                    ui.canvas.StrokeStyle { width: 2.0, ink: needle_col },
+                )
+                c.tri_solid(
+                    ui.canvas.Pt { x: px - 6.0, y: 0.0 },
+                    ui.canvas.Pt { x: px + 6.0, y: 0.0 },
+                    ui.canvas.Pt { x: px, y: 10.0 },
+                    needle_col,
+                    0u32,
+                )
+            }
+
+            v.end(move stage_open)
+        }
+    }
+}
+
+fn track_flag_btn<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    name: str,
+    glyph: str,
+    on: bool,
+    active_col: ui.Color,
+    move msg: Msg,
+) {
+    let s = v.style(ui.Style {
+        bg: .Some(if on { active_col } else { t.ground() })
+        border_w: 1.0
+        border: .Some(if on { active_col } else { t.line() })
+        radius: 4.0
+    })
+    let o = v.open_row(key, ui.Box { style: s, w: .Fixed { pt: 20.0 }, h: .Fixed { pt: 20.0 }, align: .Center, justify: .Center })
+    v.describe(0u8, name)
+    v.on_click(move msg)
+    let txt_s = v.style(ui.Style {
+        font: t.part(raktui.parts.display.TEXT_XS_SEMIBOLD).font()
+        color: .Some(if on { t.on_accent() } else { t.ink_muted() })
+    })
+    v.text("g", glyph, txt_s)
+    v.end(move o)
+}
