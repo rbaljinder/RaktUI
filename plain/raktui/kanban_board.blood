@@ -79,6 +79,8 @@ pub struct BoardSpec {
     pub least: f32 = 0.0
     /// What an empty lane says.
     pub none: str = "No items"
+    /// Show a horizontal bird's-eye overview map below the lanes for scrubbing wide boards.
+    pub minimap: bool = false
 }
 
 /// The layout's own part: both layouts' stand in the same order in the table.
@@ -243,15 +245,81 @@ pub fn kanban_board<Msg: std.Clone>(
         let most = ui.nonneg_f32(g.total - wide)
         let along = if wide <= 0.0 { 0.0 } else if state.along > most { most } else { state.along }
         // Lanes past the edge: a box short of them by as much as has gone past, with them against its far side.
-        let frame = v.open_col("slide", ui.Box { style: v.style(ui.Style { clip_children: most > 0.5 }), h: .Hug, align: .Start })
+        let frame = v.open_col("slide", ui.Box { style: v.style(ui.Style { clip_children: most > 0.5 }), h: .Hug, align: .Start, gap: if spec.minimap { t.space(.S2) } else { 0.0 } })
         let gone = v.open_col("gone", ui.Box { w: if along > 0.0 { .Fixed { pt: g.total - along } } else { .Fill }, h: .Hug, align: if along > 0.0 { .End } else { .Start } })
         board_rows(mut v, t, lanes, cards, state, spec, look, g, takes, ids, send, own)
         v.end(move gone)
+        if spec.minimap && lanes.len() > 0 && g.total > 1.0 {
+            board_minimap(mut v, t, lanes, cards, state, g, wide, along, most, p.gap, send)
+        }
         v.end(move frame)
         if most > 0.5 { board_slides(mut v, most - along, along, state.along, send) }
         if state.carry is .Some(c) { board_carried(mut v, t, cards, state, spec, look, takes, ids, c, own, send) }
     }
     v.describe(0u8, t.say(spec.label))
+}
+
+fn board_minimap<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, lanes: Vec<BoardLane>, cards: Vec<BoardCard>, state: BoardState, g: BoardGeo, wide: f32, along: f32, most: f32, gap: f32, send: |move BoardEvent| -> Msg,
+) {
+    let marks: Vec<MinimapMark> = []
+    let x: f32 = 0.0
+    let max_cards: u64 = 3
+    for i in 0..lanes.len() {
+        let list = state.standing(i)
+        if list.len() > max_cards { max_cards = list.len() }
+    }
+    let world_h = (max_cards.to_f32() + 1.0) * 20.0
+    let base = t.raised()
+    for i in 0..lanes.len() {
+        let lw = if i < g.w.len() && g.w[i] > 0.0 { g.w[i] } else { 220.0 }
+        let list = state.standing(i)
+        let lane_tone = board_tone(lanes[i], list.len())
+        let lane_ink = ui.Color.mix_srgb(base, t.tone(lane_tone).solid, 0.25)
+        marks.push(MinimapMark { x, y: 0.0, w: lw, h: world_h, color: lane_ink, hollow: true, round: 2.0 })
+        for k in 0..list.len() {
+            let cid = list[k]
+            let prio_color = if cid < cards.len() {
+                match cards[cid].priority {
+                    .Urgent | .High => t.tone(.Critical).solid
+                    .Medium => t.tone(.Warning).solid
+                    .Low => t.tone(.Info).solid
+                    .None => t.ink_muted()
+                }
+            } else { t.ink_muted() }
+            let fill = ui.Color.mix_srgb(base, prio_color, 0.55)
+            marks.push(MinimapMark { x: x + 8.0, y: 12.0 + k.to_f32() * 18.0, w: std.f32.max(lw - 16.0, 6.0), h: 12.0, color: fill, round: 1.5 })
+        }
+        x += lw + gap
+    }
+    let world_w = std.f32.max(g.total, x)
+    let view_w = if wide > 0.0 && wide < world_w { wide } else { world_w }
+    let map_w = std.f32.min(220.0, if wide > 40.0 { wide } else { 220.0 })
+    board_minimap_strip(mut v, t, marks, map_w, world_w, world_h, along, view_w, most, state.along, send)
+}
+
+fn board_minimap_strip<Msg>(
+    mut v: ui.View<Msg>, t: raktui.Theme, marks: Vec<MinimapMark>, map_w: f32, world_w: f32, world_h: f32, along: f32, view_w: f32, most: f32, cur_along: f32, send: |move BoardEvent| -> Msg,
+) {
+    v.row("map-row", ui.Box { w: .Fill, h: .Hug, justify: .End }) { v =>
+        let m = raktui.minimap_draw(mut v, t, "minimap", marks, MinimapSpec {
+            w: map_w, h: 64.0, pad: 6.0, label: "Board overview"
+            world: ui.Rect.new(0.0, 0.0, world_w, world_h)
+            view: ui.Rect.new(along, 0.0, view_w, world_h)
+            dragging: false
+        })
+        v.on_input { move ev =>
+            let (wx, _) = m.world_pt(ev.x, ev.y)
+            match ev.kind {
+                .Down { .. } => {
+                    let target = std.f32.max(0.0, std.f32.min(most, wx - view_w / 2.0))
+                    .Send(send(.Slide { by: target - cur_along }))
+                }
+                _ => .Pass
+            }
+        }
+        raktui.grab(mut v, .Any)
+    }
 }
 
 /// The wheel, sideways or with Shift.

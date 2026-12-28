@@ -10,6 +10,8 @@ pub struct DiffSpec {
     pub context: u64 = 3
     /// In the look's inks for code; off for prose.
     pub inked: bool = true
+    /// Show a compact right-hand change overview rail plotting added and removed lines.
+    pub minimap: bool = false
 }
 
 /// The folds someone opened.
@@ -47,11 +49,14 @@ fn diff_inks(t: raktui.Theme, kind: DiffKind) -> DiffInks {
 const DIFF_BAR: f32 = 2.0
 /// Between a number and the code, and at the code's right.
 const DIFF_GAP: f32 = 14.0
+const DIFF_RAIL_W: f32 = 14.0
 
 /// Draws `d` in the width it is given, breaking long lines. The app keeps `state` and hands it every event.
 pub fn diff_view<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, d: raktui.Diff, state: DiffState, spec: DiffSpec, on: |DiffEvent| -> Msg) {
     let pieces = d.pieces(spec.context, state.open, spec.split)
-    let wide = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let raw_wide = match t.size_of(v.scope_id().child(key)) { .Some(s) => s.0, .None => v.width() }
+    let has_map = spec.minimap && pieces.len() > 0 && raw_wide >= 320.0
+    let wide = if has_map { ui.nonneg_f32(raw_wide - DIFF_RAIL_W - 8.0) } else { raw_wide }
     let step = code_step(mut v, t.part(raktui.parts.editors.CODE_TEXT))
     let digits = "${d.lines.len()}".len()
     let gutter = step * (if digits < 3 { 3 } else { digits }).to_f32() + 8.0
@@ -59,23 +64,50 @@ pub fn diff_view<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, d: raktui.
     let numbers = if spec.split { gutter } else { gutter * 2.0 }
     let room = ui.nonneg_f32((side - DIFF_BAR - numbers - DIFF_GAP * 2.0) / step).to_u64()
     let sides = raktui.upright(mut v)
-    v.stack(key, ui.Box { style: sides, w: .Fill, h: .Hug }) { v => v.col("lines", ui.Box { w: .Fill, h: .Hug }) { v =>
-        v.describe(0u8, t.say_of("{name}: {added} lines added, {gone} removed", [("name", "${t.say(spec.name)}"), ("added", "${d.added}"), ("gone", "${d.gone}")]))
-        for i in 0..pieces.len() {
-            match pieces[i] {
-                .Fold { from, count } => diff_fold(mut v, t, i, count, numbers, on(.Open { at: from }))
-                .Line { at } => {
-                    v.row_ix(i, ui.Box { h: .Hug }) { v => diff_side(mut v, t, "line", d.lines[at], spec.inked, room, gutter, 2) }
-                }
-                .Pair { old, new } => {
-                    v.row_ix(i, ui.Box { h: .Hug }) { v =>
-                        if old is .Some(at) { diff_side(mut v, t, "old", d.lines[at], spec.inked, room, gutter, 0) } else { diff_none(mut v, t, "old") }
-                        if new is .Some(at) { diff_side(mut v, t, "new", d.lines[at], spec.inked, room, gutter, 1) } else { diff_none(mut v, t, "new") }
+    let line_h = t.part(raktui.parts.editors.CODE_TEXT).line()
+    v.row(key, ui.Box { style: sides, w: .Fill, h: .Hug, gap: if has_map { 8.0 } else { 0.0 }, align: .Start }) { v =>
+        v.col("lines", ui.Box { w: .Fill, h: .Hug }) { v =>
+            v.describe(0u8, t.say_of("{name}: {added} lines added, {gone} removed", [("name", "${t.say(spec.name)}"), ("added", "${d.added}"), ("gone", "${d.gone}")]))
+            for i in 0..pieces.len() {
+                match pieces[i] {
+                    .Fold { from, count } => diff_fold(mut v, t, i, count, numbers, on(.Open { at: from }))
+                    .Line { at } => {
+                        v.row_ix(i, ui.Box { h: .Hug }) { v => diff_side(mut v, t, "line", d.lines[at], spec.inked, room, gutter, 2) }
+                    }
+                    .Pair { old, new } => {
+                        v.row_ix(i, ui.Box { h: .Hug }) { v =>
+                            if old is .Some(at) { diff_side(mut v, t, "old", d.lines[at], spec.inked, room, gutter, 0) } else { diff_none(mut v, t, "old") }
+                            if new is .Some(at) { diff_side(mut v, t, "new", d.lines[at], spec.inked, room, gutter, 1) } else { diff_none(mut v, t, "new") }
+                        }
                     }
                 }
             }
         }
-    } }
+        if has_map {
+            let marks: Vec<MinimapMark> = []
+            let total = pieces.len().to_f32()
+            let good = t.tone(.Good).solid
+            let bad = t.tone(.Critical).solid
+            let muted = t.line_strong()
+            for i in 0..pieces.len() {
+                let y = i.to_f32()
+                match pieces[i] {
+                    .Fold { .. } => marks.push(MinimapMark { x: 0.0, y, w: 1.0, h: 0.5, color: muted })
+                    .Line { at } => {
+                        let k = d.lines[at].kind
+                        if k == .New { marks.push(MinimapMark { x: 0.0, y, w: 1.0, h: 1.0, color: good }) }
+                        else if k == .Gone { marks.push(MinimapMark { x: 0.0, y, w: 1.0, h: 1.0, color: bad }) }
+                    }
+                    .Pair { old, new } => {
+                        if new is .Some(at) && d.lines[at].kind == .New { marks.push(MinimapMark { x: 0.0, y, w: 1.0, h: 1.0, color: good }) }
+                        else if old is .Some(at) && d.lines[at].kind == .Gone { marks.push(MinimapMark { x: 0.0, y, w: 1.0, h: 1.0, color: bad }) }
+                    }
+                }
+            }
+            let rail_h = std.f32.max(80.0, std.f32.min(360.0, total * line_h))
+            raktui.minimap_rail(mut v, t, "minimap", marks, DIFF_RAIL_W, rail_h, total, "Changes overview")
+        }
+    }
 }
 
 /// A line with its number: the old one (`which` 0), the new one (1), or both.
