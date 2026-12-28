@@ -1,0 +1,868 @@
+/// Puck-style visual page and screen builder with component palette, live canvas,
+/// responsive viewport modes, inline block controls, property inspector, Undo/Redo,
+/// and live `DrawnAnswer` JSONL + Blood source code export.
+namespace raktui
+
+/// Supported visual block types in the page builder.
+@derive(Copy, Eq, Show)
+pub enum PageBlockKind {
+    Heading
+    Text
+    Stats
+    Bars
+    Callout
+    Progress
+    Code
+    Buttons
+}
+
+/// Human-readable display label for a `PageBlockKind`.
+pub fn PageBlockKind.label(k: PageBlockKind) -> str {
+    match k {
+        .Heading => "Heading"
+        .Text => "Rich Text"
+        .Stats => "KPI Stats"
+        .Bars => "Bar Chart"
+        .Callout => "Callout"
+        .Progress => "Progress"
+        .Code => "Code Block"
+        .Buttons => "Button Bar"
+    }
+}
+
+/// Palette category name for grouping blocks in the component library.
+pub fn PageBlockKind.category(k: PageBlockKind) -> str {
+    match k {
+        .Heading | .Text | .Callout | .Code => "Content"
+        .Stats | .Bars | .Progress => "Data"
+        .Buttons => "Actions"
+    }
+}
+
+/// Icon glyph for each block kind in the component palette and canvas headers.
+pub fn PageBlockKind.icon(k: PageBlockKind) -> str {
+    match k {
+        .Heading => raktui.icons.TEXT_T
+        .Text => raktui.icons.FILE_TEXT
+        .Stats => raktui.icons.SQUARES_FOUR
+        .Bars => raktui.icons.CHART_BAR
+        .Callout => raktui.icons.INFO
+        .Progress => raktui.icons.SLIDERS
+        .Code => raktui.icons.CODE
+        .Buttons => raktui.icons.SPARKLE
+    }
+}
+
+/// Preview viewport width preset for the visual canvas.
+@derive(Copy, Eq, Show)
+pub enum PageViewport {
+    Desktop
+    Tablet
+    Mobile
+}
+
+/// Active canvas mode: visual editing, exported DrawnAnswer JSONL, or generated Blood source.
+@derive(Copy, Eq, Show)
+pub enum PageBuilderTab {
+    Canvas
+    Jsonl
+    Blood
+}
+
+/// A single editable block instance on the page canvas.
+@derive(Eq, Show)
+pub struct PageBlock {
+    pub id: str
+    pub kind: PageBlockKind
+    pub title: str = ""
+    pub body: str = ""
+    pub note: str = ""
+    pub tone: raktui.Tone = .Info
+    pub primary_label: str = ""
+    pub secondary_label: str = ""
+    pub value: f64 = 72.0
+    pub max: f64 = 100.0
+    pub language: str = "blood"
+    /// Optional structured items as `(label, value_text)` pairs for `Stats` or `Bars`.
+    pub items: Vec<(str, str)> = []
+}
+
+/// Creates a sensible pre-populated default `PageBlock` for `kind`.
+pub fn page_block_default(id: str, kind: PageBlockKind) -> PageBlock {
+    let bid = id.clone()
+    match kind {
+        .Heading => PageBlock {
+            id: bid, kind, title: "Section Headline", note: "Updated moments ago"
+        }
+        .Text => PageBlock {
+            id: bid, kind, body: "Write concise copy that explains the key takeaway for your audience."
+        }
+        .Stats => PageBlock {
+            id: bid, kind, title: "Key Metrics", tone: .Good
+            items: [("Active Users", "2,480"), ("Conversion", "6.4%"), ("Uptime", "99.98%")]
+        }
+        .Bars => PageBlock {
+            id: bid, kind, title: "Weekly Throughput", note: "Units processed per day", tone: .Info
+            items: [("Mon", "42"), ("Tue", "58"), ("Wed", "74"), ("Thu", "63"), ("Fri", "89")]
+        }
+        .Callout => PageBlock {
+            id: bid, kind, title: "Heads up", body: "Scheduled maintenance window begins Friday at 22:00 UTC.", tone: .Warning
+        }
+        .Progress => PageBlock {
+            id: bid, kind, title: "Quarterly Goal", note: "740 of 1,000 milestones completed", value: 74.0, max: 100.0, tone: .Good
+        }
+        .Code => PageBlock {
+            id: bid, kind, title: "deploy.blood", language: "blood"
+            body: "let app = raktui.Theme.load(\"assets\", \"lumen\", \"cobalt\", .Light)?"
+        }
+        .Buttons => PageBlock {
+            id: bid, kind, primary_label: "Publish Page", secondary_label: "Save Draft", tone: .Accent
+        }
+    }
+}
+
+/// Events emitted by `page_builder`.
+@derive(Show)
+pub enum PageBuilderEvent {
+    PaletteSearch(str)
+    SetViewport(PageViewport)
+    SetTab(PageBuilderTab)
+    Select(str)
+    ClearSelection
+    AddBlock(PageBlockKind)
+    InsertBlockAt { kind: PageBlockKind, index: u64 }
+    MoveUp(str)
+    MoveDown(str)
+    Duplicate(str)
+    Delete(str)
+    SetTitle { id: str, text: str }
+    SetBody { id: str, text: str }
+    SetNote { id: str, text: str }
+    SetTone { id: str, tone: raktui.Tone }
+    SetValue { id: str, value: f64 }
+    SetPrimaryLabel { id: str, text: str }
+    SetSecondaryLabel { id: str, text: str }
+    SetLanguage { id: str, lang: str }
+    Undo
+    Redo
+}
+
+/// Complete document, selection, viewport, and Undo/Redo state for `page_builder`.
+@derive(Show)
+pub struct PageBuilderState {
+    pub page_title: str = "Untitled Page"
+    pub blocks: Vec<PageBlock> = []
+    pub selected: Option<str> = .None
+    pub viewport: PageViewport = .Desktop
+    pub tab: PageBuilderTab = .Canvas
+    pub palette_query: str = ""
+    pub history: Vec<Vec<PageBlock>> = []
+    pub future: Vec<Vec<PageBlock>> = []
+    pub next_id: u64 = 1
+}
+
+/// Layout options for `page_builder`.
+pub struct PageBuilderSpec {
+    pub label: str = "Visual page builder"
+    pub tall: f32 = 540.0
+    pub framed: bool = true
+}
+
+fn push_undo(mut s: PageBuilderState) {
+    s.history.push(s.blocks.clone())
+    if s.history.len() > 32 {
+        s.history = [s.history[i].clone() for i in 1..s.history.len()]
+    }
+    s.future = []
+}
+
+fn find_block_ix(blocks: Vec<PageBlock>, id: str) -> Option<u64> {
+    for i in 0..blocks.len() {
+        if blocks[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Applies `ev` to `s`, maintaining Undo/Redo snapshots for structural and property mutations.
+pub fn PageBuilderState.take(mut s: PageBuilderState, ev: PageBuilderEvent) {
+    match ev {
+        .PaletteSearch(q) => { s.palette_query = q.clone() }
+        .SetViewport(vp) => { s.viewport = vp }
+        .SetTab(tb) => { s.tab = tb }
+        .Select(id) => { s.selected = .Some(id.clone()) }
+        .ClearSelection => { s.selected = .None }
+        .AddBlock(kind) => {
+            let at = match s.selected {
+                .Some(sid) => match find_block_ix(s.blocks, sid) {
+                    .Some(ix) => ix + 1
+                    .None => s.blocks.len()
+                }
+                .None => s.blocks.len()
+            }
+            s.take(.InsertBlockAt { kind, index: at })
+        }
+        .InsertBlockAt { kind, index } => {
+            push_undo(mut s)
+            let id = "blk_${s.next_id}"
+            s.next_id += 1
+            let blk = page_block_default(id.clone(), kind)
+            let pos = std.num.min(index, s.blocks.len())
+            let next: Vec<PageBlock> = []
+            for i in 0..(s.blocks.len() + 1) {
+                if i == pos { next.push(blk.clone()) }
+                if i < s.blocks.len() { next.push(s.blocks[i].clone()) }
+            }
+            s.blocks = next
+            s.selected = .Some(id)
+            s.tab = .Canvas
+        }
+        .MoveUp(id) => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && ix > 0 {
+                push_undo(mut s)
+                let tmp = s.blocks[ix - 1].clone()
+                s.blocks[ix - 1] = s.blocks[ix].clone()
+                s.blocks[ix] = tmp
+            }
+        }
+        .MoveDown(id) => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && ix + 1 < s.blocks.len() {
+                push_undo(mut s)
+                let tmp = s.blocks[ix + 1].clone()
+                s.blocks[ix + 1] = s.blocks[ix].clone()
+                s.blocks[ix] = tmp
+            }
+        }
+        .Duplicate(id) => {
+            if find_block_ix(s.blocks, id) is .Some(ix) {
+                push_undo(mut s)
+                let nid = "blk_${s.next_id}"
+                s.next_id += 1
+                let copy = PageBlock { id: nid.clone(), ..s.blocks[ix].clone() }
+                let next: Vec<PageBlock> = []
+                for i in 0..s.blocks.len() {
+                    next.push(s.blocks[i].clone())
+                    if i == ix { next.push(copy.clone()) }
+                }
+                s.blocks = next
+                s.selected = .Some(nid)
+            }
+        }
+        .Delete(id) => {
+            if find_block_ix(s.blocks, id) is .Some(ix) {
+                push_undo(mut s)
+                s.blocks = [s.blocks[i].clone() for i in 0..s.blocks.len() if i != ix]
+                if s.selected == .Some(id.clone()) {
+                    s.selected = if s.blocks.len() == 0 {
+                        .None
+                    } else {
+                        let pick = std.num.min(ix, s.blocks.len() - 1)
+                        .Some(s.blocks[pick].id.clone())
+                    }
+                }
+            }
+        }
+        .SetTitle { id, text } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && s.blocks[ix].title != text {
+                push_undo(mut s)
+                s.blocks[ix].title = text.clone()
+            }
+        }
+        .SetBody { id, text } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && s.blocks[ix].body != text {
+                push_undo(mut s)
+                s.blocks[ix].body = text.clone()
+            }
+        }
+        .SetNote { id, text } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && s.blocks[ix].note != text {
+                push_undo(mut s)
+                s.blocks[ix].note = text.clone()
+            }
+        }
+        .SetTone { id, tone } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && s.blocks[ix].tone != tone {
+                push_undo(mut s)
+                s.blocks[ix].tone = tone
+            }
+        }
+        .SetValue { id, value } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) {
+                let clamped = std.f64.clamp(value, 0.0, std.f64.max(s.blocks[ix].max, 1.0))
+                if s.blocks[ix].value != clamped {
+                    push_undo(mut s)
+                    s.blocks[ix].value = clamped
+                }
+            }
+        }
+        .SetPrimaryLabel { id, text } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && s.blocks[ix].primary_label != text {
+                push_undo(mut s)
+                s.blocks[ix].primary_label = text.clone()
+            }
+        }
+        .SetSecondaryLabel { id, text } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && s.blocks[ix].secondary_label != text {
+                push_undo(mut s)
+                s.blocks[ix].secondary_label = text.clone()
+            }
+        }
+        .SetLanguage { id, lang } => {
+            if find_block_ix(s.blocks, id) is .Some(ix) && s.blocks[ix].language != lang {
+                push_undo(mut s)
+                s.blocks[ix].language = lang.clone()
+            }
+        }
+        .Undo => {
+            if s.history.len() > 0 {
+                let last = s.history.len() - 1
+                s.future.push(s.blocks.clone())
+                s.blocks = s.history[last].clone()
+                s.history = [s.history[i].clone() for i in 0..last]
+            }
+        }
+        .Redo => {
+            if s.future.len() > 0 {
+                let last = s.future.len() - 1
+                s.history.push(s.blocks.clone())
+                s.blocks = s.future[last].clone()
+                s.future = [s.future[i].clone() for i in 0..last]
+            }
+        }
+    }
+}
+
+fn json_esc(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 { out.push("\\\"") }
+        else if b == 92u8 { out.push("\\\\") }
+        else if b == 10u8 { out.push("\\n") }
+        else if b == 13u8 { out.push("\\r") }
+        else if b == 9u8 { out.push("\\t") }
+        else { out.push_byte(b) }
+    }
+    out
+}
+
+fn tone_json_name(t: raktui.Tone) -> str {
+    match t {
+        .Neutral => "neutral"
+        .Info => "info"
+        .Good => "good"
+        .Warning => "warning"
+        .Critical => "critical"
+        .Accent => "info"
+    }
+}
+
+fn parse_bar_num(s: str) -> f64 {
+    let acc: f64 = 0.0
+    let seen = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            acc = acc * 10.0 + (b - 48u8).to_f64()
+            seen = true
+        }
+    }
+    if seen { acc } else { 10.0 }
+}
+
+/// Serializes every block in `s` into valid `raktui.DrawnAnswer` JSONL.
+pub fn PageBuilderState.to_jsonl(s: PageBuilderState) -> str {
+    let lines: Vec<str> = []
+    for b in s.blocks {
+        let id = json_esc(b.id)
+        let line = match b.kind {
+            .Heading => {
+                let txt = json_esc(if b.title.len() > 0 { b.title } else { "Heading" })
+                if b.note.len() > 0 {
+                    "{\"id\":\"$id\",\"kind\":\"heading\",\"text\":\"$txt\",\"note\":\"${json_esc(b.note)}\"}"
+                } else {
+                    "{\"id\":\"$id\",\"kind\":\"heading\",\"text\":\"$txt\"}"
+                }
+            }
+            .Text => {
+                let txt = json_esc(if b.body.len() > 0 { b.body } else { "Text block" })
+                "{\"id\":\"$id\",\"kind\":\"words\",\"text\":\"$txt\"}"
+            }
+            .Stats => {
+                let parts: Vec<str> = []
+                let src: Vec<(str, str)> = if b.items.len() > 0 { b.items.clone() } else { [("Metric", "100")] }
+                for (lbl, val) in src {
+                    parts.push("{\"label\":\"${json_esc(lbl)}\",\"value\":\"${json_esc(val)}\"}")
+                }
+                "{\"id\":\"$id\",\"kind\":\"stats\",\"items\":[${std.text.join(parts, ",")}]}"
+            }
+            .Bars => {
+                let src: Vec<(str, str)> = if b.items.len() > 0 { b.items.clone() } else { [("A", "40"), ("B", "70")] }
+                let lbs: Vec<str> = ["\"${json_esc(x.0)}\"" for x in src]
+                let vals: Vec<str> = ["${parse_bar_num(x.1).round().to_i64()}" for x in src]
+                let ttl = json_esc(if b.title.len() > 0 { b.title } else { "Chart" })
+                "{\"id\":\"$id\",\"kind\":\"bars\",\"title\":\"$ttl\",\"labels\":[${std.text.join(lbs, ",")}],\"values\":[${std.text.join(vals, ",")}]}"
+            }
+            .Callout => {
+                let ttl = json_esc(if b.title.len() > 0 { b.title } else { "Note" })
+                let txt = json_esc(if b.body.len() > 0 { b.body } else { "Details" })
+                "{\"id\":\"$id\",\"kind\":\"callout\",\"tone\":\"${tone_json_name(b.tone)}\",\"title\":\"$ttl\",\"text\":\"$txt\"}"
+            }
+            .Progress => {
+                let lbl = json_esc(if b.title.len() > 0 { b.title } else { "Progress" })
+                let v_int = b.value.round().to_i64()
+                let m_int = std.f64.max(b.max, 1.0).round().to_i64()
+                "{\"id\":\"$id\",\"kind\":\"progress\",\"label\":\"$lbl\",\"value\":$v_int,\"max\":$m_int}"
+            }
+            .Code => {
+                let ttl = json_esc(if b.title.len() > 0 { b.title } else { "snippet.blood" })
+                let lang = json_esc(if b.language.len() > 0 { b.language } else { "blood" })
+                let txt = json_esc(if b.body.len() > 0 { b.body } else { "// code" })
+                "{\"id\":\"$id\",\"kind\":\"code\",\"title\":\"$ttl\",\"language\":\"$lang\",\"text\":\"$txt\"}"
+            }
+            .Buttons => {
+                let items: Vec<str> = []
+                let p = if b.primary_label.len() > 0 { b.primary_label } else { "Continue" }
+                items.push("{\"label\":\"${json_esc(p)}\",\"action\":\"primary_${id}\",\"look\":\"primary\"}")
+                if b.secondary_label.len() > 0 {
+                    items.push("{\"label\":\"${json_esc(b.secondary_label)}\",\"action\":\"secondary_${id}\"}")
+                }
+                "{\"id\":\"$id\",\"kind\":\"buttons\",\"items\":[${std.text.join(items, ",")}]}"
+            }
+        }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Generates runnable Blood source code for the current page using `raktui.DrawnAnswer.source()`.
+pub fn PageBuilderState.to_blood(s: PageBuilderState) -> str {
+    let ans = raktui.DrawnAnswer.of(s.to_jsonl())
+    ans.source()
+}
+
+const ALL_BLOCK_KINDS: [PageBlockKind; 8] = [
+    .Heading, .Text, .Stats, .Bars, .Callout, .Progress, .Code, .Buttons
+]
+
+/// Renders a 3-pane Puck-style visual page builder: Component Palette, live responsive Canvas
+/// with inline block controls and export tabs, and a live Property Inspector.
+pub fn page_builder<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: PageBuilderState,
+    spec: PageBuilderSpec,
+    send: |move PageBuilderEvent| -> Msg,
+) {
+    let box_s = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: if spec.framed { 1.0 } else { 0.0 }
+        border: if spec.framed { .Some(t.line()) } else { .None }
+        radius: if spec.framed { 8.0 } else { 0.0 }
+        clip_children: true
+    })
+    let surf_s = v.style(ui.Style { bg: .Some(t.surface()) })
+    let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+    let body_h = std.f32.max(spec.tall - 46.0, 340.0)
+
+    v.col(key, ui.Box { style: box_s, w: .Fill, h: .Hug }) { v =>
+        v.describe(0u8, t.say(spec.label))
+
+        // Top Builder Toolbar
+        v.row("tb", ui.Box { style: surf_s, w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), gap: 10.0 }) { v =>
+            // Left: Page title & Undo/Redo
+            v.row("l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                raktui.icon(mut v, "ic", raktui.icons.SQUARES_FOUR, 15.0, t.accent())
+                raktui.words(mut v, t, "pt", state.page_title, raktui.WordsSpec { size: .Sm, weight: .Semibold })
+                raktui.badge(mut v, t, "cnt", "${state.blocks.len()} blocks", raktui.BadgeSpec { tone: .Neutral })
+                raktui.icon_button(
+                    mut v, t, "undo", "Undo", raktui.icons.ARROW_COUNTER_CLOCKWISE,
+                    raktui.ButtonSpec { size: .Xs, variant: .Ghost, disabled: state.history.len() == 0 },
+                    send(.Undo),
+                )
+                raktui.icon_button(
+                    mut v, t, "redo", "Redo", raktui.icons.ARROW_CLOCKWISE,
+                    raktui.ButtonSpec { size: .Xs, variant: .Ghost, disabled: state.future.len() == 0 },
+                    send(.Redo),
+                )
+            }
+
+            // Center: Responsive viewport toggles
+            v.row("vp", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 3.0 }) { v =>
+                vp_btn(mut v, t, "vp-d", "Desktop viewport", raktui.icons.MONITOR, "Desktop", state.viewport == .Desktop, send(.SetViewport(.Desktop)))
+                vp_btn(mut v, t, "vp-t", "Tablet viewport", raktui.icons.LAPTOP, "Tablet", state.viewport == .Tablet, send(.SetViewport(.Tablet)))
+                vp_btn(mut v, t, "vp-m", "Mobile viewport", raktui.icons.DEVICE_MOBILE, "Mobile", state.viewport == .Mobile, send(.SetViewport(.Mobile)))
+            }
+
+            // Right: Mode / Export tabs (Canvas | JSONL | Blood)
+            v.row("tabs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { v =>
+                tab_btn(mut v, t, "tb-c", "Canvas", state.tab == .Canvas, send(.SetTab(.Canvas)))
+                tab_btn(mut v, t, "tb-j", "JSONL", state.tab == .Jsonl, send(.SetTab(.Jsonl)))
+                tab_btn(mut v, t, "tb-b", "Blood", state.tab == .Blood, send(.SetTab(.Blood)))
+            }
+        }
+        v.rect("tb-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // 3-Pane Studio Workspace: Palette | Canvas | Inspector
+        v.row("panes", ui.Box { w: .Fill, h: .Fixed { pt: body_h } }) { v =>
+            // 1. Left Component Palette
+            v.col("palette", ui.Box { style: surf_s, w: .Fixed { pt: 196.0 }, h: .Fill, pad: ui.Insets.all(10.0), gap: 8.0 }) { v =>
+                raktui.words(mut v, t, "ph", "BLOCKS", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                raktui.input(
+                    mut v, t, "pq", "Search blocks", state.palette_query,
+                    raktui.InputSpec { placeholder: "Search blocks…", size: .Sm, leading: raktui.icons.MAGNIFYING_GLASS, clearable: true },
+                ) { move txt => send(.PaletteSearch(move txt)) }
+
+                let q = state.palette_query.trim().lower()
+                let tile_s = v.style(ui.Style {
+                    bg: .Some(t.ground())
+                    border_w: 1.0
+                    border: .Some(t.line())
+                    radius: 6.0
+                })
+                v.col("list", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }) { v =>
+                    for i in 0..8 {
+                        let k = ALL_BLOCK_KINDS[i]
+                        if q.len() > 0 && !k.label().lower().contains(q) && !k.category().lower().contains(q) { continue }
+                        let tile = v.open_row("pk-$i", ui.Box { style: tile_s, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(9.0, 7.0), gap: 6.0 })
+                        v.describe(0u8, "Add ${k.label()} block")
+                        v.on_click(send(.AddBlock(k)))
+                        v.row("l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 7.0 }) { v =>
+                            raktui.icon(mut v, "ic", k.icon(), 13.0, t.accent())
+                            raktui.words(mut v, t, "nm", k.label(), raktui.WordsSpec { size: .Xs, weight: .Medium })
+                        }
+                        raktui.icon(mut v, "pl", raktui.icons.PLUS, 11.0, t.ink_muted())
+                        v.end(move tile)
+                    }
+                }
+            }
+            v.rect("r1", ui.Box { style: rule_s, w: .Fixed { pt: 1.0 }, h: .Fill })
+
+            // 2. Center Live Canvas / Export Viewer
+            let stage_bg = v.style(ui.Style { bg: .Some(ui.Color.mix_srgb(t.ground(), t.surface(), 0.72)), clip_children: true })
+            v.col("center", ui.Box { style: stage_bg, w: .Fill, h: .Fill, align: .Center, pad: ui.Insets.all(14.0), gap: 10.0 }) { v =>
+                match state.tab {
+                    .Canvas => {
+                        let page_w: ui.Sizing = match state.viewport {
+                            .Desktop => .Fill
+                            .Tablet => .Fixed { pt: 460.0 }
+                            .Mobile => .Fixed { pt: 320.0 }
+                        }
+                        let sheet_s = v.style(ui.Style {
+                            bg: .Some(t.ground())
+                            border_w: 1.0
+                            border: .Some(t.line())
+                            radius: 8.0
+                            clip_children: true
+                        })
+                        v.col("sheet", ui.Box { style: sheet_s, w: page_w, h: .Hug, pad: ui.Insets.all(14.0), gap: 10.0 }) { v =>
+                            if state.blocks.len() == 0 {
+                                v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: 160.0 }, align: .Center, justify: .Center, gap: 6.0 }) { v =>
+                                    raktui.words(mut v, t, "e1", "Your page canvas is empty", raktui.WordsSpec { size: .Sm, weight: .Semibold })
+                                    raktui.words(mut v, t, "e2", "Click any block in the left palette to start composing.", raktui.WordsSpec { size: .Xs, ink: .Muted })
+                                }
+                            } else {
+                                for bi in 0..state.blocks.len() {
+                                    let blk = state.blocks[bi]
+                                    let is_sel = state.selected == .Some(blk.id.clone())
+                                    render_canvas_block(mut v, t, "b-$bi", blk, bi, state.blocks.len(), is_sel, send)
+                                }
+                            }
+                        }
+                    }
+                    .Jsonl => {
+                        let code_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+                        v.col("exp-j", ui.Box { style: code_s, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { v =>
+                            v.row("eh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                                raktui.words(mut v, t, "et", "DrawnAnswer JSONL Export", raktui.WordsSpec { size: .Xs, weight: .Semibold })
+                                raktui.badge(mut v, t, "ok", "0 schema problems", raktui.BadgeSpec { tone: .Good })
+                            }
+                            raktui.words(mut v, t, "src", state.to_jsonl(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+                        }
+                    }
+                    .Blood => {
+                        let code_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+                        v.col("exp-b", ui.Box { style: code_s, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { v =>
+                            v.row("eh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                                raktui.words(mut v, t, "et", "Generated Blood UI Source", raktui.WordsSpec { size: .Xs, weight: .Semibold })
+                                raktui.badge(mut v, t, "ok", "DrawnAnswer.source()", raktui.BadgeSpec { tone: .Info })
+                            }
+                            raktui.words(mut v, t, "src", state.to_blood(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+                        }
+                    }
+                }
+            }
+
+            v.rect("r2", ui.Box { style: rule_s, w: .Fixed { pt: 1.0 }, h: .Fill })
+
+            // 3. Right Property Inspector / Page Outline
+            v.col("inspector", ui.Box { style: surf_s, w: .Fixed { pt: 248.0 }, h: .Fill, pad: ui.Insets.all(12.0), gap: 10.0 }) { v =>
+                let sel_blk: Option<PageBlock> = match state.selected {
+                    .Some(sid) => match find_block_ix(state.blocks, sid) {
+                        .Some(ix) => .Some(state.blocks[ix].clone())
+                        .None => .None
+                    }
+                    .None => .None
+                }
+                match sel_blk {
+                    .Some(blk) => render_inspector(mut v, t, blk, send)
+                    .None => {
+                        raktui.words(mut v, t, "oh", "PAGE OUTLINE", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                        for bi in 0..state.blocks.len() {
+                            let blk = state.blocks[bi]
+                            let o = v.open_row("out-$bi", ui.Box { style: v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 6.0 }), w: .Fill, h: .Hug, align: .Center, pad: ui.Insets.xy(8.0, 6.0), gap: 6.0 })
+                            v.describe(0u8, "Select ${blk.kind.label()} block")
+                            v.on_click(send(.Select(blk.id.clone())))
+                            raktui.icon(mut v, "ic", blk.kind.icon(), 12.0, t.accent())
+                            raktui.words(mut v, t, "nm", if blk.title.len() > 0 { blk.title } else { blk.kind.label() }, raktui.WordsSpec { size: .Xs, weight: .Medium, fit: .Cut })
+                            v.end(move o)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_canvas_block<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    blk: PageBlock,
+    ix: u64,
+    total: u64,
+    selected: bool,
+    send: |move PageBuilderEvent| -> Msg,
+) {
+    let wrap_s = v.style(ui.Style {
+        bg: if selected { .Some(t.accent_soft().with_alpha(0.18)) } else { .Some(t.ground()) }
+        border_w: if selected { 1.5 } else { 1.0 }
+        border: .Some(if selected { t.accent() } else { t.line().with_alpha(0.5) })
+        radius: 7.0
+    })
+    let open = v.open_col(key, ui.Box { style: wrap_s, w: .Fill, h: .Hug, pad: ui.Insets.all(10.0), gap: 8.0 })
+    v.describe(0u8, "Select ${blk.kind.label()} block ${ix + 1}")
+    v.on_click(send(.Select(blk.id.clone())))
+
+    // Selected Puck-style floating action bar at top of selected block
+    if selected {
+        let bar_s = v.style(ui.Style {
+            bg: .Some(t.accent())
+            radius: 5.0
+        })
+        let white_txt = v.style(ui.Style {
+            font: t.part(raktui.parts.display.TEXT_XS_SEMIBOLD).font()
+            color: .Some(t.on_accent())
+        })
+        v.row("sel-bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+            v.row("tag", ui.Box { style: bar_s, w: .Hug, h: .Hug, align: .Center, pad: ui.Insets.xy(7.0, 2.0), gap: 5.0 }) { v =>
+                raktui.icon(mut v, "ic", blk.kind.icon(), 11.0, t.on_accent())
+                v.text("lbl", blk.kind.label(), white_txt)
+            }
+            v.row("acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 2.0 }) { v =>
+                raktui.icon_button(mut v, t, "up", "Move block up", raktui.icons.ARROW_UP, raktui.ButtonSpec { size: .Xs, variant: .Ghost, disabled: ix == 0 }, send(.MoveUp(blk.id.clone())))
+                raktui.icon_button(mut v, t, "dn", "Move block down", raktui.icons.ARROW_DOWN, raktui.ButtonSpec { size: .Xs, variant: .Ghost, disabled: ix + 1 >= total }, send(.MoveDown(blk.id.clone())))
+                raktui.icon_button(mut v, t, "dup", "Duplicate block", raktui.icons.COPY, raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Duplicate(blk.id.clone())))
+                raktui.icon_button(mut v, t, "del", "Delete block", raktui.icons.TRASH, raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.Delete(blk.id.clone())))
+            }
+        }
+    }
+
+    // Live block visual preview
+    match blk.kind {
+        .Heading => {
+            v.col("hd", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { v =>
+                raktui.heading(mut v, t, "h", .Sm, if blk.title.len() > 0 { blk.title } else { "Heading" })
+                if blk.note.len() > 0 {
+                    raktui.words(mut v, t, "n", blk.note, raktui.WordsSpec { size: .Xs, ink: .Muted })
+                }
+            }
+        }
+        .Text => {
+            raktui.words(mut v, t, "txt", blk.body, raktui.WordsSpec { size: .Sm, fit: .Wrap })
+        }
+        .Stats => {
+            let kpi_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 6.0 })
+            v.row("stats", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                for si in 0..blk.items.len() {
+                    let (lbl, val) = blk.items[si]
+                    v.col("st-$si", ui.Box { style: kpi_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 2.0 }) { v =>
+                        raktui.words(mut v, t, "l", lbl, raktui.WordsSpec { size: .Xs, ink: .Muted })
+                        raktui.words(mut v, t, "v", val, raktui.WordsSpec { size: .Md, weight: .Bold, face: .Tabular })
+                    }
+                }
+            }
+        }
+        .Bars => {
+            let solid = t.tone(blk.tone).solid
+            let bar_s = v.style(ui.Style { bg: .Some(solid), radius: 3.0 })
+            let track_s = v.style(ui.Style { bg: .Some(t.surface()), radius: 3.0 })
+            let max_v: f64 = 1.0
+            for item in blk.items {
+                let n = parse_bar_num(item.1)
+                if n > max_v { max_v = n }
+            }
+            v.col("bars", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { v =>
+                if blk.title.len() > 0 {
+                    raktui.words(mut v, t, "bt", blk.title, raktui.WordsSpec { size: .Xs, weight: .Semibold })
+                }
+                for bi in 0..blk.items.len() {
+                    let (lbl, val) = blk.items[bi]
+                    let frac = std.f32.clamp((parse_bar_num(val) / max_v).to_f32(), 0.08, 1.0)
+                    v.row("br-$bi", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                        v.row("bl", ui.Box { w: .Fixed { pt: 36.0 }, h: .Hug }) { v =>
+                            raktui.words(mut v, t, "l", lbl, raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                        }
+                        v.row("tr", ui.Box { style: track_s, w: .Fill, h: .Fixed { pt: 10.0 } }) { v =>
+                            v.rect("fill", ui.Box { style: bar_s, w: .Fixed { pt: 180.0 * frac }, h: .Fill })
+                        }
+                        raktui.words(mut v, t, "v", val, raktui.WordsSpec { size: .Xs, weight: .Medium, face: .Tabular })
+                    }
+                }
+            }
+        }
+        .Callout => {
+            raktui.callout(mut v, t, "co", raktui.CalloutSpec { tone: blk.tone, title: blk.title.clone(), said: blk.body.clone() }, .None)
+        }
+        .Progress => {
+            let pct = std.f64.clamp(blk.value / std.f64.max(blk.max, 1.0) * 100.0, 0.0, 100.0)
+            raktui.meter(mut v, t, "m", pct, raktui.MeterSpec { tone: blk.tone, label: blk.title.clone(), shown: "${pct.round().to_i64()}%" })
+        }
+        .Code => {
+            let cs = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 6.0 })
+            v.col("cd", ui.Box { style: cs, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 4.0 }) { v =>
+                v.row("ch", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                    raktui.words(mut v, t, "fn", blk.title, raktui.WordsSpec { size: .Xs, weight: .Semibold, face: .Mono })
+                    raktui.badge(mut v, t, "lg", blk.language, raktui.BadgeSpec { tone: .Neutral })
+                }
+                raktui.words(mut v, t, "src", blk.body, raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+            }
+        }
+        .Buttons => {
+            v.row("btns", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                if blk.primary_label.len() > 0 {
+                    raktui.button(mut v, t, "p", blk.primary_label, raktui.ButtonSpec { size: .Sm, variant: .Primary }, send(.Select(blk.id.clone())))
+                }
+                if blk.secondary_label.len() > 0 {
+                    raktui.button(mut v, t, "s", blk.secondary_label, raktui.ButtonSpec { size: .Sm, variant: .Outline }, send(.Select(blk.id.clone())))
+                }
+            }
+        }
+    }
+    v.end(move open)
+}
+
+fn pb_input_field<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    heading: str,
+    acc: str,
+    val: str,
+    bid: str,
+    which: u64,
+    send: |move PageBuilderEvent| -> Msg,
+) {
+    raktui.words(mut v, t, "$key-l", heading, raktui.WordsSpec { size: .Xs, ink: .Muted })
+    let id = bid.clone()
+    raktui.input(mut v, t, key, acc, val, raktui.InputSpec { size: .Sm }) { move txt =>
+        if which == 0 { send(.SetTitle { id: id.clone(), text: move txt }) }
+        else if which == 1 { send(.SetBody { id: id.clone(), text: move txt }) }
+        else if which == 2 { send(.SetNote { id: id.clone(), text: move txt }) }
+        else if which == 3 { send(.SetPrimaryLabel { id: id.clone(), text: move txt }) }
+        else { send(.SetSecondaryLabel { id: id.clone(), text: move txt }) }
+    }
+}
+
+fn render_inspector<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    blk: PageBlock,
+    send: |move PageBuilderEvent| -> Msg,
+) {
+    v.row("ih", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+        raktui.words(mut v, t, "it", "PROPERTIES", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+        raktui.badge(mut v, t, "ik", blk.kind.label(), raktui.BadgeSpec { tone: .Info })
+    }
+
+    let bid = blk.id.clone()
+    match blk.kind {
+        .Heading | .Bars | .Callout | .Progress | .Code | .Stats => {
+            pb_input_field(mut v, t, "in-title", "Title", "Block title", blk.title, bid, 0, send)
+        }
+        _ => ()
+    }
+
+    match blk.kind {
+        .Text | .Callout | .Code => {
+            pb_input_field(mut v, t, "in-body", if blk.kind == .Code { "Snippet" } else { "Body" }, "Block body", blk.body, bid, 1, send)
+        }
+        .Heading | .Bars | .Progress => {
+            pb_input_field(mut v, t, "in-note", "Subtitle / Note", "Block subtitle", blk.note, bid, 2, send)
+        }
+        .Buttons => {
+            pb_input_field(mut v, t, "in-pri", "Primary button", "Primary label", blk.primary_label, bid, 3, send)
+            pb_input_field(mut v, t, "in-sec", "Secondary button", "Secondary label", blk.secondary_label, bid, 4, send)
+        }
+        _ => ()
+    }
+
+    if blk.kind == .Progress {
+        raktui.words(mut v, t, "lv", "Completion (${blk.value.round().to_i64()}%)", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+        v.row("val-row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+            raktui.button(mut v, t, "vm", "−10%", raktui.ButtonSpec { size: .Xs, variant: .Outline }, send(.SetValue { id: bid.clone(), value: blk.value - 10.0 }))
+            raktui.button(mut v, t, "vp", "+10%", raktui.ButtonSpec { size: .Xs, variant: .Outline }, send(.SetValue { id: bid.clone(), value: blk.value + 10.0 }))
+        }
+    }
+
+    if blk.kind == .Code {
+        raktui.words(mut v, t, "llg", "Language", raktui.WordsSpec { size: .Xs, ink: .Muted })
+        v.row("langs", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { v =>
+            let langs: [str; 3] = ["blood", "sql", "json"]
+            for i in 0..3 {
+                let lg = langs[i]
+                raktui.button(mut v, t, "lg-$i", lg, raktui.ButtonSpec { size: .Xs, variant: if blk.language == lg { .Soft } else { .Ghost } }, send(.SetLanguage { id: bid.clone(), lang: lg.clone() }))
+            }
+        }
+    }
+
+    match blk.kind {
+        .Callout | .Bars | .Progress | .Stats => {
+            raktui.words(mut v, t, "ltn", "Tone", raktui.WordsSpec { size: .Xs, ink: .Muted })
+            let tones: [raktui.Tone; 4] = [.Info, .Good, .Warning, .Critical]
+            let names: [str; 4] = ["Info", "Good", "Warn", "Crit"]
+            v.row("tones", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { v =>
+                for i in 0..4 {
+                    let tn = tones[i]
+                    raktui.button(mut v, t, "tn-$i", names[i], raktui.ButtonSpec { size: .Xs, variant: if blk.tone == tn { .Soft } else { .Ghost } }, send(.SetTone { id: bid.clone(), tone: tn }))
+                }
+            }
+        }
+        _ => ()
+    }
+
+    v.space()
+    v.row("foot-acts", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { v =>
+        raktui.button(mut v, t, "dup", "Duplicate", raktui.ButtonSpec { size: .Xs, variant: .Outline, leading: raktui.icons.COPY }, send(.Duplicate(bid.clone())))
+        raktui.button(mut v, t, "del", "Delete", raktui.ButtonSpec { size: .Xs, variant: .Ghost, leading: raktui.icons.TRASH }, send(.Delete(bid.clone())))
+    }
+}
+
+fn vp_btn<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, ic: str, lbl: str, on: bool, move msg: Msg) {
+    let s = v.style(ui.Style {
+        bg: .Some(if on { t.ground() } else { ui.Color.clear() })
+        border_w: if on { 1.0 } else { 0.0 }
+        border: if on { .Some(t.line()) } else { .None }
+        radius: 5.0
+    })
+    let o = v.open_row(key, ui.Box { style: s, w: .Hug, h: .Fixed { pt: 26.0 }, align: .Center, pad: ui.Insets.xy(8.0, 0.0), gap: 5.0 })
+    v.describe(0u8, name)
+    v.on_click(move msg)
+    raktui.icon(mut v, "ic", ic, 13.0, if on { t.accent() } else { t.ink_muted() })
+    raktui.words(mut v, t, "l", lbl, raktui.WordsSpec { size: .Xs, weight: if on { .Semibold } else { .Plain }, ink: if on { .Default } else { .Muted } })
+    v.end(move o)
+}
+
+fn tab_btn<Msg: std.Clone>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, lbl: str, on: bool, move msg: Msg) {
+    raktui.button(mut v, t, key, lbl, raktui.ButtonSpec { size: .Xs, variant: if on { .Soft } else { .Ghost } }, move msg)
+}
