@@ -1,0 +1,548 @@
+/// Virtualized multi-column tree-table (`tree_table` / `TreeTableState`):
+/// arbitrarily nested expandable rows with tree indentation guides, aligned sortable columns,
+/// automatic descendant rollup aggregations (`Sum`, `Count`, `Avg`), inline badges/progress/sparklines,
+/// search filtering that preserves ancestor paths, and windowed row virtualization.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum TreeAgg {
+    None
+    Sum
+    Count
+    Avg
+}
+
+/// One cell in a `TreeRow` (beyond the primary tree column).
+@derive(Eq)
+pub enum TreeCell {
+    Empty
+    Text(str)
+    Number { value: f64, prefix: str = "", unit: str = "" }
+    Badge { label: str, tone: raktui.Tone = .Neutral }
+    Progress { ratio: f32, tone: raktui.Tone = .Accent }
+    Spark { values: Vec<f64>, tone: raktui.Tone = .Accent }
+}
+
+/// Column definition for `tree_table` (additional columns after the primary tree column).
+@derive(Eq)
+pub struct TreeColumn {
+    pub label: str
+    pub width: f32 = 120.0
+    pub align_right: bool = false
+    pub sortable: bool = true
+    pub agg: TreeAgg = .None
+    pub prefix: str = ""
+    pub unit: str = ""
+}
+
+/// One hierarchical record in `tree_table`. Empty `parent` marks a top-level root row.
+@derive(Eq)
+pub struct TreeTableRow {
+    pub id: str
+    pub parent: str = ""
+    pub label: str
+    pub icon: str = ""
+    pub cells: Vec<TreeCell> = []
+}
+
+/// User actions emitted by `tree_table`.
+@derive(Eq, Show)
+pub enum TreeTableEvent {
+    Toggle(str)
+    ExpandAll
+    CollapseAll
+    Select(str)
+    Sort(u64)
+    Search(str)
+    ScrollBy(i64)
+}
+
+/// Flattened visible entry produced by `TreeTableState.visible_rows`.
+@derive(Copy, Eq, Show)
+pub struct TreeVisible {
+    pub row_ix: u64
+    pub depth: u64
+    pub has_children: bool
+    pub expanded: bool
+}
+
+/// Persistent UI state for `tree_table`.
+pub struct TreeTableState {
+    pub expanded: Vec<str> = []
+    pub selected: Option<str> = .None
+    /// `None` = natural order, `Some(0)` = primary label column, `Some(c + 1)` = extra column `c`.
+    pub sort_col: Option<u64> = .None
+    pub sort_asc: bool = true
+    pub query: str = ""
+    pub scroll_row: u64 = 0
+}
+
+/// Creates a `TreeTableState` with the listed row IDs initially expanded.
+pub fn TreeTableState.with_expanded(ids: Vec<str>) -> TreeTableState {
+    TreeTableState { expanded: ids.clone() }
+}
+
+fn tree_has_children(rows: Vec<TreeTableRow>, id: str) -> bool {
+    for r in rows {
+        if r.parent == id { return true }
+    }
+    false
+}
+
+fn tree_row_matches_self(r: TreeTableRow, q: str) -> bool {
+    if q.len() == 0 { return true }
+    if r.label.lower().contains(q) { return true }
+    for c in r.cells {
+        match c {
+            .Text(s) => if s.lower().contains(q) { return true }
+            .Badge { label, .. } => if label.lower().contains(q) { return true }
+            _ => ()
+        }
+    }
+    false
+}
+
+fn tree_subtree_matches(rows: Vec<TreeTableRow>, id: str, q: str, depth: u64) -> bool {
+    if q.len() == 0 { return true }
+    if depth > 12 { return false }
+    for r in rows {
+        if r.id == id && tree_row_matches_self(r, q) { return true }
+    }
+    for r in rows {
+        if r.parent == id && tree_subtree_matches(rows, r.id, q, depth + 1) { return true }
+    }
+    false
+}
+
+/// Recursively aggregates numeric cells across all descendants of `parent_id` in column `col_ix`.
+pub fn tree_table_rollup(rows: Vec<TreeTableRow>, parent_id: str, col_ix: u64, agg: TreeAgg) -> Option<f64> {
+    if agg == .None { return .None }
+    let (sum, cnt) = tree_rollup_acc(rows, parent_id, col_ix, 0)
+    if cnt == 0 { return .None }
+    match agg {
+        .Sum => .Some(sum)
+        .Count => .Some(cnt.to_f64())
+        .Avg => .Some(sum / cnt.to_f64())
+        .None => .None
+    }
+}
+
+fn tree_rollup_acc(rows: Vec<TreeTableRow>, parent_id: str, col_ix: u64, depth: u64) -> (f64, u64) {
+    if depth > 12 { return (0.0, 0) }
+    let sum: f64 = 0.0
+    let cnt: u64 = 0
+    for r in rows {
+        if r.parent != parent_id { continue }
+        let has_kids = tree_has_children(rows, r.id)
+        if has_kids {
+            let (cs, cc) = tree_rollup_acc(rows, r.id, col_ix, depth + 1)
+            sum += cs
+            cnt += cc
+        } else if col_ix < r.cells.len() {
+            match r.cells[col_ix] {
+                .Number { value, .. } => { sum += value; cnt += 1 }
+                .Progress { ratio, .. } => { sum += ratio.to_f64() * 100.0; cnt += 1 }
+                _ => { cnt += 1 }
+            }
+        }
+    }
+    (sum, cnt)
+}
+
+fn tree_sort_key_num(rows: Vec<TreeTableRow>, r: TreeTableRow, col_ix: u64, cols: Vec<TreeColumn>) -> Option<f64> {
+    if col_ix < r.cells.len() {
+        match r.cells[col_ix] {
+            .Number { value, .. } => return .Some(value)
+            .Progress { ratio, .. } => return .Some(ratio.to_f64() * 100.0)
+            _ => ()
+        }
+    }
+    if col_ix < cols.len() && cols[col_ix].agg != .None && tree_has_children(rows, r.id) {
+        return tree_table_rollup(rows, r.id, col_ix, cols[col_ix].agg)
+    }
+    .None
+}
+
+fn tree_sort_key_str(r: TreeTableRow, sort_col: u64) -> str {
+    if sort_col == 0 { return r.label.lower() }
+    let ci = sort_col - 1
+    if ci < r.cells.len() {
+        match r.cells[ci] {
+            .Text(s) => return s.lower()
+            .Badge { label, .. } => return label.lower()
+            _ => ()
+        }
+    }
+    r.label.lower()
+}
+
+fn tree_cmp_rows(rows: Vec<TreeTableRow>, cols: Vec<TreeColumn>, a: u64, b: u64, sort_col: u64, asc: bool) -> bool {
+    let ra = rows[a]
+    let rb = rows[b]
+    let less = if sort_col > 0 {
+        let ci = sort_col - 1
+        match (tree_sort_key_num(rows, ra, ci, cols), tree_sort_key_num(rows, rb, ci, cols)) {
+            (.Some(na), .Some(nb)) => na < nb
+            _ => tree_sort_key_str(ra, sort_col) < tree_sort_key_str(rb, sort_col)
+        }
+    } else {
+        ra.label.lower() < rb.label.lower()
+    }
+    if asc { less } else { !less }
+}
+
+fn tree_collect_children(
+    rows: Vec<TreeTableRow>,
+    cols: Vec<TreeColumn>,
+    s: TreeTableState,
+    parent_id: str,
+    depth: u64,
+    q: str,
+    mut out: Vec<TreeVisible>,
+) {
+    if depth > 12 { return }
+    let kids: Vec<u64> = []
+    for i in 0..rows.len() {
+        if rows[i].parent == parent_id {
+            if q.len() == 0 || tree_subtree_matches(rows, rows[i].id, q, 0) {
+                kids.push(i)
+            }
+        }
+    }
+    if s.sort_col is .Some(sc) && kids.len() > 1 {
+        // Insertion sort keeps equal siblings stable
+        for i in 1..kids.len() {
+            let cur = kids[i]
+            let j = i
+            while j > 0 && tree_cmp_rows(rows, cols, cur, kids[j - 1], sc, s.sort_asc) {
+                kids[j] = kids[j - 1]
+                j -= 1
+            }
+            kids[j] = cur
+        }
+    }
+    for ix in kids {
+        let rid = rows[ix].id.clone()
+        let has_kids = tree_has_children(rows, rid)
+        let is_open = has_kids && (q.len() > 0 || s.expanded.contains(rid))
+        out.push(TreeVisible { row_ix: ix, depth, has_children: has_kids, expanded: is_open })
+        if is_open {
+            tree_collect_children(rows, cols, s, rid, depth + 1, q, mut out)
+        }
+    }
+}
+
+/// Computes the flattened, sorted, filtered list of visible rows in display order.
+pub fn TreeTableState.visible_rows(s: TreeTableState, rows: Vec<TreeTableRow>, cols: Vec<TreeColumn>) -> Vec<TreeVisible> {
+    let out: Vec<TreeVisible> = []
+    let q = s.query.trim().lower()
+    tree_collect_children(rows, cols, s, "", 0, q, mut out)
+    out
+}
+
+/// Applies a `TreeTableEvent` to `s`.
+pub fn TreeTableState.take(mut s: TreeTableState, rows: Vec<TreeTableRow>, ev: TreeTableEvent) {
+    match ev {
+        .Toggle(id) => {
+            if s.expanded.contains(id) {
+                s.expanded = [x.clone() for x in s.expanded if x != id]
+            } else {
+                s.expanded.push(id.clone())
+            }
+        }
+        .ExpandAll => {
+            let all: Vec<str> = []
+            for r in rows {
+                if tree_has_children(rows, r.id) { all.push(r.id.clone()) }
+            }
+            s.expanded = move all
+        }
+        .CollapseAll => {
+            s.expanded = []
+            s.scroll_row = 0
+        }
+        .Select(id) => { s.selected = .Some(id.clone()) }
+        .Sort(col) => {
+            if s.sort_col == .Some(col) {
+                s.sort_asc = !s.sort_asc
+            } else {
+                s.sort_col = .Some(col)
+                s.sort_asc = true
+            }
+        }
+        .Search(q) => {
+            s.query = q.clone()
+            s.scroll_row = 0
+        }
+        .ScrollBy(delta) => {
+            let next = s.scroll_row.to_i64() + delta
+            let cap = if rows.len() > 0 { (rows.len() - 1).to_i64() } else { 0 }
+            let clamped = if next < 0 { 0 } else if next > cap { cap } else { next }
+            s.scroll_row = clamped.to_u64()
+        }
+    }
+}
+
+/// Appearance and virtualization options for `tree_table`.
+pub struct TreeTableSpec {
+    pub label: str = "Tree table"
+    pub primary_label: str = "Name"
+    pub primary_width: f32 = 280.0
+    pub tall: f32 = 420.0
+    pub row_height: f32 = 36.0
+    pub searchable: bool = true
+    pub framed: bool = true
+}
+
+fn fmt_tree_num(v: f64, prefix: str, unit: str) -> str {
+    let whole = v.round()
+    let num_s = if std.f64.abs(v - whole) < 0.005 {
+        let n = whole.to_i64()
+        let neg = n < 0
+        let mag = if neg { -n } else { n }
+        let raw = "$mag"
+        // Group thousands with commas
+        let out = ""
+        let len = raw.len()
+        for i in 0..len {
+            if i > 0 && (len - i) % 3 == 0 { out.push(",") }
+            out.push_byte(raw.byte(i))
+        }
+        if neg { "-$out" } else { out }
+    } else {
+        let scaled = (v * 10.0).round().to_i64()
+        let neg = scaled < 0
+        let mag = if neg { -scaled } else { scaled }
+        "${if neg { "-" } else { "" }}${mag / 10}.${mag % 10}"
+    }
+    let with_pre = if prefix.len() > 0 { "$prefix$num_s" } else { num_s }
+    if unit.len() > 0 {
+        if unit == "%" { "$with_pre%" } else { "$with_pre $unit" }
+    } else {
+        with_pre
+    }
+}
+
+/// Renders a virtualized multi-column tree-table with hierarchical indentation,
+/// automatic parent rollups, sortable headers, and inline badges/progress/sparklines.
+pub fn tree_table<Msg: std.Clone + std.Storable>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    columns: Vec<TreeColumn>,
+    rows: Vec<TreeTableRow>,
+    state: TreeTableState,
+    spec: TreeTableSpec,
+    send: |move TreeTableEvent| -> Msg,
+) {
+    let vis = state.visible_rows(rows, columns)
+    let row_h = std.f32.max(spec.row_height, 28.0)
+    let body_h = std.f32.max(spec.tall - 78.0, row_h * 3.0)
+    let page_rows = std.num.max((body_h / row_h).floor().to_u64(), 1)
+    let max_scroll = if vis.len() > page_rows { vis.len() - page_rows } else { 0 }
+    let start = if state.scroll_row > max_scroll { max_scroll } else { state.scroll_row }
+    let end = std.num.min(start + page_rows + 1, vis.len())
+
+    let box_s = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: if spec.framed { 1.0 } else { 0.0 }
+        border: if spec.framed { .Some(t.line()) } else { .None }
+        radius: if spec.framed { 8.0 } else { 0.0 }
+        clip_children: true
+    })
+    let head_s = v.style(ui.Style { bg: .Some(t.head_ground()) })
+    let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+    let surf_s = v.style(ui.Style { bg: .Some(t.surface()) })
+
+    v.col(key, ui.Box { style: box_s, w: .Fill, h: .Hug }) { v =>
+        v.describe(0u8, t.say(spec.label))
+        // Toolbar
+        if spec.searchable {
+            v.row("bar", ui.Box { style: surf_s, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(10.0, 8.0), gap: 8.0 }) { v =>
+                v.row("search", ui.Box { w: .Fixed { pt: 240.0 }, h: .Hug }) { v =>
+                    raktui.input(
+                        mut v, t, "q", "Filter tree table", state.query,
+                        raktui.InputSpec { placeholder: "Filter hierarchy…", size: .Sm, leading: raktui.icons.MAGNIFYING_GLASS, clearable: true },
+                    ) { move txt => send(.Search(move txt)) }
+                }
+                v.row("tools", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                    raktui.words(mut v, t, "cnt", "${vis.len()} of ${rows.len()} rows", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                    raktui.button(mut v, t, "exp-all", "Expand all", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.ExpandAll))
+                    raktui.button(mut v, t, "col-all", "Collapse", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, send(.CollapseAll))
+                }
+            }
+            v.rect("bar-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+        }
+
+        // Column header row
+        v.row("thead", ui.Box { style: head_s, w: .Fill, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 16.0 }) { v =>
+            tree_head_cell(mut v, t, "h-0", spec.primary_label, .Fill, false, true, state.sort_col == .Some(0), state.sort_asc, send(.Sort(0)))
+            for ci in 0..columns.len() {
+                let col = columns[ci]
+                tree_head_cell(mut v, t, "h-${ci + 1}", col.label, .Fixed { pt: col.width }, col.align_right, col.sortable, state.sort_col == .Some(ci + 1), state.sort_asc, send(.Sort(ci + 1)))
+            }
+        }
+        v.rect("head-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Virtualized viewport
+        let body = v.open_stack("body", ui.Box { w: .Fill, h: .Fixed { pt: body_h }, style: v.style(ui.Style { clip_children: true }) })
+        v.on_input { move ev =>
+            match ev.kind {
+                .Wheel { dy, .. } => {
+                    let step: i64 = if dy > 0.0 { 2 } else if dy < 0.0 { -2 } else { 0 }
+                    if step == 0 { .Pass } else { .Send(send(.ScrollBy(step))) }
+                }
+                _ => .Pass
+            }
+        }
+        v.col("rows", ui.Box { w: .Fill, h: .Fill }) { v =>
+            if vis.len() == 0 {
+                v.row("empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }) { v =>
+                    raktui.words(mut v, t, "none", "No matching rows", raktui.WordsSpec { size: .Sm, ink: .Muted })
+                }
+            } else {
+                for vi in start..end {
+                    let item = vis[vi]
+                    let r = rows[item.row_ix]
+                    let is_sel = state.selected == .Some(r.id.clone())
+                    let row_bg = if is_sel {
+                        t.chosen()
+                    } else if item.has_children && item.depth == 0 {
+                        ui.Color.mix_srgb(t.ground(), t.surface(), 0.55)
+                    } else {
+                        t.ground()
+                    }
+                    let row_s = v.style(ui.Style { bg: .Some(row_bg) })
+                    v.col("r-$vi", ui.Box { w: .Fill, h: .Fixed { pt: row_h } }) { v =>
+                        let row_open = v.open_row("in", ui.Box { style: row_s, w: .Fill, h: .Fixed { pt: row_h - 1.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0), gap: 16.0 })
+                        v.describe(0u8, "Row ${r.label}")
+                        v.on_click(send(.Select(r.id.clone())))
+
+                        // Primary hierarchical column with indentation guides and chevron
+                        v.row("c0", ui.Box { w: .Fill, h: .Fill, align: .Center, gap: 4.0 }) { v =>
+                            let guide_s = v.style(ui.Style { bg: .Some(t.line()) })
+                            for d in 0..item.depth {
+                                v.row("g-$d", ui.Box { w: .Fixed { pt: 18.0 }, h: .Fill, align: .Center, justify: .Center }) { v =>
+                                    v.rect("ln", ui.Box { style: guide_s, w: .Fixed { pt: 1.0 }, h: .Fill })
+                                }
+                            }
+                            if item.has_children {
+                                raktui.icon_button(
+                                    mut v, t, "tog",
+                                    if item.expanded { "Collapse ${r.label}" } else { "Expand ${r.label}" },
+                                    if item.expanded { raktui.icons.CARET_DOWN } else { raktui.icons.CARET_RIGHT },
+                                    raktui.ButtonSpec { variant: .Ghost, size: .Xs },
+                                    send(.Toggle(r.id.clone())),
+                                )
+                            } else {
+                                v.rect("leaf-sp", ui.Box { w: .Fixed { pt: 22.0 }, h: .Fixed { pt: 1.0 } })
+                            }
+                            if r.icon.len() > 0 {
+                                raktui.icon(mut v, "ic", r.icon, 14.0, if item.has_children { t.accent() } else { t.ink_muted() })
+                            }
+                            raktui.words(mut v, t, "lbl", r.label, raktui.WordsSpec {
+                                size: .Sm
+                                weight: if item.has_children { .Semibold } else { .Plain }
+                                fit: .Cut
+                            })
+                        }
+
+                        // Extra data / rollup columns
+                        for ci in 0..columns.len() {
+                            let col = columns[ci]
+                            let cell: TreeCell = if ci < r.cells.len() { r.cells[ci].clone() } else { .Empty }
+                            let agg_val: Option<f64> = if item.has_children && col.agg != .None && cell == .Empty {
+                                tree_table_rollup(rows, r.id, ci, col.agg)
+                            } else { .None }
+                            tree_data_cell(mut v, t, "c-${ci + 1}", cell, agg_val, col, item.has_children)
+                        }
+                        v.end(move row_open)
+                        v.rect("rr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+                    }
+                }
+            }
+        }
+        // Subtle right-edge virtualization scrollbar thumb when overflowing
+        if max_scroll > 0 {
+            let ratio = page_rows.to_f32() / vis.len().to_f32()
+            let thumb_h = std.f32.max(body_h * ratio, 28.0)
+            let track = ui.nonneg_f32(body_h - thumb_h - 8.0)
+            let top = 4.0 + track * (start.to_f32() / max_scroll.to_f32())
+            let thumb_s = v.style(ui.Style { bg: .Some(t.ink_muted().with_alpha(0.35)), radius: 999.0 })
+            v.col("sb", ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { top, right: 3.0, left: 0.0, bottom: 0.0 } }) { v =>
+                v.rect("thumb", ui.Box { style: thumb_s, w: .Fixed { pt: 4.0 }, h: .Fixed { pt: thumb_h } })
+            }
+        }
+        v.end(move body)
+    }
+}
+
+fn tree_head_cell<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    label: str,
+    w: ui.Sizing,
+    align_right: bool,
+    sortable: bool,
+    sorted: bool,
+    asc: bool,
+    move on_sort: Msg,
+) {
+    let justify: ui.Justify = if align_right { .End } else { .Start }
+    let g = v.open_row(key, ui.Box { w, h: .Fill, align: .Center, justify, gap: 4.0 })
+    if sortable {
+        v.describe(0u8, "Sort by $label")
+        v.on_click(move on_sort)
+    }
+    raktui.words(mut v, t, "t", label, raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: if sorted { .Default } else { .Muted }, fit: .Line })
+    if sorted {
+        raktui.icon(mut v, "s", if asc { raktui.icons.CARET_UP } else { raktui.icons.CARET_DOWN }, 11.0, t.accent())
+    }
+    v.end(move g)
+}
+
+fn tree_data_cell<Msg>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    cell: TreeCell,
+    agg: Option<f64>,
+    col: TreeColumn,
+    is_parent: bool,
+) {
+    let justify: ui.Justify = if col.align_right { .End } else { .Start }
+    v.row(key, ui.Box { w: .Fixed { pt: col.width }, h: .Fill, align: .Center, justify, gap: 6.0 }) { v =>
+        if agg is .Some(val) {
+            let txt = fmt_tree_num(val, col.prefix, col.unit)
+            raktui.words(mut v, t, "agg", txt, raktui.WordsSpec { size: .Sm, weight: .Semibold, face: .Tabular })
+            return
+        }
+        match cell {
+            .Empty => raktui.words(mut v, t, "e", "—", raktui.WordsSpec { size: .Sm, ink: .Muted })
+            .Text(s) => raktui.words(mut v, t, "t", s, raktui.WordsSpec { size: .Sm, weight: if is_parent { .Medium } else { .Plain }, fit: .Cut })
+            .Number { value, prefix, unit } => {
+                let p = if prefix.len() > 0 { prefix.clone() } else { col.prefix.clone() }
+                let u = if unit.len() > 0 { unit.clone() } else { col.unit.clone() }
+                raktui.words(mut v, t, "n", fmt_tree_num(value, p, u), raktui.WordsSpec { size: .Sm, weight: if is_parent { .Semibold } else { .Plain }, face: .Tabular })
+            }
+            .Badge { label, tone } => raktui.badge(mut v, t, "b", label, raktui.BadgeSpec { tone })
+            .Progress { ratio, tone } => {
+                let r = if ratio < 0.0 { 0.0 } else if ratio > 1.0 { 1.0 } else { ratio }
+                let pct = "${(r * 100.0).round().to_u64()}%"
+                let bar_w = std.f32.max(col.width - 42.0, 36.0)
+                let track_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 999.0, clip_children: true })
+                let fill_s = v.style(ui.Style { bg: .Some(t.tone(tone).solid), radius: 999.0 })
+                v.row("pr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                    v.row("tr", ui.Box { style: track_s, w: .Fixed { pt: bar_w }, h: .Fixed { pt: 7.0 } }) { v =>
+                        v.rect("fl", ui.Box { style: fill_s, w: .Fixed { pt: bar_w * r }, h: .Fill })
+                    }
+                    raktui.words(mut v, t, "pc", pct, raktui.WordsSpec { size: .Xs, face: .Tabular, ink: .Muted })
+                }
+            }
+            .Spark { values, tone } => {
+                raktui.sparkline(mut v, t, "sp", col.label, values, raktui.SparkSpec { width: std.f32.max(col.width - 12.0, 48.0), height: 22.0, tone })
+            }
+        }
+    }
+}
