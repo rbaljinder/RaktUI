@@ -1,0 +1,93 @@
+/// Tests for Brimstone forge craft (icon buttons, segmented controls, forged modals, adaptive ember/fire budgets)
+/// and native frosted backdrop scrims on floating bulk action bars.
+namespace raktui.brimstone_scrim_tests
+
+enum Msg { Tap, Close, Clear, Pick(u64) }
+
+struct ForgeApp { t: raktui.Theme, modal_open: bool, floating_bulk: bool, frosted_bulk: bool }
+
+fn draw_forge(a: ForgeApp, mut v: ui.View<Msg>) {
+    v.col("page", ui.Box { w: .Fill, h: .Fill, gap: 16.0, pad: ui.Insets.all(20.0) }) { v =>
+        v.row("icons", ui.Box { w: .Hug, h: .Hug, gap: 10.0 }) { v =>
+            raktui.icon_button(mut v, a.t, "ib-p", "Forge", raktui.icons.FIRE, raktui.ButtonSpec { variant: .Primary }, .Tap)
+            raktui.icon_button(mut v, a.t, "ib-d", "Smoulder", raktui.icons.TRASH, raktui.ButtonSpec { variant: .Danger }, .Tap)
+        }
+        raktui.segmented_control(
+            mut v, a.t, "seg", "Forge mode",
+            [raktui.Segment { label: "Iron" }, raktui.Segment { label: "Molten" }, raktui.Segment { label: "Ash" }],
+            .Some(1), raktui.SegmentedSpec {}, { i => .Pick(i) },
+        )
+        raktui.bulk_action_bar(
+            mut v, a.t, "bulk", "3 items selected",
+            raktui.BulkSpec { count: .Some(3), floating: a.floating_bulk, frosted: a.frosted_bulk },
+            .Some(.Clear),
+        ) { v =>
+            raktui.button(mut v, a.t, "archive", "Archive", raktui.ButtonSpec { size: .Sm }, .Tap)
+        }
+        if a.modal_open {
+            raktui.modal(mut v, a.t, "dlg", "Reforge blade", raktui.ModalSpec {}, .Close) { v =>
+                raktui.modal_title(mut v, a.t, "Reforge blade")
+                raktui.modal_text(mut v, a.t, "copy", "Hold the iron at yellow heat before the blow.")
+            }
+        }
+    }
+}
+
+test "ember_floor_budget and fire_step_for bound triangles on ultra-wide viewports" {
+    let (w_std, c_std, s_std) = raktui.ember_floor_budget(1440.0, 900.0)
+    assert w_std == 48.0 && c_std <= 12 && s_std <= 48
+    let (w_5k, c_5k, s_5k) = raktui.ember_floor_budget(5120.0, 2880.0)
+    assert w_5k >= 160.0 && c_5k == 12 && s_5k == 48
+    // Coal glow bands <= 32 columns * 6 bands * 2 tris = 384 tris even at 5K.
+    assert (5120.0 / w_5k).ceil().to_u64() <= 32
+    // fire_step_for coarsens gently as triangle usage approaches budget.
+    assert raktui.fire_step_for(2.0, 1000, 8192) == 2.0
+    assert raktui.fire_step_for(2.0, 6000, 8192) > 2.5
+    assert raktui.fire_step_for(2.0, 7500, 8192) == 4.0
+}
+
+test "Brimstone forges icon buttons, segmented controls, and welded modal seams" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "brimstone", "brimstone", .Dark)?
+        t.motion = .Still
+        let app = ForgeApp { t, modal_open: true, floating_bulk: false, frosted_bulk: true }
+        let w = ui.Scene.open<Msg>(512u64, 800.0, 520.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Dark)
+        for _ in 0..4 {
+            let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_forge)
+            let _ = app.t.follow(w)
+            w.invalidate()
+        }
+        // Forged primary/danger icon buttons and molten segmented control emit fire triangles.
+        assert w.slab.v.decl.tris.len() > 20
+        // Forged modal renders the welded ember seam below its heading.
+        let seam = ui.key("page").child("dlg").child("across").child("down").child("window").child("mid").child("frame").child("box").child("rim").child("in").child("title").child("forge-seam")
+        assert w.rect_of(seam) is .Some(sr) && sr.w > 100.0 && sr.h >= 1.5
+    }
+}
+
+fn count_frost(t: raktui.Theme, floating: bool, frosted: bool) -> u64 {
+    let app = ForgeApp { t: t.clone(), modal_open: false, floating_bulk: floating, frosted_bulk: frosted }
+    let w = ui.Scene.open<Msg>(512u64, 720.0, 320.0)
+    w.prefer(.Instant)
+    let sh = ui.Window.headless(.Light)
+    for _ in 0..3 {
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_forge)
+        let _ = app.t.follow(w)
+        w.invalidate()
+    }
+    let n: u64 = 0
+    for q in sh.core.fb.quads { if (q.flags & ui.engine.QUAD_FROST) != 0u32 { n += 1 } }
+    n
+}
+
+test "floating bulk_action_bar emits native frosted backdrop quad unless disabled" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        t.motion = .Still
+        assert count_frost(t, true, true) == 1
+        assert count_frost(t, true, false) == 0
+        assert count_frost(t, false, true) == 0
+    }
+}
