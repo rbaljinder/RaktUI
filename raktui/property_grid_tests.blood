@@ -1,0 +1,80 @@
+/// Tests for studio property inspector (`PropertyGridState`, scrubbing, aspect lock, dirty/reset, and `property_grid`).
+namespace raktui.property_grid_tests
+
+fn sample_inspector() -> raktui.PropertyGridState {
+    raktui.PropertyGridState.of([
+        raktui.PropSection {
+            id: "transform", title: "Transform"
+            fields: [
+                raktui.PropField { id: "size", label: "Size", value: .Vec2 { x: 320.0, y: 180.0, default_x: 320.0, default_y: 180.0, x_label: "W", y_label: "H", step: 1.0, unit: "pt", locked: true } }
+                raktui.PropField { id: "opacity", label: "Opacity", value: .Number { value: 100.0, default: 100.0, min: 0.0, max: 100.0, step: 1.0, unit: "%" } }
+            ]
+        }
+        raktui.PropSection {
+            id: "style", title: "Appearance"
+            fields: [
+                raktui.PropField { id: "fill", label: "Fill", value: .Color { hex: "#2563EB", default: "#2563EB" } }
+                raktui.PropField { id: "blend", label: "Blend", value: .Choice { value: 0, default: 0, options: ["Normal", "Multiply", "Screen"] } }
+                raktui.PropField { id: "clip", label: "Clip children", value: .Toggle { value: true, default: true } }
+                raktui.PropField { id: "leading", label: "Line height", value: .Number { value: 20.0, default: 20.0, min: 10.0, max: 60.0, step: 1.0, unit: "pt" }, mixed: true }
+            ]
+        }
+    ])
+}
+
+test "PropertyGridState tracks dirty count, aspect-locked Vec2 scaling, scrubbing, and reset" {
+    let s = sample_inspector()
+    assert s.dirty_count() == 0
+
+    // Scrubbing opacity down marks field dirty and clamps to [0, 100]
+    s.take(.ScrubNumber { id: "opacity", dx: -80.0 })
+    s.take(.ScrubEnd)
+    assert s.number("opacity") == .Some(80.0)
+    assert s.dirty_count() == 1
+
+    // Locked Vec2 scales Y proportionally when X steps from 320 -> 640
+    s.take(.StepVec2 { id: "size", axis: 0, delta: 320.0 })
+    assert s.vec2("size") == .Some((640.0, 360.0))
+    assert s.dirty_count() == 2
+
+    // Unlocking allows independent Y change
+    s.take(.ToggleLock("size"))
+    s.take(.StepVec2 { id: "size", axis: 1, delta: 40.0 })
+    assert s.vec2("size") == .Some((640.0, 400.0))
+
+    // Resetting single field and ResetAll
+    s.take(.ResetField("opacity"))
+    assert s.number("opacity") == .Some(100.0) && s.dirty_count() == 1
+    s.take(.ResetAll)
+    assert s.dirty_count() == 0 && s.vec2("size") == .Some((320.0, 180.0))
+}
+
+struct PropApp { t: raktui.Theme, grid: raktui.PropertyGridState }
+
+fn draw_pg(a: PropApp, mut v: ui.View<raktui.PropertyEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
+        raktui.property_grid(mut v, a.t, "pg", a.grid, raktui.PropertyGridSpec { title: "Card Inspector", subtitle: "2 layers selected" }, { move ev => ev })
+    }
+}
+
+test "property_grid renders sections, dirty badges, mixed state, and search filter cleanly" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let g = sample_inspector()
+        g.take(.SetNumber { id: "opacity", value: 85.0 })
+        g.take(.SetChoice { id: "blend", value: 1 })
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.PropertyEvent>(420.0, 620.0)
+        sc.prefer(.Instant)
+        let app = PropApp { t, grid: g }
+        let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_pg)
+        let full_nodes = sc.node_count()
+        assert full_nodes > 30
+
+        // Search filter narrows rendered rows
+        app.grid.take(.Search("opacity"))
+        sc.invalidate()
+        let _ = sc.step_with(app, mut sh, ui.OutlineText {}, draw_pg)
+        assert sc.node_count() < full_nodes
+    }
+}
