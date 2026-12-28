@@ -1,0 +1,193 @@
+/// Tests for spreadsheet-grade data table features (column groups, cell range selection + live stats,
+/// column facet & numeric range filters) and optional look-native micro-shaders.
+namespace raktui.spreadsheet_tests
+
+fn sample_columns() -> Vec<raktui.TableColumn> {
+    [
+        raktui.TableColumn { label: "ID", mono: true, group: "Identity" }
+        raktui.TableColumn { label: "Stage", group: "Operations" }
+        raktui.TableColumn { label: "Units", align: .Right, group: "Operations" }
+    ]
+}
+
+fn sample_stage(row: u64) -> str {
+    match row {
+        0 => "Open"
+        1 => "Planned"
+        2 => "Open"
+        3 => "Done"
+        _ => "Open"
+    }
+}
+
+fn sample_units(row: u64) -> f64 {
+    match row {
+        0 => 10.0
+        1 => 25.0
+        2 => 40.0
+        3 => 15.0
+        _ => 30.0
+    }
+}
+
+fn sample_value(row: u64, col: u64) -> raktui.TableValue {
+    match col {
+        0 => .Number((row + 1).to_f64())
+        1 => .Text(sample_stage(row))
+        _ => .Number(sample_units(row))
+    }
+}
+
+fn sample_cell(row: u64, col: u64) -> raktui.TableCell {
+    match col {
+        0 => .Text("DR-${row + 1}")
+        1 => .Text(sample_stage(row))
+        _ => .Text("${sample_units(row).to_u64()}")
+    }
+}
+
+test "table_column_facets collects distinct values with live counts" {
+    let facets = raktui.table_column_facets(5, 1) { row, col => sample_value(row, col) }
+    assert facets.len() == 3
+    assert facets[0].value == "Open" && facets[0].count == 3
+    assert facets[1].value == "Planned" && facets[1].count == 1
+    assert facets[2].value == "Done" && facets[2].count == 1
+}
+
+test "table_apply_filters combines multi-select facets and numeric range bounds" {
+    let f_stage = raktui.ColumnFilter { col: 1 }
+    assert !f_stage.active()
+    let _ = f_stage.take(.Toggle { value: "Open" })
+    assert f_stage.active()
+    assert f_stage.allowed.len() == 1
+
+    let f_units = raktui.ColumnFilter { col: 2 }
+    let _ = f_units.take(.Min { text: "20" })
+    let _ = f_units.take(.Max { text: "40" })
+    assert f_units.min == .Some(20.0)
+    assert f_units.max == .Some(40.0)
+
+    let kept = raktui.table_apply_filters(5, [f_stage.clone(), f_units.clone()]) { row, col => sample_value(row, col) }
+    // Rows with Stage == "Open" are 0 (10), 2 (40), 4 (30); within [20, 40] -> rows 2 and 4.
+    assert kept.len() == 2
+    assert kept[0] == 2 && kept[1] == 4
+
+    // Clear restores all rows.
+    let _ = f_stage.take(.Clear)
+    let _ = f_units.take(.Clear)
+    assert !f_stage.active() && !f_units.active()
+    let all = raktui.table_apply_filters(5, [f_stage, f_units]) { row, col => sample_value(row, col) }
+    assert all.len() == 5
+}
+
+test "spreadsheet range selection computes live Count, Sum, Avg, Min, Max" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "ledger", "emerald", .Light)?
+        let cols = sample_columns()
+        let spec = raktui.TableSpec { label: "Sheet", range_select: true }
+        let st = raktui.TableState {}
+        st.arrange(t, 5, spec, { row, col => sample_value(row, col) }, { _ => "" })
+
+        // Pick (row 3, col 2) then extend backwards to (row 1, col 2) -> units 25, 40, 15.
+        let _ = st.take(cols, spec, .RangePick { row: 3, col: 2, extend: false })
+        let _ = st.take(cols, spec, .RangePick { row: 1, col: 2, extend: true })
+        st.arrange(t, 5, spec, { row, col => sample_value(row, col) }, { _ => "" })
+
+        assert st.range is .Some(r) && r.contains(2, 2) && !r.contains(0, 2)
+        assert st.stats.count == 3
+        assert st.stats.numeric == 3
+        assert (st.stats.sum - 80.0).abs() < 1.0e-6
+        assert (st.stats.min - 15.0).abs() < 1.0e-6
+        assert (st.stats.max - 40.0).abs() < 1.0e-6
+        assert (st.stats.avg() - 80.0 / 3.0).abs() < 1.0e-6
+
+        // Range spanning text + numeric columns counts all cells, aggregates numeric ones only.
+        let _ = st.take(cols, spec, .RangePick { row: 0, col: 1, extend: false })
+        let _ = st.take(cols, spec, .RangePick { row: 1, col: 2, extend: true })
+        st.arrange(t, 5, spec, { row, col => sample_value(row, col) }, { _ => "" })
+        assert st.stats.count == 4
+        assert st.stats.numeric == 2
+        assert (st.stats.sum - 35.0).abs() < 1.0e-6
+
+        let _ = st.take(cols, spec, .RangeClear)
+        assert st.range is .None && st.stats.count == 0
+    }
+}
+
+struct SheetApp {
+    t: raktui.Theme
+    st: raktui.TableState
+}
+
+enum SheetMsg { Ev(raktui.TableEvent) }
+
+impl ui.App<SheetMsg> for SheetApp {
+    fn draw(a: SheetApp, mut v: ui.View<SheetMsg>) {
+        let spec = raktui.TableSpec { label: "Sheet", range_select: true }
+        raktui.data_table(mut v, a.t, "t", sample_columns(), a.st, spec, { row, col => sample_cell(row, col) }, { move ev => .Ev(move ev) }) { _, move _ => }
+    }
+    fn on(mut _a: SheetApp, _msg: SheetMsg, mut _cmds: ui.Cmds<SheetMsg>) {}
+}
+
+test "data_table renders column-group super-header and live range bar" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "ledger", "emerald", .Light)?
+        let st = raktui.TableState { range: .Some(raktui.TableRange { r0: 0, c0: 2, r1: 2, c1: 2 }) }
+        let spec = raktui.TableSpec { label: "Sheet", range_select: true }
+        st.arrange(t, 5, spec, { row, col => sample_value(row, col) }, { _ => "" })
+
+        let app = SheetApp { t, st }
+        let w = ui.Scene.new<SheetMsg>(800.0, 480.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+        let _ = app.t.follow(w)
+        w.invalidate()
+        let _ = w.step(app, mut sh, ui.OutlineText {})
+
+        let surf_in = ui.Id.root().child("t").child("wrap").child("surface").child("in")
+        let gh = surf_in.child("grid").child("all").child("group-head")
+        let rb = surf_in.child("range-bar")
+        assert w.slab.v.decl.find(gh) is .Some(_)
+        assert w.slab.v.decl.find(rb) is .Some(_)
+        let _ = app.t.follow(w)
+        let .Some((_, gh_h)) = app.t.size_of(gh) else { assert false }
+        let .Some((_, rb_h)) = app.t.size_of(rb) else { assert false }
+        assert gh_h >= 24.0
+        assert rb_h >= 24.0
+    }
+}
+
+test "look micro-shader manner fields roundtrip and respect effects & Still gating" {
+    let m = raktui.Manner { grain: 0.140625, parallax: 0.015625, ink_bleed: 0.21875 }
+    let encoded = m.written()
+    let back = raktui.Manner.read(encoded)
+    assert (back.grain - 0.140625).abs() < 1.0e-4
+    assert (back.parallax - 0.015625).abs() < 1.0e-4
+    assert (back.ink_bleed - 0.21875).abs() < 1.0e-4
+
+    provide { std.sys.Host } {
+        let riso = raktui.Theme.load("assets", "riso", "cobalt", .Light)?
+        assert riso.manner.grain > 0.1
+        let bp = raktui.Theme.load("assets", "blueprint", "cobalt", .Light)?
+        assert bp.manner.parallax > 0.0
+        let blood = raktui.Theme.load("assets", "blood", "crimson", .Dark)?
+        assert blood.manner.ink_bleed > 0.15
+
+        // Effects active by default -> ink_bleed_shadow returns Some on hover.
+        assert blood.effects_active()
+        assert raktui.ink_bleed_shadow(blood, true) is .Some(_)
+        assert raktui.ink_bleed_shadow(blood, false) is .None
+
+        // Disabling effects gates micro-shaders cleanly.
+        blood.set_effects(false)
+        assert !blood.effects_active()
+        assert raktui.ink_bleed_shadow(blood, true) is .None
+
+        // Re-enabling under reduced motion (.Still) keeps dynamic effects off.
+        blood.set_effects(true)
+        blood.motion = .Still
+        assert !blood.effects_active()
+        assert raktui.ink_bleed_shadow(blood, true) is .None
+    }
+}
