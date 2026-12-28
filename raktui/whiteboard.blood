@@ -320,6 +320,18 @@ fn WhiteboardState.settle(mut s: WhiteboardState, at: EaselPlace) {
     if s.fresh { s.fresh = false; s.easel.act(.Whole) }
 }
 
+/// A remote collaborator currently active on the whiteboard: live sheet cursor and selected shape IDs.
+pub struct WhiteboardPeer {
+    pub id: str
+    pub name: str
+    /// Palette hue index (1..6) used for this collaborator's cursor, badge, and selection outlines.
+    pub hue: u64 = 1
+    /// Live pointer position in board/sheet coordinates, if active on the canvas.
+    pub cursor: Option<raktui.easel.Pt> = .None
+    /// IDs of shapes currently selected by this collaborator.
+    pub selected: Vec<u64> = []
+}
+
 pub struct WhiteboardSpec {
     /// What it is called, for who cannot see it.
     pub name: str = ""
@@ -339,6 +351,8 @@ pub struct WhiteboardSpec {
     pub now: str = ""
     /// Who can be called by name in a comment, with an `@`.
     pub names: Vec<str> = []
+    /// Remote collaborators currently present on the board (live cursors and selection outlines).
+    pub peers: Vec<WhiteboardPeer> = []
 }
 
 const EASEL_SHEET: str = "board-sheet"
@@ -421,6 +435,7 @@ fn easel_all<Msg: std.Clone + std.Storable>(
     if way is .Some(w) { easel_shapes(mut v, t, w, at.room, ground) } else { easel_shapes(mut v, t, e, at.room, ground) }
     v.end(move ink)
     if !spec.read_only && shown is .None { if way is .Some(w) { easel_marks(mut v, t, w, ground) } else { easel_marks(mut v, t, e, ground) } }
+    if spec.peers.len() > 0 && shown is .None { if way is .Some(w) { easel_peers(mut v, t, w, spec.peers) } else { easel_peers(mut v, t, e, spec.peers) } }
     if e.writing != 0 { easel_typing(mut v, t, state, at, ground, on) }
     v.end(move sheet)
     v.on_input { move ev => easel_heard(state, spec, at, ev, on) }
@@ -430,11 +445,111 @@ fn easel_all<Msg: std.Clone + std.Storable>(
     if shown is .Some((ix, _)) { easel_showing(mut v, t, ix, state.easel.sheet.slides().len(), at, on) } else {
         if way is .Some(w) { easel_pins(mut v, t, w, spec, at, on) } else { easel_pins(mut v, t, e, spec, at, on) }
         easel_head(mut v, t, e, spec, at, on, above)
+        if spec.peers.len() > 0 { easel_peer_bar(mut v, t, spec.peers) }
         if t.live.held == at.root { easel_welcome(mut v, t, at.room) }
         easel_foot(mut v, t, state, e, spec, at, on)
         easel_card(mut v, t, state, e, spec, at, on)
     }
     v.end(move all)
+}
+
+/// Maps a collaborator hue index (1..6) onto a crisp, readable presence color.
+fn easel_peer_color(t: raktui.Theme, hue: u64) -> ui.Color {
+    let dark = t.mode == .Dark
+    match hue % 6 {
+        0 => if dark { ui.Color.from_rgb(0x60a5fa, 1.0) } else { ui.Color.from_rgb(0x2563eb, 1.0) }
+        1 => if dark { ui.Color.from_rgb(0xf472b6, 1.0) } else { ui.Color.from_rgb(0xdb2777, 1.0) }
+        2 => if dark { ui.Color.from_rgb(0x34d399, 1.0) } else { ui.Color.from_rgb(0x059669, 1.0) }
+        3 => if dark { ui.Color.from_rgb(0xfbbf24, 1.0) } else { ui.Color.from_rgb(0xd97706, 1.0) }
+        4 => if dark { ui.Color.from_rgb(0xa78bfa, 1.0) } else { ui.Color.from_rgb(0x7c3aed, 1.0) }
+        _ => if dark { ui.Color.from_rgb(0x38bdf8, 1.0) } else { ui.Color.from_rgb(0x0284c7, 1.0) }
+    }
+}
+
+/// Renders remote collaborators' shape selection outlines and live sheet cursors.
+fn easel_peers<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, e: raktui.easel.Easel, peers: [WhiteboardPeer]) {
+    let font_p = t.text(.Xs, .Semibold)
+    v.stack("peers", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.decorative()
+        // 1. Collaborator selection outlines and corner tags.
+        for pi in 0..peers.len() {
+            let peer = peers[pi]
+            let color = easel_peer_color(t, peer.hue)
+            for sid in peer.selected {
+                let .Some(si) = e.sheet.find(sid) else { continue }
+                let x = e.sheet.shapes[si]
+                let q = e.sheet.area(x)
+                let at = e.on_screen(raktui.easel.Pt { x: q.x, y: q.y })
+                let sw = q.w * e.zoom
+                let sh = q.h * e.zoom
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(at.x - 4.0, at.y - 4.0, sw + 8.0, sh + 8.0)
+                    fill: color.with_alpha(0.05)
+                    radius: 5.0
+                    border_w: 2.0
+                    border_color: color
+                })
+                let tag_y = ui.nonneg_f32(at.y - 24.0)
+                let tag_x = ui.nonneg_f32(at.x - 4.0)
+                let pill_st = v.style(ui.Style { bg: .Some(color), radius: 4.0 })
+                v.stack("sel-$pi-$sid", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: tag_x, top: tag_y, right: 0.0, bottom: 0.0 } }) { v =>
+                    v.row("tag", ui.Box { style: pill_st, w: .Hug, h: .Fixed { pt: 18.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { v =>
+                        raktui.text_in(mut v, "who", font_p, peer.name, .Hug, ui.Color.from_rgb(0xffffff, 1.0))
+                    }
+                }
+            }
+        }
+        // 2. Live collaborator cursors with directional pointer arrows and name pills.
+        for pi in 0..peers.len() {
+            let peer = peers[pi]
+            let .Some(pt) = peer.cursor else { continue }
+            let sc = e.on_screen(pt)
+            if sc.x < -20.0 || sc.y < -20.0 || sc.x > e.room.x + 20.0 || sc.y > e.room.y + 20.0 { continue }
+            let color = easel_peer_color(t, peer.hue)
+            let cx = ui.nonneg_f32(sc.x)
+            let cy = ui.nonneg_f32(sc.y)
+            let pill_st = v.style(ui.Style { bg: .Some(color), radius: 10.0, border_w: 1.0, border: .Some(ui.Color.from_rgb(0xffffff, 0.85)) })
+            v.stack("cur-$pi", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: cx, top: cy, right: 0.0, bottom: 0.0 } }) { v =>
+                v.canvas_static("ptr", ui.Size { w: 16.0, h: 18.0 }) { c =>
+                    let tip = ui.canvas.Pt.new(1.0, 1.0)
+                    let left = ui.canvas.Pt.new(2.0, 14.5)
+                    let mid = ui.canvas.Pt.new(6.0, 10.5)
+                    let right = ui.canvas.Pt.new(12.5, 10.0)
+                    c.tri_solid(tip, left, mid, color, 0u32)
+                    c.tri_solid(tip, mid, right, color, 0u32)
+                    let rim = ui.canvas.StrokeStyle { width: 1.2, ink: ui.Color.from_rgb(0xffffff, 0.92), caps: ui.CAP_ROUND }
+                    c.line(tip, left, rim)
+                    c.line(left, mid, rim)
+                    c.line(mid, right, rim)
+                    c.line(right, tip, rim)
+                }
+                v.row("pill-wrap", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: 12.0, top: 12.0, right: 0.0, bottom: 0.0 } }) { v =>
+                    v.row("pill", ui.Box { style: pill_st, w: .Hug, h: .Fixed { pt: 20.0 }, align: .Center, pad: ui.Insets.xy(7.0, 0.0) }) { v =>
+                        raktui.text_in(mut v, "name", font_p, peer.name, .Hug, ui.Color.from_rgb(0xffffff, 1.0))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Compact collaborator presence strip displayed near the top-right edge of the board.
+fn easel_peer_bar<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, peers: [WhiteboardPeer]) {
+    let font_p = t.text(.Xs, .Medium)
+    v.row("peer-bar", ui.Box { w: .Fill, h: .Hug, justify: .End, pad: ui.Insets { left: 16.0, top: 68.0, right: 16.0, bottom: 0.0 } }) { v =>
+        let d = easel_bar_open(mut v, t, "active", t.say("Collaborators"))
+        v.row("list", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center, pad: ui.Insets.xy(8.0, 4.0) }) { v =>
+            for i in 0..peers.len() {
+                let p = peers[i]
+                let dot = v.style(ui.Style { bg: .Some(easel_peer_color(t, p.hue)), radius: 4.0 })
+                v.row_ix(i, ui.Box { w: .Hug, h: .Hug, gap: 4.0, align: .Center }) { v =>
+                    v.rect("dot", ui.Box { style: dot, w: .Fixed { pt: 8.0 }, h: .Fixed { pt: 8.0 } })
+                    raktui.text_in(mut v, "who", font_p, p.name, .Hug, t.ink())
+                }
+            }
+        }
+        easel_bar_close(mut v, t, move d)
+    }
 }
 
 /// While files are held over it: they may be let go.

@@ -77,6 +77,8 @@ pub enum Act {
     Zoom(i64)
     /// Shows everything.
     Whole
+    /// Sets snap-to-grid spacing in sheet points (0 disables grid snapping).
+    SnapGrid(f32)
 }
 
 pub struct Easel {
@@ -104,8 +106,10 @@ pub struct Easel {
     carried: Option<Carried> = .None
     /// The side of a shape whose dot the arrow comes from that is being drawn.
     priv side: Option<Side> = .None
-    /// Where things line up while something is moved.
+    /// Where things line up while something is moved or resized.
     guides: Vec<(Pt, Pt)> = []
+    /// Optional snap-to-grid step in sheet points (0 disables grid snapping).
+    grid_snap: f32 = 0.0
     /// How near is near enough to take hold of something: more for a finger.
     reach: f32 = 6.0
     /// How large the window shows it.
@@ -390,6 +394,7 @@ pub fn Easel.act(mut e: Easel, move what: Act) {
             let mid = a.middle()
             e.at = Pt { x: mid.x - e.room.x / 2.0 / e.zoom, y: mid.y - (e.room.y - 40.0) / 2.0 / e.zoom }
         }
+        .SnapGrid(step) => { e.grid_snap = if step > 0.0 { step } else { 0.0 } }
     }
 }
 
@@ -698,6 +703,7 @@ priv fn Easel.moves(mut e: Easel, at: Pt, shift: bool, opt: bool) {
                 let w = more(more(std.f32.abs(p.x - still.x), std.f32.abs(p.y - still.y) / more(ratio, 0.001)), 16.0)
                 Pt { x: still.x + (if p.x < still.x { -w } else { w }), y: still.y + (if p.y < still.y { -w * ratio } else { w * ratio }) }
             }
+            if !opt && !e.sheet.shapes[i].kind.shown() { to = e.sized_to(id, still, to, 6.0 / e.zoom) } else { e.guides = [] }
             e.put_in(i, between(still, to))
         }
         .Stretch { corner, start } => {
@@ -811,7 +817,41 @@ priv fn Easel.stretch(mut e: Easel, corner: u64, p: Pt, shift: bool) {
     }
 }
 
-/// `by`, a little changed if what moves then lines up with something else, edge to edge or middle to middle.
+/// Snaps `p` to the active grid step when `grid_snap > 0.0`.
+pub fn Easel.snap_pt(e: Easel, p: Pt) -> Pt {
+    if !(e.grid_snap > 0.0) { return p }
+    Pt { x: std.f32.round(p.x / e.grid_snap) * e.grid_snap, y: std.f32.round(p.y / e.grid_snap) * e.grid_snap }
+}
+
+/// Snaps a dragged resize corner `to` against nearby shape edges/centers (or `grid_snap`), populating `e.guides`.
+priv fn Easel.sized_to(mut e: Easel, id: u64, still: Pt, to: Pt, reach: f32) -> Pt {
+    e.guides = []
+    let (nx, ny, bx, by) = (to.x, to.y, reach, reach)
+    let (on_x, on_y): (Option<(f32, Area)>, Option<(f32, Area)>) = (.None, .None)
+    for x in e.sheet.shapes {
+        if x.id == id || !x.kind.holds() { continue }
+        let o = x.room()
+        for its in [o.x, o.x + o.w / 2.0, o.x + o.w] {
+            let d = std.f32.abs(its - to.x)
+            if d < bx { bx = d; nx = its; on_x = .Some((its, o)) }
+        }
+        for its in [o.y, o.y + o.h / 2.0, o.y + o.h] {
+            let d = std.f32.abs(its - to.y)
+            if d < by { by = d; ny = its; on_y = .Some((its, o)) }
+        }
+    }
+    if e.grid_snap > 0.0 {
+        if on_x.is_none() { nx = std.f32.round(nx / e.grid_snap) * e.grid_snap }
+        if on_y.is_none() { ny = std.f32.round(ny / e.grid_snap) * e.grid_snap }
+    }
+    let now = between(still, Pt { x: nx, y: ny })
+    if on_x is .Some((x, o)) { let u = now.with(o); e.guides.push((Pt { x, y: u.y }, Pt { x, y: u.y + u.h })) }
+    if on_y is .Some((y, o)) { let u = now.with(o); e.guides.push((Pt { x: u.x, y }, Pt { x: u.x + u.w, y })) }
+    Pt { x: nx, y: ny }
+}
+
+/// `by`, a little changed if what moves then lines up with something else, edge to edge or middle to middle,
+/// or snaps to `grid_snap` on axes without a shape alignment guide.
 priv fn Easel.lined_up(mut e: Easel, by: Pt, reach: f32) -> Pt {
     e.guides = []
     let .Some(a) = e.sheet.around(e.picked) else { return by }
@@ -830,6 +870,10 @@ priv fn Easel.lined_up(mut e: Easel, by: Pt, reach: f32) -> Pt {
         }
     }
     let to = Pt { x: by.x + dx, y: by.y + dy }
+    if e.grid_snap > 0.0 {
+        if on_x.is_none() { to.x = std.f32.round((a.x + to.x) / e.grid_snap) * e.grid_snap - a.x }
+        if on_y.is_none() { to.y = std.f32.round((a.y + to.y) / e.grid_snap) * e.grid_snap - a.y }
+    }
     let now = Area { x: a.x + to.x, y: a.y + to.y, w: a.w, h: a.h }
     if on_x is .Some((x, o)) { let u = now.with(o); e.guides.push((Pt { x, y: u.y }, Pt { x, y: u.y + u.h })) }
     if on_y is .Some((y, o)) { let u = now.with(o); e.guides.push((Pt { x: u.x, y }, Pt { x: u.x + u.w, y })) }
