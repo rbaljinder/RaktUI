@@ -1,0 +1,1106 @@
+/// Procedural GPU gradient and surface textures: orthogonal `Color × Shape × Surface` fields
+/// rendered natively with RaktUI's vertex-colored triangle meshes and vector overlays.
+/// Zero-cost solid fallback when `!t.effects`; animations freeze cleanly under `Motion.Still`.
+namespace raktui
+
+/// Color harmony rule for deriving a 5-stop palette (`bg` + 4 stops) from a base seed color or active theme.
+@derive(Copy, Eq, Show)
+pub enum TextureHarmony { Monochromatic, Analogous, Complementary, Accent }
+
+/// Spatial color field geometry before surface perturbation.
+@derive(Copy, Eq, Show)
+pub enum GradientShape { Linear, Radial, Mesh, Ribbon }
+
+/// Tactile/optical surface finish layered onto or refracting the base color field.
+@derive(Copy, Eq, Show)
+pub enum SurfaceTexture {
+    Clean
+    RibbedGlass
+    Smoke
+    LiquidMetal
+    Halftone
+    Dither
+    Pixel
+    Thread
+    Grain
+    Silk
+}
+
+/// Complete orthogonal specification for a procedural textured surface.
+@derive(Eq, Show)
+pub struct TextureSpec {
+    pub shape: GradientShape = .Mesh
+    pub surface: SurfaceTexture = .RibbedGlass
+    pub harmony: TextureHarmony = .Analogous
+    /// Pattern scale / density (`0.5..2.5`; default `1.0`).
+    pub scale: f32 = 1.0
+    /// Surface finish intensity (`0.0..1.0`; `0.0` renders clean base field).
+    pub strength: f32 = 0.65
+    /// Gentle ambient animation speed (`0.0..2.5`; frozen when `0.0` or `t.motion == .Still`).
+    pub speed: f32 = 0.0
+    /// Deterministic seed controlling angle, blob anchors, and hue offset (also driven by `shuffle`).
+    pub seed: u64 = 1
+    /// Optional explicit hex stops `[bg, c1, c2, c3, c4]` overriding theme harmony derivation when length >= 5.
+    pub custom_stops: Vec<u32> = []
+    /// Corner rounding in points when used with `textured_box` or `texture_field`.
+    pub radius: f32 = 12.0
+    /// Optional contrast scrim alpha (`0.0..0.85`) painted between texture and foreground content in `textured_box`.
+    pub scrim: f32 = 0.0
+}
+
+pub fn TextureHarmony.label(h: TextureHarmony) -> str {
+    match h {
+        .Monochromatic => "Monochromatic"
+        .Analogous => "Analogous"
+        .Complementary => "Complementary"
+        .Accent => "Accent"
+    }
+}
+
+pub fn TextureHarmony.all() -> Vec<TextureHarmony> { [.Monochromatic, .Analogous, .Complementary, .Accent] }
+
+pub fn GradientShape.label(s: GradientShape) -> str {
+    match s { .Linear => "Linear", .Radial => "Radial", .Mesh => "Mesh", .Ribbon => "Ribbon" }
+}
+
+pub fn GradientShape.all() -> Vec<GradientShape> { [.Linear, .Radial, .Mesh, .Ribbon] }
+
+pub fn SurfaceTexture.label(s: SurfaceTexture) -> str {
+    match s {
+        .Clean => "Clean"
+        .RibbedGlass => "Ribbed glass"
+        .Smoke => "Smoke"
+        .LiquidMetal => "Liquid metal"
+        .Halftone => "Halftone"
+        .Dither => "Dither"
+        .Pixel => "Pixel"
+        .Thread => "Thread"
+        .Grain => "Grain"
+        .Silk => "Silk"
+    }
+}
+
+/// Lowercase serialization token used in `Manner.texture` and `.rakt` files.
+pub fn SurfaceTexture.slug(s: SurfaceTexture) -> str {
+    match s {
+        .Clean => "clean"
+        .RibbedGlass => "ribbed"
+        .Smoke => "smoke"
+        .LiquidMetal => "metal"
+        .Halftone => "halftone"
+        .Dither => "dither"
+        .Pixel => "pixel"
+        .Thread => "thread"
+        .Grain => "grain"
+        .Silk => "silk"
+    }
+}
+
+/// Parses a `Manner.texture` token back into `SurfaceTexture`.
+pub fn SurfaceTexture.parse(word: str) -> Option<SurfaceTexture> {
+    match word[..] {
+        "clean" => .Some(.Clean)
+        "ribbed" | "ribbed_glass" | "ribbed-glass" => .Some(.RibbedGlass)
+        "smoke" => .Some(.Smoke)
+        "metal" | "liquid_metal" | "liquid-metal" => .Some(.LiquidMetal)
+        "halftone" => .Some(.Halftone)
+        "dither" => .Some(.Dither)
+        "pixel" => .Some(.Pixel)
+        "thread" => .Some(.Thread)
+        "grain" => .Some(.Grain)
+        "silk" => .Some(.Silk)
+        _ => .None
+    }
+}
+
+pub fn SurfaceTexture.all() -> Vec<SurfaceTexture> {
+    [.RibbedGlass, .Smoke, .LiquidMetal, .Halftone, .Dither, .Pixel, .Thread, .Grain, .Silk, .Clean]
+}
+
+pub fn TextureSpec.with_surface(s: TextureSpec, surface: SurfaceTexture) -> TextureSpec {
+    TextureSpec { surface, ..s.clone() }
+}
+
+pub fn TextureSpec.with_shape(s: TextureSpec, shape: GradientShape) -> TextureSpec {
+    TextureSpec { shape, ..s.clone() }
+}
+
+pub fn TextureSpec.with_harmony(s: TextureSpec, harmony: TextureHarmony) -> TextureSpec {
+    TextureSpec { harmony, ..s.clone() }
+}
+
+pub fn TextureSpec.with_scale(s: TextureSpec, scale: f32) -> TextureSpec {
+    TextureSpec { scale: tex_clamp(scale, 0.5, 2.5), ..s.clone() }
+}
+
+pub fn TextureSpec.with_strength(s: TextureSpec, strength: f32) -> TextureSpec {
+    TextureSpec { strength: tex_clamp(strength, 0.0, 1.0), ..s.clone() }
+}
+
+pub fn TextureSpec.with_speed(s: TextureSpec, speed: f32) -> TextureSpec {
+    TextureSpec { speed: tex_clamp(speed, 0.0, 2.5), ..s.clone() }
+}
+
+pub fn TextureSpec.with_radius(s: TextureSpec, radius: f32) -> TextureSpec {
+    TextureSpec { radius: std.f32.max(0.0, radius), ..s.clone() }
+}
+
+pub fn TextureSpec.with_scrim(s: TextureSpec, scrim: f32) -> TextureSpec {
+    TextureSpec { scrim: tex_clamp(scrim, 0.0, 0.85), ..s.clone() }
+}
+
+/// Curated palette + shape + surface presets ready for one-line use.
+pub fn TextureSpec.preset(name: str) -> TextureSpec {
+    match name[..] {
+        "cobalt-glass" => TextureSpec {
+            shape: .Mesh, surface: .RibbedGlass, harmony: .Analogous, scale: 1.15, strength: 0.72, seed: 3
+            custom_stops: [0x091326, 0x164488, 0x2a7fff, 0x62b6ff, 0xd4ecff]
+        }
+        "ember-silk" => TextureSpec {
+            shape: .Ribbon, surface: .Silk, harmony: .Analogous, scale: 1.1, strength: 0.75, seed: 7
+            custom_stops: [0x1c0b12, 0x7c1d32, 0xd9483b, 0xf29f4b, 0xffe2b3]
+        }
+        "chrome-mercury" => TextureSpec {
+            shape: .Mesh, surface: .LiquidMetal, harmony: .Monochromatic, scale: 1.25, strength: 0.82, seed: 11
+            custom_stops: [0x0b0f17, 0x263246, 0x5c7194, 0xa8bbd4, 0xf0f6ff]
+        }
+        "riso-halftone" => TextureSpec {
+            shape: .Radial, surface: .Halftone, harmony: .Complementary, scale: 1.0, strength: 0.7, seed: 5
+            custom_stops: [0xf7f2e8, 0xe85d4a, 0xf2b144, 0x2b6cb0, 0x1e3a5f]
+        }
+        "noir-dither" => TextureSpec {
+            shape: .Linear, surface: .Dither, harmony: .Accent, scale: 1.1, strength: 0.85, seed: 9
+            custom_stops: [0x0c0e14, 0x1e2942, 0x3b66b8, 0x72b6ff, 0xf4f7ff]
+        }
+        "linen-grain" => TextureSpec {
+            shape: .Linear, surface: .Thread, harmony: .Monochromatic, scale: 1.2, strength: 0.55, seed: 2
+            custom_stops: [0xf5f1e8, 0xe9e1d2, 0xd8cbb6, 0xc3b39a, 0x9b886c]
+        }
+        "velvet-smoke" => TextureSpec {
+            shape: .Mesh, surface: .Smoke, harmony: .Complementary, scale: 1.2, strength: 0.78, seed: 14
+            custom_stops: [0x0f1224, 0x35256b, 0x6b3fa0, 0x1d8a8a, 0x8be9d9]
+        }
+        _ => TextureSpec {}
+    }
+}
+
+/// Generates a fresh, deterministic combination of harmony, shape, surface, and curated palette stops.
+pub fn TextureSpec.shuffle(s: TextureSpec, next_seed: u64) -> TextureSpec {
+    let h = tex_hash_u64(next_seed * 2654435761 + 17)
+    let harmonies = TextureHarmony.all()
+    let shapes = GradientShape.all()
+    let surfaces = SurfaceTexture.all()
+    let palettes: Vec<Vec<u32>> = [
+        [0x091326, 0x164488, 0x2a7fff, 0x62b6ff, 0xd4ecff]
+        [0x1a0b16, 0x6e1e49, 0xd9483b, 0xf29f4b, 0xffe5b8]
+        [0x0a1c1a, 0x124e4a, 0x1d8a7e, 0x5fd4b8, 0xd6fff2]
+        [0x120f24, 0x3b287a, 0x7c4dff, 0xe066c4, 0xffd1f0]
+        [0x0b0f17, 0x27344a, 0x5c7194, 0xa8bbd4, 0xf0f6ff]
+        [0xf5efe6, 0xe85d4a, 0xf2b144, 0x2b6cb0, 0x1d3557]
+        [0x17120c, 0x593c1f, 0xb8762e, 0xe6b450, 0xfff0c2]
+    ]
+    let p_idx = (h / 7) % palettes.len()
+    let sc = 0.8 + ((h % 13).to_f32() / 12.0) * 1.1
+    let st = 0.55 + (((h / 19) % 10).to_f32() / 9.0) * 0.35
+    TextureSpec {
+        shape: shapes[(h / 3) % shapes.len()]
+        surface: surfaces[(h / 11) % (surfaces.len() - 1)]
+        harmony: harmonies[h % harmonies.len()]
+        scale: sc
+        strength: st
+        speed: s.speed
+        seed: next_seed
+        custom_stops: palettes[p_idx].clone()
+        radius: s.radius
+        scrim: s.scrim
+    }
+}
+
+/// Emits copy-pasteable Blood code reproducing this `TextureSpec`.
+pub fn TextureSpec.to_blood(s: TextureSpec) -> str {
+    let sh = match s.shape { .Linear => ".Linear", .Radial => ".Radial", .Mesh => ".Mesh", .Ribbon => ".Ribbon" }
+    let sf = match s.surface {
+        .Clean => ".Clean", .RibbedGlass => ".RibbedGlass", .Smoke => ".Smoke", .LiquidMetal => ".LiquidMetal"
+        .Halftone => ".Halftone", .Dither => ".Dither", .Pixel => ".Pixel", .Thread => ".Thread"
+        .Grain => ".Grain", .Silk => ".Silk"
+    }
+    let hm = match s.harmony {
+        .Monochromatic => ".Monochromatic", .Analogous => ".Analogous"
+        .Complementary => ".Complementary", .Accent => ".Accent"
+    }
+    let sc = tex_fmt_1dp(s.scale)
+    let st = tex_fmt_1dp(s.strength)
+    "raktui.TextureSpec { shape: $sh, surface: $sf, harmony: $hm, scale: $sc, strength: $st, seed: ${s.seed} }"
+}
+
+/// Emits a compact natural-language design prompt describing this texture (for AI/design handoff).
+pub fn TextureSpec.to_prompt(s: TextureSpec) -> str {
+    let sc = tex_fmt_1dp(s.scale)
+    let st = "${(s.strength * 100.0 + 0.5).to_u64()}%"
+    "${s.harmony.label()} ${s.shape.label()} gradient with ${s.surface.label()} surface finish (scale $sc, strength $st)."
+}
+
+/// Resolves 5 concrete RGBA stops `[bg, c1, c2, c3, c4]` from either `spec.custom_stops` or the active `Theme` + harmony.
+pub fn texture_palette(t: raktui.Theme, spec: TextureSpec) -> [ui.Color; 5] {
+    if spec.custom_stops.len() >= 5 {
+        return [
+            ui.Color.from_rgb(spec.custom_stops[0], 1.0)
+            ui.Color.from_rgb(spec.custom_stops[1], 1.0)
+            ui.Color.from_rgb(spec.custom_stops[2], 1.0)
+            ui.Color.from_rgb(spec.custom_stops[3], 1.0)
+            ui.Color.from_rgb(spec.custom_stops[4], 1.0)
+        ]
+    }
+    let dark = t.mode == .Dark
+    let accent = t.accent()
+    let (h0, s0, l0) = rgb_to_hsl(accent)
+    let seed_shift = ((spec.seed % 12).to_f32() - 6.0) * 8.0
+    let h = tex_wrap_deg(h0 + seed_shift)
+    let sat = tex_clamp(std.f32.max(0.45, s0), 0.35, 0.92)
+    let bg_l = if dark { 0.08 } else { 0.94 }
+    let bg = hsl_to_rgb(h, sat * 0.35, bg_l)
+    match spec.harmony {
+        .Monochromatic => [
+            bg
+            hsl_to_rgb(h, sat * 0.78, if dark { 0.22 } else { 0.78 })
+            hsl_to_rgb(h, sat * 0.92, if dark { 0.42 } else { 0.56 })
+            hsl_to_rgb(h, sat * 0.85, if dark { 0.62 } else { 0.38 })
+            hsl_to_rgb(h, sat * 0.65, if dark { 0.84 } else { 0.22 })
+        ]
+        .Analogous => [
+            bg
+            hsl_to_rgb(tex_wrap_deg(h - 28.0), sat * 0.85, if dark { 0.30 } else { 0.66 })
+            hsl_to_rgb(h, sat, 0.52)
+            hsl_to_rgb(tex_wrap_deg(h + 28.0), sat * 0.92, if dark { 0.60 } else { 0.46 })
+            hsl_to_rgb(tex_wrap_deg(h + 52.0), sat * 0.78, if dark { 0.78 } else { 0.32 })
+        ]
+        .Complementary => [
+            bg
+            hsl_to_rgb(h, sat * 0.88, if dark { 0.30 } else { 0.60 })
+            hsl_to_rgb(tex_wrap_deg(h + 18.0), sat * 0.92, 0.54)
+            hsl_to_rgb(tex_wrap_deg(h + 180.0), sat * 0.82, if dark { 0.48 } else { 0.52 })
+            hsl_to_rgb(tex_wrap_deg(h + 195.0), sat * 0.72, if dark { 0.74 } else { 0.36 })
+        ]
+        .Accent => [
+            bg
+            hsl_to_rgb(h, sat * 0.45, if dark { 0.18 } else { 0.82 })
+            hsl_to_rgb(h, sat * 0.65, if dark { 0.34 } else { 0.66 })
+            hsl_to_rgb(tex_wrap_deg(h + 145.0), tex_clamp(sat * 1.05, 0.5, 0.95), 0.56)
+            hsl_to_rgb(h, sat * 0.4, if dark { 0.82 } else { 0.24 })
+        ]
+    }
+}
+
+/// Evaluates the base color field at normalized coordinate `(u, v)` in `[0, 1]²`.
+fn sample_field(pal: [ui.Color; 5], shape: GradientShape, u: f32, v: f32, scale: f32, phase: f32, seed: u64) -> ui.Color {
+    let sc = tex_clamp(scale, 0.5, 2.5)
+    let su = (u - 0.5) / sc + 0.5
+    let sv = (v - 0.5) / sc + 0.5
+    let s_off = (seed % 7).to_f32() * 0.47
+    match shape {
+        .Linear => {
+            let ang = 0.55 + s_off * 0.35 + phase * 0.25
+            let t = tex_clamp((su - 0.5) * ang.cos() + (sv - 0.5) * ang.sin() + 0.5, 0.0, 1.0)
+            ramp5(pal, t)
+        }
+        .Radial => {
+            let cx = 0.38 + (phase * 0.4 + s_off).sin() * 0.12
+            let cy = 0.34 + (phase * 0.3 + s_off).cos() * 0.12
+            let dx = (su - cx) * 1.15
+            let dy = (sv - cy) * 1.15
+            let d = (dx * dx + dy * dy).sqrt()
+            let t = tex_clamp(1.0 - d * 1.08, 0.0, 1.0)
+            ramp5(pal, t)
+        }
+        .Mesh => {
+            // 4 drifting Gaussian/RBF color anchors composited over pal[0] (`bg`).
+            let p1x = 0.20 + (phase * 0.35 + s_off).sin() * 0.14
+            let p1y = 0.24 + (phase * 0.25 + s_off).cos() * 0.14
+            let p2x = 0.82 + (phase * 0.28 + s_off + 1.4).cos() * 0.14
+            let p2y = 0.28 + (phase * 0.31 + s_off + 1.4).sin() * 0.14
+            let p3x = 0.26 + (phase * 0.22 + s_off + 2.8).cos() * 0.16
+            let p3y = 0.78 + (phase * 0.33 + s_off + 2.8).sin() * 0.12
+            let p4x = 0.76 + (phase * 0.30 + s_off + 4.1).sin() * 0.14
+            let p4y = 0.74 + (phase * 0.26 + s_off + 4.1).cos() * 0.14
+            let w0: f32 = 0.26
+            let w1 = rbf_weight(su, sv, p1x, p1y, 0.48)
+            let w2 = rbf_weight(su, sv, p2x, p2y, 0.46)
+            let w3 = rbf_weight(su, sv, p3x, p3y, 0.50)
+            let w4 = rbf_weight(su, sv, p4x, p4y, 0.44)
+            let sum = w0 + w1 + w2 + w3 + w4
+            let r = (pal[0].r * w0 + pal[1].r * w1 + pal[2].r * w2 + pal[3].r * w3 + pal[4].r * w4) / sum
+            let g = (pal[0].g * w0 + pal[1].g * w1 + pal[2].g * w2 + pal[3].g * w3 + pal[4].g * w4) / sum
+            let b = (pal[0].b * w0 + pal[1].b * w1 + pal[2].b * w2 + pal[3].b * w3 + pal[4].b * w4) / sum
+            color_f32(r, g, b, 1.0)
+        }
+        .Ribbon => {
+            let wave1 = (su * 4.4 + phase * 0.6 + s_off).sin() * 0.18 + (su * 8.2 - phase * 0.4).cos() * 0.06
+            let wave2 = (su * 3.1 - phase * 0.5 + s_off + 1.9).cos() * 0.22
+            let d1 = (sv - (0.36 + wave1)).abs()
+            let d2 = (sv - (0.64 + wave2)).abs()
+            let b1 = tex_clamp(1.0 - d1 * 3.8, 0.0, 1.0)
+            let b2 = tex_clamp(1.0 - d2 * 3.4, 0.0, 1.0)
+            let base = mix_color(pal[0], pal[1], tex_clamp(sv * 0.8 + su * 0.25, 0.0, 1.0))
+            let mid = mix_color(base, pal[2], b1 * 0.88)
+            let top = mix_color(mid, pal[3], b2 * 0.82)
+            let crest = tex_clamp((b1 * b2) * 2.2 + std.f32.pow(b1, 3.0) * 0.55, 0.0, 1.0)
+            mix_color(top, pal[4], crest)
+        }
+    }
+}
+
+/// Evaluates base field + surface finish modulation at `(u, v)` for smooth mesh surfaces (`Clean`, `Silk`, `Smoke`, `LiquidMetal`).
+fn sample_surface(pal: [ui.Color; 5], spec: TextureSpec, u: f32, v: f32, phase: f32) -> ui.Color {
+    let strn = tex_clamp(spec.strength, 0.0, 1.0)
+    let sc = tex_clamp(spec.scale, 0.5, 2.5)
+    match spec.surface {
+        .Silk => {
+            let freq = 7.5 * sc
+            let fold = (u * freq + v * freq * 0.65 + (v * 3.5 + phase * 0.4).sin() * 1.4)
+            let warp = fold.sin() * 0.055 * strn
+            let base = sample_field(pal, spec.shape, tex_clamp(u + warp, 0.0, 1.0), tex_clamp(v - warp * 0.7, 0.0, 1.0), spec.scale, phase, spec.seed)
+            let sheen = std.f32.pow(tex_clamp(fold.cos() * 0.5 + 0.5, 0.0, 1.0), 2.2) * 0.46 * strn
+            let shade = std.f32.pow(tex_clamp(0.5 - fold.cos() * 0.5, 0.0, 1.0), 2.2) * 0.14 * strn
+            let lit = mix_color(base, ui.Color.from_rgb(0xffffff, 1.0), sheen)
+            mix_color(lit, pal[0], shade)
+        }
+        .Smoke => {
+            let px = u * 4.2 * sc + phase * 0.18 + (spec.seed % 11).to_f32() * 1.7
+            let py = v * 4.2 * sc - phase * 0.14
+            let n1 = raktui.drift(px, py)
+            let n2 = raktui.drift(px * 2.1 + 13.7, py * 2.1 + 7.3)
+            let n3 = raktui.drift(px * 4.3 + 29.1, py * 4.3 + 19.4)
+            let fbm = n1 * 0.55 + n2 * 0.30 + n3 * 0.15
+            let du = (fbm - 0.5) * 0.24 * strn
+            let dv = (n2 - 0.5) * 0.24 * strn
+            let base = sample_field(pal, spec.shape, tex_clamp(u + du, 0.0, 1.0), tex_clamp(v + dv, 0.0, 1.0), spec.scale, phase, spec.seed)
+            let mist = tex_clamp((fbm - 0.34) * 1.9, 0.0, 1.0) * 0.54 * strn
+            let deep = tex_clamp((0.40 - fbm) * 1.6, 0.0, 1.0) * 0.24 * strn
+            let c1 = mix_color(base, pal[4], mist)
+            mix_color(c1, pal[0], deep)
+        }
+        .LiquidMetal => {
+            let px = u * 3.6 * sc + (spec.seed % 13).to_f32() * 2.1
+            let py = v * 3.6 * sc
+            let qx = raktui.drift(px + phase * 0.15, py) - 0.5
+            let qy = raktui.drift(px + 5.2, py + 1.3 - phase * 0.12) - 0.5
+            let wx = raktui.drift(px + qx * 2.4 * strn + 9.1, py + qy * 2.4 * strn + 3.4)
+            let base = sample_field(pal, spec.shape, tex_clamp(u + qx * 0.18 * strn, 0.0, 1.0), tex_clamp(v + qy * 0.18 * strn, 0.0, 1.0), spec.scale, phase, spec.seed)
+            // Steep metallic specular ridges: dark valley -> tinted chrome -> sharp specular gleam.
+            let ridge = (wx * 6.2831855 * (1.0 + 0.5 * sc)).sin() * 0.5 + 0.5
+            let chrome = std.f32.pow(ridge, 3.0) * 0.58 * strn
+            let trough = std.f32.pow(1.0 - ridge, 2.2) * 0.48 * strn
+            let c1 = mix_color(base, pal[0], trough)
+            mix_color(c1, ui.Color.from_rgb(0xf6faff, 1.0), chrome)
+        }
+        _ => sample_field(pal, spec.shape, u, v, spec.scale, phase, spec.seed)
+    }
+}
+
+/// Counts triangles that `texture_field` emits at `(w, h)` for budget inspection and unit tests.
+pub fn texture_triangle_budget(spec: TextureSpec, w: f32, h: f32, compact: bool = false) -> u64 {
+    let (cols, rows) = texture_grid_dims(spec, w, h, compact)
+    match spec.surface {
+        .RibbedGlass => cols * 3 * rows * 2
+        _ => cols * rows * 2
+    }
+}
+
+fn texture_grid_dims(spec: TextureSpec, w: f32, h: f32, compact: bool) -> (u64, u64) {
+    let sc = tex_clamp(spec.scale, 0.5, 2.5)
+    match spec.surface {
+        .RibbedGlass => {
+            if compact { (10, 3) }
+            else {
+                let ribs = tex_clamp_u64((w / (22.0 / sc)).to_u64(), 12, 32)
+                (ribs, 5)
+            }
+        }
+        .Dither | .Pixel => {
+            if compact { (10, 6) }
+            else {
+                let step = tex_clamp(18.0 / sc, 8.0, 28.0)
+                let cols = tex_clamp_u64((w / step).ceil().to_u64(), 12, 32)
+                let rows = tex_clamp_u64((h / step).ceil().to_u64(), 8, 22)
+                (cols, rows)
+            }
+        }
+        _ => {
+            if compact { (7, 4) }
+            else { (16, 11) }
+        }
+    }
+}
+
+/// Renders a GPU procedural gradient + surface texture filling `w × h` points.
+/// Falls back to a single clean solid stop when `!t.effects`; freezes animation when `t.motion == .Still`.
+pub fn texture_field<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, w: f32, h: f32, spec: TextureSpec, compact: bool = false) {
+    if w <= 0.0 || h <= 0.0 { return }
+    let pal = texture_palette(t, spec)
+    let box_style = v.style(ui.Style {
+        bg: .Some(pal[0])
+        radius: spec.radius
+        clip_children: true
+    })
+    v.stack(key, ui.Box { style: box_style, w: .Fixed { pt: w }, h: .Fixed { pt: h } }) { v =>
+        v.decorative()
+        if !t.effects {
+            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: pal[1] })
+            return
+        }
+        let phase: f32 = if spec.speed > 0.0 && t.effects_active() {
+            let _ = raktui.beat(mut v, t, 60)
+            ((v.now_ns / 16_000_000) % 10000).to_f32() * 0.03 * spec.speed
+        } else { 0.0 }
+        let (cols, rows) = texture_grid_dims(spec, w, h, compact)
+        let mesh: Vec<ui.engine.TriInst> = []
+        match spec.surface {
+            .RibbedGlass => build_ribbed_mesh(mut mesh, pal, spec, w, h, cols, rows, phase)
+            .Dither => build_dither_mesh(mut mesh, pal, spec, w, h, cols, rows, phase)
+            .Pixel => build_pixel_mesh(mut mesh, pal, spec, w, h, cols, rows, phase)
+            _ => build_smooth_mesh(mut mesh, pal, spec, w, h, cols, rows, phase)
+        }
+        v.tris(mesh[..])
+        // Crisp high-frequency surface overlays on top of the smooth GPU mesh.
+        if spec.strength > 0.01 {
+            match spec.surface {
+                .Halftone => draw_halftone_overlay(mut v, pal, spec, w, h, phase, compact)
+                .Thread => draw_thread_overlay(mut v, pal, spec, w, h, compact)
+                .Grain => draw_grain_overlay(mut v, pal, spec, w, h, compact)
+                _ => ()
+            }
+        }
+    }
+}
+
+/// Composes any UI content cleanly over a procedural textured backdrop with optional readability scrim.
+pub fn textured_box<Msg>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    w: f32,
+    h: f32,
+    spec: TextureSpec,
+    pad: ui.Insets = ui.Insets.all(20.0),
+    body: |mut ui.View<Msg>| -> (),
+) {
+    let style = v.style(ui.Style { radius: spec.radius, clip_children: true })
+    let outer = v.open_stack(key, ui.Box { style, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    texture_field(mut v, t, "bg", w, h, TextureSpec { radius: 0.0, ..spec.clone() })
+    if spec.scrim > 0.0 {
+        let pal = texture_palette(t, spec)
+        let scrim_col = pal[0].with_alpha(tex_clamp(spec.scrim, 0.0, 0.85))
+        let sc = v.open_stack("scrim", ui.Box { w: .Fill, h: .Fill })
+        v.decorative()
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, w, h), fill: scrim_col })
+        v.end(move sc)
+    }
+    let fg = v.open_col("fg", ui.Box { w: .Fill, h: .Fill, pad })
+    body(mut v)
+    v.end(move fg)
+    v.end(move outer)
+}
+
+fn build_smooth_mesh(mut mesh: Vec<ui.engine.TriInst>, pal: [ui.Color; 5], spec: TextureSpec, w: f32, h: f32, cols: u64, rows: u64, phase: f32) {
+    let cw = w / cols.to_f32()
+    let ch = h / rows.to_f32()
+    // Pre-sample the (cols+1) x (rows+1) vertex grid so adjacent triangles share identical corner colors.
+    let stride = cols + 1
+    let grid: Vec<ui.Color> = []
+    for j in 0..rows + 1 {
+        let vf = j.to_f32() / rows.to_f32()
+        for i in 0..cols + 1 {
+            let uf = i.to_f32() / cols.to_f32()
+            grid.push(sample_surface(pal, spec, uf, vf, phase))
+        }
+    }
+    for j in 0..rows {
+        let y0 = j.to_f32() * ch
+        let y1 = y0 + ch
+        let r0 = j * stride
+        let r1 = (j + 1) * stride
+        for i in 0..cols {
+            let x0 = i.to_f32() * cw
+            let x1 = x0 + cw
+            let c00 = grid[r0 + i]
+            let c10 = grid[r0 + i + 1]
+            let c01 = grid[r1 + i]
+            let c11 = grid[r1 + i + 1]
+            mesh.push(ui.engine.tri_inst(x0, y0, x1, y0, x1, y1, c00, c10, c11, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+            mesh.push(ui.engine.tri_inst(x0, y0, x1, y1, x0, y1, c00, c11, c01, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+        }
+    }
+}
+
+/// Fluted architectural glass: each vertical rib refracts `u` across 3 sub-strips (shadow edge -> curved body -> specular highlight).
+fn build_ribbed_mesh(mut mesh: Vec<ui.engine.TriInst>, pal: [ui.Color; 5], spec: TextureSpec, w: f32, h: f32, ribs: u64, rows: u64, phase: f32) {
+    let rw = w / ribs.to_f32()
+    let ch = h / rows.to_f32()
+    let strn = tex_clamp(spec.strength, 0.0, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    for r in 0..ribs {
+        let rx0 = r.to_f32() * rw
+        let u_mid = (r.to_f32() + 0.5) / ribs.to_f32()
+        // 4 x-edges per rib: [0.0, 0.22, 0.78, 1.0] -> 3 smooth sub-strips simulating cylindrical lens refraction.
+        let xs = [rx0, rx0 + rw * 0.22, rx0 + rw * 0.78, rx0 + rw]
+        let u_refract = [
+            tex_clamp(u_mid - 0.065 * strn, 0.0, 1.0)
+            tex_clamp(u_mid - 0.015 * strn, 0.0, 1.0)
+            tex_clamp(u_mid + 0.045 * strn, 0.0, 1.0)
+            tex_clamp(u_mid + 0.075 * strn, 0.0, 1.0)
+        ]
+        for j in 0..rows {
+            let y0 = j.to_f32() * ch
+            let y1 = y0 + ch
+            let v0 = j.to_f32() / rows.to_f32()
+            let v1 = (j + 1).to_f32() / rows.to_f32()
+            let top: [ui.Color; 4] = [ui.Color.clear(); 4]
+            let bot: [ui.Color; 4] = [ui.Color.clear(); 4]
+            for k in 0..4 {
+                let c_top = sample_field(pal, spec.shape, u_refract[k], v0, spec.scale, phase, spec.seed)
+                let c_bot = sample_field(pal, spec.shape, u_refract[k], v1, spec.scale, phase, spec.seed)
+                if k == 0 {
+                    top[k] = mix_color(c_top, pal[0], 0.34 * strn)
+                    bot[k] = mix_color(c_bot, pal[0], 0.34 * strn)
+                } else if k == 2 {
+                    top[k] = mix_color(c_top, white, 0.26 * strn)
+                    bot[k] = mix_color(c_bot, white, 0.26 * strn)
+                } else if k == 3 {
+                    top[k] = mix_color(c_top, pal[0], 0.16 * strn)
+                    bot[k] = mix_color(c_bot, pal[0], 0.16 * strn)
+                } else {
+                    top[k] = c_top
+                    bot[k] = c_bot
+                }
+            }
+            for k in 0..3 {
+                let (xa, xb) = (xs[k], xs[k + 1])
+                mesh.push(ui.engine.tri_inst(xa, y0, xb, y0, xb, y1, top[k], top[k + 1], bot[k + 1], 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+                mesh.push(ui.engine.tri_inst(xa, y0, xb, y1, xa, y1, top[k], bot[k + 1], bot[k], 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+            }
+        }
+    }
+}
+
+/// Ordered 4×4 Bayer dithering over the 5-stop palette.
+fn build_dither_mesh(mut mesh: Vec<ui.engine.TriInst>, pal: [ui.Color; 5], spec: TextureSpec, w: f32, h: f32, cols: u64, rows: u64, phase: f32) {
+    let cw = w / cols.to_f32()
+    let ch = h / rows.to_f32()
+    let strn = tex_clamp(spec.strength, 0.0, 1.0)
+    for j in 0..rows {
+        let vf = (j.to_f32() + 0.5) / rows.to_f32()
+        let y0 = j.to_f32() * ch
+        for i in 0..cols {
+            let uf = (i.to_f32() + 0.5) / cols.to_f32()
+            let x0 = i.to_f32() * cw
+            let raw = sample_field(pal, spec.shape, uf, vf, spec.scale, phase, spec.seed)
+            let lum = color_luma(raw)
+            let scaled = lum * 4.0
+            let lo = tex_clamp_u64(scaled.floor().to_u64(), 0, 3)
+            let frac = scaled - lo.to_f32()
+            let thresh = bayer4(i % 4, j % 4)
+            let pick = if frac > thresh { lo + 1 } else { lo }
+            let col = mix_color(raw, pal[pick], strn)
+            push_quad(mut mesh, x0, y0, cw, ch, col)
+        }
+    }
+}
+
+/// Quantized retro pixel mosaic cells with subtle micro-bevel luminance variation.
+fn build_pixel_mesh(mut mesh: Vec<ui.engine.TriInst>, pal: [ui.Color; 5], spec: TextureSpec, w: f32, h: f32, cols: u64, rows: u64, phase: f32) {
+    let cw = w / cols.to_f32()
+    let ch = h / rows.to_f32()
+    let strn = tex_clamp(spec.strength, 0.0, 1.0)
+    let white = ui.Color.from_rgb(0xffffff, 1.0)
+    for j in 0..rows {
+        let vf = (j.to_f32() + 0.5) / rows.to_f32()
+        let y0 = j.to_f32() * ch
+        for i in 0..cols {
+            let uf = (i.to_f32() + 0.5) / cols.to_f32()
+            let x0 = i.to_f32() * cw
+            let base = sample_field(pal, spec.shape, uf, vf, spec.scale, phase, spec.seed)
+            let n = raktui.chance(i.to_i64() * 17 + spec.seed.to_i64(), j.to_i64() * 31)
+            let col = if n > 0.65 { mix_color(base, white, 0.14 * strn) }
+                else if n < 0.35 { mix_color(base, pal[0], 0.18 * strn) }
+                else { base }
+            push_quad(mut mesh, x0, y0, cw, ch, col)
+        }
+    }
+}
+
+/// Staggered print halftone dot screen scaled by local luminance.
+fn draw_halftone_overlay<Msg>(mut v: ui.View<Msg>, pal: [ui.Color; 5], spec: TextureSpec, w: f32, h: f32, phase: f32, compact: bool) {
+    let sc = tex_clamp(spec.scale, 0.5, 2.5)
+    let step = if compact { 9.0 } else { tex_clamp(16.0 / sc, 9.0, 26.0) }
+    let cols = tex_clamp_u64((w / step).ceil().to_u64() + 1, 2, if compact { 12 } else { 42 })
+    let rows = tex_clamp_u64((h / step).ceil().to_u64() + 1, 2, if compact { 8 } else { 30 })
+    let strn = tex_clamp(spec.strength, 0.0, 1.0)
+    let dark_ink = pal[0].with_alpha(0.46 * strn)
+    v.canvas("halftone", ui.Size { w, h }) { c, _ =>
+        for j in 0..rows {
+            let y = (j.to_f32() + 0.5) * step
+            let off = if j % 2 == 0 { 0.0 } else { step * 0.5 }
+            for i in 0..cols {
+                let x = i.to_f32() * step + off
+                if x > w + step || y > h + step { continue }
+                let sample = sample_field(pal, spec.shape, tex_clamp(x / w, 0.0, 1.0), tex_clamp(y / h, 0.0, 1.0), spec.scale, phase, spec.seed)
+                let lum = color_luma(sample)
+                let diam = step * (0.20 + (1.0 - lum) * 0.56) * (0.55 + 0.45 * strn)
+                if diam < 1.2 { continue }
+                c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 0.25, y), ui.canvas.StrokeStyle { width: diam, ink: dark_ink, caps: ui.CAP_ROUND })
+            }
+        }
+    }
+}
+
+/// Woven textile warp & weft threads over the color field.
+fn draw_thread_overlay<Msg>(mut v: ui.View<Msg>, pal: [ui.Color; 5], spec: TextureSpec, w: f32, h: f32, compact: bool) {
+    let sc = tex_clamp(spec.scale, 0.5, 2.5)
+    let step = if compact { 5.0 } else { tex_clamp(7.0 / sc, 4.0, 12.0) }
+    let strn = tex_clamp(spec.strength, 0.0, 1.0)
+    let light = ui.Color.from_rgb(0xffffff, 0.16 * strn)
+    let dark = pal[0].with_alpha(0.24 * strn)
+    let max_x = tex_clamp_u64((w / step).ceil().to_u64(), 2, if compact { 20 } else { 110 })
+    let max_y = tex_clamp_u64((h / step).ceil().to_u64(), 2, if compact { 14 } else { 80 })
+    v.canvas("thread", ui.Size { w, h }) { c, _ =>
+        for i in 0..max_x {
+            let x = i.to_f32() * step
+            let ink = if i % 2 == 0 { light } else { dark }
+            c.line(ui.canvas.Pt.new(x, 0.0), ui.canvas.Pt.new(x, h), ui.canvas.StrokeStyle { width: 1.0, ink, dash_period: step * 2.0, dash_duty: 0.65, caps: ui.CAP_DASH })
+        }
+        for j in 0..max_y {
+            let y = j.to_f32() * step
+            let ink = if j % 2 == 0 { dark } else { light }
+            c.line(ui.canvas.Pt.new(0.0, y), ui.canvas.Pt.new(w, y), ui.canvas.StrokeStyle { width: 1.0, ink, dash_period: step * 2.0, dash_duty: 0.65, caps: ui.CAP_DASH })
+        }
+    }
+}
+
+/// Tactile multi-tone analog film / paper grain overlay bounded within a crisp draw budget.
+fn draw_grain_overlay<Msg>(mut v: ui.View<Msg>, pal: [ui.Color; 5], spec: TextureSpec, w: f32, h: f32, compact: bool) {
+    let sc = tex_clamp(spec.scale, 0.5, 2.5)
+    let step = if compact { 7.0 } else { tex_clamp(14.0 / sc, 8.0, 22.0) }
+    let cols = tex_clamp_u64((w / step).ceil().to_u64(), 2, if compact { 12 } else { 42 })
+    let rows = tex_clamp_u64((h / step).ceil().to_u64(), 2, if compact { 8 } else { 30 })
+    let limit: u64 = if compact { 48 } else { 420 }
+    let strn = tex_clamp(spec.strength, 0.0, 1.0)
+    let light = ui.Color.from_rgb(0xffffff, 0.30 * strn)
+    let dark = pal[0].with_alpha(0.36 * strn)
+    v.canvas("grain", ui.Size { w, h }) { c, _ =>
+        let drawn: u64 = 0
+        for j in 0..rows {
+            for i in 0..cols {
+                if drawn >= limit { break }
+                let a = i.to_i64() * 23 + spec.seed.to_i64() * 7
+                let b = j.to_i64() * 29 + 13
+                let r = raktui.chance(a, b)
+                if r < 0.42 { continue }
+                let x = (i.to_f32() + raktui.chance(a + 3, b + 11)) * step
+                let y = (j.to_f32() + raktui.chance(a + 19, b + 5)) * step
+                let len = if r > 0.86 { 3.2 } else { 1.4 }
+                let ink = if r > 0.71 { light } else { dark }
+                c.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + len, y), ui.canvas.StrokeStyle { width: 1.15, ink })
+                drawn += 1
+            }
+        }
+    }
+}
+
+/// Optional window-ground texture called from `woven_ground` when `Manner.texture` is set.
+fn woven_texture<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, kind: str, strength: f32, scale: f32) {
+    if !t.effects || strength <= 0.0 || w <= 0.0 || h <= 0.0 { return }
+    if SurfaceTexture.parse(kind) is .Some(surface) {
+        let spec = TextureSpec {
+            shape: .Linear
+            surface
+            harmony: .Monochromatic
+            scale: tex_clamp(scale, 0.5, 2.5)
+            strength: tex_clamp(strength, 0.0, 1.0)
+            radius: 0.0
+        }
+        let pal = texture_palette(t, spec)
+        // Subtle theme-ground wash so window text contrast stays untouched.
+        match surface {
+            .Halftone => draw_halftone_overlay(mut v, pal, spec, w, h, 0.0, false)
+            .Thread => draw_thread_overlay(mut v, pal, spec, w, h, false)
+            .Grain => draw_grain_overlay(mut v, pal, spec, w, h, false)
+            _ => {
+                // Soft translucent tint using a compact smooth/ribbed mesh over the ground.
+                let soft_spec = TextureSpec { strength: strength * 0.45, ..spec }
+                texture_field(mut v, t, "manner-tex", w, h, soft_spec, false)
+            }
+        }
+    }
+}
+
+/// Convenience helper on `Theme` to opt a whole window into a procedural background texture at runtime.
+pub fn Theme.set_texture(mut t: Theme, surface: SurfaceTexture, strength: f32 = 0.35, scale: f32 = 1.0) {
+    t.manner.texture = surface.slug()
+    t.manner.texture_strength = tex_clamp(strength, 0.0, 1.0)
+    t.manner.texture_scale = tex_clamp(scale, 0.5, 2.5)
+}
+
+/// Clears any runtime window background texture set on `Theme`.
+pub fn Theme.clear_texture(mut t: Theme) {
+    t.manner.texture = ""
+    t.manner.texture_strength = 0.0
+}
+
+// ============================================================================
+// Interactive Texture & Gradient Studio (Color | Shape | Surface)
+// ============================================================================
+
+@derive(Copy, Eq, Show)
+pub enum StudioTab { Color, Shape, Surface }
+
+@derive(Eq, Show)
+pub struct TextureStudioState {
+    pub spec: TextureSpec = TextureSpec.preset("cobalt-glass")
+    pub tab: StudioTab = .Surface
+    pub show_overlay: bool = true
+    pub last_copied: str = ""
+    pub shuffle_count: u64 = 1
+}
+
+@derive(Eq, Show)
+pub enum TextureStudioMsg {
+    Tab(StudioTab)
+    Harmony(TextureHarmony)
+    Shape(GradientShape)
+    Surface(SurfaceTexture)
+    Preset(str)
+    Scale(f64)
+    Strength(f64)
+    ToggleOverlay
+    Shuffle
+    CopyBlood
+    CopyPrompt
+}
+
+pub fn TextureStudioState.take(mut s: TextureStudioState, msg: TextureStudioMsg) {
+    match msg {
+        .Tab(tb) => s.tab = tb
+        .Harmony(h) => {
+            s.spec.harmony = h
+            s.spec.custom_stops = []
+        }
+        .Shape(sh) => s.spec.shape = sh
+        .Surface(sf) => s.spec.surface = sf
+        .Preset(name) => s.spec = TextureSpec.preset(name)
+        .Scale(v) => s.spec.scale = tex_clamp(v.to_f32(), 0.5, 2.5)
+        .Strength(v) => s.spec.strength = tex_clamp(v.to_f32(), 0.0, 1.0)
+        .ToggleOverlay => s.show_overlay = !s.show_overlay
+        .Shuffle => {
+            s.shuffle_count += 1
+            s.spec = s.spec.shuffle(s.shuffle_count * 7 + 3)
+        }
+        .CopyBlood => s.last_copied = s.spec.to_blood()
+        .CopyPrompt => s.last_copied = s.spec.to_prompt()
+    }
+}
+
+/// Minimalist GPU Texture & Gradient Studio: large live stage on the left, compact 3-tab
+/// (`Color | Shape | Surface`) palette-aware inspector on the right with `Shuffle` and Blood/Prompt export.
+pub fn texture_studio<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: TextureStudioState,
+    send: (TextureStudioMsg) -> Msg,
+    stage_w: f32 = 560.0,
+    stage_h: f32 = 460.0,
+) {
+    let sp = state.spec
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { v =>
+        // Compact header bar
+        v.row("bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 12.0 }) { v =>
+            v.row("id", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                raktui.words(mut v, t, "ttl", "Surface Texture Studio", raktui.WordsSpec { size: .Lg, weight: .Bold })
+                raktui.badge(mut v, t, "b1", sp.surface.label(), raktui.BadgeSpec { tone: .Accent, pill: true })
+                raktui.badge(mut v, t, "b2", sp.shape.label(), raktui.BadgeSpec { tone: .Neutral, pill: true })
+            }
+            v.row("acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                raktui.button(mut v, t, "ov", if state.show_overlay { "Hide UI Overlay" } else { "Preview UI Overlay" },
+                    raktui.ButtonSpec { variant: .Ghost, size: .Sm }, send(.ToggleOverlay))
+                raktui.button(mut v, t, "shuf", "Shuffle",
+                    raktui.ButtonSpec { variant: .Secondary, size: .Sm }, send(.Shuffle))
+                raktui.button(mut v, t, "cpy", "Copy Blood",
+                    raktui.ButtonSpec { variant: .Primary, size: .Sm }, send(.CopyBlood))
+            }
+        }
+        // Main 2-column studio: Stage (left) + 3-Tab Inspector (right)
+        v.row("studio", ui.Box { w: .Fill, h: .Hug, gap: 18.0, align: .Start }) { v =>
+            // Left: Live GPU stage
+            v.col("stage-col", ui.Box { w: .Fixed { pt: stage_w }, h: .Hug, gap: 10.0 }) { v =>
+                let stage_s = v.style(ui.Style { radius: 14.0, clip_children: true })
+                v.stack("stage", ui.Box { style: stage_s, w: .Fixed { pt: stage_w }, h: .Fixed { pt: stage_h } }) { v =>
+                    texture_field(mut v, t, "bg", stage_w, stage_h, TextureSpec { radius: 0.0, ..sp.clone() })
+                    if state.show_overlay {
+                        let pal = texture_palette(t, sp)
+                        v.stack("scrim", ui.Box { w: .Fill, h: .Fill }) { v =>
+                            v.decorative()
+                            let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, stage_w, stage_h), fill: pal[0].with_alpha(0.24) })
+                        }
+                        v.col("ov-inner", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(28.0), justify: .SpaceBetween }) { v =>
+                            v.row("ov-top", ui.Box { w: .Fill, h: .Hug, justify: .SpaceBetween, align: .Center }) { v =>
+                                let pill_s = v.style(ui.Style {
+                                    bg: .Some(ui.Color.from_rgb(0x0b1020, 0.66))
+                                    border_w: 1.0
+                                    border: .Some(ui.Color.from_rgb(0xffffff, 0.20))
+                                    radius: 999.0
+                                })
+                                let pill_p = t.part(raktui.parts.display.TEXT_2XS_NONE.plus(1 * 15 + 2 * 3))
+                                v.row("live-pill", ui.Box { style: pill_s, w: .Hug, h: .Hug, pad: ui.Insets.xy(10.0, 4.0) }) { v =>
+                                    raktui.text_in(mut v, "l", pill_p, "${sp.harmony.label()} · ${sp.shape.label()}", .Hug, ui.Color.from_rgb(0xffffff, 0.96))
+                                }
+                                v.row("tri-pill", ui.Box { style: pill_s, w: .Hug, h: .Hug, pad: ui.Insets.xy(10.0, 4.0) }) { v =>
+                                    raktui.text_in(mut v, "tr", pill_p, "${texture_triangle_budget(sp, stage_w, stage_h)} GPU tris", .Hug, ui.Color.from_rgb(0x93c5fd, 1.0))
+                                }
+                            }
+                            let ov_s = v.style(ui.Style {
+                                bg: .Some(ui.Color.from_rgb(0x0b1020, 0.62))
+                                border_w: 1.0
+                                border: .Some(ui.Color.from_rgb(0xffffff, 0.22))
+                                radius: 12.0
+                            })
+                            v.col("ov-card", ui.Box {
+                                style: ov_s
+                                w: .Fill, h: .Hug, pad: ui.Insets.all(18.0), gap: 6.0
+                            }) { v =>
+                                let bold_part = t.part(raktui.parts.display.TEXT_2XS_NONE.plus(5 * 15 + 4 * 3))
+                                let body_part = t.part(raktui.parts.display.TEXT_2XS_NONE.plus(2 * 15 + 1 * 3))
+                                raktui.text_in(mut v, "h", bold_part, "${sp.surface.label()} Surface", .Hug, ui.Color.from_rgb(0xffffff, 1.0))
+                                raktui.text_in(mut v, "d", body_part, sp.to_prompt(), .Fill, ui.Color.from_rgb(0xdbe8ff, 0.92))
+                            }
+                        }
+                    }
+                }
+                // Compact code preview strip underneath stage
+                let strip_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+                v.row("code-strip", ui.Box {
+                    style: strip_s
+                    w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0), align: .Center, justify: .SpaceBetween, gap: 8.0
+                }) { v =>
+                    v.col("snip-box", ui.Box { w: .Fill, h: .Hug }) { v =>
+                        raktui.words(mut v, t, "snippet", if state.last_copied != "" { "Copied: ${state.last_copied}" } else { sp.to_blood() },
+                            raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Mono, fit: .Cut })
+                    }
+                    raktui.button(mut v, t, "cp-pr", "Copy Prompt", raktui.ButtonSpec { variant: .Ghost, size: .Sm }, send(.CopyPrompt))
+                }
+            }
+            // Right: Compact 3-tab inspector (Color | Shape | Surface)
+            let insp_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 14.0 })
+            v.col("insp", ui.Box {
+                style: insp_s
+                w: .Fixed { pt: 320.0 }, h: .Hug, pad: ui.Insets.all(16.0), gap: 12.0
+            }) { v =>
+                // 3-tab selector pill row
+                v.row("tabs", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }) { v =>
+                    for tb in [StudioTab.Color, StudioTab.Shape, StudioTab.Surface] {
+                        let lbl = match tb { .Color => "Color", .Shape => "Shape", .Surface => "Surface" }
+                        let active = state.tab == tb
+                        v.col("tb-$lbl", ui.Box { w: .Fill, h: .Hug }) { v =>
+                            raktui.button(mut v, t, "tab-$lbl", lbl,
+                                raktui.ButtonSpec { variant: if active { .Primary } else { .Ghost }, size: .Sm, block: true },
+                                send(.Tab(tb)))
+                        }
+                    }
+                }
+                match state.tab {
+                    .Color => {
+                        raktui.words(mut v, t, "ch", "HARMONY", raktui.WordsSpec { size: .Xs, ink: .Muted, weight: .Semibold })
+                        let harms = TextureHarmony.all()
+                        for r in 0..2 {
+                            v.row("hr-$r", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                                for c in 0..2 {
+                                    let idx = r * 2 + c
+                                    let h = harms[idx]
+                                    let thumb_spec = TextureSpec { harmony: h, custom_stops: [], radius: 8.0, ..sp.clone() }
+                                    studio_swatch(mut v, t, "hm-$idx", h.label(), state.spec.harmony == h && state.spec.custom_stops.len() == 0,
+                                        thumb_spec, 136.0, 56.0, send(.Harmony(h)))
+                                }
+                            }
+                        }
+                        raktui.words(mut v, t, "ph", "CURATED PALETTES", raktui.WordsSpec { size: .Xs, ink: .Muted, weight: .Semibold })
+                        let presets = [("cobalt-glass", "Cobalt Glass"), ("ember-silk", "Ember Silk"), ("chrome-mercury", "Mercury"), ("velvet-smoke", "Velvet Smoke")]
+                        for r in 0..2 {
+                            v.row("pr-$r", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                                for c in 0..2 {
+                                    let (slug, name) = presets[r * 2 + c]
+                                    let pspec = TextureSpec.preset(slug)
+                                    studio_swatch(mut v, t, "ps-$slug", name, false, TextureSpec { radius: 8.0, ..pspec }, 136.0, 50.0, send(.Preset(slug.clone())))
+                                }
+                            }
+                        }
+                    }
+                    .Shape => {
+                        raktui.words(mut v, t, "sh", "GRADIENT SHAPE", raktui.WordsSpec { size: .Xs, ink: .Muted, weight: .Semibold })
+                        let shapes = GradientShape.all()
+                        for r in 0..2 {
+                            v.row("sr-$r", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                                for c in 0..2 {
+                                    let idx = r * 2 + c
+                                    let sh = shapes[idx]
+                                    let thumb_spec = TextureSpec { shape: sh, surface: .Clean, radius: 8.0, ..sp.clone() }
+                                    studio_swatch(mut v, t, "sh-$idx", sh.label(), sp.shape == sh, thumb_spec, 136.0, 64.0, send(.Shape(sh)))
+                                }
+                            }
+                        }
+                    }
+                    .Surface => {
+                        raktui.words(mut v, t, "sfh", "SURFACE FINISH (10)", raktui.WordsSpec { size: .Xs, ink: .Muted, weight: .Semibold })
+                        let finishes = SurfaceTexture.all()
+                        for r in 0..5 {
+                            v.row("fr-$r", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                                for c in 0..2 {
+                                    let idx = r * 2 + c
+                                    let sf = finishes[idx]
+                                    let thumb_spec = TextureSpec { surface: sf, radius: 7.0, ..sp.clone() }
+                                    studio_swatch(mut v, t, "sf-$idx", sf.label(), sp.surface == sf, thumb_spec, 136.0, 42.0, send(.Surface(sf)))
+                                }
+                            }
+                        }
+                    }
+                }
+                // 2 compact sliders at bottom of inspector (Scale & Strength)
+                v.col("sliders", ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                    raktui.slider(mut v, t, "sc-sl", "Texture Scale", sp.scale.to_f64(),
+                        raktui.SliderSpec { span: raktui.Span { min: 0.5, max: 2.5, step: 0.1 }, low: true },
+                        { val => send(.Scale(val)) })
+                    raktui.slider(mut v, t, "st-sl", "Strength", sp.strength.to_f64() * 100.0,
+                        raktui.SliderSpec { span: raktui.Span { min: 0.0, max: 100.0, step: 5.0 }, amount: .Percent, low: true },
+                        { val => send(.Strength(val / 100.0)) })
+                }
+            }
+        }
+    }
+}
+
+/// Live palette-aware thumbnail picker tile used inside `texture_studio`.
+fn studio_swatch<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    label: str,
+    selected: bool,
+    spec: TextureSpec,
+    w: f32,
+    h: f32,
+    move msg: Msg,
+) {
+    let ring = if selected { t.accent() } else { t.line() }
+    let bw = if selected { 2.0 } else { 1.0 }
+    let style = v.style(ui.Style { border_w: bw, border: .Some(ring), radius: spec.radius + 1.0, clip_children: true })
+    let o = v.open_stack(key, ui.Box { style, w: .Fixed { pt: w }, h: .Fixed { pt: h } })
+    v.describe(0u8, label)
+    v.on_click(move msg)
+    texture_field(mut v, t, "sw", w, h, TextureSpec { radius: 0.0, ..spec.clone() }, true)
+    v.col("cap", ui.Box { w: .Fill, h: .Fill, justify: .End, pad: ui.Insets.xy(6.0, 4.0) }) { v =>
+        let pill_s = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x090d18, 0.66)), radius: 5.0 })
+        v.row("pill", ui.Box {
+            style: pill_s
+            w: .Hug, h: .Hug, pad: ui.Insets.xy(6.0, 2.0)
+        }) { v =>
+            let base_p = t.part(raktui.parts.display.TEXT_2XS_NONE.plus(1 * 15 + (if selected { 4 } else { 2 }) * 3))
+            raktui.text_in(mut v, "t", base_p, label, .Hug, ui.Color.from_rgb(0xffffff, 1.0))
+        }
+    }
+    v.end(move o)
+}
+
+// ============================================================================
+// Pure-Blood Math & Color Helpers
+// ============================================================================
+
+fn push_quad(mut mesh: Vec<ui.engine.TriInst>, x: f32, y: f32, w: f32, h: f32, c: ui.Color) {
+    let (x1, y1) = (x + w, y + h)
+    mesh.push(ui.engine.tri_inst(x, y, x1, y, x1, y1, c, c, c, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+    mesh.push(ui.engine.tri_inst(x, y, x1, y1, x, y1, c, c, c, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+}
+
+fn bayer4(x: u64, y: u64) -> f32 {
+    let idx = (y % 4) * 4 + (x % 4)
+    let m: [f32; 16] = [
+        0.0, 8.0, 2.0, 10.0
+        12.0, 4.0, 14.0, 6.0
+        3.0, 11.0, 1.0, 9.0
+        15.0, 7.0, 13.0, 5.0
+    ]
+    (m[idx] + 0.5) / 16.0
+}
+
+fn rbf_weight(u: f32, v: f32, cx: f32, cy: f32, sigma: f32) -> f32 {
+    let dx = u - cx
+    let dy = v - cy
+    let d2 = (dx * dx + dy * dy) / (sigma * sigma)
+    1.0 / (1.0 + d2 * d2 * 2.2 + d2 * 1.4)
+}
+
+fn ramp5(pal: [ui.Color; 5], t: f32) -> ui.Color {
+    let x = tex_clamp(t, 0.0, 1.0) * 4.0
+    let i = tex_clamp_u64(x.floor().to_u64(), 0, 3)
+    mix_color(pal[i], pal[i + 1], x - i.to_f32())
+}
+
+fn mix_color(a: ui.Color, b: ui.Color, t: f32) -> ui.Color {
+    let k = tex_clamp(t, 0.0, 1.0)
+    color_f32(a.r + (b.r - a.r) * k, a.g + (b.g - a.g) * k, a.b + (b.b - a.b) * k, a.a + (b.a - a.a) * k)
+}
+
+fn color_f32(r: f32, g: f32, b: f32, a: f32) -> ui.Color {
+    ui.Color.srgb(tex_u8(r), tex_u8(g), tex_u8(b), tex_clamp(a, 0.0, 1.0))
+}
+
+fn color_luma(c: ui.Color) -> f32 { tex_clamp(0.299 * c.r + 0.587 * c.g + 0.114 * c.b, 0.0, 1.0) }
+
+fn tex_u8(x: f32) -> u8 { (tex_clamp(x, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+fn tex_clamp(x: f32, lo: f32, hi: f32) -> f32 { std.f32.max(lo, std.f32.min(hi, x)) }
+
+fn tex_clamp_u64(x: u64, lo: u64, hi: u64) -> u64 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+fn tex_wrap_deg(d: f32) -> f32 {
+    let out = d
+    while out < 0.0 { out += 360.0 }
+    while out >= 360.0 { out -= 360.0 }
+    out
+}
+
+fn tex_hash_u64(x: u64) -> u64 {
+    let h = x ^ (x >> 16)
+    h = (h * 73244475) & 4294967295
+    h ^ (h >> 15)
+}
+
+fn tex_fmt_1dp(v: f32) -> str {
+    let n = (std.f32.max(0.0, v) * 10.0 + 0.5).to_u64()
+    "${n / 10}.${n % 10}"
+}
+
+fn rgb_to_hsl(c: ui.Color) -> (f32, f32, f32) {
+    let hi = std.f32.max(c.r, std.f32.max(c.g, c.b))
+    let lo = std.f32.min(c.r, std.f32.min(c.g, c.b))
+    let l = (hi + lo) * 0.5
+    let d = hi - lo
+    if d < 0.0001 { return (210.0, 0.0, l) }
+    let s = if l > 0.5 { d / (2.0 - hi - lo) } else { d / (hi + lo) }
+    let h = if hi == c.r { ((c.g - c.b) / d + (if c.g < c.b { 6.0 } else { 0.0 })) * 60.0 }
+        else if hi == c.g { ((c.b - c.r) / d + 2.0) * 60.0 }
+        else { ((c.r - c.g) / d + 4.0) * 60.0 }
+    (tex_wrap_deg(h), tex_clamp(s, 0.0, 1.0), tex_clamp(l, 0.0, 1.0))
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> ui.Color {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s
+    let hp = tex_wrap_deg(h) / 60.0
+    let rem = hp - (hp / 2.0).floor() * 2.0
+    let x = c * (1.0 - (rem - 1.0).abs())
+    let (r1, g1, b1): (f32, f32, f32) = if hp < 1.0 { (c, x, 0.0) }
+        else if hp < 2.0 { (x, c, 0.0) }
+        else if hp < 3.0 { (0.0, c, x) }
+        else if hp < 4.0 { (0.0, x, c) }
+        else if hp < 5.0 { (x, 0.0, c) }
+        else { (c, 0.0, x) }
+    let m = l - c * 0.5
+    color_f32(r1 + m, g1 + m, b1 + m, 1.0)
+}
