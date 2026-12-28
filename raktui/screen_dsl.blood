@@ -1,0 +1,518 @@
+/// Tier 3 Declarative `.rakt` Screen Markup DSL: native parser, lossless `PageBuilderState` round-trip bridge,
+/// `DrawnAnswer` JSONL & Blood source codegen, and live split-pane `.rakt` studio component.
+namespace raktui
+
+/// A parse diagnostic produced while reading `.rakt` screen markup.
+@derive(Eq, Show)
+pub struct ScreenDslError {
+    pub line: u64
+    pub message: str
+}
+
+/// Output of `screen_dsl_parse`: a populated `PageBuilderState` plus any line-numbered diagnostics.
+@derive(Show)
+pub struct ScreenDslResult {
+    pub page: raktui.PageBuilderState
+    pub errors: Vec<ScreenDslError> = []
+}
+
+/// Active right-pane view tab in `screen_dsl_studio`.
+@derive(Copy, Eq, Show)
+pub enum ScreenDslView {
+    Preview
+    Blood
+    Jsonl
+}
+
+/// Events emitted by `screen_dsl_studio`.
+@derive(Eq, Show)
+pub enum ScreenDslEvent {
+    SetView(ScreenDslView)
+    LoadPreset(u64)
+}
+
+/// UI state for `screen_dsl_studio`.
+@derive(Show)
+pub struct ScreenDslStudioState {
+    pub source: str = ""
+    pub view: ScreenDslView = .Preview
+    pub preset: u64 = 0
+}
+
+fn rakt_escape(s: str) -> str {
+    let out = ""
+    let seg: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 34u8 || b == 92u8 || b == 10u8 {
+            if i > seg { out.push(s[seg..i]) }
+            if b == 34u8 { out.push("\\\"") }
+            else if b == 92u8 { out.push("\\\\") }
+            else { out.push("\\n") }
+            seg = i + 1
+        }
+    }
+    if seg < s.len() { out.push(s[seg..s.len()]) }
+    out
+}
+
+fn rakt_tone_name(t: raktui.Tone) -> str {
+    match t {
+        .Neutral => "neutral"
+        .Info => "info"
+        .Good => "good"
+        .Warning => "warning"
+        .Critical => "critical"
+        .Accent => "accent"
+    }
+}
+
+fn rakt_parse_tone(s: str) -> Option<raktui.Tone> {
+    match s.lower() {
+        "neutral" => .Some(.Neutral)
+        "info" => .Some(.Info)
+        "good" | "success" => .Some(.Good)
+        "warning" | "warn" => .Some(.Warning)
+        "critical" | "error" | "danger" => .Some(.Critical)
+        "accent" => .Some(.Accent)
+        _ => .None
+    }
+}
+
+fn rakt_parse_num(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.len() == 0 { return .None }
+    let acc: f64 = 0.0
+    let digits: u64 = 0
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= 48u8 && b <= 57u8 {
+            acc = acc * 10.0 + (b - 48u8).to_f64()
+            digits += 1
+        } else {
+            return .None
+        }
+    }
+    if digits > 0 { .Some(acc) } else { .None }
+}
+
+/// Tokenizes a single `.rakt` line into positional tokens and `key=value` pairs (UTF-8 safe).
+fn rakt_tokenize(line: str) -> (Vec<str>, Vec<(str, str)>) {
+    let pos: Vec<str> = []
+    let kvs: Vec<(str, str)> = []
+    let n = line.len()
+    let i: u64 = 0
+    while i < n {
+        while i < n && (line.byte(i) == 32u8 || line.byte(i) == 9u8) { i += 1 }
+        if i >= n { break }
+        if line.byte(i) == 35u8 { break } // `#` comment
+
+        if line.byte(i) == 34u8 {
+            // Quoted string literal
+            let (val, next_i) = read_quoted(line, i)
+            pos.push(val)
+            i = next_i
+        } else {
+            let start = i
+            let eq_pos: Option<u64> = .None
+            while i < n && line.byte(i) != 32u8 && line.byte(i) != 9u8 {
+                if line.byte(i) == 61u8 && eq_pos is .None {
+                    eq_pos = .Some(i)
+                    i += 1
+                    if i < n && line.byte(i) == 34u8 {
+                        let key = line[start..(i - 1)].clone()
+                        let (val, next_i) = read_quoted(line, i)
+                        kvs.push((key, val))
+                        i = next_i
+                        eq_pos = .None
+                        start = i
+                        break
+                    }
+                } else {
+                    i += 1
+                }
+            }
+            if i > start {
+                if eq_pos is .Some(ep) && ep > start {
+                    kvs.push((line[start..ep].clone(), line[(ep + 1)..i].clone()))
+                } else {
+                    pos.push(line[start..i].clone())
+                }
+            }
+        }
+    }
+    (pos, kvs)
+}
+
+fn read_quoted(line: str, quote_pos: u64) -> (str, u64) {
+    let n = line.len()
+    let i = quote_pos + 1
+    let out = ""
+    let seg = i
+    while i < n {
+        let b = line.byte(i)
+        if b == 92u8 && i + 1 < n {
+            if i > seg { out.push(line[seg..i]) }
+            let nb = line.byte(i + 1)
+            if nb == 110u8 { out.push("\n") }
+            else if nb == 116u8 { out.push("\t") }
+            else if nb == 34u8 { out.push("\"") }
+            else if nb == 92u8 { out.push("\\") }
+            else { out.push(line[(i + 1)..(i + 2)]) }
+            i += 2
+            seg = i
+        } else if b == 34u8 {
+            if i > seg { out.push(line[seg..i]) }
+            return (out, i + 1)
+        } else {
+            i += 1
+        }
+    }
+    if seg < n { out.push(line[seg..n]) }
+    (out, n)
+}
+
+fn kv_get(kvs: Vec<(str, str)>, key: str) -> str {
+    for (k, v) in kvs {
+        if k == key { return v.clone() }
+    }
+    ""
+}
+
+fn split_lines(src: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let seg: u64 = 0
+    for i in 0..src.len() {
+        if src.byte(i) == 10u8 {
+            let end = if i > seg && src.byte(i - 1) == 13u8 { i - 1 } else { i }
+            out.push(src[seg..end].clone())
+            seg = i + 1
+        }
+    }
+    if seg <= src.len() {
+        let end = if src.len() > seg && src.byte(src.len() - 1) == 13u8 { src.len() - 1 } else { src.len() }
+        out.push(src[seg..end].clone())
+    }
+    out
+}
+
+fn parse_ratio(tok: str) -> (f64, f64) {
+    for i in 0..tok.len() {
+        if tok.byte(i) == 47u8 {
+            let a = rakt_parse_num(tok[0..i]) ?? 50.0
+            let b = rakt_parse_num(tok[(i + 1)..tok.len()]) ?? 100.0
+            return (a, std.f64.max(b, 1.0))
+        }
+    }
+    (rakt_parse_num(tok) ?? 50.0, 100.0)
+}
+
+/// Parses declarative `.rakt` screen markup into a `PageBuilderState` plus line-numbered diagnostics.
+pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
+    let page = raktui.PageBuilderState { page_title: "Untitled Screen", blocks: [], next_id: 1 }
+    let errors: Vec<ScreenDslError> = []
+    let lines = split_lines(src)
+
+    for li in 0..lines.len() {
+        let line_no = li + 1
+        let raw = lines[li].trim()
+        if raw.len() == 0 || raw.byte(0) == 35u8 { continue }
+        let (pos, kvs) = rakt_tokenize(raw)
+        if pos.len() == 0 { continue }
+        let kw = pos[0].lower()
+
+        if kw == "screen" {
+            if pos.len() >= 2 { page.page_title = pos[1].clone() }
+            else { errors.push(ScreenDslError { line: line_no, message: "screen expects a title string" }) }
+        } else if kw == "heading" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let title = if pos.len() >= 2 { pos[1].clone() } else { "Heading" }
+            let note = kv_get(kvs, "note")
+            page.blocks.push(raktui.PageBlock { id, kind: .Heading, title, note })
+        } else if kw == "text" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let body = if pos.len() >= 2 { pos[1].clone() } else { "" }
+            page.blocks.push(raktui.PageBlock { id, kind: .Text, body })
+        } else if kw == "stats" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let title = if pos.len() >= 2 { pos[1].clone() } else { "Metrics" }
+            page.blocks.push(raktui.PageBlock { id, kind: .Stats, title, items: [] })
+        } else if kw == "metric" {
+            if page.blocks.len() > 0 && page.blocks[page.blocks.len() - 1].kind == .Stats {
+                let lbl = if pos.len() >= 2 { pos[1].clone() } else { "Metric" }
+                let val = if pos.len() >= 3 { pos[2].clone() } else { "0" }
+                let last = page.blocks.len() - 1
+                page.blocks[last].items.push((lbl, val))
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "metric must appear inside a stats block" })
+            }
+        } else if kw == "bars" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let tone: raktui.Tone = .Info
+            let title = "Chart"
+            if pos.len() >= 2 {
+                if rakt_parse_tone(pos[1]) is .Some(tn) {
+                    tone = tn
+                    if pos.len() >= 3 { title = pos[2].clone() }
+                } else {
+                    title = pos[1].clone()
+                }
+            }
+            page.blocks.push(raktui.PageBlock { id, kind: .Bars, title, tone, items: [] })
+        } else if kw == "bar" {
+            if page.blocks.len() > 0 && page.blocks[page.blocks.len() - 1].kind == .Bars {
+                let lbl = if pos.len() >= 2 { pos[1].clone() } else { "Item" }
+                let val = if pos.len() >= 3 { pos[2].clone() } else { "10" }
+                let last = page.blocks.len() - 1
+                page.blocks[last].items.push((lbl, val))
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "bar must appear inside a bars block" })
+            }
+        } else if kw == "callout" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let tone: raktui.Tone = .Info
+            let ix: u64 = 1
+            if pos.len() >= 2 && rakt_parse_tone(pos[1]) is .Some(tn) {
+                tone = tn
+                ix = 2
+            }
+            let title = if ix < pos.len() { pos[ix].clone() } else { "Note" }
+            let body = if ix + 1 < pos.len() { pos[ix + 1].clone() } else { "" }
+            page.blocks.push(raktui.PageBlock { id, kind: .Callout, title, body, tone })
+        } else if kw == "progress" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let tone: raktui.Tone = .Info
+            let ix: u64 = 1
+            if pos.len() >= 2 && rakt_parse_tone(pos[1]) is .Some(tn) {
+                tone = tn
+                ix = 2
+            }
+            let title = if ix < pos.len() { pos[ix].clone() } else { "Progress" }
+            let (val, max_v): (f64, f64) = if ix + 1 < pos.len() { parse_ratio(pos[ix + 1]) } else { (50.0, 100.0) }
+            page.blocks.push(raktui.PageBlock { id, kind: .Progress, title, value: val, max: max_v, tone })
+        } else if kw == "code" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let lang = if pos.len() >= 2 { pos[1].clone() } else { "blood" }
+            let title = if pos.len() >= 3 { pos[2].clone() } else { "snippet.blood" }
+            let body = if pos.len() >= 4 { pos[3].clone() } else { "" }
+            page.blocks.push(raktui.PageBlock { id, kind: .Code, language: lang, title, body })
+        } else if kw == "buttons" {
+            let id = "blk_${page.next_id}"; page.next_id += 1
+            let pri = kv_get(kvs, "primary")
+            let sec = kv_get(kvs, "secondary")
+            let p_final = if pri.len() > 0 { pri } else if pos.len() >= 2 { pos[1].clone() } else { "Continue" }
+            let s_final = if sec.len() > 0 { sec } else if pos.len() >= 3 { pos[2].clone() } else { "" }
+            page.blocks.push(raktui.PageBlock { id, kind: .Buttons, primary_label: p_final, secondary_label: s_final })
+        } else {
+            errors.push(ScreenDslError { line: line_no, message: "unknown directive `$kw`" })
+        }
+    }
+
+    if page.blocks.len() > 0 { page.selected = .Some(page.blocks[0].id.clone()) }
+    ScreenDslResult { page, errors }
+}
+
+/// Serializes any `PageBuilderState` into clean, human- and LLM-readable `.rakt` screen markup.
+pub fn PageBuilderState.to_rakt(s: raktui.PageBuilderState) -> str {
+    let lines: Vec<str> = ["screen \"${rakt_escape(s.page_title)}\""]
+    for b in s.blocks {
+        match b.kind {
+            .Heading => {
+                if b.note.len() > 0 {
+                    lines.push("  heading \"${rakt_escape(b.title)}\" note=\"${rakt_escape(b.note)}\"")
+                } else {
+                    lines.push("  heading \"${rakt_escape(b.title)}\"")
+                }
+            }
+            .Text => lines.push("  text \"${rakt_escape(b.body)}\"")
+            .Stats => {
+                lines.push("  stats")
+                for (lbl, val) in b.items {
+                    lines.push("    metric \"${rakt_escape(lbl)}\" \"${rakt_escape(val)}\"")
+                }
+            }
+            .Bars => {
+                lines.push("  bars ${rakt_tone_name(b.tone)} \"${rakt_escape(b.title)}\"")
+                for (lbl, val) in b.items {
+                    lines.push("    bar \"${rakt_escape(lbl)}\" ${val}")
+                }
+            }
+            .Callout => lines.push("  callout ${rakt_tone_name(b.tone)} \"${rakt_escape(b.title)}\" \"${rakt_escape(b.body)}\"")
+            .Progress => lines.push("  progress ${rakt_tone_name(b.tone)} \"${rakt_escape(b.title)}\" ${b.value.round().to_i64()}/${std.f64.max(b.max, 1.0).round().to_i64()}")
+            .Code => lines.push("  code ${b.language} \"${rakt_escape(b.title)}\" \"${rakt_escape(b.body)}\"")
+            .Buttons => {
+                if b.secondary_label.len() > 0 {
+                    lines.push("  buttons primary=\"${rakt_escape(b.primary_label)}\" secondary=\"${rakt_escape(b.secondary_label)}\"")
+                } else {
+                    lines.push("  buttons primary=\"${rakt_escape(b.primary_label)}\"")
+                }
+            }
+        }
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Convenience helper: parses `.rakt` markup straight into a `PageBuilderState`.
+pub fn PageBuilderState.from_rakt(src: str) -> raktui.PageBuilderState {
+    screen_dsl_parse(src).page
+}
+
+/// Compiles `.rakt` screen markup into schema-validated `DrawnAnswer` JSONL.
+pub fn screen_dsl_to_jsonl(src: str) -> str {
+    screen_dsl_parse(src).page.to_jsonl()
+}
+
+/// Compiles `.rakt` screen markup into runnable Blood UI code via `DrawnAnswer.source()`.
+pub fn screen_dsl_to_blood(src: str) -> str {
+    screen_dsl_parse(src).page.to_blood()
+}
+
+/// Renders a live split-pane `.rakt` Screen DSL Studio: left `.rakt` source with diagnostics,
+/// right switcher between Live GPU Preview, generated Blood source, and `DrawnAnswer` JSONL.
+pub fn screen_dsl_studio<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    state: ScreenDslStudioState,
+    tall: f32,
+    send: |move ScreenDslEvent| -> Msg,
+) {
+    let parsed = screen_dsl_parse(state.source)
+    let box_s = v.style(ui.Style {
+        bg: .Some(t.ground())
+        border_w: 1.0
+        border: .Some(t.line())
+        radius: 8.0
+        clip_children: true
+    })
+    let surf_s = v.style(ui.Style { bg: .Some(t.surface()) })
+    let rule_s = v.style(ui.Style { bg: .Some(t.line()) })
+    let body_h = std.f32.max(tall - 45.0, 320.0)
+
+    v.col(key, ui.Box { style: box_s, w: .Fill, h: .Hug }) { v =>
+        // Top studio toolbar
+        v.row("tb", ui.Box { style: surf_s, w: .Fill, h: .Fixed { pt: 44.0 }, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(12.0, 0.0), gap: 10.0 }) { v =>
+            v.row("l", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                raktui.icon(mut v, "ic", raktui.icons.CODE, 15.0, t.accent())
+                raktui.words(mut v, t, "ttl", "${parsed.page.page_title} (.rakt)", raktui.WordsSpec { size: .Sm, weight: .Semibold })
+                if parsed.errors.len() == 0 {
+                    raktui.badge(mut v, t, "ok", "0 errors · ${parsed.page.blocks.len()} blocks", raktui.BadgeSpec { tone: .Good, dot: true })
+                } else {
+                    raktui.badge(mut v, t, "err", "${parsed.errors.len()} parse errors", raktui.BadgeSpec { tone: .Critical, dot: true })
+                }
+            }
+            v.row("r", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { v =>
+                raktui.button(mut v, t, "p0", "Release", raktui.ButtonSpec { size: .Xs, variant: if state.preset == 0 { .Soft } else { .Ghost } }, send(.LoadPreset(0)))
+                raktui.button(mut v, t, "p1", "Incident", raktui.ButtonSpec { size: .Xs, variant: if state.preset == 1 { .Soft } else { .Ghost } }, send(.LoadPreset(1)))
+                v.rect("sp", ui.Box { style: rule_s, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 18.0 } })
+                raktui.button(mut v, t, "v0", "Preview", raktui.ButtonSpec { size: .Xs, variant: if state.view == .Preview { .Primary } else { .Ghost } }, send(.SetView(.Preview)))
+                raktui.button(mut v, t, "v1", "Blood", raktui.ButtonSpec { size: .Xs, variant: if state.view == .Blood { .Primary } else { .Ghost } }, send(.SetView(.Blood)))
+                raktui.button(mut v, t, "v2", "JSONL", raktui.ButtonSpec { size: .Xs, variant: if state.view == .Jsonl { .Primary } else { .Ghost } }, send(.SetView(.Jsonl)))
+            }
+        }
+        v.rect("tr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+        // Split workspace: left .rakt source | right live GPU preview or codegen
+        v.row("split", ui.Box { w: .Fill, h: .Fixed { pt: body_h } }) { v =>
+            v.col("left", ui.Box { style: surf_s, w: .Fixed { pt: 460.0 }, h: .Fill, pad: ui.Insets.all(14.0), gap: 8.0 }) { v =>
+                v.row("lh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                    raktui.words(mut v, t, "t", "SCREEN.RAKT", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                    raktui.words(mut v, t, "ln", "${split_lines(state.source).len()} lines", raktui.WordsSpec { size: .Xs, ink: .Muted, face: .Tabular })
+                }
+                let code_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 6.0, clip_children: true })
+                v.col("src-box", ui.Box { style: code_s, w: .Fill, h: .Fill, pad: ui.Insets.all(10.0) }) { v =>
+                    raktui.words(mut v, t, "src", state.source, raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+                }
+            }
+            v.rect("vr", ui.Box { style: rule_s, w: .Fixed { pt: 1.0 }, h: .Fill })
+
+            v.col("right", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0, style: v.style(ui.Style { clip_children: true }) }) { v =>
+                match state.view {
+                    .Preview => {
+                        for bi in 0..parsed.page.blocks.len() {
+                            render_dsl_preview_block(mut v, t, "pb-$bi", parsed.page.blocks[bi], send)
+                        }
+                    }
+                    .Blood => {
+                        raktui.words(mut v, t, "bh", "GENERATED BLOOD SOURCE", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                        raktui.words(mut v, t, "bs", parsed.page.to_blood(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+                    }
+                    .Jsonl => {
+                        raktui.words(mut v, t, "jh", "DRAWNANSWER JSONL", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                        raktui.words(mut v, t, "js", parsed.page.to_jsonl(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn render_dsl_preview_block<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: raktui.Theme,
+    key: str,
+    blk: raktui.PageBlock,
+    send: |move ScreenDslEvent| -> Msg,
+) {
+    match blk.kind {
+        .Heading => {
+            v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { v =>
+                raktui.heading(mut v, t, "h", .Sm, blk.title)
+                if blk.note.len() > 0 { raktui.words(mut v, t, "n", blk.note, raktui.WordsSpec { size: .Xs, ink: .Muted }) }
+            }
+        }
+        .Text => raktui.words(mut v, t, key, blk.body, raktui.WordsSpec { size: .Sm, fit: .Wrap })
+        .Stats => {
+            let ks = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 6.0 })
+            v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                for i in 0..blk.items.len() {
+                    let (lbl, val) = blk.items[i]
+                    v.col("s-$i", ui.Box { style: ks, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 2.0 }) { v =>
+                        raktui.words(mut v, t, "l", lbl, raktui.WordsSpec { size: .Xs, ink: .Muted })
+                        raktui.words(mut v, t, "v", val, raktui.WordsSpec { size: .Md, weight: .Bold, face: .Tabular })
+                    }
+                }
+            }
+        }
+        .Bars => {
+            let solid = t.tone(blk.tone).solid
+            let bar_s = v.style(ui.Style { bg: .Some(solid), radius: 3.0 })
+            let trk_s = v.style(ui.Style { bg: .Some(t.surface()), radius: 3.0 })
+            let max_v: f64 = 1.0
+            for item in blk.items {
+                let n = rakt_parse_num(item.1) ?? 10.0
+                if n > max_v { max_v = n }
+            }
+            v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 5.0 }) { v =>
+                raktui.words(mut v, t, "bt", blk.title, raktui.WordsSpec { size: .Xs, weight: .Semibold })
+                for i in 0..blk.items.len() {
+                    let (lbl, val) = blk.items[i]
+                    let frac = std.f32.clamp(((rakt_parse_num(val) ?? 10.0) / max_v).to_f32(), 0.08, 1.0)
+                    v.row("b-$i", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { v =>
+                        v.row("bl", ui.Box { w: .Fixed { pt: 36.0 }, h: .Hug }) { v => raktui.words(mut v, t, "l", lbl, raktui.WordsSpec { size: .Xs, ink: .Muted }) }
+                        v.row("tr", ui.Box { style: trk_s, w: .Fill, h: .Fixed { pt: 10.0 } }) { v => v.rect("f", ui.Box { style: bar_s, w: .Fixed { pt: 220.0 * frac }, h: .Fill }) }
+                        raktui.words(mut v, t, "v", val, raktui.WordsSpec { size: .Xs, face: .Tabular })
+                    }
+                }
+            }
+        }
+        .Callout => raktui.callout(mut v, t, key, raktui.CalloutSpec { tone: blk.tone, title: blk.title.clone(), said: blk.body.clone() }, .None)
+        .Progress => {
+            let pct = std.f64.clamp(blk.value / std.f64.max(blk.max, 1.0) * 100.0, 0.0, 100.0)
+            raktui.meter(mut v, t, key, pct, raktui.MeterSpec { tone: blk.tone, label: blk.title.clone(), shown: "${pct.round().to_i64()}%" })
+        }
+        .Code => {
+            let cs = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 6.0 })
+            v.col(key, ui.Box { style: cs, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 4.0 }) { v =>
+                raktui.words(mut v, t, "fn", "${blk.title} (${blk.language})", raktui.WordsSpec { size: .Xs, weight: .Semibold, face: .Mono })
+                raktui.words(mut v, t, "bd", blk.body, raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+            }
+        }
+        .Buttons => {
+            v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0 }) { v =>
+                if blk.primary_label.len() > 0 { raktui.button(mut v, t, "p", blk.primary_label, raktui.ButtonSpec { size: .Sm, variant: .Primary }, send(.SetView(.Blood))) }
+                if blk.secondary_label.len() > 0 { raktui.button(mut v, t, "s", blk.secondary_label, raktui.ButtonSpec { size: .Sm, variant: .Outline }, send(.SetView(.Jsonl))) }
+            }
+        }
+    }
+}

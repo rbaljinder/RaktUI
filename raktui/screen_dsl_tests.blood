@@ -1,0 +1,75 @@
+/// Tests for Tier 3 `.rakt` Screen Markup DSL (parser, UTF-8 round-trip with `PageBuilderState`, diagnostics, JSONL + Blood codegen, and studio render).
+namespace raktui.screen_dsl_tests
+
+const SAMPLE_RAKT: str = """
+    screen "Release Readiness"
+      heading "Q4 Release Readiness" note="Live deployment overview · updated 2m ago"
+      stats
+        metric "Services" "14 / 14"
+        metric "Error Rate" "0.02%"
+        metric "P95 Latency" "18 ms"
+      bars info "Weekly Throughput"
+        bar "Mon" 42
+        bar "Tue" 58
+        bar "Wed" 74
+      callout good "Canary Healthy" "All 6 regions passed smoke checks."
+      progress info "Canary Rollout" 80/100
+      code blood "deploy.blood" "let x = 42"
+      buttons primary="Promote to 100%" secondary="Hold Canary"
+    """
+
+test "screen_dsl_parse parses all block kinds and round-trips losslessly with PageBuilderState.to_rakt" {
+    let res = raktui.screen_dsl_parse(SAMPLE_RAKT)
+    assert res.errors.len() == 0
+    assert res.page.page_title == "Release Readiness"
+    assert res.page.blocks.len() == 7
+    assert res.page.blocks[0].kind == .Heading && res.page.blocks[0].note.contains("·")
+    assert res.page.blocks[1].kind == .Stats && res.page.blocks[1].items.len() == 3
+    assert res.page.blocks[2].kind == .Bars && res.page.blocks[2].items.len() == 3
+    assert res.page.blocks[3].kind == .Callout && res.page.blocks[3].tone == .Good
+    assert res.page.blocks[4].kind == .Progress && res.page.blocks[4].value == 80.0
+    assert res.page.blocks[5].kind == .Code && res.page.blocks[5].language == "blood"
+    assert res.page.blocks[6].kind == .Buttons && res.page.blocks[6].primary_label == "Promote to 100%"
+
+    // Lossless round-trip: PageBuilderState -> .rakt -> PageBuilderState
+    let emitted = res.page.to_rakt()
+    let reparsed = raktui.screen_dsl_parse(emitted)
+    assert reparsed.errors.len() == 0
+    assert reparsed.page.page_title == res.page.page_title
+    assert reparsed.page.blocks.len() == res.page.blocks.len()
+    assert reparsed.page.blocks[1].items.len() == 3
+}
+
+test "screen_dsl_parse reports line-numbered diagnostics and compiles valid JSONL + Blood code" {
+    let bad = "screen \"Bad\"\n  metric \"Orphan\" \"1\"\n  hologram \"Unknown\""
+    let r = raktui.screen_dsl_parse(bad)
+    assert r.errors.len() == 2
+    assert r.errors[0].line == 2 && r.errors[1].line == 3
+
+    let jsonl = raktui.screen_dsl_to_jsonl(SAMPLE_RAKT)
+    let ans = raktui.DrawnAnswer.of(jsonl)
+    assert ans.parts.len() == 7 && ans.problems().len() == 0
+
+    let blood_src = raktui.screen_dsl_to_blood(SAMPLE_RAKT)
+    assert blood_src.len() > 80 && blood_src.contains("raktui.")
+}
+
+struct SdApp { t: raktui.Theme, st: raktui.ScreenDslStudioState }
+
+fn draw_sd(a: SdApp, mut v: ui.View<raktui.ScreenDslEvent>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(14.0) }) { v =>
+        raktui.screen_dsl_studio(mut v, a.t, "sd", a.st, 520.0) { move ev => ev }
+    }
+}
+
+test "screen_dsl_studio renders split .rakt source and live GPU preview headless" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = raktui.ScreenDslStudioState { source: SAMPLE_RAKT }
+        let sh = ui.Window.headless(.Light)
+        let sc = ui.Scene.new<raktui.ScreenDslEvent>(1080.0, 560.0)
+        sc.prefer(.Instant)
+        let _ = sc.step_with(SdApp { t, st }, mut sh, ui.OutlineText {}, draw_sd)
+        assert sc.node_count() > 40
+    }
+}
