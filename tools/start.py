@@ -4,6 +4,7 @@
     python3 tools/start.py ../my-app                       a window, a button and a number
     python3 tools/start.py ../my-app --from list           a list with undo, kept in a file
     python3 tools/start.py ../my-app --from form           a form that says what is wrong with it
+    python3 tools/start.py ../my-app --from dispatch       a multi-screen operations console built with the scoped Ui<Msg> & Form<Msg> DSL
     python3 tools/start.py ../my-app --from window         a window of the app's own, on Blood's own toolkit: docs/toolkit.md
     python3 tools/start.py ../my-app --from figures        a chart, a table and an answer from a model
     python3 tools/start.py ../my-app --look ichor --dark
@@ -24,7 +25,7 @@ RAKTUI = {
 }
 # The same for an app on Blood's own toolkit.
 PLAIN = {"raktui": ("plain/raktui", "allow_ffi: true")}
-FROM = ("counter", "list", "form", "figures", "window")
+FROM = ("counter", "list", "form", "figures", "dispatch", "window")
 LIVE = '    grants: [Grant { via: ["raktui.live", "raktui"], caps: [.Fs], allow_ffi: true }]\n'
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 
@@ -94,7 +95,10 @@ def main():
             text = re.sub(r"^///.*\n", "", text).replace(f'"{want.example}', f'"{name}')
             text = re.sub(r"\n}\s*$", lambda _: f"\n    {toolchain(rev)}\n}}\n", text)
         text = re.sub(rf"^namespace {want.example}\b", f"namespace {name}", text, flags=re.M)
-        text = text.replace('"assets", "workshop", "cobalt", .Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}').replace('no_look("workshop"', f'no_look("{want.look}"')
+        if file.name.endswith("_tests.blood"):
+            text = re.sub(rf"\b{want.example}\.", f"{name}.", text)
+        text = re.sub(r'"assets", "(?:workshop|lumen)", "cobalt", \.Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}', text)
+        text = re.sub(r'no_look\("(?:workshop|lumen)"', f'no_look("{want.look}"', text)
         if want.inside:
             # It is laid out in the reader's cache folder, and the environment says where that is.
             text = text.replace('raktui.Theme.load("assets", ', f"raktui.Theme.load({name}.carried.folder()?, ")
