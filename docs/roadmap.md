@@ -33,6 +33,8 @@ anything new. What is known to be off stands in [status](status.md).
   app hears what others change as one in a browser does. See [state and data](state.md#a-table-at-its-source).
 - **Bloodpanel & tooling.** Built-in GPU DevTools overlay inspector, live RTL layout flip toggle (`--rtl`), per-story WCAG contrast audit badge, and viewport width presets.
 - **Rich editors, charts & answers.** Code editor Find & Replace + bracket matching + minimap, spreadsheet formulas & custom cell renderers in `range_grid`, chart range zoom + locale formatting + squarified `treemap_chart`, whiteboard alignment guides + peer cursors + expanded Mermaid bridge, and `diagram`/`diff`/`code` blocks with structured self-repair prompts in `DrawnAnswer`.
+- **Pro-Studio workbench & Visual Page Builder.** Recursive `dock_layout`, interactive `node_graph`, studio `property_grid`, virtualized multi-column `tree_table`, multi-track `track_timeline`, cross-pane drag-and-drop + `floating_window`, live `log_stream`, and Puck-style `page_builder`.
+- **Scoped DSL, Two-Way Binding & Procedural Textures.** Idiomatic `Ui<Msg>` and `Form<Msg>` builders (`docs/dsl.md`), three pure-TEA two-way binding modes (`u.form_values`, zero-`impl` enum-keyed `u.form_values_of_msg`, and `BindModel<K>` `u.form_bind`), Pro-Studio DSL wrappers (`workspace/studio-dsl`), GPU procedural surface textures (`docs/textures.md`), `examples/dispatch` + `web/dispatch` WASM starter (`--from dispatch`), and incremental `.rakt` streaming in `examples/ask`.
 
 ## Now
 

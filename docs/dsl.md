@@ -86,42 +86,92 @@ raktui.app_screen(mut v, t, "app") { u =>
 - **Navigation & overlays**: `u.shell`, `u.nav_item`, `u.breadcrumbs`, `u.segmented` (with `frosted: true` for textured heroes), `u.tabs`, `u.dialog`, `u.drawer`, `u.confirm`, `u.toast_bar`.
 - **Async data & state**: `u.async_view` (`raktui.AsyncData<T>`), `u.remote` (`raktui.Remote<T>`), `u.outbox_banner` (`raktui.Outbox<T>`), `u.banner_error`, `u.skeleton_panel`, `u.empty`.
 - **Tables, charts & content**: `u.table`, `u.table_select`, `u.filter_bar`, `u.search`, `u.chip`, `u.avatar`, `u.bar_chart`, `u.sparkline`, `u.markdown`, `u.kpis`, `u.kpi`, `u.meter`, `u.kv`, `u.code`, `u.callout`.
-- **Data workbench**: `u.code_editor`, `u.json_editor`, `u.json_view`, `u.tree`, `u.result_grid`.
+- **Data workbench & Pro-Studio**: `u.code_editor`, `u.json_editor`, `u.json_view`, `u.tree`, `u.result_grid`, `u.data_table`, `u.command_palette`, `u.dock`, `u.node_graph`, `u.kanban`, `u.timeline`, `u.property_grid`, `u.tree_table`, `u.log_stream`.
 
-See Bloodpanel stories `layout/dsl` and `forms/dsl` to interact with the scoped builders live.
+See Bloodpanel stories `layout/dsl`, `workspace/studio-dsl`, and `forms/dsl` to interact with the scoped builders live.
 
 ---
 
-## 2. Typed `Form<Msg>` Builder
+## 2. Typed `Form<Msg>` & Two-Way Data Binding
 
-`u.form` binds directly to a typed Blood draft struct, a `raktui.ValidationBag`, and a `raktui.FormStatus` (tracking dirty/touched fields, inline errors, submit busy state, and saved notices). Use compact `raktui.F` structs for concise field options:
+`u.form` pairs with `raktui.FormChecks`, `raktui.FormStatus` (tracking dirty/touched fields, inline errors, submit busy state, and saved notices), and fluent `raktui.F` shorthands (`F.req("Full name")`, `F.ph(...)`, `F.hint(...)`, `F.rows(4)`, `.with_symbol("$")`, `.with_range("1", "12")`).
+
+To avoid writing a `Msg` variant and `on()` match arm per field, RaktUI provides **three pure-TEA two-way binding modes** (`raktui/bind.blood`) — all 100% unidirectional (`draw -> Msg -> on`) and undo-friendly:
+
+### A. Zero-`impl` Enum-Keyed Binding (Recommended for most forms)
+
+Define a tiny `@derive(Copy, Show)` field enum and bind straight to `raktui.FormValues` — **compile-time checked keys, zero `impl` block, zero per-field callbacks, and 1 line in `on()`**:
 
 ```blood
-let bag = s.draft.check() // returns raktui.ValidationBag
-u.form("Book a Crew", "Typed Blood struct + Form<Msg>", s.status, bag) { f =>
-    f.steps_nav(["1. Crew", "2. Cold-Chain", "3. Dispatch"], s.draft.step) { ix => .Step(ix) }
-    f.row { f =>
-        f.text("lead", "Crew Lead", s.draft.lead, raktui.F { req: true, ph: "Full name" }) { move v => .Lead(move v) }
-        f.email("email", "Contact Email", s.draft.email, raktui.F { req: true }) { move v => .Email(move v) }
+@derive(Copy, Show)
+enum CrewField { Lead, Email, Hub, Budget, Urgent, Notes }
+
+// Standalone form using built-in `FormMsg<ValueEdit>` (zero wrapper closure):
+u.form_values_of_msg<CrewField>(raktui.FormSpec { title: "Book a Crew" }, s.vals, checks, s.status) { b =>
+    b.columns { b =>
+        b.text(.Lead, "Crew Lead", raktui.F.req("Ada Lovelace"))
+        b.email(.Email, "Email", raktui.F.req("ada@mercy.org"))
     }
-    f.row { f =>
-        f.select("hub", "Destination Hub", hubs, s.draft.hub, s.draft.hub_list, raktui.F { req: true }) { move p => .Hub(move p) }
-        f.money("budget", "Courier Budget", s.draft.budget, "$") { move v => .Budget(move v) }
+    b.columns { b =>
+        b.select(.Hub, "Destination Hub", ["US-West", "US-Central", "US-East"], raktui.F.req())
+        b.money(.Budget, "Courier Budget", raktui.F.ph("1250").with_symbol("$"))
     }
-    if s.draft.shift == 0 {
-        f.text("code", "STAT Clearance", s.draft.code, raktui.F { req: true, hint: "Required for STAT shifts" }) { move v => .Code(move v) }
-    }
-    f.repeater("bags", "BLOOD BAGS", s.draft.bags.len(), "Add Blood Group", .AddBag) { f, i =>
-        f.u.between { u =>
-            u.badge(s.draft.bags[i].0, .Accent)
-            u.ghost("Remove", .RemoveBag(i))
-        }
-    }
-    f.submit("Book Crew", .Save, "Reset", .Reset)
+    b.switch_(.Urgent, "Notify on arrival")
+    b.textarea(.Notes, "Shift notes", raktui.F.rows(3))
 }
+
+// In `App.on` — one line handles every bound field and marks FormStatus touched/dirty:
+.Edit(ev) => s.vals.apply(ev, mut s.status)
 ```
 
-Available typed field helpers: `f.text`, `f.email`, `f.phone`, `f.password`, `f.textarea`, `f.number`, `f.date`, `f.money`, `f.select`, `f.radio`, `f.check`, `f.switch_`, `f.steps_nav`, `f.wizard_actions`, `f.repeater`, `f.custom`, and `f.submit`.
+Inside a larger app with its own `Msg` enum, use `u.form_values_of(spec, s.vals, checks, s.status, .Save, .Reset, { move ev => .CrewEdit(move ev) })` (or `f.values_of<Msg, CrewField>` inside `u.form` when mixing with `f.repeater`), and validate with `checks.req_of(CrewField.Lead, s.vals.text_of(CrewField.Lead), "...")`.
+
+### B. Schema-Free String-Keyed Binding (`u.form_values` / `u.values`)
+
+Zero structs and zero field enums — ideal for dynamic forms, filter bars, and prototypes:
+
+```blood
+u.values(s.filters, { move ev => .Filter(move ev) }) { b =>
+    b.filter_bar { b =>
+        b.search("q", "Filter orders...")
+        b.segmented("tab", ["All", "Active", "Done"])
+        b.chip("stat", "STAT Only")
+    }
+}
+
+u.form_values(raktui.FormSpec { title: "Quick Intake" }, s.vals, checks, s.status, .Save, .Reset, { move ev => .Val(move ev) }) { b =>
+    b.columns { b =>
+        b.text("lead", "Crew Lead", raktui.F.req())
+        b.email("email", "Email", raktui.F.req())
+    }
+    b.switch_("urgent", "Priority route")
+}
+
+// In `App.on`:
+.Filter(ev) => s.filters.take(ev)
+.Val(ev) => s.vals.apply(ev, mut s.status)
+```
+
+### C. Direct Domain Struct Binding (`BindModel<K>` + `u.form_bind` / `u.bind`)
+
+For large or reused domain structs, implement `raktui.BindModel<K>` once (`field_key` auto-derives from `@derive(Show)` on `K`, and every control getter/setter has a default so you only implement the types you use):
+
+```blood
+enum Msg { Edit(raktui.FieldEdit<CrewField>), Save, Reset }
+
+u.form_bind(raktui.FormSpec { title: "Crew Draft" }, s.draft, checks, s.status, .Save, .Reset, { move e => .Edit(move e) }) { b =>
+    b.columns { b =>
+        b.text(.Lead, "Crew Lead", raktui.F.req("Full name"))
+        b.email(.Email, "Email", raktui.F.req())
+    }
+    b.switch_(.Urgent, "Notify lead")
+}
+
+// In `App.on`:
+.Edit(e) => e.apply(mut s.draft, mut s.status)
+```
+
+Available bound & typed form helpers: `columns` / `row`, `section`, `text`, `email`, `phone`, `masked`, `date`, `money`, `number`, `password`, `textarea`, `select`, `radio`, `check`, `switch_`, `steps_nav`, plus `f.wizard_actions`, `f.repeater`, and `f.custom` on `Form<Msg>`.
 
 ---
 
