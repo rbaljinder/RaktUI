@@ -86,6 +86,6 @@ raktui.textured_box(mut v, t, "splash", 640.0, 220.0, raktui.TextureSpec.preset(
 | `"linen-grain"` | `Linear` | `Thread` | Subtle woven paper textile |
 | `"cobalt-glass"` | `Mesh` | `RibbedGlass` | Deep cobalt fluted glass refraction |
 
-### 4. Opt-In Look Manner (`Manner.texture`)
+### 5. Opt-In Look Manner (`Manner.texture`)
 
 Any custom look can opt into a subtle procedural texture on cards or chrome via `Manner.texture` (using lowercase surface slugs: `"clean"`, `"ribbed"`, `"smoke"`, `"metal"`, `"halftone"`, `"dither"`, `"pixel"`, `"thread"`, `"grain"`, `"silk"`). See [docs/theming.md](theming.md) for custom look authoring.
