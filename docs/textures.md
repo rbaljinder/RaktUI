@@ -35,61 +35,56 @@ When `t.effects` is disabled, textures degrade cleanly to a zero-cost solid fill
 
 ## Usage
 
-### 1. Inside the Scoped DSL (`u.hero_textured`, `u.textured`)
+Procedural textures work best on **dedicated artwork panels, welcome/splash cards, creative canvases, and subtle look backgrounds**—while regular app toolbars and headers stay clean and theme-native via `u.panel` + `u.header`.
 
-`u.hero_textured` measures its container width automatically, composites a contrast `scrim` behind foreground controls, and pairs cleanly with frosted `u.segmented`:
+### 1. Theme-Adaptive Surface (`custom_stops: []`)
 
-```blood
-u.hero_textured(92.0, raktui.TextureSpec.preset("cobalt-glass").with_scrim(0.32).with_radius(12.0), 18.0) { u =>
-    u.between { u =>
-        u.heading("Regional Dispatch Console", .Md)
-        u.actions { u =>
-            u.segmented(["US-West", "US-Central", "US-East"], s.zone, true) { i => .Region(i) }
-            u.primary("New Crew", .NewCrew, raktui.icons.PLUS)
-        }
-    }
-}
-```
-
-For theme-adaptive heroes that automatically match whatever look & palette the user chooses (for example deep cobalt in `lumen/cobalt` and volcanic ember in `brimstone`), omit `custom_stops`:
+Leaving `custom_stops` empty automatically derives a 5-stop palette from your active look and palette (and adapts cleanly between Light and Dark modes):
 
 ```blood
-let hero = raktui.TextureSpec {
+let surface = raktui.TextureSpec {
     shape: .Mesh
-    surface: .RibbedGlass
+    surface: .Silk
     harmony: .Analogous
-    scale: 1.15
-    strength: 0.72
+    scale: 1.2
+    strength: 0.55
     seed: 6
-    scrim: 0.34
     radius: 12.0
 }
+
+// Standalone procedural canvas (w × h)
+raktui.texture_field(mut v, t, "art", 640.0, 260.0, surface)
 ```
 
-### 2. Direct Widget Calls (`raktui.texture_field`, `raktui.textured_box`)
+### 2. Inside the Scoped DSL (`u.textured`, `u.hero_textured`)
 
 ```blood
-// Standalone procedural canvas of fixed size (w × h)
-raktui.texture_field(mut v, t, "bg", 640.0, 240.0, raktui.TextureSpec.preset("aurora-silk"))
+u.textured(520.0, 220.0, raktui.TextureSpec.preset("velvet-smoke").with_scrim(0.28), 24.0) { u =>
+    u.hero_title("Welcome to RaktUI", "GPU-rendered Blood UI across 25 looks")
+}
+```
 
-// Container with automatic scrim and foreground child layout
-raktui.textured_box(mut v, t, "banner", 640.0, 140.0, raktui.TextureSpec.preset("noir-metal").with_scrim(0.35), 20.0) { v =>
+### 3. Direct Container Widget (`raktui.textured_box`)
+
+```blood
+raktui.textured_box(mut v, t, "splash", 640.0, 220.0, raktui.TextureSpec.preset("ember-silk").with_scrim(0.30), 24.0) { v =>
     raktui.heading(mut v, t, "h", .Md, "GPU Procedural Surfaces")
 }
 ```
 
-### 3. Built-In Presets
+### 4. Built-In Presets
 
-`raktui.TextureSpec.preset(name)` provides curated starting presets:
+`raktui.TextureSpec.preset(name)` provides curated starting presets (or omit `custom_stops` to stay 100% theme-derived):
 
 | Preset | Shape | Surface | Character |
 | --- | --- | --- | --- |
-| `"cobalt-glass"` | `Mesh` | `RibbedGlass` | Deep cobalt fluted architectural glass |
-| `"sunset-ribbon"` | `Ribbon` | `Grain` | Warm coral-amber film-grained ribbon |
-| `"aurora-silk"` | `Mesh` | `Silk` | Emerald-teal satin sheen |
-| `"noir-metal"` | `Radial` | `LiquidMetal` | Dark obsidian liquid chrome |
-| `"riso-halftone"` | `Linear` | `Halftone` | Print-inspired halftone poster gradient |
-| `"cyber-dither"` | `Mesh` | `Dither` | Retro ordered-dither neon field |
+| `"velvet-smoke"` | `Mesh` | `Smoke` | Deep atmospheric violet-teal haze |
+| `"ember-silk"` | `Ribbon` | `Silk` | Warm crimson-amber satin sheen |
+| `"chrome-mercury"` | `Mesh` | `LiquidMetal` | High-contrast liquid chrome ripples |
+| `"riso-halftone"` | `Radial` | `Halftone` | Print-inspired halftone poster gradient |
+| `"noir-dither"` | `Linear` | `Dither` | Retro ordered-dither field |
+| `"linen-grain"` | `Linear` | `Thread` | Subtle woven paper textile |
+| `"cobalt-glass"` | `Mesh` | `RibbedGlass` | Deep cobalt fluted glass refraction |
 
 ### 4. Opt-In Look Manner (`Manner.texture`)
 
