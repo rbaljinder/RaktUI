@@ -70,12 +70,13 @@ pub enum PageViewport {
     Mobile
 }
 
-/// Active canvas mode: visual editing, exported DrawnAnswer JSONL, or generated Blood source.
+/// Active canvas mode: visual editing, Scoped Blood source, .rakt markup, or DrawnAnswer JSONL.
 @derive(Copy, Eq, Show)
 pub enum PageBuilderTab {
     Canvas
-    Jsonl
     Blood
+    Rakt
+    Jsonl
 }
 
 /// A single editable block instance on the page canvas.
@@ -497,8 +498,201 @@ pub fn PageBuilderState.to_jsonl(s: PageBuilderState) -> str {
     std.text.join(lines, "\n")
 }
 
-/// Generates runnable Blood source code for the current page using `raktui.DrawnAnswer.source()`.
+fn pb_tone_blood(tone: raktui.Tone) -> str {
+    match tone {
+        .Neutral => ".Neutral"
+        .Accent => ".Accent"
+        .Info => ".Info"
+        .Good => ".Good"
+        .Warning => ".Warning"
+        .Critical => ".Critical"
+    }
+}
+
+fn pb_slug(label: str, fallback: str) -> str {
+    let raw = label.trim().lower()
+    let out = ""
+    let last_us = false
+    for i in 0..raw.len() {
+        let ch = raw[i..i + 1]
+        let ok = (ch >= "a" && ch <= "z") || (ch >= "0" && ch <= "9")
+        if ok {
+            out.push(ch)
+            last_us = false
+        } else if !last_us && out.len() > 0 {
+            out.push("_")
+            last_us = true
+        }
+    }
+    if out.len() == 0 { fallback.clone() } else { out }
+}
+
+/// Generates clean, idiomatic Scoped Blood DSL (`raktui.screen`, `u.header`, `u.kpis`, `u.bar_chart`,
+/// `u.table`, `u.form_values`, `b.columns`, `raktui.F.req`, `u.callout`, `u.meter`, `u.code`, `u.actions`).
+pub fn PageBuilderState.to_scoped_blood(s: PageBuilderState) -> str {
+    let has_form = false
+    let has_buttons = false
+    for b in s.blocks {
+        if b.kind == .Form { has_form = true }
+        if b.kind == .Buttons { has_buttons = true }
+    }
+    let out: Vec<str> = []
+    out.push("/// Generated from RaktUI Page Builder (\"${json_esc(s.page_title)}\")")
+    out.push("namespace page_generated")
+    out.push("")
+    out.push("pub enum Msg {")
+    if has_form {
+        out.push("    Val(raktui.ValueEdit)")
+        out.push("    Submit")
+        out.push("    Reset")
+    }
+    if has_buttons {
+        out.push("    PrimaryAction")
+        out.push("    SecondaryAction")
+    }
+    if !has_form && !has_buttons {
+        out.push("    Noop")
+    }
+    out.push("}")
+    out.push("")
+    out.push("pub struct PageApp {")
+    if has_form {
+        out.push("    pub vals: raktui.FormValues = raktui.FormValues.new()")
+        out.push("    pub status: raktui.FormStatus = raktui.FormStatus {}")
+    }
+    out.push("}")
+    out.push("")
+    out.push("pub fn draw_page(s: PageApp, t: raktui.Theme, mut v: ui.View<Msg>) {")
+    out.push("    raktui.screen(mut v, t, \"${pb_slug(s.page_title, "page")}\") { u =>")
+
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i]
+        match b.kind {
+            .Heading | .Hero => {
+                out.push("        u.header(\"${json_esc(b.title)}\", \"${json_esc(b.note)}\") { _u => () }")
+            }
+            .Text => {
+                out.push("        u.words(\"${json_esc(b.body)}\")")
+            }
+            .Stats => {
+                out.push("        u.kpis { u =>")
+                let tone = pb_tone_blood(b.tone)
+                for (lbl, val) in b.items {
+                    out.push("            u.kpi(\"${json_esc(lbl)}\", \"${json_esc(val)}\", \"\", $tone)")
+                }
+                out.push("        }")
+            }
+            .Bars => {
+                let pairs: Vec<str> = []
+                for (lbl, val) in b.items {
+                    let n = parse_bar_num(val)
+                    pairs.push("(\"${json_esc(lbl)}\", $n)")
+                }
+                out.push("        u.bar_chart(\"${json_esc(b.title)}\", [${std.text.join(pairs, ", ")}], ${pb_tone_blood(b.tone)})")
+            }
+            .Table => {
+                let cols: Vec<str> = []
+                for c in b.columns { cols.push("\"${json_esc(c)}\"") }
+                let row_strs: Vec<str> = []
+                for row in b.rows {
+                    let cells: Vec<str> = []
+                    for cell in row { cells.push("\"${json_esc(cell)}\"") }
+                    row_strs.push("[${std.text.join(cells, ", ")}]")
+                }
+                if b.title.len() > 0 {
+                    out.push("        u.subheading(\"${json_esc(b.title)}\")")
+                }
+                out.push("        u.table([${std.text.join(cols, ", ")}], [${std.text.join(row_strs, ", ")}])")
+            }
+            .Form => {
+                out.push("        let checks = raktui.FormChecks {}")
+                for fi in 0..b.items.len() {
+                    let (lbl, kind_raw) = b.items[fi]
+                    if kind_raw.ends_with("*") {
+                        let fk = pb_slug(lbl, "f$fi")
+                        out.push("        checks.req(\"$fk\", s.vals.text(\"$fk\"), \"${json_esc(lbl)} is required\")")
+                    }
+                }
+                let sub = if b.primary_label.len() > 0 { b.primary_label.clone() } else { "Submit" }
+                out.push("        u.form_values(raktui.FormSpec { title: \"${json_esc(b.title)}\", submit_label: \"${json_esc(sub)}\" }, s.vals, checks, s.status, .Submit, .Reset, { move ev => .Val(move ev) }) { b =>")
+                let fi: u64 = 0
+                while fi < b.items.len() {
+                    let pair_ok = fi + 1 < b.items.len() && !b.items[fi].1.starts_with("textarea") && !b.items[fi + 1].1.starts_with("textarea")
+                    if pair_ok {
+                        out.push("            b.columns { b =>")
+                        for off in 0..2 {
+                            let (lbl, kind_raw) = b.items[fi + off]
+                            let req = kind_raw.ends_with("*")
+                            let kname = if req { kind_raw[0..kind_raw.len() - 1].clone() } else { kind_raw.clone() }
+                            let fk = pb_slug(lbl, "f${fi + off}")
+                            let meth = match kname { "email" => "email", "phone" => "phone", "date" => "date", "number" => "number", "money" => "money", "password" => "password", _ => "text" }
+                            let opt = if req { ", raktui.F.req()" } else { "" }
+                            out.push("                b.$meth(\"$fk\", \"${json_esc(lbl)}\"$opt)")
+                        }
+                        out.push("            }")
+                        fi += 2
+                    } else {
+                        let (lbl, kind_raw) = b.items[fi]
+                        let req = kind_raw.ends_with("*")
+                        let kname = if req { kind_raw[0..kind_raw.len() - 1].clone() } else { kind_raw.clone() }
+                        let fk = pb_slug(lbl, "f$fi")
+                        let meth = match kname { "email" => "email", "phone" => "phone", "date" => "date", "number" => "number", "money" => "money", "password" => "password", "textarea" => "textarea", _ => "text" }
+                        let opt = if req { ", raktui.F.req()" } else { "" }
+                        out.push("            b.$meth(\"$fk\", \"${json_esc(lbl)}\"$opt)")
+                        fi += 1
+                    }
+                }
+                out.push("        }")
+            }
+            .Callout => {
+                out.push("        u.callout(${pb_tone_blood(b.tone)}, \"${json_esc(b.title)}\", \"${json_esc(b.body)}\")")
+            }
+            .Progress => {
+                let pct = if b.max > 0.0 { (b.value / b.max) * 100.0 } else { b.value }
+                out.push("        u.meter(\"${json_esc(b.title)}\", $pct, ${pb_tone_blood(b.tone)})")
+            }
+            .Code => {
+                let lang = if b.language.len() > 0 { b.language.clone() } else { "blood" }
+                out.push("        u.code(\"${json_esc(b.body)}\", \"${json_esc(lang)}\")")
+            }
+            .Buttons => {
+                out.push("        u.actions { u =>")
+                if b.primary_label.len() > 0 {
+                    out.push("            u.primary(\"${json_esc(b.primary_label)}\", .PrimaryAction)")
+                }
+                if b.secondary_label.len() > 0 {
+                    out.push("            u.outline(\"${json_esc(b.secondary_label)}\", .SecondaryAction)")
+                }
+                out.push("        }")
+            }
+        }
+    }
+
+    out.push("    }")
+    out.push("}")
+    if has_form {
+        out.push("")
+        out.push("pub fn on_msg(mut s: PageApp, msg: Msg) {")
+        out.push("    match msg {")
+        out.push("        .Val(ev) => s.vals.apply(ev, mut s.status)")
+        out.push("        .Submit => { s.status.finish_ok(\"Submitted.\") }")
+        out.push("        .Reset => { s.vals = raktui.FormValues.new(); s.status.reset() }")
+        if has_buttons {
+            out.push("        .PrimaryAction | .SecondaryAction => ()")
+        }
+        out.push("    }")
+        out.push("}")
+    }
+    std.text.join(out, "\n")
+}
+
+/// Generates idiomatic Scoped Blood DSL source code for the current page.
 pub fn PageBuilderState.to_blood(s: PageBuilderState) -> str {
+    s.to_scoped_blood()
+}
+
+/// Generates raw `DrawnAnswer.source()` Blood code for the current page.
+pub fn PageBuilderState.to_drawn_blood(s: PageBuilderState) -> str {
     let ans = raktui.DrawnAnswer.of(s.to_jsonl())
     ans.source()
 }
@@ -557,11 +751,12 @@ pub fn page_builder<Msg: std.Clone + std.Storable>(
                 vp_btn(mut v, t, "vp-m", "Mobile viewport", raktui.icons.DEVICE_MOBILE, "Mobile", state.viewport == .Mobile, send(.SetViewport(.Mobile)))
             }
 
-            // Right: Mode / Export tabs (Canvas | JSONL | Blood)
+            // Right: Mode / Export tabs (Canvas | Blood | .rakt | JSONL)
             v.row("tabs", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 4.0 }) { v =>
                 tab_btn(mut v, t, "tb-c", "Canvas", state.tab == .Canvas, send(.SetTab(.Canvas)))
-                tab_btn(mut v, t, "tb-j", "JSONL", state.tab == .Jsonl, send(.SetTab(.Jsonl)))
                 tab_btn(mut v, t, "tb-b", "Blood", state.tab == .Blood, send(.SetTab(.Blood)))
+                tab_btn(mut v, t, "tb-r", ".rakt", state.tab == .Rakt, send(.SetTab(.Rakt)))
+                tab_btn(mut v, t, "tb-j", "JSONL", state.tab == .Jsonl, send(.SetTab(.Jsonl)))
             }
         }
         v.rect("tb-rule", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
@@ -583,8 +778,8 @@ pub fn page_builder<Msg: std.Clone + std.Storable>(
                     border: .Some(t.line())
                     radius: 6.0
                 })
-                v.col("list", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }) { v =>
-                    for i in 0..8 {
+                v.scroll("list", ui.Box { w: .Fill, h: .Fill, gap: 5.0 }) { v =>
+                    for i in 0..ALL_BLOCK_KINDS.len() {
                         let k = ALL_BLOCK_KINDS[i]
                         if q.len() > 0 && !k.label().lower().contains(q) && !k.category().lower().contains(q) { continue }
                         let tile = v.open_row("pk-$i", ui.Box { style: tile_s, w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, pad: ui.Insets.xy(9.0, 7.0), gap: 6.0 })
@@ -618,18 +813,44 @@ pub fn page_builder<Msg: std.Clone + std.Storable>(
                             radius: 8.0
                             clip_children: true
                         })
-                        v.col("sheet", ui.Box { style: sheet_s, w: page_w, h: .Hug, pad: ui.Insets.all(14.0), gap: 10.0 }) { v =>
-                            if state.blocks.len() == 0 {
-                                v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: 160.0 }, align: .Center, justify: .Center, gap: 6.0 }) { v =>
-                                    raktui.words(mut v, t, "e1", "Your page canvas is empty", raktui.WordsSpec { size: .Sm, weight: .Semibold })
-                                    raktui.words(mut v, t, "e2", "Click any block in the left palette to start composing.", raktui.WordsSpec { size: .Xs, ink: .Muted })
+                        v.scroll("sheet-sc", ui.Box { w: .Fill, h: .Fill, align: .Center }) { v =>
+                            v.col("sheet", ui.Box { style: sheet_s, w: page_w, h: .Hug, pad: ui.Insets.all(14.0), gap: 10.0 }) { v =>
+                                if state.blocks.len() == 0 {
+                                    v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: 160.0 }, align: .Center, justify: .Center, gap: 6.0 }) { v =>
+                                        raktui.words(mut v, t, "e1", "Your page canvas is empty", raktui.WordsSpec { size: .Sm, weight: .Semibold })
+                                        raktui.words(mut v, t, "e2", "Click any block in the left palette to start composing.", raktui.WordsSpec { size: .Xs, ink: .Muted })
+                                    }
+                                } else {
+                                    for bi in 0..state.blocks.len() {
+                                        let blk = state.blocks[bi]
+                                        let is_sel = state.selected == .Some(blk.id.clone())
+                                        render_canvas_block(mut v, t, "b-$bi", blk, bi, state.blocks.len(), is_sel, send)
+                                    }
                                 }
-                            } else {
-                                for bi in 0..state.blocks.len() {
-                                    let blk = state.blocks[bi]
-                                    let is_sel = state.selected == .Some(blk.id.clone())
-                                    render_canvas_block(mut v, t, "b-$bi", blk, bi, state.blocks.len(), is_sel, send)
-                                }
+                            }
+                        }
+                    }
+                    .Blood => {
+                        let code_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+                        v.col("exp-b", ui.Box { style: code_s, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { v =>
+                            v.row("eh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                                raktui.words(mut v, t, "et", "Idiomatic Scoped Blood DSL", raktui.WordsSpec { size: .Xs, weight: .Semibold })
+                                raktui.badge(mut v, t, "ok", "u.screen + u.form_values", raktui.BadgeSpec { tone: .Info })
+                            }
+                            v.scroll("sc", ui.Box { w: .Fill, h: .Fill }) { v =>
+                                raktui.words(mut v, t, "src", state.to_scoped_blood(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+                            }
+                        }
+                    }
+                    .Rakt => {
+                        let code_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+                        v.col("exp-r", ui.Box { style: code_s, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { v =>
+                            v.row("eh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                                raktui.words(mut v, t, "et", "Declarative .rakt Screen Markup", raktui.WordsSpec { size: .Xs, weight: .Semibold })
+                                raktui.badge(mut v, t, "ok", "Lossless round-trip", raktui.BadgeSpec { tone: .Good })
+                            }
+                            v.scroll("sc", ui.Box { w: .Fill, h: .Fill }) { v =>
+                                raktui.words(mut v, t, "src", state.to_rakt(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
                             }
                         }
                     }
@@ -640,17 +861,9 @@ pub fn page_builder<Msg: std.Clone + std.Storable>(
                                 raktui.words(mut v, t, "et", "DrawnAnswer JSONL Export", raktui.WordsSpec { size: .Xs, weight: .Semibold })
                                 raktui.badge(mut v, t, "ok", "0 schema problems", raktui.BadgeSpec { tone: .Good })
                             }
-                            raktui.words(mut v, t, "src", state.to_jsonl(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
-                        }
-                    }
-                    .Blood => {
-                        let code_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
-                        v.col("exp-b", ui.Box { style: code_s, w: .Fill, h: .Fill, pad: ui.Insets.all(12.0), gap: 8.0 }) { v =>
-                            v.row("eh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
-                                raktui.words(mut v, t, "et", "Generated Blood UI Source", raktui.WordsSpec { size: .Xs, weight: .Semibold })
-                                raktui.badge(mut v, t, "ok", "DrawnAnswer.source()", raktui.BadgeSpec { tone: .Info })
+                            v.scroll("sc", ui.Box { w: .Fill, h: .Fill }) { v =>
+                                raktui.words(mut v, t, "src", state.to_jsonl(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
                             }
-                            raktui.words(mut v, t, "src", state.to_blood(), raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
                         }
                     }
                 }
