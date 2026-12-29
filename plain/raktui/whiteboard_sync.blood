@@ -1,0 +1,292 @@
+/// Real-time collaborative whiteboard sync protocol: JSON wire codec, collaborator presence tracking,
+/// LWW sheet snapshot & shape delta reconciliation, and `WhiteboardSpec` peer injection.
+///
+/// Transport-agnostic: ship wire frames over browser `BroadcastChannel` (`web/js/sync.js`),
+/// the local SSE/HTTP relay (`tools/whiteboard_relay.py`), or any custom WebSocket/RPC channel.
+namespace raktui
+
+/// A single wire-protocol message exchanged between collaborating whiteboards in the same room.
+@derive(Show)
+pub enum WhiteboardSyncEvent {
+    /// Live collaborator cursor position and selected shape IDs.
+    Presence { peer_id: str, name: str, hue: u64, cursor: Option<raktui.easel.Pt>, selected: Vec<u64> }
+    /// Collaborator disconnected or closed their tab.
+    Leave { peer_id: str }
+    /// Full canonical sheet snapshot (`Sheet.written()`), reconciled via monotonic revision number.
+    SheetSync { peer_id: str, rev: u64, sheet_text: str }
+    /// Lightweight shape geometry/text update for smooth dragging and live editing.
+    ShapePatch { peer_id: str, rev: u64, shape_id: u64, x: f32, y: f32, w: f32, h: f32, text: Option<str> }
+    /// Removes a shape by ID from the board.
+    ShapeDelete { peer_id: str, rev: u64, shape_id: u64 }
+}
+
+/// Manages a local client's membership in a collaborative whiteboard room.
+pub struct WhiteboardSyncRoom {
+    pub room_id: str = "default"
+    pub self_id: str = "local"
+    pub self_name: str = "You"
+    pub self_hue: u64 = 1
+    /// Highest revision number seen or emitted in this room.
+    pub rev: u64 = 0
+    /// Last `board.easel.turn` observed so `broadcast_if_changed` only emits when the sheet changes.
+    pub last_turn: u64 = 0
+    /// Active remote collaborators rendered as live cursors and selection tags on the whiteboard.
+    pub peers: Vec<WhiteboardPeer> = []
+}
+
+/// Joins (or initializes) a collaborative whiteboard room for a local participant.
+pub fn WhiteboardSyncRoom.join(room_id: str, self_id: str, self_name: str, self_hue: u64 = 1) -> WhiteboardSyncRoom {
+    let hue = if self_hue >= 1 && self_hue <= 6 { self_hue } else { 1 }
+    WhiteboardSyncRoom { room_id: room_id.clone(), self_id: self_id.clone(), self_name: self_name.clone(), self_hue: hue }
+}
+
+/// Injects live remote peers and local author name into a `WhiteboardSpec`.
+pub fn WhiteboardSyncRoom.spec(r: WhiteboardSyncRoom, move base: WhiteboardSpec) -> WhiteboardSpec {
+    let out = move base
+    out.peers = [WhiteboardPeer { id: p.id.clone(), name: p.name.clone(), hue: p.hue, cursor: p.cursor, selected: p.selected.clone() } for p in r.peers]
+    if out.me.len() == 0 { out.me = r.self_name.clone() }
+    out
+}
+
+/// Encodes a `WhiteboardSyncEvent` as a compact JSON wire frame.
+pub fn whiteboard_sync_encode(ev: WhiteboardSyncEvent) -> str {
+    let obj = std.json.object()
+    match ev {
+        .Presence { peer_id, name, hue, cursor, selected } => {
+            obj.push("kind", std.json.Value.Str { value: "presence" })
+            obj.push("peer_id", std.json.Value.Str { value: peer_id.clone() })
+            obj.push("name", std.json.Value.Str { value: name.clone() })
+            obj.push("hue", std.json.Value.from_i64(hue.to_i64()))
+            if cursor is .Some(pt) {
+                obj.push("cx", std.json.Value.from_f64(pt.x.to_f64()))
+                obj.push("cy", std.json.Value.from_f64(pt.y.to_f64()))
+            }
+            let sel = std.buf.new<std.json.Value>()
+            for sid in selected { sel.push(std.json.Value.from_i64(sid.to_i64())) }
+            obj.push("selected", std.json.Value.List { items: move sel })
+        }
+        .Leave { peer_id } => {
+            obj.push("kind", std.json.Value.Str { value: "leave" })
+            obj.push("peer_id", std.json.Value.Str { value: peer_id.clone() })
+        }
+        .SheetSync { peer_id, rev, sheet_text } => {
+            obj.push("kind", std.json.Value.Str { value: "sheet" })
+            obj.push("peer_id", std.json.Value.Str { value: peer_id.clone() })
+            obj.push("rev", std.json.Value.from_i64(rev.to_i64()))
+            obj.push("sheet", std.json.Value.Str { value: sheet_text.clone() })
+        }
+        .ShapePatch { peer_id, rev, shape_id, x, y, w, h, text } => {
+            obj.push("kind", std.json.Value.Str { value: "patch" })
+            obj.push("peer_id", std.json.Value.Str { value: peer_id.clone() })
+            obj.push("rev", std.json.Value.from_i64(rev.to_i64()))
+            obj.push("shape_id", std.json.Value.from_i64(shape_id.to_i64()))
+            obj.push("x", std.json.Value.from_f64(x.to_f64()))
+            obj.push("y", std.json.Value.from_f64(y.to_f64()))
+            obj.push("w", std.json.Value.from_f64(w.to_f64()))
+            obj.push("h", std.json.Value.from_f64(h.to_f64()))
+            if text is .Some(t) {
+                obj.push("text", std.json.Value.Str { value: t.clone() })
+            }
+        }
+        .ShapeDelete { peer_id, rev, shape_id } => {
+            obj.push("kind", std.json.Value.Str { value: "delete" })
+            obj.push("peer_id", std.json.Value.Str { value: peer_id.clone() })
+            obj.push("rev", std.json.Value.from_i64(rev.to_i64()))
+            obj.push("shape_id", std.json.Value.from_i64(shape_id.to_i64()))
+        }
+    }
+    std.json.ObjectBuilder.finish(move obj).encode()
+}
+
+fn sync_str(v: std.json.Value, key: str) -> str {
+    match v.get_view(key) { .Some(x) => x.as_str() ?? "", .None => "" }
+}
+
+fn sync_f32_opt(v: std.json.Value, key: str) -> Option<f32> {
+    match v.get_view(key) {
+        .Some(.Number(n)) => {
+            let parsed = std.num.parse_f64(n.text) catch { _ => return .None }
+            .Some(parsed.to_f32())
+        }
+        _ => .None
+    }
+}
+
+fn sync_u64(v: std.json.Value, key: str) -> u64 {
+    match v.get_view(key) {
+        .Some(.Number(n)) => {
+            let parsed = std.num.parse_f64(n.text) catch { _ => 0.0 }
+            if parsed >= 0.0 && parsed < 1.0e15 { parsed.to_u64() } else { 0 }
+        }
+        _ => 0
+    }
+}
+
+fn sync_u64_list(v: std.json.Value, key: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    match v.get_view(key) {
+        .Some(.List { items }) => {
+            for i in 0..items.len() {
+                match items[i] {
+                    .Number(n) => {
+                        let parsed = std.num.parse_f64(n.text) catch { _ => -1.0 }
+                        if parsed >= 0.0 && parsed < 1.0e15 { out.push(parsed.to_u64()) }
+                    }
+                    _ => ()
+                }
+            }
+        }
+        _ => ()
+    }
+    out
+}
+
+/// Decodes a JSON wire frame into a `WhiteboardSyncEvent`. Returns `.None` on malformed frames.
+pub fn whiteboard_sync_decode(wire: str) -> Option<WhiteboardSyncEvent> {
+    let v = std.json.Value.parse(wire) catch { _ => return .None }
+    let kind = sync_str(v, "kind")
+    let peer_id = sync_str(v, "peer_id")
+    if peer_id.len() == 0 { return .None }
+    match kind {
+        "presence" => {
+            let name = sync_str(v, "name")
+            let hue = sync_u64(v, "hue")
+            let cursor: Option<raktui.easel.Pt> = match (sync_f32_opt(v, "cx"), sync_f32_opt(v, "cy")) {
+                (.Some(x), .Some(y)) => .Some(raktui.easel.Pt { x, y })
+                _ => .None
+            }
+            let selected = sync_u64_list(v, "selected")
+            .Some(.Presence { peer_id, name: if name.len() > 0 { name } else { peer_id.clone() }, hue: if hue >= 1 && hue <= 6 { hue } else { 1 }, cursor, selected })
+        }
+        "leave" => .Some(.Leave { peer_id })
+        "sheet" => {
+            let rev = sync_u64(v, "rev")
+            let sheet_text = sync_str(v, "sheet")
+            if sheet_text.len() == 0 { return .None }
+            .Some(.SheetSync { peer_id, rev, sheet_text })
+        }
+        "patch" => {
+            let rev = sync_u64(v, "rev")
+            let shape_id = sync_u64(v, "shape_id")
+            let x = sync_f32_opt(v, "x") ?? 0.0
+            let y = sync_f32_opt(v, "y") ?? 0.0
+            let w = sync_f32_opt(v, "w") ?? 0.0
+            let h = sync_f32_opt(v, "h") ?? 0.0
+            let text: Option<str> = match v.get_view("text") { .Some(x) => match x.as_str() { .Some(s) => .Some(s.clone()), .None => .None }, .None => .None }
+            if shape_id == 0 { return .None }
+            .Some(.ShapePatch { peer_id, rev, shape_id, x, y, w, h, text })
+        }
+        "delete" => {
+            let rev = sync_u64(v, "rev")
+            let shape_id = sync_u64(v, "shape_id")
+            if shape_id == 0 { return .None }
+            .Some(.ShapeDelete { peer_id, rev, shape_id })
+        }
+        _ => .None
+    }
+}
+
+/// Builds a wire frame announcing this participant's live cursor and selected shape IDs.
+pub fn WhiteboardSyncRoom.broadcast_presence(r: WhiteboardSyncRoom, cursor: Option<raktui.easel.Pt>, selected: Vec<u64>) -> str {
+    whiteboard_sync_encode(.Presence { peer_id: r.self_id.clone(), name: r.self_name.clone(), hue: r.self_hue, cursor, selected: selected.clone() })
+}
+
+/// Builds a wire frame announcing that this participant is leaving the room.
+pub fn WhiteboardSyncRoom.broadcast_leave(r: WhiteboardSyncRoom) -> str {
+    whiteboard_sync_encode(.Leave { peer_id: r.self_id.clone() })
+}
+
+/// Emits a `SheetSync` wire frame if `board.easel.turn` advanced since the last sync, bumping `r.rev`.
+pub fn WhiteboardSyncRoom.broadcast_if_changed(mut r: WhiteboardSyncRoom, board: WhiteboardState) -> Option<str> {
+    if board.easel.turn == r.last_turn { return .None }
+    r.last_turn = board.easel.turn
+    r.rev += 1
+    .Some(whiteboard_sync_encode(.SheetSync { peer_id: r.self_id.clone(), rev: r.rev, sheet_text: board.easel.sheet.written() }))
+}
+
+/// Emits a lightweight `ShapePatch` frame for a single shape move/resize/text update.
+pub fn WhiteboardSyncRoom.broadcast_patch(mut r: WhiteboardSyncRoom, shape: raktui.easel.Shape, include_text: bool = false) -> str {
+    r.rev += 1
+    whiteboard_sync_encode(.ShapePatch {
+        peer_id: r.self_id.clone()
+        rev: r.rev
+        shape_id: shape.id
+        x: shape.x
+        y: shape.y
+        w: shape.w
+        h: shape.h
+        text: if include_text { .Some(shape.text.clone()) } else { .None }
+    })
+}
+
+/// Emits a `ShapeDelete` wire frame for a removed shape ID.
+pub fn WhiteboardSyncRoom.broadcast_delete(mut r: WhiteboardSyncRoom, shape_id: u64) -> str {
+    r.rev += 1
+    whiteboard_sync_encode(.ShapeDelete { peer_id: r.self_id.clone(), rev: r.rev, shape_id })
+}
+
+/// Applies an incoming JSON wire frame to `r` and `board`.
+/// Ignores self-echoes and stale revisions (`rev < r.rev`). Returns `true` if state changed.
+pub fn WhiteboardSyncRoom.apply(mut r: WhiteboardSyncRoom, mut board: WhiteboardState, wire: str) -> bool {
+    let .Some(ev) = whiteboard_sync_decode(wire) else { return false }
+    r.apply_event(mut board, ev)
+}
+
+/// Applies a decoded `WhiteboardSyncEvent` to `r` and `board`. Returns `true` if state changed.
+pub fn WhiteboardSyncRoom.apply_event(mut r: WhiteboardSyncRoom, mut board: WhiteboardState, ev: WhiteboardSyncEvent) -> bool {
+    match ev {
+        .Presence { peer_id, name, hue, cursor, selected } => {
+            if peer_id == r.self_id { return false }
+            for i in 0..r.peers.len() {
+                if r.peers[i].id == peer_id {
+                    r.peers[i].name = name.clone()
+                    r.peers[i].hue = hue
+                    r.peers[i].cursor = cursor
+                    r.peers[i].selected = selected.clone()
+                    return true
+                }
+            }
+            r.peers.push(WhiteboardPeer { id: peer_id.clone(), name: name.clone(), hue, cursor, selected: selected.clone() })
+            true
+        }
+        .Leave { peer_id } => {
+            if peer_id == r.self_id { return false }
+            let before = r.peers.len()
+            r.peers.retain { p => p.id != peer_id }
+            r.peers.len() != before
+        }
+        .SheetSync { peer_id, rev, sheet_text } => {
+            if peer_id == r.self_id || rev < r.rev { return false }
+            let .Some(sheet) = raktui.easel.read(sheet_text) else { return false }
+            board.easel.sheet = move sheet
+            board.easel.turn += 1
+            r.rev = rev
+            r.last_turn = board.easel.turn
+            true
+        }
+        .ShapePatch { peer_id, rev, shape_id, x, y, w, h, text } => {
+            if peer_id == r.self_id || rev < r.rev { return false }
+            let .Some(ix) = board.easel.sheet.find(shape_id) else { return false }
+            board.easel.sheet.shapes[ix].x = x
+            board.easel.sheet.shapes[ix].y = y
+            if w > 0.0 { board.easel.sheet.shapes[ix].w = w }
+            if h > 0.0 { board.easel.sheet.shapes[ix].h = h }
+            if text is .Some(t) { board.easel.sheet.shapes[ix].text = t.clone() }
+            board.easel.turn += 1
+            r.rev = rev
+            r.last_turn = board.easel.turn
+            true
+        }
+        .ShapeDelete { peer_id, rev, shape_id } => {
+            if peer_id == r.self_id || rev < r.rev { return false }
+            let before = board.easel.sheet.shapes.len()
+            board.easel.sheet.shapes.retain { s => s.id != shape_id }
+            if board.easel.sheet.shapes.len() == before { return false }
+            board.easel.picked.retain { id => id != shape_id }
+            board.easel.turn += 1
+            r.rev = rev
+            r.last_turn = board.easel.turn
+            true
+        }
+    }
+}

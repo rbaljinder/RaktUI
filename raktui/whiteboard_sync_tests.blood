@@ -1,0 +1,111 @@
+/// Tests for live multiplayer whiteboard sync protocol: JSON codec round-trips, LWW conflict resolution,
+/// self-echo suppression, multi-peer presence/leave lifecycle, and headless board rendering.
+namespace raktui.whiteboard_sync_tests
+
+test "whiteboard sync events round-trip cleanly through JSON encode and decode" {
+    let p_wire = raktui.whiteboard_sync_encode(.Presence {
+        peer_id: "u1"
+        name: "Maya"
+        hue: 2
+        cursor: .Some(raktui.easel.Pt { x: 142.5, y: 210.0 })
+        selected: [1, 4]
+    })
+    assert raktui.whiteboard_sync_decode(p_wire) is .Some(.Presence { peer_id, name, hue, cursor, selected })
+        && peer_id == "u1" && name == "Maya" && hue == 2
+        && cursor is .Some(pt) && pt.x == 142.5 && pt.y == 210.0
+        && selected.len() == 2 && selected[0] == 1 && selected[1] == 4
+
+    let l_wire = raktui.whiteboard_sync_encode(.Leave { peer_id: "u1" })
+    assert raktui.whiteboard_sync_decode(l_wire) is .Some(.Leave { peer_id }) && peer_id == "u1"
+
+    let patch_wire = raktui.whiteboard_sync_encode(.ShapePatch {
+        peer_id: "u2", rev: 7, shape_id: 3, x: 50.0, y: 80.0, w: 180.0, h: 90.0, text: .Some("Gateway")
+    })
+    assert raktui.whiteboard_sync_decode(patch_wire) is .Some(.ShapePatch { peer_id, rev, shape_id, x, y, w, h, text })
+        && peer_id == "u2" && rev == 7 && shape_id == 3 && x == 50.0 && y == 80.0 && w == 180.0 && h == 90.0
+        && text is .Some(t) && t == "Gateway"
+
+    let del_wire = raktui.whiteboard_sync_encode(.ShapeDelete { peer_id: "u2", rev: 8, shape_id: 3 })
+    assert raktui.whiteboard_sync_decode(del_wire) is .Some(.ShapeDelete { peer_id, rev, shape_id })
+        && peer_id == "u2" && rev == 8 && shape_id == 3
+
+    assert raktui.whiteboard_sync_decode("not json") is .None
+}
+
+test "two-peer whiteboard room reconciles snapshots, patches, deletes, presence, and stale revisions" {
+    let sh_a = raktui.easel.Sheet { name: "Arch" }
+    sh_a.shapes.push(raktui.easel.Shape { id: 1, kind: .Box, x: 100.0, y: 100.0, w: 160.0, h: 80.0, text: "API" })
+    let board_a = raktui.WhiteboardState.of(move sh_a)
+    let board_b = raktui.WhiteboardState.of(raktui.easel.Sheet { name: "Arch" })
+
+    let room_a = raktui.WhiteboardSyncRoom.join("sprint-4", "alice", "Alice", 1)
+    let room_b = raktui.WhiteboardSyncRoom.join("sprint-4", "bob", "Bob", 3)
+
+    // Advance turn on A so broadcast_if_changed emits a SheetSync frame.
+    board_a.easel.turn = 1
+    let .Some(snap_wire) = room_a.broadcast_if_changed(board_a) else { assert false; return }
+    // Repeated call with no new edits produces .None.
+    assert room_a.broadcast_if_changed(board_a) is .None
+    // Self-echo on A is ignored.
+    assert !room_a.apply(mut board_a, snap_wire)
+    // B receives snapshot and now has shape 1 ("API").
+    assert room_b.apply(mut board_b, snap_wire)
+    assert board_b.easel.sheet.shapes.len() == 1 && board_b.easel.sheet.shapes[0].text == "API"
+
+    // A moves & renames shape 1 via lightweight ShapePatch (rev 2).
+    board_a.easel.sheet.shapes[0].x = 240.0
+    board_a.easel.sheet.shapes[0].text = "Edge API"
+    let patch_wire = room_a.broadcast_patch(board_a.easel.sheet.shapes[0], true)
+    assert room_b.apply(mut board_b, patch_wire)
+    assert board_b.easel.sheet.shapes[0].x == 240.0 && board_b.easel.sheet.shapes[0].text == "Edge API"
+
+    // Stale revision (rev 1 < current rev 2) is rejected by LWW check.
+    assert !room_b.apply(mut board_b, snap_wire)
+    assert board_b.easel.sheet.shapes[0].text == "Edge API"
+
+    // Presence update adds Alice to B's peer list, then Leave removes her.
+    let pres_wire = room_a.broadcast_presence(.Some(raktui.easel.Pt { x: 260.0, y: 120.0 }), [1])
+    assert room_b.apply(mut board_b, pres_wire)
+    assert room_b.peers.len() == 1 && room_b.peers[0].name == "Alice" && room_b.peers[0].selected == [1]
+
+    let leave_wire = room_a.broadcast_leave()
+    assert room_b.apply(mut board_b, leave_wire)
+    assert room_b.peers.len() == 0
+
+    // Delete removes shape 1 from B.
+    let del_wire = room_a.broadcast_delete(1)
+    assert room_b.apply(mut board_b, del_wire)
+    assert board_b.easel.sheet.shapes.len() == 0
+}
+
+enum SyncMsg { Board(raktui.WhiteboardAct) }
+struct SyncViewApp { t: raktui.Theme, board: raktui.WhiteboardState, room: raktui.WhiteboardSyncRoom }
+
+fn draw_synced(a: SyncViewApp, mut v: ui.View<SyncMsg>) {
+    raktui.whiteboard(mut v, a.t, "syncwb", a.board, a.room.spec(raktui.WhiteboardSpec {}), { move act => .Board(move act) }) { _v => }
+}
+
+test "WhiteboardSyncRoom.spec renders remote synced collaborator cursors headless" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let sh = raktui.easel.Sheet { name: "Synced" }
+        sh.shapes.push(raktui.easel.Shape { id: 1, kind: .Box, x: 100.0, y: 100.0, w: 160.0, h: 80.0, text: "Node" })
+        let board = raktui.WhiteboardState.of(move sh)
+        let room = raktui.WhiteboardSyncRoom.join("room-1", "bob", "Bob", 2)
+        let remote = raktui.whiteboard_sync_encode(.Presence {
+            peer_id: "alice", name: "Alice", hue: 4, cursor: .Some(raktui.easel.Pt { x: 180.0, y: 150.0 }), selected: [1]
+        })
+        assert room.apply(mut board, remote)
+
+        let app = SyncViewApp { t, board, room }
+        let sc = ui.Scene.open<SyncMsg>(256u64, 900.0, 600.0)
+        sc.prefer(.Instant)
+        let shw = ui.Window.headless(.Light)
+        for _ in 0..3 {
+            let _ = sc.step_with(app, mut shw, ui.OutlineText {}, draw_synced)
+            let _ = app.t.follow(sc)
+            sc.invalidate()
+        }
+        assert sc.rect_of(ui.key("syncwb").child("peer-bar").child("active")) is .Some(r) && r.w > 50.0
+    }
+}
