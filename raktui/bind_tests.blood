@@ -1,8 +1,10 @@
-/// Unit and headless render tests for first-class two-way DSL data binding
-/// (`BindModel<K>` / `FieldEdit<K>` via `u.bind` / `f.bind`, and `FormValues` / `ValueEdit` via `u.values` / `f.values`).
+/// Unit and headless render tests for first-class two-way DSL data binding:
+/// 1. Direct struct binding (`BindModel<K>` with automatic `Show` `field_key`, `FieldEdit<K>`, `u.form_bind`, `u.form_bind_msg`)
+/// 2. Zero-`impl` typed enum-keyed binding (`u.keyed`, `u.form_keyed`, `u.form_keyed_msg`, `FormValues.*_of`)
+/// 3. Schema-free key-value binding (`FormValues`, `ValueEdit`, `u.values`, `u.form_values`, `u.form_values_msg`)
 namespace raktui.bind_tests
 
-@derive(Copy)
+@derive(Copy, Show)
 enum CrewField {
     Lead
     Email
@@ -35,23 +37,8 @@ struct CrewDraft {
     pin_shown: bool = false
 }
 
+// Notice: no `fn field_key` needed — derived automatically via `@derive(Show)` on `CrewField`!
 impl raktui.BindModel<CrewField> for CrewDraft {
-    fn field_key(s: CrewDraft, field: CrewField) -> str {
-        match field {
-            .Lead => "lead"
-            .Email => "email"
-            .Phone => "phone"
-            .Budget => "budget"
-            .Crew => "crew"
-            .Priority => "priority"
-            .Urgent => "urgent"
-            .Agreed => "agreed"
-            .Notes => "notes"
-            .Query => "query"
-            .Tab => "tab"
-            .Pin => "pin"
-        }
-    }
     fn get_text(s: CrewDraft, field: CrewField) -> str {
         match field {
             .Lead => s.lead.clone()
@@ -171,25 +158,74 @@ fn draw_model(a: ModelApp, mut v: ui.View<ModelMsg>) {
             }
         }
         let checks = raktui.FormChecks {}
-        checks.req("lead", a.draft.lead, "Lead name is required")
-        checks.email("email", a.draft.email, "Valid email required")
-        u.form(raktui.FormSpec { title: "Typed Model Binding" }, checks, a.status, .Save, .Reset) { f =>
-            f.bind(a.draft, { move e => .Edit(move e) }) { b =>
-                b.columns { b =>
-                    b.text(.Lead, "Crew lead", raktui.F { req: true })
-                    b.email(.Email, "Email", raktui.F { req: true })
-                }
-                b.row { b =>
-                    b.phone(.Phone, "Phone")
-                    b.money(.Budget, "Budget")
-                }
-                b.select(.Crew, "Assigned crew", ["North", "East", "South"], raktui.F { req: true })
-                b.radio(.Priority, "Priority", [("Standard", "2-hour route"), ("Urgent", "Priority lane"), ("Critical", "STAT clearance")])
-                b.switch_(.Urgent, "Notify lead on dispatch")
-                b.check(.Agreed, "Confirmed readiness")
-                b.password(.Pin, "Access PIN")
-                b.textarea(.Notes, "Shift notes")
+        checks.req_of(CrewField.Lead, a.draft.lead, "Lead name is required")
+        checks.email_of(CrewField.Email, a.draft.email, "Valid email required")
+        u.form_bind(raktui.FormSpec { title: "Typed Model Binding" }, a.draft, checks, a.status, .Save, .Reset, { move e => .Edit(move e) }) { b =>
+            b.columns { b =>
+                b.text(.Lead, "Crew lead", raktui.F.req("Ada Lovelace"))
+                b.email(.Email, "Email", raktui.F.req("ada@rakt.dev"))
             }
+            b.row { b =>
+                b.phone(.Phone, "Phone")
+                b.money(.Budget, "Budget", raktui.F.ph("4200").with_symbol("$"))
+            }
+            b.select(.Crew, "Assigned crew", ["North", "East", "South"], raktui.F.req())
+            b.radio(.Priority, "Priority", [("Standard", "2-hour route"), ("Urgent", "Priority lane"), ("Critical", "STAT clearance")])
+            b.switch_(.Urgent, "Notify lead on dispatch")
+            b.check(.Agreed, "Confirmed readiness")
+            b.password(.Pin, "Access PIN", raktui.F.mono("4 digits").with_strength())
+            b.textarea(.Notes, "Shift notes", raktui.F.rows(4).with_hint("Visible to dispatchers"))
+        }
+    }
+}
+
+// Zero-`impl` enum-keyed form using `FormMsg<ValueEdit>` (no custom Msg enum, no wrapper closure, no BindModel impl!)
+@derive(Copy, Show)
+enum IntakeField {
+    Lead
+    Email
+    Crew
+    Urgent
+    Notes
+    Query
+    Tab
+}
+
+fn default_keyed() -> raktui.FormValues {
+    raktui.FormValues.new()
+        .with_text_of(IntakeField.Lead, "Ada Lovelace")
+        .with_text_of(IntakeField.Email, "ada@rakt.dev")
+        .with_select_of(IntakeField.Crew, .Some(0))
+        .with_bool_of(IntakeField.Urgent, true)
+        .with_draft_of(IntakeField.Notes, "Ready for shift")
+}
+
+struct KeyedApp {
+    t: raktui.Theme
+    vals: raktui.FormValues = default_keyed()
+    status: raktui.FormStatus = raktui.FormStatus {}
+}
+
+fn draw_keyed(a: KeyedApp, mut v: ui.View<raktui.FormMsg<raktui.ValueEdit>>) {
+    raktui.screen(mut v, a.t, "keyed") { u =>
+        u.values_of_msg<IntakeField>(a.vals) { b =>
+            b.filter_bar { b =>
+                b.search(.Query, "Search intake...")
+                b.segmented(.Tab, ["Open", "Pending", "Done"])
+                b.chip(.Urgent, "Urgent")
+            }
+        }
+        let checks = raktui.FormChecks {}
+        checks.req_of(IntakeField.Lead, a.vals.text_of(IntakeField.Lead), "Lead is required")
+        checks.email_of(IntakeField.Email, a.vals.text_of(IntakeField.Email), "Valid email required")
+        u.form_values_of_msg<IntakeField>(raktui.FormSpec { title: "Zero-Impl Keyed Form" }, a.vals, checks, a.status) { b =>
+            b.columns { b =>
+                b.text(.Lead, "Crew lead", raktui.F.req("Full name"))
+                b.email(.Email, "Email", raktui.F.req("you@org.com"))
+            }
+            b.select(.Crew, "Assigned crew", ["North", "East", "South"], raktui.F.req())
+            b.switch_(.Urgent, "Notify on arrival")
+            b.textarea(.Notes, "Shift notes", raktui.F.rows(3))
         }
     }
 }
@@ -228,28 +264,26 @@ fn draw_values(a: ValuesApp, mut v: ui.View<ValuesMsg>) {
         let checks = raktui.FormChecks {}
         checks.req("lead", a.vals.text("lead"), "Lead is required")
         checks.email("email", a.vals.text("email"), "Valid email required")
-        u.form(raktui.FormSpec { title: "Schema-Free Values Binding" }, checks, a.status, .Save, .Reset) { f =>
-            f.values(a.vals, { move ev => .Val(move ev) }) { b =>
-                b.columns { b =>
-                    b.text("lead", "Crew lead", raktui.F { req: true })
-                    b.email("email", "Email", raktui.F { req: true })
-                }
-                b.row { b =>
-                    b.phone("phone", "Phone")
-                    b.money("budget", "Budget")
-                }
-                b.select("crew", "Assigned crew", ["North", "East", "South"], raktui.F { req: true })
-                b.radio("priority", "Priority", [("Standard", "2-hour route"), ("Urgent", "Priority lane"), ("Critical", "STAT clearance")])
-                b.switch_("urgent", "Notify on arrival")
-                b.check("agreed", "Confirmed readiness")
-                b.password("secret", "Access PIN")
-                b.textarea("notes", "Shift notes")
+        u.form_values(raktui.FormSpec { title: "Schema-Free Values Binding" }, a.vals, checks, a.status, .Save, .Reset, { move ev => .Val(move ev) }) { b =>
+            b.columns { b =>
+                b.text("lead", "Crew lead", raktui.F.req())
+                b.email("email", "Email", raktui.F.req())
             }
+            b.row { b =>
+                b.phone("phone", "Phone")
+                b.money("budget", "Budget")
+            }
+            b.select("crew", "Assigned crew", ["North", "East", "South"], raktui.F.req())
+            b.radio("priority", "Priority", [("Standard", "2-hour route"), ("Urgent", "Priority lane"), ("Critical", "STAT clearance")])
+            b.switch_("urgent", "Notify on arrival")
+            b.check("agreed", "Confirmed readiness")
+            b.password("secret", "Access PIN")
+            b.textarea("notes", "Shift notes")
         }
     }
 }
 
-test "FieldEdit<K> applies typed text, toggle, index, select, secret, and draft mutations" {
+test "FieldEdit<K> applies typed text, toggle, index, select, secret, and draft mutations with auto Show keys" {
     let d = CrewDraft {}
     let status = raktui.FormStatus {}
 
@@ -257,12 +291,12 @@ test "FieldEdit<K> applies typed text, toggle, index, select, secret, and draft 
     e1.apply(mut d, mut status)
     assert d.lead == "Grace Hopper"
     assert status.dirty
-    assert status.is_touched("lead")
+    assert status.is_touched_of(CrewField.Lead)
 
     let e2: raktui.FieldEdit<CrewField> = .Toggle { field: .Urgent }
     e2.apply(mut d, mut status)
     assert d.urgent
-    assert status.is_touched("urgent")
+    assert status.is_touched_of(CrewField.Urgent)
 
     let e3: raktui.FieldEdit<CrewField> = .Index { field: .Priority, value: 2 }
     e3.run(mut d)
@@ -288,7 +322,7 @@ test "FieldEdit<K> applies typed text, toggle, index, select, secret, and draft 
     assert d.notes.text == "Night crew ready"
 }
 
-test "FormValues stores, updates, and touches text, bool, index, select, draft, and secret fields" {
+test "FormValues supports both string keys and zero-impl typed Show enum keys" {
     let vals = raktui.FormValues.new()
         .with_text("lead", "Ada")
         .with_bool("urgent", false)
@@ -319,9 +353,17 @@ test "FormValues stores, updates, and touches text, bool, index, select, draft, 
     assert vals.text("secret") == "9042"
     vals.take(.Secret { key: "secret", edit: .Show(true) })
     assert vals.secret_shown("secret")
+
+    // Zero-impl typed enum keys via Show
+    let kvals = default_keyed()
+    let kstatus = raktui.FormStatus {}
+    assert kvals.text_of(IntakeField.Lead) == "Ada Lovelace"
+    kvals.apply(.Text { key: raktui.field_key(IntakeField.Lead), value: "Margaret Hamilton" }, mut kstatus)
+    assert kvals.text_of(IntakeField.Lead) == "Margaret Hamilton"
+    assert kstatus.is_touched_of(IntakeField.Lead)
 }
 
-test "Scoped u.bind/f.bind and u.values/f.values render cleanly headless" {
+test "Scoped u.form_bind, u.form_keyed_msg, and u.form_values render cleanly headless" {
     provide { std.sys.Host } {
         let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
         let sh1 = ui.Window.headless(.Light)
@@ -333,11 +375,19 @@ test "Scoped u.bind/f.bind and u.values/f.values render cleanly headless" {
         assert sc1.node_count() > 40
 
         let sh2 = ui.Window.headless(.Light)
-        let sc2 = ui.Scene.new<ValuesMsg>(1000.0, 900.0)
+        let sc2 = ui.Scene.new<raktui.FormMsg<raktui.ValueEdit>>(1000.0, 900.0)
         sc2.prefer(.Instant)
         for _ in 0..2 {
-            let _ = sc2.step_with(ValuesApp { t: t.clone() }, mut sh2, ui.OutlineText {}, draw_values)
+            let _ = sc2.step_with(KeyedApp { t: t.clone() }, mut sh2, ui.OutlineText {}, draw_keyed)
         }
-        assert sc2.node_count() > 40
+        assert sc2.node_count() > 30
+
+        let sh3 = ui.Window.headless(.Light)
+        let sc3 = ui.Scene.new<ValuesMsg>(1000.0, 900.0)
+        sc3.prefer(.Instant)
+        for _ in 0..2 {
+            let _ = sc3.step_with(ValuesApp { t: t.clone() }, mut sh3, ui.OutlineText {}, draw_values)
+        }
+        assert sc3.node_count() > 40
     }
 }

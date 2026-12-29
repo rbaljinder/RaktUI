@@ -1,24 +1,74 @@
 /// First-class two-way data binding for RaktUI's scoped `Ui<Msg>` and `Form<Msg>` DSLs.
 ///
-/// Provides two complementary approaches that stay 100% pure TEA (unidirectional `draw` -> `Msg` -> `on`,
+/// Provides three complementary, 100% pure-TEA approaches (unidirectional `draw` -> `Msg` -> `on`,
 /// undo-friendly, and zero-allocation GPU rendered):
 ///
-/// 1. **Typed Model Binding (`BindModel<K>`, `FieldEdit<K>`, `u.bind`, `f.bind`)**: bind directly to
-///    any typed Blood struct using a compile-time field enum `K`, collapsing all per-field `Msg` variants
-///    into a single `.Edit(e) => e.apply(mut s.draft, mut s.status)` arm with zero per-field callbacks.
-/// 2. **Key-Value Binding (`FormValues`, `ValueEdit`, `u.values`, `f.values`)**: bind schema-free / dynamic forms
-///    and filter bars by string key with zero struct fields, getters, setters, or callbacks per control.
+/// 1. **Schema-Free Key-Value Binding (`FormValues`, `ValueEdit`, `u.values`, `f.values`, `u.form_values`)**:
+///    bind dynamic forms and filter bars by string key with zero struct fields, trait impls, or callbacks.
+/// 2. **Zero-`impl` Typed Keyed Binding (`u.keyed`, `f.keyed`, `u.form_keyed`)**:
+///    bind `FormValues` using any `@derive(Copy, Show)` enum (`b.text(.Lead, "Crew lead", F.req())`) for
+///    compile-time checked keys with zero `impl BindModel` boilerplate.
+/// 3. **Direct Struct Binding (`BindModel<K>`, `FieldEdit<K>`, `u.bind`, `f.bind`, `u.form_bind`)**:
+///    bind directly to an existing typed Blood struct (`field_key` defaults automatically via `Show`),
+///    collapsing all per-field `Msg` variants into `.Edit(e) => e.apply(mut s.draft, mut s.status)`.
 namespace raktui
+
+/// Converts any `@derive(Show)` field enum variant (e.g. `.Lead`, `.Email`) into its stable string key.
+pub fn field_key<K: std.Show>(field: K) -> str {
+    let out = ""
+    std.Show.show(field, mut out)
+    out
+}
+
+/// Ready-to-use form message enum for standalone bound forms (`u.form_values_msg`, `u.form_keyed_msg`, `u.form_bind_msg`)
+/// that avoids defining custom `Edit`/`Submit`/`Reset` variants or passing a wrapper closure.
+pub enum FormMsg<E> {
+    Edit(E)
+    Submit
+    Reset
+}
+
+/// Typed `Show`-keyed validation helpers on `FormChecks` (matching `BindModel<K>` and `KeyedForm<K>` keys).
+pub fn FormChecks.req_of<K: std.Show>(mut c: FormChecks, field: K, val: str, msg: str) {
+    c.req(field_key(field), val, msg)
+}
+
+pub fn FormChecks.email_of<K: std.Show>(mut c: FormChecks, field: K, val: str, msg: str) {
+    c.email(field_key(field), val, msg)
+}
+
+pub fn FormChecks.min_len_of<K: std.Show>(mut c: FormChecks, field: K, val: str, n: u64, msg: str) {
+    c.min_len(field_key(field), val, n, msg)
+}
+
+pub fn FormChecks.phone_of<K: std.Show>(mut c: FormChecks, field: K, val: str, msg: str) {
+    c.phone(field_key(field), val, msg)
+}
+
+pub fn FormChecks.must_of<K: std.Show>(mut c: FormChecks, field: K, ok: bool, msg: str) {
+    c.must(field_key(field), ok, msg)
+}
+
+/// Marks a `@derive(Show)` field enum variant as touched on `FormStatus`.
+pub fn FormStatus.touch_of<K: std.Show>(mut s: FormStatus, field: K) {
+    s.touch(field_key(field))
+}
+
+/// Returns true if a `@derive(Show)` field enum variant has been touched on `FormStatus`.
+pub fn FormStatus.is_touched_of<K: std.Show>(s: FormStatus, field: K) -> bool {
+    s.is_touched(field_key(field))
+}
 
 // ============================================================================
 // 1. Typed Model Binding (`BindModel<K>`, `FieldEdit<K>`, `BoundUi`, `BoundForm`)
 // ============================================================================
 
-/// Two-way binding adapter implemented once on a typed state struct `Self` for its field enum `K`.
-/// Only override the getters/setters for the control types your struct actually uses.
+/// Two-way binding adapter implemented once on a typed state struct `Self` for its `@derive(Show)` field enum `K`.
+/// `field_key` is optional — leave it unimplemented to auto-derive from `@derive(Show)` on `K`.
+/// Only override getters/setters for the control types your struct uses.
 pub trait BindModel<K> {
-    /// Stable string key for `field` (used for widget identity and `FormChecks`/`FormStatus` validation).
-    fn field_key(s: Self, field: K) -> str
+    /// Optional custom string key for `field` (defaults to `field_key(field)` via `@derive(Show)` when left empty).
+    fn field_key(s: Self, field: K) -> str { "" }
     fn get_text(s: Self, field: K) -> str { "" }
     fn set_text(mut s: Self, field: K, move value: str) from {} {}
     fn get_bool(s: Self, field: K) -> bool { false }
@@ -39,6 +89,11 @@ pub trait BindModel<K> {
             .Copy => {}
         }
     }
+}
+
+fn resolved_key<S: BindModel<K>, K: std.Clone + std.Show>(s: S, field: K) -> str {
+    let custom = BindModel.field_key(s, field.clone())
+    if custom.len() > 0 { custom } else { field_key(field) }
 }
 
 /// A single typed field mutation keyed by your enum `K`.
@@ -84,8 +139,8 @@ pub fn FieldEdit.run<K: std.Clone, S: BindModel<K>>(e: FieldEdit<K>, mut target:
 }
 
 /// Applies `e` to `target` and marks its field key touched/dirty on `status` in one line.
-pub fn FieldEdit.apply<K: std.Clone, S: BindModel<K>>(e: FieldEdit<K>, mut target: S, mut status: FormStatus) {
-    let k = BindModel.field_key(target, e.field())
+pub fn FieldEdit.apply<K: std.Clone + std.Show, S: BindModel<K>>(e: FieldEdit<K>, mut target: S, mut status: FormStatus) {
+    let k = resolved_key(target, e.field())
     e.run(mut target)
     status.touch(k)
 }
@@ -97,7 +152,7 @@ pub struct BoundUi<S, K> {
 }
 
 /// Opens a two-way bound `Ui` scope for typed struct `state`, mapping all emitted `FieldEdit<K>` values through `wrap`.
-pub fn Ui.bind<Msg, S: std.Clone + std.Storable + BindModel<K>, K: std.Clone + std.Storable>(
+pub fn Ui.bind<Msg, S: std.Clone + std.Storable + BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut u: Ui<Msg>,
     state: S,
     wrap: |move FieldEdit<K>| -> Msg,
@@ -168,7 +223,7 @@ pub fn BoundUi.panel<S, K>(mut b: BoundUi<S, K>, pad: f32 = 14.0, gap: f32 = 10.
     body(mut b)
 }
 
-pub fn BoundUi.input<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundUi.input<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundUi<S, K>,
     field: K,
     label: str,
@@ -176,7 +231,7 @@ pub fn BoundUi.input<S: BindModel<K>, K: std.Clone + std.Storable>(
     err: str = "",
     disabled: bool = false,
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.u.input(label, val, placeholder, err, disabled, key) { move v =>
@@ -184,12 +239,12 @@ pub fn BoundUi.input<S: BindModel<K>, K: std.Clone + std.Storable>(
     }
 }
 
-pub fn BoundUi.search<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundUi.search<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundUi<S, K>,
     field: K,
     placeholder: str,
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.u.search(val, placeholder, key) { move v =>
@@ -197,43 +252,43 @@ pub fn BoundUi.search<S: BindModel<K>, K: std.Clone + std.Storable>(
     }
 }
 
-pub fn BoundUi.switch_<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundUi.switch_<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundUi<S, K>,
     field: K,
     label: str,
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let on = BindModel.get_bool(b.state, field.clone())
     b.u.switch_(label, on, FieldEdit.Toggle { field: field.clone() }, key)
 }
 
-pub fn BoundUi.check<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundUi.check<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundUi<S, K>,
     field: K,
     label: str,
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let on = BindModel.get_bool(b.state, field.clone())
     b.u.check(label, on, FieldEdit.Toggle { field: field.clone() }, key)
 }
 
-pub fn BoundUi.chip<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundUi.chip<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundUi<S, K>,
     field: K,
     label: str,
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let on = BindModel.get_bool(b.state, field.clone())
     b.u.chip(label, on, FieldEdit.Toggle { field: field.clone() }, key)
 }
 
-pub fn BoundUi.segmented<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundUi.segmented<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundUi<S, K>,
     field: K,
     items: Vec<str>,
     frosted: bool = false,
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let active = BindModel.get_index(b.state, field.clone())
     let fk = field.clone()
     b.u.segmented(items, active, frosted, key) { ix =>
@@ -241,13 +296,13 @@ pub fn BoundUi.segmented<S: BindModel<K>, K: std.Clone + std.Storable>(
     }
 }
 
-pub fn BoundUi.tabs<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundUi.tabs<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundUi<S, K>,
     field: K,
     items: Vec<str>,
     variant: raktui.TabsVariant = .Plain,
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let active = BindModel.get_index(b.state, field.clone())
     let fk = field.clone()
     b.u.tabs(items, active, variant, key) { ix =>
@@ -256,7 +311,7 @@ pub fn BoundUi.tabs<S: BindModel<K>, K: std.Clone + std.Storable>(
 }
 
 // ----------------------------------------------------------------------------
-// BoundForm<S, K> (two-way typed binding inside `u.form(...) { f => f.bind(...) }`)
+// BoundForm<S, K> (two-way typed binding inside `u.form_bind` or `f.bind`)
 // ----------------------------------------------------------------------------
 
 /// Scoped two-way bound `Form` handle targeting a typed state struct `S` with field enum `K`.
@@ -266,7 +321,7 @@ pub struct BoundForm<S, K> {
 }
 
 /// Opens a two-way bound `Form` scope for typed struct `state`, mapping all emitted `FieldEdit<K>` values through `wrap`.
-pub fn Form.bind<Msg, S: std.Clone + std.Storable + BindModel<K>, K: std.Clone + std.Storable>(
+pub fn Form.bind<Msg, S: std.Clone + std.Storable + BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut f: Form<Msg>,
     state: S,
     wrap: |move FieldEdit<K>| -> Msg,
@@ -294,6 +349,39 @@ pub fn Form.bind<Msg, S: std.Clone + std.Storable + BindModel<K>, K: std.Clone +
             let _ = std.mem.replace(mut cv, move back)
         }
         body(mut b)
+    }
+}
+
+/// Single-level form + typed model binding (avoids nesting `u.form { f => f.bind { b => ... } }`).
+pub fn Ui.form_bind<Msg: std.Clone + std.Storable, S: std.Clone + std.Storable + BindModel<K>, K: std.Clone + std.Show + std.Storable>(
+    mut u: Ui<Msg>,
+    spec: FormSpec,
+    state: S,
+    checks: FormChecks,
+    status: FormStatus,
+    move on_submit: Msg,
+    move on_reset: Msg,
+    wrap: |move FieldEdit<K>| -> Msg,
+    key: str = "",
+    body: |mut BoundForm<S, K>| -> (),
+) {
+    u.form(spec, checks, status, move on_submit, move on_reset, key) { f =>
+        f.bind(state, wrap, body)
+    }
+}
+
+/// Single-level form + typed model binding emitting `FormMsg<FieldEdit<K>>` directly (zero wrapper closure).
+pub fn Ui.form_bind_msg<S: std.Clone + std.Storable + BindModel<K>, K: std.Clone + std.Show + std.Storable>(
+    mut u: Ui<FormMsg<FieldEdit<K>>>,
+    spec: FormSpec,
+    state: S,
+    checks: FormChecks,
+    status: FormStatus,
+    key: str = "",
+    body: |mut BoundForm<S, K>| -> (),
+) {
+    u.form(spec, checks, status, .Submit, .Reset, key) { f =>
+        f.bind(state, { move e => .Edit(move e) }, body)
     }
 }
 
@@ -333,98 +421,98 @@ pub fn BoundForm.section<S, K>(mut b: BoundForm<S, K>, title: str, body: |mut Bo
     body(mut b)
 }
 
-pub fn BoundForm.text<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.text<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.f.text(key, label, val, opts) { move v => FieldEdit.Text { field: fk.clone(), value: move v } }
 }
 
-pub fn BoundForm.email<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.email<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.f.email(key, label, val, opts) { move v => FieldEdit.Text { field: fk.clone(), value: move v } }
 }
 
-pub fn BoundForm.phone<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.phone<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.f.masked(key, label, .Phone, val, opts) { move v => FieldEdit.Text { field: fk.clone(), value: move v } }
 }
 
-pub fn BoundForm.masked<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.masked<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     mask: raktui.Mask,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.f.masked(key, label, mask, val, opts) { move v => FieldEdit.Text { field: fk.clone(), value: move v } }
 }
 
-pub fn BoundForm.date<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.date<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.f.date(key, label, val, opts) { move v => FieldEdit.Text { field: fk.clone(), value: move v } }
 }
 
-pub fn BoundForm.money<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.money<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.f.money(key, label, val, opts) { move v => FieldEdit.Text { field: fk.clone(), value: move v } }
 }
 
-pub fn BoundForm.number<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.number<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let fk = field.clone()
     b.f.number(key, label, val, opts) { move v => FieldEdit.Text { field: fk.clone(), value: move v } }
 }
 
-pub fn BoundForm.password<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.password<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let val = BindModel.get_text(b.state, field.clone())
     let o = opts.clone()
     if !o.shown {
@@ -434,26 +522,26 @@ pub fn BoundForm.password<S: BindModel<K>, K: std.Clone + std.Storable>(
     b.f.password(key, label, val, o) { move e => FieldEdit.Secret { field: fk.clone(), edit: move e } }
 }
 
-pub fn BoundForm.textarea<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.textarea<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let dr = BindModel.get_draft(b.state, field.clone())
     let fk = field.clone()
     b.f.textarea(key, label, dr, opts) { move d => FieldEdit.Draft { field: fk.clone(), draft: move d } }
 }
 
-pub fn BoundForm.select<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.select<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     options: Vec<str>,
     opts: F = F { placeholder: "Choose..." },
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let chosen = BindModel.get_select(b.state, field.clone())
     let st = BindModel.get_list_state(b.state, field.clone())
     let fk = field.clone()
@@ -462,14 +550,14 @@ pub fn BoundForm.select<S: BindModel<K>, K: std.Clone + std.Storable>(
     }
 }
 
-pub fn BoundForm.radio<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.radio<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     options: Vec<(str, str)>,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let active = BindModel.get_index(b.state, field.clone())
     let fk = field.clone()
     b.f.radio(key, label, options, .Some(active), opts) { ix =>
@@ -477,29 +565,29 @@ pub fn BoundForm.radio<S: BindModel<K>, K: std.Clone + std.Storable>(
     }
 }
 
-pub fn BoundForm.check<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.check<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let on = BindModel.get_bool(b.state, field.clone())
     b.f.check(key, label, on, FieldEdit.Toggle { field: field.clone() }, opts)
 }
 
-pub fn BoundForm.switch_<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.switch_<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     label: str,
     opts: F = F {},
 ) {
-    let key = BindModel.field_key(b.state, field.clone())
+    let key = resolved_key(b.state, field.clone())
     let on = BindModel.get_bool(b.state, field.clone())
     b.f.switch_(key, label, on, FieldEdit.Toggle { field: field.clone() }, opts)
 }
 
-pub fn BoundForm.steps_nav<S: BindModel<K>, K: std.Clone + std.Storable>(
+pub fn BoundForm.steps_nav<S: BindModel<K>, K: std.Clone + std.Show + std.Storable>(
     mut b: BoundForm<S, K>,
     field: K,
     labels: Vec<str>,
@@ -515,7 +603,7 @@ pub fn BoundForm.steps_nav<S: BindModel<K>, K: std.Clone + std.Storable>(
 // 2. Schema-Free Key-Value Binding (`FormValues`, `ValueEdit`, `u.values`, `f.values`)
 // ============================================================================
 
-/// Single event emitted by any control inside `u.values(...)` or `f.values(...)`.
+/// Single event emitted by any control inside `u.values(...)`, `f.values(...)`, `u.keyed(...)`, or `f.keyed(...)`.
 /// Handle every field in `App.on` with one line: `Msg.Val(ev) => s.vals.apply(ev, mut s.status)`.
 pub enum ValueEdit {
     Text { key: str, value: str }
@@ -546,7 +634,8 @@ pub struct SelectEntry {
     pub state: raktui.ListState = raktui.ListState {}
 }
 
-/// Schema-free two-way key-value store for dynamic forms, filter bars, and zero-boilerplate prototypes.
+/// Schema-free two-way key-value store for dynamic forms, typed-enum forms (`*_of` / `u.keyed` / `f.keyed`),
+/// filter bars, and zero-boilerplate prototypes.
 pub struct FormValues {
     pub texts: Map<str, str> = Map.new()
     pub bools: Map<str, bool> = Map.new()
@@ -583,16 +672,50 @@ pub fn FormValues.with_draft(move s: FormValues, key: str, value: str) -> FormVa
     s
 }
 
+// Typed `@derive(Show)` enum builders & getters on `FormValues` (zero `impl BindModel` boilerplate!)
+
+pub fn FormValues.with_text_of<K: std.Show>(move s: FormValues, field: K, value: str) -> FormValues {
+    s.with_text(field_key(field), value)
+}
+
+pub fn FormValues.with_bool_of<K: std.Show>(move s: FormValues, field: K, value: bool) -> FormValues {
+    s.with_bool(field_key(field), value)
+}
+
+pub fn FormValues.with_index_of<K: std.Show>(move s: FormValues, field: K, value: u64) -> FormValues {
+    s.with_index(field_key(field), value)
+}
+
+pub fn FormValues.with_select_of<K: std.Show>(move s: FormValues, field: K, chosen: Option<u64>) -> FormValues {
+    s.with_select(field_key(field), chosen)
+}
+
+pub fn FormValues.with_draft_of<K: std.Show>(move s: FormValues, field: K, value: str) -> FormValues {
+    s.with_draft(field_key(field), value)
+}
+
 pub fn FormValues.text(s: FormValues, key: str) -> str {
     try { s.texts.get(key)?.clone() } catch { std.NotFound { .. } => "" }
+}
+
+pub fn FormValues.text_of<K: std.Show>(s: FormValues, field: K) -> str {
+    s.text(field_key(field))
 }
 
 pub fn FormValues.bool_(s: FormValues, key: str) -> bool {
     try { s.bools.get(key)? } catch { std.NotFound { .. } => false }
 }
 
+pub fn FormValues.bool_of<K: std.Show>(s: FormValues, field: K) -> bool {
+    s.bool_(field_key(field))
+}
+
 pub fn FormValues.index(s: FormValues, key: str) -> u64 {
     try { s.indices.get(key)? } catch { std.NotFound { .. } => 0 }
+}
+
+pub fn FormValues.index_of<K: std.Show>(s: FormValues, field: K) -> u64 {
+    s.index(field_key(field))
 }
 
 pub fn FormValues.index_opt(s: FormValues, key: str) -> Option<u64> {
@@ -603,6 +726,10 @@ pub fn FormValues.selected(s: FormValues, key: str) -> Option<u64> {
     try { s.selects.get(key)?.chosen } catch { std.NotFound { .. } => .None }
 }
 
+pub fn FormValues.selected_of<K: std.Show>(s: FormValues, field: K) -> Option<u64> {
+    s.selected(field_key(field))
+}
+
 pub fn FormValues.list_state(s: FormValues, key: str) -> raktui.ListState {
     try { s.selects.get(key)?.state.clone() } catch { std.NotFound { .. } => raktui.ListState {} }
 }
@@ -611,8 +738,16 @@ pub fn FormValues.draft(s: FormValues, key: str) -> raktui.Draft {
     try { s.drafts.get(key)?.clone() } catch { std.NotFound { .. } => raktui.Draft {} }
 }
 
+pub fn FormValues.draft_of<K: std.Show>(s: FormValues, field: K) -> raktui.Draft {
+    s.draft(field_key(field))
+}
+
 pub fn FormValues.secret_shown(s: FormValues, key: str) -> bool {
     try { s.secrets_shown.get(key)? } catch { std.NotFound { .. } => false }
+}
+
+pub fn FormValues.secret_shown_of<K: std.Show>(s: FormValues, field: K) -> bool {
+    s.secret_shown(field_key(field))
 }
 
 pub fn FormValues.set_text(mut s: FormValues, key: str, value: str) {
@@ -645,7 +780,7 @@ pub fn FormValues.set_secret_shown(mut s: FormValues, key: str, shown: bool) {
     s.secrets_shown.insert(key.clone(), shown)
 }
 
-/// Applies `ev` to `s` without modifying form status (ideal for `u.values` filter bars and settings).
+/// Applies `ev` to `s` without modifying form status (ideal for `u.values` / `u.keyed` filter bars and settings).
 pub fn FormValues.take(mut s: FormValues, ev: ValueEdit) {
     match ev {
         .Text { key, value } => s.set_text(key, value)
@@ -799,7 +934,7 @@ pub fn ValuesUi.tabs(mut b: ValuesUi, field: str, items: Vec<str>, variant: rakt
 }
 
 // ----------------------------------------------------------------------------
-// ValuesForm (schema-free two-way binding inside `u.form(...) { f => f.values(...) }`)
+// ValuesForm (schema-free two-way binding inside `u.form_values` or `f.values`)
 // ----------------------------------------------------------------------------
 
 /// Scoped two-way `Form` handle backed by a `FormValues` store.
@@ -837,6 +972,39 @@ pub fn Form.values<Msg>(
             let _ = std.mem.replace(mut cv, move back)
         }
         body(mut b)
+    }
+}
+
+/// Single-level form + schema-free `FormValues` binding (avoids nesting `u.form { f => f.values { b => ... } }`).
+pub fn Ui.form_values<Msg: std.Clone + std.Storable>(
+    mut u: Ui<Msg>,
+    spec: FormSpec,
+    values: FormValues,
+    checks: FormChecks,
+    status: FormStatus,
+    move on_submit: Msg,
+    move on_reset: Msg,
+    wrap: |move ValueEdit| -> Msg,
+    key: str = "",
+    body: |mut ValuesForm| -> (),
+) {
+    u.form(spec, checks, status, move on_submit, move on_reset, key) { f =>
+        f.values(values, wrap, body)
+    }
+}
+
+/// Single-level form + schema-free `FormValues` emitting `FormMsg<ValueEdit>` directly (zero wrapper closure).
+pub fn Ui.form_values_msg(
+    mut u: Ui<FormMsg<ValueEdit>>,
+    spec: FormSpec,
+    values: FormValues,
+    checks: FormChecks,
+    status: FormStatus,
+    key: str = "",
+    body: |mut ValuesForm| -> (),
+) {
+    u.form(spec, checks, status, .Submit, .Reset, key) { f =>
+        f.values(values, { move ev => .Edit(move ev) }, body)
     }
 }
 
@@ -958,4 +1126,279 @@ pub fn ValuesForm.steps_nav(mut b: ValuesForm, field: str, labels: Vec<str>) {
     b.f.steps_nav(labels, b.values.index(field)) { ix =>
         ValueEdit.Index { key: fk.clone(), value: ix }
     }
+}
+
+// ============================================================================
+// 3. Zero-`impl` Typed Keyed Binding (`KeyedUi<K>`, `KeyedForm<K>`, `u.values_of`, `u.form_values_of`)
+// ============================================================================
+
+/// Compile-time enum-keyed `Ui` handle backed by `FormValues` — zero `impl BindModel` boilerplate.
+pub struct KeyedUi<K> {
+    pub inner: ValuesUi
+}
+
+/// Opens a compile-time enum-keyed `Ui` scope backed by `FormValues` (zero `impl` block needed).
+pub fn Ui.values_of<Msg, K: std.Show>(
+    mut u: Ui<Msg>,
+    values: FormValues,
+    wrap: |move ValueEdit| -> Msg,
+    key: str = "",
+    body: |mut KeyedUi<K>| -> (),
+) {
+    u.values(values, wrap, key) { v =>
+        let owned = std.mem.replace(mut v.u.v, ui.View.new<ValueEdit>(0u64, 0.0, 0.0))
+        let b = KeyedUi<K> {
+            inner: ValuesUi {
+                u: Ui<ValueEdit> { v: move owned, t: v.u.t.clone(), seq: v.u.seq }
+                values: v.values.clone()
+            }
+        }
+        defer {
+            let back = std.mem.replace(mut b.inner.u.v, ui.View.new<ValueEdit>(0u64, 0.0, 0.0))
+            let _ = std.mem.replace(mut v.u.v, move back)
+            v.u.seq = b.inner.u.seq
+        }
+        body(mut b)
+    }
+}
+
+pub fn KeyedUi.col<K>(mut b: KeyedUi<K>, gap: f32 = 10.0, key: str = "", body: |mut KeyedUi<K>| -> ()) {
+    let k = b.inner.u.key(key)
+    let g = b.inner.u.v.open_col(k, ui.Box { w: .Fill, h: .Hug, gap })
+    let saved = b.inner.u.seq
+    b.inner.u.seq = 0
+    defer { b.inner.u.v.end(move g); b.inner.u.seq = saved }
+    body(mut b)
+}
+
+pub fn KeyedUi.row<K>(mut b: KeyedUi<K>, gap: f32 = 10.0, key: str = "", body: |mut KeyedUi<K>| -> ()) {
+    let k = b.inner.u.key(key)
+    let g = b.inner.u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap, align: .Center })
+    let saved = b.inner.u.seq
+    b.inner.u.seq = 0
+    defer { b.inner.u.v.end(move g); b.inner.u.seq = saved }
+    body(mut b)
+}
+
+pub fn KeyedUi.between<K>(mut b: KeyedUi<K>, gap: f32 = 10.0, key: str = "", body: |mut KeyedUi<K>| -> ()) {
+    let k = b.inner.u.key(key)
+    let g = b.inner.u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap, align: .Center, justify: .SpaceBetween })
+    let saved = b.inner.u.seq
+    b.inner.u.seq = 0
+    defer { b.inner.u.v.end(move g); b.inner.u.seq = saved }
+    body(mut b)
+}
+
+pub fn KeyedUi.filter_bar<K>(mut b: KeyedUi<K>, key: str = "", body: |mut KeyedUi<K>| -> ()) {
+    let k = b.inner.u.key(key)
+    let st = b.inner.u.v.style(ui.Style { bg: .Some(b.inner.u.t.surface()), border_w: 1.0, border: .Some(b.inner.u.t.line()), radius: 8.0 })
+    let g = b.inner.u.v.open_row(k, ui.Box { style: st, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 8.0, align: .Center })
+    let saved = b.inner.u.seq
+    b.inner.u.seq = 0
+    defer { b.inner.u.v.end(move g); b.inner.u.seq = saved }
+    body(mut b)
+}
+
+pub fn KeyedUi.panel<K>(mut b: KeyedUi<K>, pad: f32 = 14.0, gap: f32 = 10.0, key: str = "", body: |mut KeyedUi<K>| -> ()) {
+    let k = b.inner.u.key(key)
+    let st = b.inner.u.v.style(ui.Style { bg: .Some(b.inner.u.t.surface()), border_w: 1.0, border: .Some(b.inner.u.t.line()), radius: 10.0 })
+    let g = b.inner.u.v.open_col(k, ui.Box { style: st, w: .Fill, h: .Hug, pad: ui.Insets.all(pad), gap })
+    let saved = b.inner.u.seq
+    b.inner.u.seq = 0
+    defer { b.inner.u.v.end(move g); b.inner.u.seq = saved }
+    body(mut b)
+}
+
+pub fn KeyedUi.input<K: std.Show>(mut b: KeyedUi<K>, field: K, label: str, placeholder: str = "", err: str = "", disabled: bool = false) {
+    b.inner.input(field_key(field), label, placeholder, err, disabled)
+}
+
+pub fn KeyedUi.search<K: std.Show>(mut b: KeyedUi<K>, field: K, placeholder: str) {
+    b.inner.search(field_key(field), placeholder)
+}
+
+pub fn KeyedUi.switch_<K: std.Show>(mut b: KeyedUi<K>, field: K, label: str) {
+    b.inner.switch_(field_key(field), label)
+}
+
+pub fn KeyedUi.check<K: std.Show>(mut b: KeyedUi<K>, field: K, label: str) {
+    b.inner.check(field_key(field), label)
+}
+
+pub fn KeyedUi.chip<K: std.Show>(mut b: KeyedUi<K>, field: K, label: str) {
+    b.inner.chip(field_key(field), label)
+}
+
+pub fn KeyedUi.segmented<K: std.Show>(mut b: KeyedUi<K>, field: K, items: Vec<str>, frosted: bool = false) {
+    b.inner.segmented(field_key(field), items, frosted)
+}
+
+pub fn KeyedUi.tabs<K: std.Show>(mut b: KeyedUi<K>, field: K, items: Vec<str>, variant: raktui.TabsVariant = .Plain) {
+    b.inner.tabs(field_key(field), items, variant)
+}
+
+/// Compile-time enum-keyed `Form` handle backed by `FormValues` — zero `impl BindModel` boilerplate.
+pub struct KeyedForm<K> {
+    pub inner: ValuesForm
+}
+
+/// Opens a compile-time enum-keyed `Form` scope backed by `FormValues` (zero `impl` block needed).
+pub fn Form.values_of<Msg, K: std.Show>(
+    mut f: Form<Msg>,
+    values: FormValues,
+    wrap: |move ValueEdit| -> Msg,
+    body: |mut KeyedForm<K>| -> (),
+) {
+    f.values(values, wrap) { vf =>
+        let owned = std.mem.replace(mut vf.f.u.v, ui.View.new<ValueEdit>(0u64, 0.0, 0.0))
+        let b = KeyedForm<K> {
+            inner: ValuesForm {
+                f: Form<ValueEdit> {
+                    u: Ui<ValueEdit> { v: move owned, t: vf.f.u.t.clone(), seq: vf.f.u.seq }
+                    checks: vf.f.checks.clone()
+                    status: vf.f.status.clone()
+                    in_pair: vf.f.in_pair
+                }
+                values: vf.values.clone()
+            }
+        }
+        defer {
+            let back = std.mem.replace(mut b.inner.f.u.v, ui.View.new<ValueEdit>(0u64, 0.0, 0.0))
+            let _ = std.mem.replace(mut vf.f.u.v, move back)
+            vf.f.u.seq = b.inner.f.u.seq
+        }
+        body(mut b)
+    }
+}
+
+/// Opens a compile-time enum-keyed `Ui` scope emitting `FormMsg<ValueEdit>` directly (zero wrapper closure).
+pub fn Ui.values_of_msg<K: std.Show>(
+    mut u: Ui<FormMsg<ValueEdit>>,
+    values: FormValues,
+    key: str = "",
+    body: |mut KeyedUi<K>| -> (),
+) {
+    u.values_of<FormMsg<ValueEdit>, K>(values, { move ev => .Edit(move ev) }, key, body)
+}
+
+/// Single-level form + compile-time enum-keyed `FormValues` binding (zero `impl BindModel` + single scope).
+pub fn Ui.form_values_of<Msg: std.Clone + std.Storable, K: std.Show>(
+    mut u: Ui<Msg>,
+    spec: FormSpec,
+    values: FormValues,
+    checks: FormChecks,
+    status: FormStatus,
+    move on_submit: Msg,
+    move on_reset: Msg,
+    wrap: |move ValueEdit| -> Msg,
+    key: str = "",
+    body: |mut KeyedForm<K>| -> (),
+) {
+    u.form(spec, checks, status, move on_submit, move on_reset, key) { f =>
+        f.values_of<Msg, K>(values, wrap, body)
+    }
+}
+
+/// Single-level form + compile-time enum-keyed `FormValues` emitting `FormMsg<ValueEdit>` directly (zero wrapper closure).
+pub fn Ui.form_values_of_msg<K: std.Show>(
+    mut u: Ui<FormMsg<ValueEdit>>,
+    spec: FormSpec,
+    values: FormValues,
+    checks: FormChecks,
+    status: FormStatus,
+    key: str = "",
+    body: |mut KeyedForm<K>| -> (),
+) {
+    u.form(spec, checks, status, .Submit, .Reset, key) { f =>
+        f.values_of<FormMsg<ValueEdit>, K>(values, { move ev => .Edit(move ev) }, body)
+    }
+}
+
+pub fn KeyedForm.columns<K>(mut b: KeyedForm<K>, gap: f32 = 14.0, body: |mut KeyedForm<K>| -> ()) {
+    let k = b.inner.f.u.key()
+    let prev = b.inner.f.in_pair
+    let saved = b.inner.f.u.seq
+    b.inner.f.in_pair = true
+    b.inner.f.u.seq = 0
+    let g = b.inner.f.u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap, align: .Start })
+    defer {
+        b.inner.f.u.v.end(move g)
+        b.inner.f.in_pair = prev
+        b.inner.f.u.seq = saved
+    }
+    body(mut b)
+}
+
+pub fn KeyedForm.row<K>(mut b: KeyedForm<K>, gap: f32 = 14.0, body: |mut KeyedForm<K>| -> ()) {
+    b.columns(gap, body)
+}
+
+pub fn KeyedForm.section<K>(mut b: KeyedForm<K>, title: str, body: |mut KeyedForm<K>| -> ()) {
+    let k = b.inner.f.u.key()
+    let saved = b.inner.f.u.seq
+    b.inner.f.u.seq = 0
+    let g = b.inner.f.u.v.open_col(k, ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+    defer {
+        b.inner.f.u.v.end(move g)
+        b.inner.f.u.seq = saved
+    }
+    b.inner.f.u.divider("r")
+    b.inner.f.u.eyebrow(title, "h")
+    body(mut b)
+}
+
+pub fn KeyedForm.text<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.text(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.email<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.email(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.phone<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.phone(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.masked<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, mask: raktui.Mask, opts: F = F {}) {
+    b.inner.masked(field_key(field), label, mask, opts)
+}
+
+pub fn KeyedForm.date<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.date(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.money<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.money(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.number<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.number(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.password<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.password(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.textarea<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.textarea(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.select<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, options: Vec<str>, opts: F = F { placeholder: "Choose..." }) {
+    b.inner.select(field_key(field), label, options, opts)
+}
+
+pub fn KeyedForm.radio<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, options: Vec<(str, str)>, opts: F = F {}) {
+    b.inner.radio(field_key(field), label, options, opts)
+}
+
+pub fn KeyedForm.check<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.check(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.switch_<K: std.Show>(mut b: KeyedForm<K>, field: K, label: str, opts: F = F {}) {
+    b.inner.switch_(field_key(field), label, opts)
+}
+
+pub fn KeyedForm.steps_nav<K: std.Show>(mut b: KeyedForm<K>, field: K, labels: Vec<str>) {
+    b.inner.steps_nav(field_key(field), labels)
 }
