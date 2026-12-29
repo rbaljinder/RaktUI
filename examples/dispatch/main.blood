@@ -1,0 +1,401 @@
+/// Multi-screen Regional Dispatch Console built 100% with RaktUI's idiomatic scoped `Ui<Msg>` and `Form<Msg>` DSL.
+///
+/// Demonstrates `app_screen`, `u.shell`, `u.nav_item`, `u.map` (typed sub-component composition), `u.remote`,
+/// `u.hero_textured`, frosted `u.segmented`, `u.bar_chart`, `u.sparkline`, `u.grid`, `u.filter_bar`, `u.search`,
+/// `u.chip`, `u.table_select`, `u.drawer`, `u.confirm`, `u.toast_bar`, and typed `u.form` with `raktui.F`.
+///
+/// `dispatch --picture FILE` saves a PNG without opening a window (`--screen orders|crew` selects the page).
+namespace dispatch
+
+@derive(Copy, Eq, Show)
+pub enum Screen {
+    Dashboard
+    Orders
+    Crew
+}
+
+@derive(Eq, Show)
+pub enum OrdersMsg {
+    Search(str)
+    ToggleStat
+    PickRow(u64)
+    Inspect(u64)
+    AskCancel
+}
+
+pub struct OrderRow {
+    pub id: str
+    pub hospital: str
+    pub group: str
+    pub units: str
+    pub eta: str
+    pub stat: bool
+    pub courier: str
+    pub battery: f64
+}
+
+pub struct OrdersState {
+    pub query: str = ""
+    pub only_stat: bool = false
+    pub selected: Option<u64> = .Some(0)
+}
+
+fn default_orders() -> Vec<OrderRow> {
+    [
+        OrderRow { id: "ORD-401", hospital: "Mercy General", group: "O- Negative", units: "12", eta: "14 min", stat: true, courier: "Van-04", battery: 91.0 },
+        OrderRow { id: "ORD-402", hospital: "Harbor Clinic", group: "A+ Positive", units: "8", eta: "22 min", stat: false, courier: "Van-09", battery: 84.0 },
+        OrderRow { id: "ORD-403", hospital: "North Trauma", group: "O- Negative", units: "6", eta: "9 min", stat: true, courier: "Bike-02", battery: 96.0 },
+        OrderRow { id: "ORD-404", hospital: "St. Jude West", group: "B+ Positive", units: "10", eta: "31 min", stat: false, courier: "Van-11", battery: 78.0 },
+    ]
+}
+
+fn default_bags() -> Vec<(str, str)> { [("O- Negative", "8"), ("A+ Positive", "4")] }
+
+pub struct CrewDraft {
+    pub lead: str = "Ada Lovelace"
+    pub email: str = "ada@mercy.org"
+    pub phone: str = "4155550199"
+    pub crew: str = "4"
+    pub hub: Option<u64> = .Some(0)
+    pub hub_list: raktui.ListState = raktui.ListState {}
+    pub budget: str = "1250"
+    pub step: u64 = 1
+    pub shift: u64 = 0
+    pub siren_code: str = "STAT-904"
+    pub bags: Vec<(str, str)> = default_bags()
+    pub agree: bool = true
+}
+
+pub fn CrewDraft.check(d: CrewDraft) -> raktui.FormChecks {
+    let c = raktui.FormChecks {}
+    c.req("lead", d.lead, "Tell us who is leading the crew.")
+    c.req("email", d.email, "Email is required.")
+    c.email("email", d.email, "Enter a valid work email.")
+    c.phone("phone", d.phone, "Enter at least 10 digits.")
+    if d.shift == 0 {
+        c.req("siren_code", d.siren_code, "Morning STAT shifts require a clearance code.")
+    }
+    c.must("agree", d.agree, "Verify cold-chain checklist before dispatch.")
+    c
+}
+
+@derive(Show)
+pub enum Msg {
+    Go(Screen)
+    Crumb(u64)
+    SetRegion(u64)
+    Refresh
+    Orders(OrdersMsg)
+    CloseDrawer
+    CancelConfirm
+    ConfirmCancelOrder
+    DismissToast
+    CrewLead(str)
+    CrewEmail(str)
+    CrewPhone(str)
+    CrewSize(str)
+    CrewHub(raktui.Picked)
+    CrewBudget(str)
+    CrewStep(u64)
+    CrewShift(u64)
+    CrewSiren(str)
+    CrewAddBag
+    CrewRemoveBag(u64)
+    CrewAgree
+    CrewSave
+    CrewReset
+}
+
+pub struct App {
+    pub screen: Screen = .Dashboard
+    pub zone: u64 = 0
+    pub remote: raktui.Remote<Vec<OrderRow>> = seeded_remote()
+    pub orders: OrdersState = OrdersState {}
+    pub drawer_open: bool = false
+    pub confirm_cancel: bool = false
+    pub toast: str = ""
+    pub draft: CrewDraft = CrewDraft {}
+    pub form_status: raktui.FormStatus = raktui.FormStatus {}
+}
+
+fn seeded_remote() -> raktui.Remote<Vec<OrderRow>> {
+    let r = raktui.Remote<Vec<OrderRow>> {}
+    r.take(.Ok(default_orders()))
+    r
+}
+
+fn filtered_orders(all: Vec<OrderRow>, st: OrdersState) -> Vec<OrderRow> {
+    let q = st.query.trim().lower()
+    let out: Vec<OrderRow> = []
+    for o in all {
+        if st.only_stat && !o.stat { continue }
+        if q.len() > 0 && !o.hospital.lower().contains(q) && !o.group.lower().contains(q) { continue }
+        out.push(o.clone())
+    }
+    out
+}
+
+/// Reusable child sub-component operating strictly on `Ui<OrdersMsg>` (composed via `u.map`).
+pub fn draw_orders_pane(st: OrdersState, all: Vec<OrderRow>, mut u: raktui.Ui<OrdersMsg>) {
+    let shown = filtered_orders(all, st)
+    let stat_count: u64 = 0
+    for o in all { if o.stat { stat_count += 1 } }
+    u.filter_bar { u =>
+        u.search(st.query, "Filter hospital or blood group...") { move q => .Search(move q) }
+        u.chip("STAT Only", st.only_stat, .ToggleStat, "$stat_count")
+        if st.selected is .Some(ix) && ix < shown.len() {
+            u.soft("Inspect", .Inspect(ix))
+            u.ghost("Cancel Order", .AskCancel)
+        }
+    }
+    let rows: Vec<Vec<str>> = []
+    for o in shown {
+        rows.push([o.hospital.clone(), o.group.clone(), "${o.units} units", o.eta.clone(), if o.stat { "STAT" } else { "Standard" }])
+    }
+    u.table_select(["Hospital", "Blood Group", "Volume", "ETA", "Priority"], rows, st.selected, "No matching dispatch orders.") { ix => .PickRow(ix) }
+}
+
+fn draw_dashboard(s: App, mut u: raktui.Ui<Msg>) {
+    let regions: Vec<str> = ["US-West", "US-Central", "US-East"]
+    u.hero_textured(96.0, raktui.TextureSpec.preset("cobalt-glass").with_scrim(0.32).with_radius(12.0), 18.0) { u =>
+        u.between(12.0) { u =>
+            u.col(2.0) { u =>
+                let hp = u.t.part(raktui.parts.display.TEXT_2XS_NONE.plus(5 * 15 + 4 * 3))
+                let sp = u.t.part(raktui.parts.display.TEXT_2XS_NONE.plus(2 * 15 + 1 * 3))
+                raktui.text_in(mut u.v, "ht", hp, "Regional Dispatch Console", .Hug, ui.Color.from_rgb(0xffffff, 1.0))
+                raktui.text_in(mut u.v, "hs", sp, "${regions[s.zone]} Hub · Live cold-chain & courier telemetry", .Hug, ui.Color.from_rgb(0xdbe8ff, 0.92))
+            }
+            u.actions { u =>
+                u.segmented(regions, s.zone, true) { ix => .SetRegion(ix) }
+                u.primary("New Crew", .Go(.Crew), raktui.icons.PLUS)
+            }
+        }
+    }
+    u.remote(s.remote, .Refresh, "Syncing live regional orders...") { u, all =>
+        let stat_n: u64 = 0
+        for o in all { if o.stat { stat_n += 1 } }
+        u.kpis { u =>
+            u.kpi("Active Orders", "${all.len()}", "${stat_n} STAT priority", .Good)
+            u.kpi("Cold-Chain SLA", "99.4%", "2.1 °C avg", .Info)
+            u.kpi("Avg Courier ETA", "19 min", "All bays nominal", .Good)
+        }
+        u.grid(2, 2, 14.0) { u, ix =>
+            if ix == 0 {
+                u.bar_chart("Inventory Units by Blood Group", [("O- Neg", 48.0), ("O+ Pos", 72.0), ("A+ Pos", 64.0), ("B- Neg", 22.0), ("AB+ Pos", 18.0)], .Accent)
+            } else {
+                u.panel { u =>
+                    u.between { u =>
+                        u.subheading("Response Time Trend")
+                        u.badge("Live · 60 Hz", .Good, true, true)
+                    }
+                    u.sparkline("Courier ETA", [22.0, 20.5, 19.0, 21.0, 17.5, 18.0, 16.2, 19.0], .Good, 240.0, 44.0)
+                    u.divider()
+                    u.kv("Active Hub", regions[s.zone])
+                    u.kv("Couriers Online", "14 / 16")
+                    u.kv("Cold-Chain Battery", "88% fleet avg")
+                }
+            }
+        }
+        u.between { u =>
+            u.subheading("Priority Dispatch Queue")
+            u.soft("Open Full Queue", .Go(.Orders))
+        }
+        let preview_rows: Vec<Vec<str>> = []
+        for o in all {
+            preview_rows.push([o.hospital.clone(), o.group.clone(), "${o.units} units", o.eta.clone()])
+        }
+        u.table(["Hospital", "Blood Group", "Volume", "ETA"], preview_rows)
+    }
+}
+
+fn draw_crew_form(s: App, mut u: raktui.Ui<Msg>) {
+    let checks = s.draft.check()
+    u.form(raktui.FormSpec {
+        title: "Book a Dispatch Crew"
+        subtitle: "Typed CrewDraft struct + scoped Form<Msg> with compact F options, conditional fields & repeaters"
+        submit_label: "Book Crew"
+        submitting_label: "Booking..."
+    }, checks, s.form_status, .CrewSave, .CrewReset) { f =>
+        f.steps_nav(["Crew", "Cold-Chain", "Dispatch"], s.draft.step) { ix => .CrewStep(ix) }
+        f.pair { f =>
+            f.text("lead", "Crew Lead", s.draft.lead, raktui.F { req: true, placeholder: "Full name" }) { move x => .CrewLead(move x) }
+            f.email("email", "Contact Email", s.draft.email, raktui.F { req: true }) { move x => .CrewEmail(move x) }
+        }
+        f.pair { f =>
+            f.masked("phone", "Phone", .Phone, s.draft.phone) { move x => .CrewPhone(move x) }
+            f.number("crew", "Crew Size", s.draft.crew, raktui.F { min: "1", max: "12", req: true }) { move x => .CrewSize(move x) }
+        }
+        f.pair { f =>
+            f.select("hub", "Destination Hub", ["US-West Hub", "US-Central Hub", "US-East Hub"], s.draft.hub, s.draft.hub_list, raktui.F { req: true }) { move p => .CrewHub(move p) }
+            f.money("budget", "Courier Budget", s.draft.budget, raktui.F { symbol: "$" }) { move x => .CrewBudget(move x) }
+        }
+        f.radio("shift", "Preferred Shift", [("Morning STAT", "07:00 – 13:00"), ("Afternoon", "13:00 – 19:00"), ("Night", "19:00 – 01:00")], .Some(s.draft.shift), raktui.F { req: true }) { ix => .CrewShift(ix) }
+        if s.draft.shift == 0 {
+            f.text("siren_code", "STAT Clearance Code", s.draft.siren_code, raktui.F { req: true, placeholder: "STAT-904", hint: "Required for Morning STAT shifts" }) { move x => .CrewSiren(move x) }
+        }
+        f.repeater("BLOOD BAGS", s.draft.bags.len(), "+ Add Blood Group", .CrewAddBag) { u, i =>
+            let (grp, cnt) = s.draft.bags[i]
+            u.badge(grp, .Accent)
+            u.words("$cnt units")
+            u.spacer()
+            u.ghost("Remove", .CrewRemoveBag(i))
+        }
+        f.check("agree", "Site safety checklist verified", s.draft.agree, .CrewAgree)
+    }
+}
+
+impl raktui.App<Msg> for App {
+    fn draw(s: App, t: raktui.Theme, mut v: ui.View<Msg>) {
+        let count_str = match s.remote.value { .Some(all) => "${all.len()}", .None => "0" }
+        let page_name = match s.screen { .Dashboard => "Dashboard", .Orders => "Orders Queue", .Crew => "Book a Crew" }
+        raktui.app_screen(mut v, t, "dispatch") { u =>
+            u.shell("RaktOps", 220.0, { u =>
+                u.eyebrow("WORKSPACE")
+                u.nav_item(raktui.icons.HOUSE, "Dashboard", s.screen == .Dashboard, .Go(.Dashboard))
+                u.nav_item(raktui.icons.LIST, "Orders", s.screen == .Orders, .Go(.Orders), count_str)
+                u.nav_item(raktui.icons.USERS, "Book a Crew", s.screen == .Crew, .Go(.Crew))
+                u.spacer()
+                u.divider()
+                u.row(8.0) { u =>
+                    u.avatar("Ada Lovelace", .Sm)
+                    u.col(1.0) { u =>
+                        u.subheading("Ada Lovelace")
+                        u.muted("On-call Lead")
+                    }
+                }
+            }) { u =>
+                u.between { u =>
+                    u.breadcrumbs(["RaktOps", page_name.clone()]) { ix => .Crumb(ix) }
+                    u.actions { u =>
+                        u.ghost("Sync", .Refresh)
+                    }
+                }
+                u.toast_bar(s.toast, .DismissToast, .Good)
+                match s.screen {
+                    .Dashboard => draw_dashboard(s, mut u)
+                    .Orders => {
+                        u.header("Active Dispatch Orders", "Typed OrdersMsg child sub-component composed via u.map") { u =>
+                            u.primary("New Crew", .Go(.Crew), raktui.icons.PLUS)
+                        }
+                        u.remote(s.remote, .Refresh, "Loading orders...") { u, all =>
+                            u.map("orders-sub", |move m: OrdersMsg| -> Msg { .Orders(move m) }) { cu =>
+                                draw_orders_pane(s.orders, all.clone(), mut cu)
+                            }
+                        }
+                    }
+                    .Crew => draw_crew_form(s, mut u)
+                }
+            }
+
+            // Slide-over Order Inspector Drawer
+            u.drawer(s.drawer_open, "Order Telemetry", .CloseDrawer) { u =>
+                if s.remote.value is .Some(all) {
+                    let shown = filtered_orders(all, s.orders)
+                    if s.orders.selected is .Some(ix) && ix < shown.len() {
+                        let o = shown[ix]
+                        u.subheading(o.hospital)
+                        u.badge(if o.stat { "STAT Priority" } else { "Standard Route" }, if o.stat { .Critical } else { .Info })
+                        u.divider()
+                        u.kv("Order ID", o.id)
+                        u.kv("Blood Group", o.group)
+                        u.kv("Volume", "${o.units} units")
+                        u.kv("Courier", o.courier)
+                        u.kv("ETA", o.eta)
+                        u.meter("Cold-Chain Battery", o.battery, .Good)
+                        u.divider()
+                        u.btn("Cancel This Order", .Orders(.AskCancel), .Outline)
+                    }
+                }
+            }
+
+            // One-line confirmation modal
+            u.confirm(s.confirm_cancel, "Cancel dispatch order?", "This releases the assigned courier and returns stock to the hub.", "Cancel Order", .CancelConfirm, .ConfirmCancelOrder)
+        }
+    }
+
+    fn on(mut s: App, mut _t: raktui.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Go(sc) => { s.screen = sc; s.drawer_open = false }
+            .Crumb(0) => { s.screen = .Dashboard }
+            .Crumb(_) => ()
+            .SetRegion(ix) => { s.zone = ix; s.toast = "Switched telemetry feed." }
+            .Refresh => { s.remote.take(.Ok(default_orders())); s.toast = "Dispatch queue synced." }
+            .Orders(om) => match om {
+                .Search(q) => { s.orders.query = q.clone(); s.orders.selected = .Some(0) }
+                .ToggleStat => { s.orders.only_stat = !s.orders.only_stat; s.orders.selected = .Some(0) }
+                .PickRow(ix) => { s.orders.selected = .Some(ix) }
+                .Inspect(ix) => { s.orders.selected = .Some(ix); s.drawer_open = true }
+                .AskCancel => { s.confirm_cancel = true }
+            }
+            .CloseDrawer => { s.drawer_open = false }
+            .CancelConfirm => { s.confirm_cancel = false }
+            .ConfirmCancelOrder => {
+                s.confirm_cancel = false
+                s.drawer_open = false
+                s.toast = "Order cancelled and courier released."
+            }
+            .DismissToast => { s.toast = "" }
+            .CrewLead(v) => { s.draft.lead = v.clone(); s.form_status.touch("lead") }
+            .CrewEmail(v) => { s.draft.email = v.clone(); s.form_status.touch("email") }
+            .CrewPhone(v) => { s.draft.phone = v.clone(); s.form_status.touch("phone") }
+            .CrewSize(v) => { s.draft.crew = v.clone(); s.form_status.touch("crew") }
+            .CrewHub(p) => {
+                s.draft.hub_list = p.state.clone()
+                s.draft.hub = p.pick.one(s.draft.hub)
+                s.form_status.touch("hub")
+            }
+            .CrewBudget(v) => { s.draft.budget = v.clone(); s.form_status.touch("budget") }
+            .CrewStep(ix) => { s.draft.step = ix }
+            .CrewShift(ix) => { s.draft.shift = ix; s.form_status.touch("shift") }
+            .CrewSiren(v) => { s.draft.siren_code = v.clone(); s.form_status.touch("siren_code") }
+            .CrewAddBag => { s.draft.bags.push(("B- Negative", "2")); s.form_status.touch("bags") }
+            .CrewRemoveBag(ix) => {
+                let next: Vec<(str, str)> = []
+                for i in 0..s.draft.bags.len() { if i != ix { next.push(s.draft.bags[i].clone()) } }
+                s.draft.bags = move next
+                s.form_status.touch("bags")
+            }
+            .CrewAgree => { s.draft.agree = !s.draft.agree; s.form_status.touch("agree") }
+            .CrewSave => {
+                if s.form_status.try_submit(s.draft.check()) {
+                    s.form_status.finish_ok("Crew booked for ${s.draft.lead}.")
+                    s.toast = "Crew booked for ${s.draft.lead}."
+                }
+            }
+            .CrewReset => { s.draft = CrewDraft {}; s.form_status.reset() }
+        }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.Malformed } {
+    provide { ui.WindowHost } {
+        try { show()? } catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln(raktui.no_look("lumen", path)); 1u8 }
+            _ => ?
+        }
+    }
+}
+
+fn show() -> u8 needs { std.sys.Fs, std.sys.Env, ui.WindowHost } fails { std.sys.IoError, std.Malformed } {
+    let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+    let app = App {}
+    let args = std.os.args()
+    let shot = ""
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--screen" && i + 1 < args.len() {
+            if args[i + 1] == "orders" { app.screen = .Orders }
+            else if args[i + 1] == "crew" { app.screen = .Crew }
+            i += 2
+        } else if args[i] == "--picture" && i + 1 < args.len() {
+            shot = args[i + 1].clone()
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    if shot.len() > 0 {
+        return if raktui.picture(shot, 1180.0, 740.0, move t, move app) is .Drawn { 0u8 } else { 3u8 }
+    }
+    raktui.run("RaktOps Dispatch Console", 1180.0, 740.0, move t, move app)
+}
