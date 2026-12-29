@@ -128,3 +128,93 @@ test "Scoped Ui<Msg> renders async_view, hero_textured, segmented, tabs, sidebar
         assert step_count(OpsApp { t, data: .Failed("Gateway timeout") }) > 12
     }
 }
+
+@derive(Eq, Show)
+enum ChildMsg {
+    PickRow(u64)
+    Search(str)
+    ToggleStat
+}
+
+@derive(Show)
+enum ShellMsg {
+    Go(u64)
+    Crumb(u64)
+    RetryRemote
+    RetryOutbox
+    DismissToast
+    CancelConfirm
+    DoConfirm
+    Md(raktui.MarkdownAct)
+    Child(ChildMsg)
+}
+
+struct ShellApp {
+    t: raktui.Theme
+    page: u64 = 0
+    selected: Option<u64> = .Some(0)
+    query: str = ""
+    only_stat: bool = true
+    confirm_open: bool = true
+    toast: str = "Synced 12 orders"
+    rem: raktui.Remote<Vec<Vec<str>>>
+    outbox: raktui.Outbox<str> = raktui.Outbox.new<str>()
+}
+
+fn draw_orders_child(query: str, only_stat: bool, selected: Option<u64>, rows: Vec<Vec<str>>, mut u: raktui.Ui<ChildMsg>) {
+    u.filter_bar { u =>
+        u.search(query, "Filter hospital...") { move q => .Search(move q) }
+        u.chip("STAT Only", only_stat, .ToggleStat, "2")
+    }
+    u.table_select(["Hospital", "Group", "Units", "ETA"], rows, selected) { ix => .PickRow(ix) }
+}
+
+fn draw_shell_app(a: ShellApp, mut v: ui.View<ShellMsg>) {
+    raktui.app_screen(mut v, a.t, "app") { u =>
+        u.shell("RaktOps", 210.0, { u =>
+            u.nav_item(raktui.icons.HOUSE, "Dashboard", a.page == 0, .Go(0))
+            u.nav_item(raktui.icons.LIST, "Orders", a.page == 1, .Go(1), "3")
+            u.divider()
+            u.row { u =>
+                u.avatar("Ada Lovelace", .Sm)
+                u.muted("On-call Lead")
+            }
+        }) { u =>
+            u.breadcrumbs(["Operations", "US-West", "Queue"]) { ix => .Crumb(ix) }
+            u.toast_bar(a.toast, .DismissToast, .Good)
+            u.outbox_banner(a.outbox, .RetryOutbox)
+            u.remote(a.rem, .RetryRemote, "Syncing orders...") { u, rows =>
+                u.map("orders", |move m: ChildMsg| -> ShellMsg { .Child(move m) }) { cu =>
+                    draw_orders_child(a.query, a.only_stat, a.selected, rows.clone(), mut cu)
+                }
+            }
+            u.grid(2, 2) { u, i =>
+                if i == 0 {
+                    u.bar_chart("Supply by Group", [("O-", 42.0), ("A+", 28.0), ("B+", 19.0)])
+                } else {
+                    u.panel { u =>
+                        u.subheading("Latency Trend")
+                        u.sparkline("P95", [4.1, 4.4, 3.9, 4.0, 3.7, 3.8])
+                        u.flow(3) { u, j => u.badge("Tag $j", .Info) }
+                        u.markdown("**All regions** nominal.") { move act => .Md(move act) }
+                    }
+                }
+            }
+        }
+        u.confirm(a.confirm_open, "Cancel dispatch?", "This releases the courier.", "Cancel Order", .CancelConfirm, .DoConfirm)
+    }
+}
+
+test "Scoped app DSL renders app_screen, u.shell, u.map, u.remote, u.table_select, u.grid, u.flow, charts, markdown, and u.confirm" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let rem = raktui.Remote<Vec<Vec<str>>> {}
+        rem.take(.Ok([["Mercy General", "O-", "12", "14 min"], ["Harbor Clinic", "A+", "8", "22 min"]]))
+        let app = ShellApp { t, rem }
+        let sh = ui.Window.headless(.Light)
+        let w = ui.Scene.new<ShellMsg>(1160.0, 740.0)
+        w.prefer(.Instant)
+        let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw_shell_app)
+        assert w.node_count() > 60
+    }
+}

@@ -821,6 +821,488 @@ pub fn Ui.input<Msg: std.Clone>(
     }
 }
 
+// ============================================================================
+// Typed Sub-Component Composition (`u.map`), App Shell, Data, Tables & Widgets
+// ============================================================================
+
+/// Opens a full-bleed `h: .Fill` scoped `Ui<Msg>` root (zero outer padding — ideal for `u.shell` multi-screen apps).
+pub fn app_screen<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, body: |mut Ui<Msg>| -> ()) {
+    let bg = v.style(ui.Style { bg: .Some(t.ground()) })
+    let g = v.open_col(key, ui.Box { style: bg, w: .Fill, h: .Fill })
+    let owned = std.mem.replace(mut v, ui.View.new<Msg>(0u64, 0.0, 0.0))
+    let u = Ui<Msg> { v: move owned, t: t.clone(), seq: 0 }
+    defer {
+        let back = std.mem.replace(mut u.v, ui.View.new<Msg>(0u64, 0.0, 0.0))
+        let _ = std.mem.replace(mut v, move back)
+        v.end(move g)
+    }
+    body(mut u)
+}
+
+/// Composes a child `Ui<Child>` sub-component inside a parent `Ui<Msg>`, mapping child messages through `wrap`.
+/// Pass a typed closure for `wrap` (e.g. `|move m: OrdersMsg| -> AppMsg { .Orders(move m) }`).
+@inline
+pub fn Ui.map<Msg, Child: std.Storable>(
+    mut u: Ui<Msg>,
+    key: str,
+    wrap: |move Child| -> Msg,
+    body: |mut Ui<Child>| -> (),
+) {
+    let k = u.key(key)
+    let theme = u.t.clone()
+    u.v.scope(k, { move m => wrap(move m) }) { cv =>
+        let owned = std.mem.replace(mut cv, ui.View.new<Child>(0u64, 0.0, 0.0))
+        let cu = Ui<Child> { v: move owned, t: theme.clone(), seq: 0 }
+        defer {
+            let back = std.mem.replace(mut cu.v, ui.View.new<Child>(0u64, 0.0, 0.0))
+            let _ = std.mem.replace(mut cv, move back)
+        }
+        body(mut cu)
+    }
+}
+
+fn remote_val<T>(r: raktui.Remote<T>) -> view T from { r } requires r.value is .Some(_) {
+    match r.value { .Some(now) => now, .None => remote_val(r) }
+}
+
+/// Stale-while-revalidate bridge for `raktui.Remote<T>`: shows skeleton on first load, keeps stale data visible while refreshing,
+/// and surfaces inline retry errors without wiping the screen.
+pub fn Ui.remote<Msg: std.Clone, T>(
+    mut u: Ui<Msg>,
+    r: raktui.Remote<T>,
+    move retry: Msg,
+    loading_label: str = "Loading...",
+    ready: |mut Ui<Msg>, T| -> (),
+) {
+    if r.trouble is .Some(why) {
+        u.banner_error(why, retry.clone(), "Retry", "rem-err")
+    }
+    if r.waiting() {
+        u.skeleton_panel(loading_label, "rem-wait")
+        return
+    }
+    if r.value is .Some(_) {
+        let g = u.v.open_col("rem-ready", ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
+        let saved = u.seq
+        u.seq = 0
+        defer {
+            u.v.end(move g)
+            u.seq = saved
+        }
+        if r.asked {
+            raktui.badge(mut u.v, u.t, "sync", "Refreshing...", raktui.BadgeSpec { tone: .Info, dot: true, pill: true })
+        }
+        ready(mut u, remote_val(r))
+    }
+}
+
+/// Offline / pending-mutation banner bridged directly to `raktui.Outbox<C>`.
+pub fn Ui.outbox_banner<Msg: std.Clone, C>(mut u: Ui<Msg>, outbox: raktui.Outbox<C>, move retry: Msg, key: str = "") {
+    let k = u.key(key)
+    raktui.unsent_notice(mut u.v, u.t, k, outbox, move retry)
+}
+
+/// Equal-width multi-column grid laying out `count` items in rows of `cols`.
+pub fn Ui.grid<Msg>(
+    mut u: Ui<Msg>,
+    cols: u64,
+    count: u64,
+    gap: f32 = 12.0,
+    key: str = "",
+    each: |mut Ui<Msg>, u64| -> (),
+) {
+    let k = u.key(key)
+    let c = if cols == 0 { 1u64 } else { cols }
+    let outer = u.v.open_col(k, ui.Box { w: .Fill, h: .Hug, gap })
+    let saved = u.seq
+    defer {
+        u.v.end(move outer)
+        u.seq = saved
+    }
+    let row_ix: u64 = 0
+    while row_ix * c < count {
+        let rg = u.v.open_row("r$row_ix", ui.Box { w: .Fill, h: .Hug, gap, align: .Start })
+        for col_ix in 0..c {
+            let idx = row_ix * c + col_ix
+            let cg = u.v.open_col("c$col_ix", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
+            if idx < count {
+                u.seq = 0
+                each(mut u, idx)
+            }
+            u.v.end(move cg)
+        }
+        u.v.end(move rg)
+        row_ix += 1
+    }
+}
+
+/// Wrapping horizontal flow layout for tags, filter chips, and inline badges (`count` items).
+pub fn Ui.flow<Msg>(
+    mut u: Ui<Msg>,
+    count: u64,
+    gap: raktui.Gap = .Sm,
+    key: str = "",
+    each: |mut Ui<Msg>, u64| -> (),
+) {
+    let k = u.key(key)
+    let id = u.v.scope_id().child(k)
+    let room = match u.t.size_of(id) { .Some(s) if s.0 > 1.0 => s.0, _ => ui.nonneg_f32(u.v.width() - 40.0) }
+    let all = id.child("all")
+    let sizes: Vec<(f32, f32)> = []
+    for i in 0..count { sizes.push(u.t.size_of(all.child("p$i").child("c$i")) ?? (0.0, 0.0)) }
+    let spec = raktui.FlowSpec { gap }
+    let at = raktui.flow_places(sizes, room, u.t.gap(gap), u.t.gap(gap), spec)
+    let whole = u.v.open_stack(k, ui.Box { w: .Fill, h: .Hug })
+    let lines = u.v.open_stack("all", ui.Box { w: .Fixed { pt: room } })
+    let saved = u.seq
+    defer {
+        u.v.end(move lines)
+        u.v.end(move whole)
+        u.seq = saved
+    }
+    for i in 0..count {
+        let place = u.v.open_col("p$i", ui.Box { w: .Fixed { pt: at[i].0 + room }, pad: ui.Insets { left: at[i].0, top: at[i].1, right: 0.0, bottom: 0.0 } })
+        let one = u.v.open_stack("c$i", ui.Box { w: .Hug })
+        u.seq = 0
+        each(mut u, i)
+        u.v.end(move one)
+        u.v.end(move place)
+    }
+}
+
+/// Bordered tabular data table with surfaced header, zebra tinting, and tabular numerals.
+pub fn Ui.table<Msg>(
+    mut u: Ui<Msg>,
+    headers: Vec<str>,
+    rows: Vec<Vec<str>>,
+    empty_note: str = "No rows to display.",
+    key: str = "",
+) {
+    let k = u.key(key)
+    let box_s = u.v.style(ui.Style { bg: .Some(u.t.ground()), border_w: 1.0, border: .Some(u.t.line()), radius: 10.0, clip_children: true })
+    let hd_s = u.v.style(ui.Style { bg: .Some(u.t.surface()) })
+    let zebra_s = u.v.style(ui.Style { bg: .Some(u.t.surface().with_alpha(0.45)) })
+    let rule_s = u.v.style(ui.Style { bg: .Some(u.t.line()) })
+    let outer = u.v.open_col(k, ui.Box { style: box_s, w: .Fill, h: .Hug })
+    defer u.v.end(move outer)
+
+    let hg = u.v.open_row("hd", ui.Box { style: hd_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 9.0), gap: 10.0, align: .Center })
+    for c in 0..headers.len() {
+        let cell = u.v.open_col("h$c", ui.Box { w: .Fill, h: .Hug })
+        raktui.words(mut u.v, u.t, "t", headers[c], raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted, fit: .Cut })
+        u.v.end(move cell)
+    }
+    u.v.end(move hg)
+    u.v.rect("hr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+    if rows.len() == 0 {
+        let eg = u.v.open_col("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(20.0), align: .Center })
+        raktui.words(mut u.v, u.t, "m", empty_note, raktui.WordsSpec { size: .Sm, ink: .Muted })
+        u.v.end(move eg)
+        return
+    }
+
+    for r in 0..rows.len() {
+        if r > 0 { u.v.rect("r-$r", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } }) }
+        let row = rows[r]
+        let rg = u.v.open_row("row-$r", ui.Box { style: if r % 2 == 1 { zebra_s } else { ui.StyleId.none() }, w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 9.0), gap: 10.0, align: .Center })
+        for c in 0..headers.len() {
+            let txt = if c < row.len() { row[c] } else { "" }
+            let cell = u.v.open_col("c$c", ui.Box { w: .Fill, h: .Hug })
+            raktui.words(mut u.v, u.t, "t", txt, raktui.WordsSpec { size: .Sm, weight: if c == 0 { .Medium } else { .Regular }, face: .Tabular, fit: .Cut })
+            u.v.end(move cell)
+        }
+        u.v.end(move rg)
+    }
+}
+
+/// Interactive selectable data table emitting `on_pick(row_ix)` on click with active accent row highlight.
+pub fn Ui.table_select<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    headers: Vec<str>,
+    rows: Vec<Vec<str>>,
+    selected: Option<u64>,
+    empty_note: str = "No rows to display.",
+    key: str = "",
+    on_pick: |u64| -> Msg,
+) {
+    let k = u.key(key)
+    let box_s = u.v.style(ui.Style { bg: .Some(u.t.ground()), border_w: 1.0, border: .Some(u.t.line()), radius: 10.0, clip_children: true })
+    let hd_s = u.v.style(ui.Style { bg: .Some(u.t.surface()) })
+    let zebra_s = u.v.style(ui.Style { bg: .Some(u.t.surface().with_alpha(0.45)) })
+    let sel_s = u.v.style(ui.Style { bg: .Some(u.t.accent_soft()) })
+    let rule_s = u.v.style(ui.Style { bg: .Some(u.t.line()) })
+    let outer = u.v.open_col(k, ui.Box { style: box_s, w: .Fill, h: .Hug })
+    defer u.v.end(move outer)
+
+    let hg = u.v.open_row("hd", ui.Box { style: hd_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 9.0), gap: 10.0, align: .Center })
+    for c in 0..headers.len() {
+        let cell = u.v.open_col("h$c", ui.Box { w: .Fill, h: .Hug })
+        raktui.words(mut u.v, u.t, "t", headers[c], raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted, fit: .Cut })
+        u.v.end(move cell)
+    }
+    u.v.end(move hg)
+    u.v.rect("hr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+
+    if rows.len() == 0 {
+        let eg = u.v.open_col("empty", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(20.0), align: .Center })
+        raktui.words(mut u.v, u.t, "m", empty_note, raktui.WordsSpec { size: .Sm, ink: .Muted })
+        u.v.end(move eg)
+        return
+    }
+
+    for r in 0..rows.len() {
+        if r > 0 { u.v.rect("r-$r", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } }) }
+        let row = rows[r]
+        let picked = match selected { .Some(ix) => ix == r, .None => false }
+        let row_st = if picked { sel_s } else if r % 2 == 1 { zebra_s } else { ui.StyleId.none() }
+        let label = if row.len() > 0 { row[0] } else { "Row $r" }
+        let rg = u.v.open_row("row-$r", ui.Box { style: row_st, w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 9.0), gap: 10.0, align: .Center })
+        u.v.describe(0u8, label)
+        u.v.on_click(on_pick(r))
+        for c in 0..headers.len() {
+            let txt = if c < row.len() { row[c] } else { "" }
+            let cell = u.v.open_col("c$c", ui.Box { w: .Fill, h: .Hug })
+            raktui.words(mut u.v, u.t, "t", txt, raktui.WordsSpec {
+                size: .Sm
+                weight: if c == 0 || picked { .Semibold } else { .Regular }
+                ink: if picked && c == 0 { .Tone(.Accent) } else { .Default }
+                face: .Tabular
+                fit: .Cut
+            })
+            u.v.end(move cell)
+        }
+        u.v.end(move rg)
+    }
+}
+
+/// Complete multi-screen app shell: surfaced left navigation rail with brand header beside a scrollable main workspace.
+pub fn Ui.shell<Msg>(
+    mut u: Ui<Msg>,
+    brand: str,
+    rail_w: f32,
+    nav: |mut Ui<Msg>| -> (),
+    main: |mut Ui<Msg>| -> (),
+) {
+    let k = u.key("shell")
+    let rail_s = u.v.style(ui.Style { bg: .Some(u.t.surface()) })
+    let rule_s = u.v.style(ui.Style { bg: .Some(u.t.line()) })
+    let outer = u.v.open_row(k, ui.Box { w: .Fill, h: .Fill })
+    let saved = u.seq
+    defer {
+        u.v.end(move outer)
+        u.seq = saved
+    }
+
+    let rg = u.v.open_col("rail", ui.Box { style: rail_s, w: .Fixed { pt: rail_w }, h: .Fill, pad: ui.Insets.all(14.0), gap: 6.0 })
+    let bh = u.v.open_row("brand", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(6.0, 6.0), gap: 8.0, align: .Center })
+    raktui.icon(mut u.v, "ic", raktui.icons.SPARKLE, 16.0, u.t.accent())
+    raktui.words(mut u.v, u.t, "name", brand, raktui.WordsSpec { size: .Md, weight: .Bold })
+    u.v.end(move bh)
+    u.v.rect("br", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+    u.seq = 0
+    nav(mut u)
+    u.v.end(move rg)
+
+    u.v.rect("div", ui.Box { style: rule_s, w: .Fixed { pt: 1.0 }, h: .Fill })
+
+    let mg = u.v.open_scroll("main", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(20.0), gap: 14.0 })
+    u.seq = 0
+    main(mut u)
+    u.v.end(move mg)
+}
+
+/// Sidebar navigation item with leading icon, label, active accent highlight, and optional trailing count badge.
+pub fn Ui.nav_item<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    icon: str,
+    label: str,
+    active: bool,
+    move msg: Msg,
+    count: str = "",
+    key: str = "",
+) {
+    let k = u.key(key)
+    let st = if active {
+        u.v.style(ui.Style { bg: .Some(u.t.accent_soft()), radius: 8.0 })
+    } else {
+        ui.StyleId.none()
+    }
+    let g = u.v.open_row(k, ui.Box { style: st, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 8.0, align: .Center, justify: .SpaceBetween })
+    u.v.describe(0u8, label)
+    u.v.on_click(move msg)
+    defer u.v.end(move g)
+    let left = u.v.open_row("l", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
+    if icon.len() > 0 {
+        raktui.icon(mut u.v, "ic", icon, 15.0, if active { u.t.accent() } else { u.t.ink_muted() })
+    }
+    raktui.words(mut u.v, u.t, "lbl", label, raktui.WordsSpec {
+        size: .Sm
+        weight: if active { .Semibold } else { .Regular }
+        ink: if active { .Tone(.Accent) } else { .Default }
+        fit: .Cut
+    })
+    u.v.end(move left)
+    if count.len() > 0 {
+        raktui.badge(mut u.v, u.t, "cnt", count, raktui.BadgeSpec { tone: if active { .Accent } else { .Neutral }, dot: false, pill: true })
+    }
+}
+
+/// Interactive breadcrumb trail emitting `go(ix)` when an ancestor crumb is pressed.
+pub fn Ui.breadcrumbs<Msg>(mut u: Ui<Msg>, labels: Vec<str>, key: str = "", go: |u64| -> Msg) {
+    let k = u.key(key)
+    let trail: Vec<raktui.Crumb> = [raktui.Crumb { label: l.clone() } for l in labels]
+    raktui.breadcrumbs(mut u.v, u.t, k, trail, "", go)
+}
+
+/// One-line confirmation modal dialog (`open: false` renders nothing).
+pub fn Ui.confirm<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    open: bool,
+    title: str,
+    message: str,
+    ok_label: str,
+    move on_cancel: Msg,
+    move on_ok: Msg,
+    danger: bool = true,
+    busy: bool = false,
+    key: str = "",
+) {
+    if !open { return }
+    let k = u.key(key)
+    raktui.confirm(mut u.v, u.t, k, title, message, raktui.ConfirmSpec { ok: ok_label.clone(), danger, busy }, on_cancel, on_ok)
+}
+
+/// Non-blocking status toast bar with tone accent and dismiss button; collapses when `message` is empty.
+pub fn Ui.toast_bar<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    message: str,
+    move on_dismiss: Msg,
+    tone: raktui.Tone = .Good,
+    key: str = "",
+) {
+    if message.len() == 0 { return }
+    let k = u.key(key)
+    let tn = u.t.tone(tone)
+    let st = u.v.style(ui.Style { bg: .Some(tn.soft), border_w: 1.0, border: .Some(tn.solid), radius: 8.0 })
+    let g = u.v.open_row(k, ui.Box { style: st, w: .Fill, h: .Hug, pad: ui.Insets.xy(14.0, 9.0), gap: 10.0, align: .Center, justify: .SpaceBetween })
+    defer u.v.end(move g)
+    let left = u.v.open_row("l", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
+    raktui.icon(mut u.v, "ic", if tone == .Critical { raktui.icons.X_CIRCLE } else { raktui.icons.CHECK }, 15.0, tn.solid)
+    raktui.words(mut u.v, u.t, "msg", message, raktui.WordsSpec { size: .Sm, weight: .Medium, ink: .Tone(tone), fit: .Wrap })
+    u.v.end(move left)
+    raktui.icon_button(mut u.v, u.t, "x", "Dismiss", raktui.icons.X, raktui.ButtonSpec { variant: .Ghost, size: .Xs }, move on_dismiss)
+}
+
+/// Bordered horizontal toolbar for search inputs, filter chips, and sort controls.
+pub fn Ui.filter_bar<Msg>(mut u: Ui<Msg>, gap: f32 = 8.0, key: str = "", body: |mut Ui<Msg>| -> ()) {
+    let k = u.key(key)
+    let st = dsl_surface_style(mut u.v, u.t, DslSurface { fill: .Surface, edge: .Rule, corner: .Md })
+    let g = u.v.open_row(k, ui.Box { style: st, w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 8.0), gap, align: .Center })
+    let saved = u.seq
+    u.seq = 0
+    defer {
+        u.v.end(move g)
+        u.seq = saved
+    }
+    body(mut u)
+}
+
+/// Compact search input with magnifying-glass icon.
+pub fn Ui.search<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    value: str,
+    placeholder: str = "Search...",
+    key: str = "",
+    on_change: |move str| -> Msg,
+) {
+    let k = u.key(key)
+    let g = u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center })
+    defer u.v.end(move g)
+    raktui.icon(mut u.v, "ic", raktui.icons.MAGNIFYING_GLASS, 15.0, u.t.ink_muted())
+    raktui.input(mut u.v, u.t, "q", placeholder, value, raktui.InputSpec { placeholder: placeholder.clone(), size: .Sm }, on_change)
+}
+
+/// Toggleable filter chip with optional count pill.
+pub fn Ui.chip<Msg: std.Clone>(mut u: Ui<Msg>, label: str, active: bool, move msg: Msg, count: str = "", key: str = "") {
+    let k = u.key(key)
+    raktui.chip(mut u.v, u.t, k, label, raktui.ChipSpec { on: active, size: .Sm, count: count.clone() }, move msg)
+}
+
+/// Initials avatar badge (`name` derives initials automatically).
+pub fn Ui.avatar<Msg>(mut u: Ui<Msg>, name: str, size: raktui.AvatarSize = .Md, presence: Option<raktui.Presence> = .None, key: str = "") {
+    let k = u.key(key)
+    raktui.avatar(mut u.v, u.t, k, name, raktui.AvatarSpec { size, presence })
+}
+
+/// Zero-state inline GPU horizontal bar chart with tabular values and proportional fills.
+pub fn Ui.bar_chart<Msg>(
+    mut u: Ui<Msg>,
+    title: str,
+    items: Vec<(str, f64)>,
+    tone: raktui.Tone = .Accent,
+    key: str = "",
+) {
+    let k = u.key(key)
+    let box_s = u.v.style(ui.Style { bg: .Some(u.t.surface()), border_w: 1.0, border: .Some(u.t.line()), radius: 10.0 })
+    let track_s = u.v.style(ui.Style { bg: .Some(u.t.line().with_alpha(0.55)), radius: 4.0, clip_children: true })
+    let fill_s = u.v.style(ui.Style { bg: .Some(u.t.tone(tone).solid), radius: 4.0 })
+    let outer_id = u.v.scope_id().child(k)
+    let outer = u.v.open_col(k, ui.Box { style: box_s, w: .Fill, h: .Hug, pad: ui.Insets.all(14.0), gap: 10.0 })
+    defer u.v.end(move outer)
+    if title.len() > 0 {
+        raktui.words(mut u.v, u.t, "ttl", title, raktui.WordsSpec { size: .Sm, weight: .Semibold })
+    }
+    let peak: f64 = 1.0
+    for (_, val) in items { if val > peak { peak = val } }
+    for i in 0..items.len() {
+        let (lbl, val) = items[i]
+        let frac = std.f64.max(0.02, std.f64.min(1.0, val / peak)).to_f32()
+        let tr_w = match u.t.size_of(outer_id.child("b$i").child("tr")) {
+            .Some(sz) if sz.0 > 1.0 => sz.0
+            _ => 180.0
+        }
+        let bar_w = std.f32.max(8.0, tr_w * frac)
+        let rg = u.v.open_row("b$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center })
+        let lg = u.v.open_col("l", ui.Box { w: .Fixed { pt: 88.0 }, h: .Hug })
+        raktui.words(mut u.v, u.t, "t", lbl, raktui.WordsSpec { size: .Xs, ink: .Muted, fit: .Cut })
+        u.v.end(move lg)
+        let tg = u.v.open_stack("tr", ui.Box { style: track_s, w: .Fill, h: .Fixed { pt: 10.0 } })
+        u.v.rect("fl", ui.Box { style: fill_s, w: .Fixed { pt: bar_w }, h: .Fixed { pt: 10.0 } })
+        u.v.end(move tg)
+        let vg = u.v.open_col("v", ui.Box { w: .Fixed { pt: 46.0 }, h: .Hug, align: .End })
+        raktui.words(mut u.v, u.t, "n", "${val.round().to_i64()}", raktui.WordsSpec { size: .Xs, weight: .Semibold, face: .Tabular })
+        u.v.end(move vg)
+        u.v.end(move rg)
+    }
+}
+
+/// Inline sparkline trend chart.
+pub fn Ui.sparkline<Msg>(
+    mut u: Ui<Msg>,
+    name: str,
+    values: Vec<f64>,
+    tone: raktui.Tone = .Accent,
+    width: f32 = 96.0,
+    height: f32 = 28.0,
+    key: str = "",
+) {
+    let k = u.key(key)
+    raktui.sparkline(mut u.v, u.t, k, name, values, raktui.SparkSpec { tone, width, height })
+}
+
+/// GitHub-flavored Markdown & Mermaid renderer inside `Ui<Msg>`.
+pub fn Ui.markdown<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    text: str,
+    state: raktui.MarkdownState = raktui.MarkdownState {},
+    key: str = "",
+    on: |move raktui.MarkdownAct| -> Msg,
+) {
+    let k = u.key(key)
+    raktui.markdown(mut u.v, u.t, k, text, state, raktui.MarkdownSpec { size: .Sm }, on)
+}
+
 /// One-line launcher that loads a named look and palette from `assets` and runs `app`.
 pub fn run_look<S: raktui.App<Msg>, Msg: std.Clone>(
     title: str,
