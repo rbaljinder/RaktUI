@@ -1,0 +1,102 @@
+/// Unit and headless rendering tests for `History<T>` two-way binding extensions (`apply_value`, `take_undo`, `Ui.undo_bar`),
+/// responsive `Ui.grid_auto` / `Ui.responsive`, auto-stacking `Form.columns`, and `Ui.crud_drawer`.
+namespace raktui.history_tests
+
+@derive(Copy, Show)
+enum EditField { Name, Active }
+
+struct DemoApp {
+    t: raktui.Theme
+    hist: raktui.History<raktui.FormValues>
+    status: raktui.FormStatus = raktui.FormStatus {}
+    drawer_open: bool = true
+}
+
+enum DemoMsg {
+    Edit(raktui.ValueEdit)
+    Hist(raktui.UndoEvent)
+    Save
+    Reset
+    CloseDrawer
+    DeleteRecord
+}
+
+fn draw_demo(a: DemoApp, mut v: ui.View<DemoMsg>) {
+    raktui.app_screen(mut v, a.t, "resp") { u =>
+        u.header("Responsive & Undo Demo", "Auto-collapsing grid, stacking columns, History<T>, and crud_drawer") { u =>
+            u.undo_bar(a.hist) { ev => .Hist(ev) }
+        }
+        u.responsive(640.0, { u =>
+            u.badge("Compact mobile layout", .Info)
+        }) { u =>
+            u.badge("Wide desktop layout", .Good)
+        }
+        u.grid_auto(4, 220.0, 12.0, 4) { u, i =>
+            u.kpi("Metric ${i + 1}", "${(i + 1) * 12}", "Auto grid", .Accent)
+        }
+        let checks = raktui.FormChecks {}
+        u.form_values_of<DemoMsg, EditField>(
+            raktui.FormSpec { title: "Undoable Record" },
+            a.hist.now(),
+            checks,
+            a.status,
+            .Save,
+            .Reset,
+            { move ev => .Edit(move ev) },
+        ) { b =>
+            b.columns { b =>
+                b.text(.Name, "Record name", raktui.F.req())
+                b.switch_(.Active, "Active")
+            }
+        }
+        u.crud_drawer(a.drawer_open, "Edit Record", true, .CloseDrawer, .DeleteRecord) { u =>
+            u.kv("Status", "Synced")
+        }
+    }
+}
+
+test "History.apply_value and History.take_undo integrate cleanly with FormValues and FormStatus" {
+    let init = raktui.FormValues.new().with_text_of(EditField.Name, "Alpha")
+    let h = raktui.History.new<raktui.FormValues>(init)
+    let st = raktui.FormStatus {}
+
+    h.apply_value(.Text { key: raktui.field_key(EditField.Name), value: "Beta" }, mut st, 1000)
+    assert h.now().text_of(EditField.Name) == "Beta"
+    assert st.dirty && st.is_touched_of(EditField.Name)
+    assert h.latest().contains("Name")
+
+    h.apply_value(.Text { key: raktui.field_key(EditField.Name), value: "Gamma" }, mut st, 2000)
+    assert h.now().text_of(EditField.Name) == "Gamma"
+    assert h.step == 2
+
+    h.take_undo(.Undo)
+    assert h.now().text_of(EditField.Name) == "Beta" && h.can_redo()
+    h.take_undo(.Undo)
+    assert h.now().text_of(EditField.Name) == "Alpha" && !h.can_undo()
+    h.take_undo(.Redo)
+    assert h.now().text_of(EditField.Name) == "Beta"
+    h.take_undo(.Clear)
+    assert h.now().text_of(EditField.Name) == "Beta" && !h.can_undo() && !h.can_redo()
+}
+
+test "Responsive grid_auto, stacking columns, undo_bar, and crud_drawer render on both wide and mobile viewports" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let vals = raktui.FormValues.new().with_text_of(EditField.Name, "Mercy").with_bool_of(EditField.Active, true)
+        let h = raktui.History.new<raktui.FormValues>(vals)
+
+        // Wide desktop viewport (1080pt)
+        let sh_w = ui.Window.headless(.Light)
+        let sc_w = ui.Scene.new<DemoMsg>(1080.0, 820.0)
+        sc_w.prefer(.Instant)
+        let _ = sc_w.step_with(DemoApp { t: t.clone(), hist: h.clone() }, mut sh_w, ui.OutlineText {}, draw_demo)
+        assert sc_w.node_count() > 50
+
+        // Narrow phone viewport (390pt) — triggers Ui.responsive narrow branch, grid_auto 1-col, and Form.columns auto-stacking
+        let sh_n = ui.Window.headless(.Light)
+        let sc_n = ui.Scene.new<DemoMsg>(390.0, 820.0)
+        sc_n.prefer(.Instant)
+        let _ = sc_n.step_with(DemoApp { t: t.clone(), hist: move h, drawer_open: false }, mut sh_n, ui.OutlineText {}, draw_demo)
+        assert sc_n.node_count() > 40
+    }
+}
