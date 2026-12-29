@@ -194,6 +194,22 @@ pub fn FormStatus.problem(s: FormStatus, checks: FormChecks, field: str) -> str 
     checks.error_of(field)
 }
 
+/// Compact field options passed to `Form` controls (`raktui.F { req: true, placeholder: "Full name" }`).
+pub struct F {
+    pub placeholder: str = ""
+    pub hint: str = ""
+    pub req: bool = false
+    pub min: str = ""
+    pub max: str = ""
+    pub rows: u64 = 3
+    pub symbol: str = "$"
+    pub shown: bool = false
+    pub strength: bool = false
+    pub mono: bool = false
+    pub disabled: bool = false
+    pub read_only: bool = false
+}
+
 /// Visual & label options for `Ui.form` and `form_scope`.
 pub struct FormSpec {
     pub title: str = ""
@@ -202,6 +218,7 @@ pub struct FormSpec {
     pub submitting_label: str = "Saving..."
     pub reset_label: str = "Reset"
     pub show_reset: bool = true
+    pub hide_footer: bool = false
     pub framed: bool = true
     pub success_title: str = "Saved"
 }
@@ -228,9 +245,8 @@ pub fn Ui.form<Msg: std.Clone + std.Storable>(
     let k = u.key(key)
     let theme = u.t.clone()
     let owned_v = std.mem.replace(mut u.v, ui.View.new<Msg>(0u64, 0.0, 0.0))
-    let seq_start = u.seq
     let f = Form<Msg> {
-        u: Ui<Msg> { v: move owned_v, t: theme, seq: seq_start }
+        u: Ui<Msg> { v: move owned_v, t: theme, seq: 0 }
         checks: checks.clone()
         status: status.clone()
         in_pair: false
@@ -238,7 +254,6 @@ pub fn Ui.form<Msg: std.Clone + std.Storable>(
     defer {
         let back_v = std.mem.replace(mut f.u.v, ui.View.new<Msg>(0u64, 0.0, 0.0))
         let _ = std.mem.replace(mut u.v, move back_v)
-        u.seq = f.u.seq
     }
     render_form_shell(mut f, k, spec, move on_submit, move on_reset, body)
 }
@@ -328,39 +343,44 @@ fn render_form_shell<Msg: std.Clone>(
         }, .None)
     }
 
-    // User's idiomatic Blood form body (`if`, `for`, `match`, `f.pair`, `f.section`, `f.custom`, ...)
+    // User's idiomatic Blood form body (`if`, `for`, `match`, `f.pair`, `f.section`, `f.repeater`, `f.custom`, ...)
     body(mut f)
 
-    // Footer bar: dirty/saving indicator + Reset & Submit buttons
-    f.u.v.rect("fr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
-    let foot = f.u.v.open_row("actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween })
-    let status_txt = if f.status.submitting { spec.submitting_label.clone() }
-        else if f.status.dirty { "Unsaved changes" }
-        else { "All fields synchronized" }
-    raktui.words(mut f.u.v, f.u.t, "st", status_txt, raktui.WordsSpec { size: .Xs, ink: .Muted })
-    let btns = f.u.v.open_row("btns", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
-    if spec.show_reset {
-        raktui.button(mut f.u.v, f.u.t, "reset", spec.reset_label, raktui.ButtonSpec { size: .Sm, variant: .Ghost, disabled: f.status.submitting }, move on_reset)
+    // Footer bar: dirty/saving indicator + Reset & Submit buttons (omitted when `hide_footer` for custom wizard footers)
+    if !spec.hide_footer {
+        f.u.v.rect("fr", ui.Box { style: rule_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+        let foot = f.u.v.open_row("actions", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween })
+        let status_txt = if f.status.submitting { spec.submitting_label.clone() }
+            else if f.status.dirty { "Unsaved changes" }
+            else { "All fields synchronized" }
+        raktui.words(mut f.u.v, f.u.t, "st", status_txt, raktui.WordsSpec { size: .Xs, ink: .Muted })
+        let btns = f.u.v.open_row("btns", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+        if spec.show_reset {
+            raktui.button(mut f.u.v, f.u.t, "reset", spec.reset_label, raktui.ButtonSpec { size: .Sm, variant: .Ghost, disabled: f.status.submitting }, move on_reset)
+        }
+        let sub_lbl = if f.status.submitting { spec.submitting_label.clone() } else { spec.submit_label.clone() }
+        raktui.button(mut f.u.v, f.u.t, "submit", sub_lbl, raktui.ButtonSpec { size: .Sm, variant: .Primary, loading: f.status.submitting, disabled: f.status.submitting }, move on_submit)
+        f.u.v.end(move btns)
+        f.u.v.end(move foot)
     }
-    let sub_lbl = if f.status.submitting { spec.submitting_label.clone() } else { spec.submit_label.clone() }
-    raktui.button(mut f.u.v, f.u.t, "submit", sub_lbl, raktui.ButtonSpec { size: .Sm, variant: .Primary, loading: f.status.submitting, disabled: f.status.submitting }, move on_submit)
-    f.u.v.end(move btns)
-    f.u.v.end(move foot)
 }
 
 // ============================================================================
-// Form Layout Combinators (2-col pairs, sections, wizard steps, inline rows)
+// Form Layout Combinators (2-col pairs, sections, interactive wizards, repeaters)
 // ============================================================================
 
 /// Lays out two fields side-by-side in equal-width columns.
 pub fn Form.pair<Msg>(mut f: Form<Msg>, gap: f32 = 14.0, body: |mut Form<Msg>| -> ()) {
     let k = f.u.key()
     let prev = f.in_pair
+    let saved = f.u.seq
     f.in_pair = true
+    f.u.seq = 0
     let g = f.u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap, align: .Start })
     defer {
         f.u.v.end(move g)
         f.in_pair = prev
+        f.u.seq = saved
     }
     body(mut f)
 }
@@ -368,14 +388,19 @@ pub fn Form.pair<Msg>(mut f: Form<Msg>, gap: f32 = 14.0, body: |mut Form<Msg>| -
 /// Ruled form subsection with eyebrow title and trailing field block.
 pub fn Form.section<Msg>(mut f: Form<Msg>, title: str, body: |mut Form<Msg>| -> ()) {
     let k = f.u.key()
+    let saved = f.u.seq
+    f.u.seq = 0
     let g = f.u.v.open_col(k, ui.Box { w: .Fill, h: .Hug, gap: 10.0 })
-    defer f.u.v.end(move g)
+    defer {
+        f.u.v.end(move g)
+        f.u.seq = saved
+    }
     f.u.divider("r")
     f.u.eyebrow(title, "h")
     body(mut f)
 }
 
-/// Compact multi-step wizard stepper strip for `match s.step` forms.
+/// Compact multi-step wizard stepper strip (read-only indicator).
 pub fn Form.steps<Msg>(mut f: Form<Msg>, labels: Vec<str>, active: u64) {
     let k = f.u.key()
     let g = f.u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
@@ -386,7 +411,84 @@ pub fn Form.steps<Msg>(mut f: Form<Msg>, labels: Vec<str>, active: u64) {
     }
 }
 
-/// Inline horizontal row exposing `Ui<Msg>` (great for dynamic line-item repeaters inside forms).
+/// Interactive multi-step wizard stepper emitting `on_step(ix)` when a step pill is clicked.
+pub fn Form.steps_nav<Msg: std.Clone>(mut f: Form<Msg>, labels: Vec<str>, active: u64, on_step: |u64| -> Msg) {
+    let k = f.u.key()
+    let g = f.u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, gap: 6.0, align: .Center })
+    defer f.u.v.end(move g)
+    for i in 0..labels.len() {
+        let variant: raktui.ButtonVariant = if i == active { .Primary } else if i < active { .Soft } else { .Ghost }
+        raktui.button(
+            mut f.u.v, f.u.t, "st-$i", "${i + 1}. ${labels[i]}",
+            raktui.ButtonSpec { size: .Xs, variant },
+            on_step(i),
+        )
+    }
+}
+
+/// Back / Step X of Y / Next-or-Finish footer bar for multi-step `match s.step` wizards (`FormSpec { hide_footer: true }`).
+pub fn Form.wizard_actions<Msg: std.Clone>(
+    mut f: Form<Msg>,
+    step: u64,
+    total: u64,
+    move on_back: Msg,
+    move on_next: Msg,
+    move on_submit: Msg,
+    submit_label: str = "Finish",
+) {
+    let k = f.u.key("wiz-foot")
+    f.u.divider("wr")
+    let g = f.u.v.open_row(k, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween })
+    defer f.u.v.end(move g)
+    raktui.words(mut f.u.v, f.u.t, "cnt", "Step ${step + 1} of $total", raktui.WordsSpec { size: .Xs, ink: .Muted })
+    let btns = f.u.v.open_row("btns", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+    if step > 0 {
+        raktui.button(mut f.u.v, f.u.t, "back", "Back", raktui.ButtonSpec { size: .Sm, variant: .Outline, disabled: f.status.submitting }, move on_back)
+    }
+    if step + 1 < total {
+        raktui.button(mut f.u.v, f.u.t, "next", "Continue", raktui.ButtonSpec { size: .Sm, variant: .Primary, disabled: f.status.submitting }, move on_next)
+    } else {
+        raktui.button(mut f.u.v, f.u.t, "done", submit_label, raktui.ButtonSpec { size: .Sm, variant: .Primary, loading: f.status.submitting, disabled: f.status.submitting }, move on_submit)
+    }
+    f.u.v.end(move btns)
+}
+
+/// Declarative dynamic repeater section with live item count, empty fallback, keyed rows, and `+ Add` button.
+pub fn Form.repeater<Msg: std.Clone>(
+    mut f: Form<Msg>,
+    title: str,
+    count: u64,
+    add_label: str,
+    move on_add: Msg,
+    empty_note: str = "No items added yet.",
+    item: |mut Ui<Msg>, u64| -> (),
+) {
+    let k = f.u.key()
+    let saved = f.u.seq
+    f.u.seq = 0
+    let g = f.u.v.open_col(k, ui.Box { w: .Fill, h: .Hug, gap: 8.0 })
+    defer {
+        f.u.v.end(move g)
+        f.u.seq = saved
+    }
+    f.u.divider("r")
+    f.u.eyebrow("$title ($count)", "h")
+    if count == 0 {
+        f.u.muted(empty_note, "empty")
+    } else {
+        for i in 0..count {
+            let rg = f.u.v.open_row("it-$i", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center })
+            let row_saved = f.u.seq
+            f.u.seq = 0
+            item(mut f.u, i)
+            f.u.seq = row_saved
+            f.u.v.end(move rg)
+        }
+    }
+    f.u.soft(add_label, move on_add, false, f.status.submitting, "add")
+}
+
+/// Inline horizontal row exposing `Ui<Msg>` inside a form.
 pub fn Form.row<Msg>(mut f: Form<Msg>, gap: f32 = 8.0, body: |mut Ui<Msg>| -> ()) {
     f.u.row(gap, .Center, .Start, "", body)
 }
@@ -404,12 +506,12 @@ pub fn Form.soft<Msg: std.Clone>(mut f: Form<Msg>, label: str, move msg: Msg) {
 }
 
 // ============================================================================
-// Typed Form Controls (Automatic client + server error wiring, real `Msg` callbacks)
+// Typed Form Controls (Compact `F` options + automatic client/server errors)
 // ============================================================================
 
-fn Form.frame_of<Msg>(f: Form<Msg>, field: str, label: str, hint: str, required: bool) -> raktui.FieldFrame {
+fn Form.frame_of<Msg>(f: Form<Msg>, field: str, label: str, opts: F) -> raktui.FieldFrame {
     let prob = f.status.problem(f.checks, field)
-    raktui.FieldFrame { label: label.clone(), hint: hint.clone(), problem: prob, required }
+    raktui.FieldFrame { label: label.clone(), hint: opts.hint.clone(), problem: prob, required: opts.req }
 }
 
 pub fn Form.text<Msg: std.Clone + std.Storable>(
@@ -417,19 +519,18 @@ pub fn Form.text<Msg: std.Clone + std.Storable>(
     field: str,
     label: str,
     value: str,
-    placeholder: str = "",
-    hint: str = "",
-    required: bool = false,
+    opts: F = F {},
     send: |move str| -> Msg,
 ) {
-    let frame = f.frame_of(field, label, hint, required)
+    let frame = f.frame_of(field, label, opts)
     let k = f.u.key(field)
+    let spec = raktui.TextFieldSpec { placeholder: opts.placeholder.clone(), disabled: opts.disabled, read_only: opts.read_only }
     if f.in_pair {
         let c = f.u.v.open_col("p-$k", ui.Box { w: .Fill, h: .Hug })
-        raktui.text_field(mut f.u.v, f.u.t, k, frame, value, raktui.TextFieldSpec { placeholder: placeholder.clone() }, send)
+        raktui.text_field(mut f.u.v, f.u.t, k, frame, value, spec, send)
         f.u.v.end(move c)
     } else {
-        raktui.text_field(mut f.u.v, f.u.t, k, frame, value, raktui.TextFieldSpec { placeholder: placeholder.clone() }, send)
+        raktui.text_field(mut f.u.v, f.u.t, k, frame, value, spec, send)
     }
 }
 
@@ -438,12 +539,11 @@ pub fn Form.email<Msg: std.Clone + std.Storable>(
     field: str,
     label: str,
     value: str,
-    placeholder: str = "you@example.com",
-    hint: str = "",
-    required: bool = false,
+    opts: F = F { placeholder: "you@example.com" },
     send: |move str| -> Msg,
 ) {
-    f.text(field, label, value, placeholder, hint, required, send)
+    let ph = if opts.placeholder.len() > 0 { opts.placeholder.clone() } else { "you@example.com" }
+    f.text(field, label, value, F { placeholder: ph, ..opts.clone() }, send)
 }
 
 pub fn Form.masked<Msg: std.Clone + std.Storable>(
@@ -452,19 +552,51 @@ pub fn Form.masked<Msg: std.Clone + std.Storable>(
     label: str,
     mask: raktui.Mask,
     value: str,
-    placeholder: str = "",
-    hint: str = "",
-    required: bool = false,
+    opts: F = F {},
     send: |move str| -> Msg,
 ) {
-    let frame = f.frame_of(field, label, hint, required)
+    let frame = f.frame_of(field, label, opts)
     let k = f.u.key(field)
+    let spec = raktui.TextFieldSpec { placeholder: opts.placeholder.clone(), disabled: opts.disabled, read_only: opts.read_only }
     if f.in_pair {
         let c = f.u.v.open_col("p-$k", ui.Box { w: .Fill, h: .Hug })
-        raktui.masked_field(mut f.u.v, f.u.t, k, frame, mask, value, raktui.TextFieldSpec { placeholder: placeholder.clone() }, send)
+        raktui.masked_field(mut f.u.v, f.u.t, k, frame, mask, value, spec, send)
         f.u.v.end(move c)
     } else {
-        raktui.masked_field(mut f.u.v, f.u.t, k, frame, mask, value, raktui.TextFieldSpec { placeholder: placeholder.clone() }, send)
+        raktui.masked_field(mut f.u.v, f.u.t, k, frame, mask, value, spec, send)
+    }
+}
+
+/// Masked date input (`MM/DD/YYYY`).
+pub fn Form.date<Msg: std.Clone + std.Storable>(
+    mut f: Form<Msg>,
+    field: str,
+    label: str,
+    value: str,
+    opts: F = F {},
+    send: |move str| -> Msg,
+) {
+    f.masked(field, label, .Date, value, opts, send)
+}
+
+/// Masked currency input (`opts.symbol` defaults to `"$"`).
+pub fn Form.money<Msg: std.Clone + std.Storable>(
+    mut f: Form<Msg>,
+    field: str,
+    label: str,
+    value: str,
+    opts: F = F {},
+    send: |move str| -> Msg,
+) {
+    let frame = f.frame_of(field, label, opts)
+    let k = f.u.key(field)
+    let spec = raktui.TextFieldSpec { placeholder: opts.placeholder.clone(), disabled: opts.disabled, read_only: opts.read_only }
+    if f.in_pair {
+        let c = f.u.v.open_col("p-$k", ui.Box { w: .Fill, h: .Hug })
+        raktui.money_field(mut f.u.v, f.u.t, k, frame, opts.symbol, value, spec, send)
+        f.u.v.end(move c)
+    } else {
+        raktui.money_field(mut f.u.v, f.u.t, k, frame, opts.symbol, value, spec, send)
     }
 }
 
@@ -473,15 +605,12 @@ pub fn Form.number<Msg: std.Clone + std.Storable>(
     field: str,
     label: str,
     value: str,
-    min: str = "",
-    max: str = "",
-    hint: str = "",
-    required: bool = false,
+    opts: F = F {},
     send: |move str| -> Msg,
 ) {
-    let frame = f.frame_of(field, label, hint, required)
+    let frame = f.frame_of(field, label, opts)
     let k = f.u.key(field)
-    let spec = raktui.NumberSpec { min: min.clone(), max: max.clone(), framed: true }
+    let spec = raktui.NumberSpec { min: opts.min.clone(), max: opts.max.clone(), framed: true, disabled: opts.disabled }
     let t = f.u.t.clone()
     let lbl = label.clone()
     if f.in_pair {
@@ -497,14 +626,107 @@ pub fn Form.number<Msg: std.Clone + std.Storable>(
     }
 }
 
+/// Masked password field with reveal toggle and optional strength meter (`opts.shown`, `opts.strength`).
+pub fn Form.password<Msg: std.Clone + std.Storable>(
+    mut f: Form<Msg>,
+    field: str,
+    label: str,
+    value: str,
+    opts: F = F {},
+    send: |move raktui.SecretEdit| -> Msg,
+) {
+    let frame = f.frame_of(field, label, opts)
+    let k = f.u.key(field)
+    let spec = raktui.PasswordSpec {
+        placeholder: opts.placeholder.clone()
+        shown: opts.shown
+        strength: opts.strength
+        mono: opts.mono
+        framed: true
+        wrong: frame.problem.len() > 0
+        disabled: opts.disabled
+        read_only: opts.read_only
+    }
+    let t = f.u.t.clone()
+    let lbl = label.clone()
+    if f.in_pair {
+        let c = f.u.v.open_col("p-$k", ui.Box { w: .Fill, h: .Hug })
+        raktui.field(mut f.u.v, t, k, frame) { v =>
+            raktui.password_input(mut v, t, "pw", lbl, value, spec, send)
+        }
+        f.u.v.end(move c)
+    } else {
+        raktui.field(mut f.u.v, t, k, frame) { v =>
+            raktui.password_input(mut v, t, "pw", lbl, value, spec, send)
+        }
+    }
+}
+
+/// Multi-line text area backed by `raktui.Draft` (`opts.rows` defaults to `3`).
+pub fn Form.textarea<Msg: std.Clone + std.Storable>(
+    mut f: Form<Msg>,
+    field: str,
+    label: str,
+    value: raktui.Draft,
+    opts: F = F {},
+    send: |move raktui.Draft| -> Msg,
+) {
+    let frame = f.frame_of(field, label, opts)
+    let k = f.u.key(field)
+    let spec = raktui.TextAreaSpec {
+        placeholder: opts.placeholder.clone()
+        rows: opts.rows
+        mono: opts.mono
+        disabled: opts.disabled
+        read_only: opts.read_only
+    }
+    if f.in_pair {
+        let c = f.u.v.open_col("p-$k", ui.Box { w: .Fill, h: .Hug })
+        raktui.text_area(mut f.u.v, f.u.t, k, frame, value, spec, send)
+        f.u.v.end(move c)
+    } else {
+        raktui.text_area(mut f.u.v, f.u.t, k, frame, value, spec, send)
+    }
+}
+
+/// Framed single-choice dropdown select backed by `raktui.select` (`options` is a plain `Vec<str>`).
+pub fn Form.select<Msg: std.Clone + std.Storable>(
+    mut f: Form<Msg>,
+    field: str,
+    label: str,
+    options: Vec<str>,
+    chosen: Option<u64>,
+    state: raktui.ListState,
+    opts: F = F { placeholder: "Choose..." },
+    send: |move raktui.Picked| -> Msg,
+) {
+    let frame = f.frame_of(field, label, opts)
+    let k = f.u.key(field)
+    let ph = if opts.placeholder.len() > 0 { opts.placeholder.clone() } else { "Choose..." }
+    let spec = raktui.SelectSpec { framed: true, placeholder: ph, wrong: frame.problem.len() > 0, disabled: opts.disabled }
+    let t = f.u.t.clone()
+    let lbl = label.clone()
+    let list_opts = raktui.options_of(options)
+    if f.in_pair {
+        let c = f.u.v.open_col("p-$k", ui.Box { w: .Fill, h: .Hug })
+        raktui.field(mut f.u.v, t, k, frame) { v =>
+            raktui.select(mut v, t, "sel", lbl, list_opts, chosen, state, spec, send)
+        }
+        f.u.v.end(move c)
+    } else {
+        raktui.field(mut f.u.v, t, k, frame) { v =>
+            raktui.select(mut v, t, "sel", lbl, list_opts, chosen, state, spec, send)
+        }
+    }
+}
+
 pub fn Form.radio<Msg: std.Clone>(
     mut f: Form<Msg>,
     field: str,
     label: str,
     options: Vec<(str, str)>,
     chosen: Option<u64>,
-    hint: str = "",
-    required: bool = false,
+    opts: F = F {},
     pick: |u64| -> Msg,
 ) {
     let prob = f.status.problem(f.checks, field)
@@ -512,7 +734,7 @@ pub fn Form.radio<Msg: std.Clone>(
     let choices: Vec<raktui.Choice> = [raktui.Choice { label: o.0.clone(), hint: o.1.clone() } for o in options]
     let cspec = raktui.ChoiceGroupSpec {
         label: label.clone()
-        frame: raktui.ChoiceFrame { required, problem: prob, hint: hint.clone() }
+        frame: raktui.ChoiceFrame { required: opts.req, problem: prob, hint: opts.hint.clone() }
     }
     raktui.radio_group(mut f.u.v, f.u.t, k, choices, chosen, cspec, pick)
 }
@@ -523,11 +745,11 @@ pub fn Form.check<Msg: std.Clone>(
     label: str,
     checked: bool,
     move msg: Msg,
-    hint: str = "",
+    opts: F = F {},
 ) {
     let prob = f.status.problem(f.checks, field)
     let k = f.u.key(field)
-    let cspec = raktui.CheckboxSpec { frame: raktui.ChoiceFrame { problem: prob, hint: hint.clone() } }
+    let cspec = raktui.CheckboxSpec { frame: raktui.ChoiceFrame { problem: prob, hint: opts.hint.clone() } }
     raktui.check_field(mut f.u.v, f.u.t, k, label, if checked { .On } else { .Off }, cspec, move msg)
 }
 
@@ -537,7 +759,7 @@ pub fn Form.switch_<Msg: std.Clone>(
     label: str,
     on: bool,
     move msg: Msg,
-    hint: str = "",
+    opts: F = F {},
 ) {
     let prob = f.status.problem(f.checks, field)
     let k = f.u.key(field)
@@ -549,8 +771,8 @@ pub fn Form.switch_<Msg: std.Clone>(
     f.u.v.end(move row)
     if prob.len() > 0 {
         raktui.words(mut f.u.v, f.u.t, "err", prob, raktui.WordsSpec { size: .Xs, ink: .Tone(.Critical) })
-    } else if hint.len() > 0 {
-        raktui.words(mut f.u.v, f.u.t, "h", hint, raktui.WordsSpec { size: .Xs, ink: .Muted })
+    } else if opts.hint.len() > 0 {
+        raktui.words(mut f.u.v, f.u.t, "h", opts.hint, raktui.WordsSpec { size: .Xs, ink: .Muted })
     }
 }
 
@@ -559,11 +781,10 @@ pub fn Form.custom<Msg>(
     mut f: Form<Msg>,
     field: str,
     label: str,
-    hint: str = "",
-    required: bool = false,
+    opts: F = F {},
     body: |mut ui.View<Msg>| -> (),
 ) {
-    let frame = f.frame_of(field, label, hint, required)
+    let frame = f.frame_of(field, label, opts)
     let k = f.u.key(field)
     if f.in_pair {
         let c = f.u.v.open_col("p-$k", ui.Box { w: .Fill, h: .Hug })
