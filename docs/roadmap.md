@@ -33,15 +33,15 @@ anything new. What is known to be off stands in [status](status.md).
   app hears what others change as one in a browser does. See [state and data](state.md#a-table-at-its-source).
 - **Bloodpanel & tooling.** Built-in GPU DevTools overlay inspector, live RTL layout flip toggle (`--rtl`), per-story WCAG contrast audit badge, and viewport width presets.
 - **Rich editors, charts & answers.** Code editor Find & Replace + bracket matching + minimap, spreadsheet formulas & custom cell renderers in `range_grid`, chart range zoom + locale formatting + squarified `treemap_chart`, whiteboard alignment guides + peer cursors + expanded Mermaid bridge, and `diagram`/`diff`/`code` blocks with structured self-repair prompts in `DrawnAnswer`.
-- **Pro-Studio workbench & Visual Page Builder.** Recursive `dock_layout`, interactive `node_graph`, studio `property_grid`, virtualized multi-column `tree_table`, multi-track `track_timeline`, cross-pane drag-and-drop + `floating_window`, live `log_stream`, and Puck-style `page_builder`.
-- **Scoped DSL, Two-Way Binding & Procedural Textures.** Idiomatic `Ui<Msg>` and `Form<Msg>` builders (`docs/dsl.md`), three pure-TEA two-way binding modes (`u.form_values`, zero-`impl` enum-keyed `u.form_values_of_msg`, and `BindModel<K>` `u.form_bind`), Pro-Studio DSL wrappers (`workspace/studio-dsl`), GPU procedural surface textures (`docs/textures.md`), `examples/dispatch` + `web/dispatch` WASM starter (`--from dispatch`), and incremental `.rakt` streaming in `examples/ask`.
+- **Pro-Studio workbench & Visual Page Builder.** Recursive `dock_layout`, interactive `node_graph`, studio `property_grid`, virtualized multi-column `tree_table`, multi-track `track_timeline`, cross-pane drag-and-drop + `floating_window`, live `log_stream`, and Puck-style `page_builder` (exporting idiomatic Scoped Blood, `.rakt`, and JSONL) — with semantic ARIA roles and 360pt narrow-viewport ergonomics.
+- **Scoped DSL, Two-Way Binding & Procedural Textures.** Idiomatic `Ui<Msg>` and `Form<Msg>` builders (`docs/dsl.md`), three pure-TEA two-way binding modes (`f.values`, zero-`impl` enum-keyed `f.values_of`, and `BindModel<K>` `f.bind`), responsive `u.grid_auto` / `u.responsive` / auto-stacking `Form.columns`, `History<T>` undo/redo (`u.undo_bar`), `u.crud_drawer`, GPU procedural surface textures (`docs/textures.md`), `examples/dispatch` + `web/dispatch` WASM starter (`--from dispatch`), and incremental `.rakt` streaming (`lines`, `kanban`, `timeline`) + Blood export in `examples/ask`.
+- **Live multiplayer whiteboard sync.** Transport-agnostic JSON wire protocol and LWW room reconciler (`raktui/whiteboard_sync.blood`), browser `BroadcastChannel` + SSE bridge (`web/js/sync.js`), zero-dependency Python relay (`tools/whiteboard_relay.py`), and the full-bleed `examples/board` + `web/board` collaborative demo.
 
 ## Now
 
-- **Drawn answers with a real model.** `examples/ask` can ask one. How well it keeps to the guide has to be seen, and the guide to be bettered.
+- **Drawn answers with a real model.** `examples/ask` can ask one (teaching both `DrawnAnswer` JSONL and concise `.rakt` screen markup). How well it keeps to the guide has to be seen, and the guide to be bettered.
 - **Languages, the rest.** The translations read through by people who speak them.
-- **Live multiplayer sync.** The whiteboard renders peer cursors, selections, and presence; hooking it up to a live collaborative transport is next.
-- **Screen readers.** The names and roles are there; nobody has listened yet, with VoiceOver, NVDA or Orca.
+- **Screen readers.** The names and roles are there (including Pro-Studio `TabList`, `Tab`, `TabPanel`, `Tree`, `TreeItem`, `ListBox`, `Option`, `Slider`); nobody has listened yet, with VoiceOver, NVDA or Orca.
 
 ## Then: for real apps
 
