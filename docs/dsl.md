@@ -19,11 +19,9 @@ Instead of threading `(mut v, t, key)` through every call and manually managing 
 ```blood
 fn draw_ops(s: OpsApp, t: raktui.Theme, mut v: ui.View<Msg>) {
     raktui.screen(mut v, t, "ops") { u =>
-        u.panel { u =>
-            u.header("Regional Dispatch Console", "US-West Hub · Live cold-chain & courier telemetry") { u =>
-                u.segmented(["Ready", "Loading", "Error"], s.mode) { i => .SetMode(i) }
-                u.primary("Dispatch", .Dispatch, raktui.icons.SPARKLE, s.saving)
-            }
+        u.header("Regional Dispatch Console", "US-West Hub · Live cold-chain & courier telemetry") { u =>
+            u.segmented(["Ready", "Loading", "Error"], s.mode) { i => .SetMode(i) }
+            u.primary("Dispatch", .Dispatch, raktui.icons.SPARKLE, s.saving)
         }
         u.async_view(s.orders, .Retry, "Fetching queue...") { u, rows =>
             u.kpis { u =>

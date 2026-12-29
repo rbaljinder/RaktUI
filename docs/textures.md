@@ -35,7 +35,7 @@ When `t.effects` is disabled, textures degrade cleanly to a zero-cost solid fill
 
 ## Usage
 
-Procedural textures work best on **dedicated artwork panels, welcome/splash cards, creative canvases, and subtle look backgrounds**—while regular app toolbars and headers stay clean and theme-native via `u.panel` + `u.header`.
+Procedural textures work best on **dedicated artwork panels, welcome/splash cards, creative canvases, and subtle look backgrounds**—while regular app page headers sit cleanly on the page ground via `u.header`.
 
 ### 1. Theme-Adaptive Surface (`custom_stops: []`)
 
