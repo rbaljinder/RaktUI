@@ -9,10 +9,42 @@ pub struct ScreenDslError {
     pub message: str
 }
 
-/// Output of `screen_dsl_parse`: a populated `PageBuilderState` plus any line-numbered diagnostics.
+/// A single data point in a `.rakt` `lines` chart block.
+@derive(Show)
+pub struct RaktPoint {
+    pub label: str
+    pub value: f64
+}
+
+/// A single timestamped milestone in a `.rakt` `timeline` block.
+@derive(Show)
+pub struct RaktEvent {
+    pub when: str
+    pub title: str
+    pub note: str = ""
+    pub tone: raktui.Tone = .Info
+}
+
+/// A single column of `(title, note)` cards in a `.rakt` `kanban` block.
+@derive(Show)
+pub struct RaktKanbanCol {
+    pub title: str
+    pub cards: Vec<(str, str)> = []
+}
+
+/// Rich screen blocks parsed from `.rakt` markup (`lines`, `timeline`, `kanban`) that compile to native `DrawnAnswer` JSONL and Scoped Blood.
+@derive(Show)
+pub enum RichRaktBlock {
+    Lines { id: str, title: str, points: Vec<RaktPoint> }
+    Timeline { id: str, title: str, events: Vec<RaktEvent> }
+    Kanban { id: str, title: str, columns: Vec<RaktKanbanCol> }
+}
+
+/// Output of `screen_dsl_parse`: a populated `PageBuilderState`, rich blocks (`lines`/`timeline`/`kanban`), plus line-numbered diagnostics.
 @derive(Show)
 pub struct ScreenDslResult {
     pub page: raktui.PageBuilderState
+    pub rich: Vec<RichRaktBlock> = []
     pub errors: Vec<ScreenDslError> = []
 }
 
@@ -210,6 +242,7 @@ fn parse_ratio(tok: str) -> (f64, f64) {
 /// Parses declarative `.rakt` screen markup into a `PageBuilderState` plus line-numbered diagnostics.
 pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
     let page = raktui.PageBuilderState { page_title: "Untitled Screen", blocks: [], next_id: 1 }
+    let rich: Vec<RichRaktBlock> = []
     let errors: Vec<ScreenDslError> = []
     let lines = split_lines(src)
 
@@ -267,6 +300,88 @@ pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
                 page.blocks[last].items.push((lbl, val))
             } else {
                 errors.push(ScreenDslError { line: line_no, message: "bar must appear inside a bars block" })
+            }
+        } else if kw == "lines" {
+            let id = "rich_${page.next_id}"; page.next_id += 1
+            let title = if pos.len() >= 2 { pos[1].clone() } else { "Trend" }
+            rich.push(.Lines { id, title, points: [] })
+        } else if kw == "point" {
+            if rich.len() > 0 {
+                let last = rich.len() - 1
+                match rich[last] {
+                    .Lines { id, title, points } => {
+                        let lbl = if pos.len() >= 2 { pos[1].clone() } else { "Pt" }
+                        let val = if pos.len() >= 3 { rakt_parse_num(pos[2]) ?? 0.0 } else { 0.0 }
+                        let next_pts = points.clone()
+                        next_pts.push(RaktPoint { label: lbl, value: val })
+                        rich[last] = .Lines { id: id.clone(), title: title.clone(), points: move next_pts }
+                    }
+                    _ => errors.push(ScreenDslError { line: line_no, message: "point must appear inside a lines block" })
+                }
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "point must appear inside a lines block" })
+            }
+        } else if kw == "timeline" {
+            let id = "rich_${page.next_id}"; page.next_id += 1
+            let title = if pos.len() >= 2 { pos[1].clone() } else { "Timeline" }
+            rich.push(.Timeline { id, title, events: [] })
+        } else if kw == "event" {
+            if rich.len() > 0 {
+                let last = rich.len() - 1
+                match rich[last] {
+                    .Timeline { id, title, events } => {
+                        let when = if pos.len() >= 2 { pos[1].clone() } else { "Now" }
+                        let etitle = if pos.len() >= 3 { pos[2].clone() } else { "Event" }
+                        let note = kv_get(kvs, "note")
+                        let tone = rakt_parse_tone(kv_get(kvs, "tone")) ?? .Info
+                        let next_ev = events.clone()
+                        next_ev.push(RaktEvent { when, title: etitle, note, tone })
+                        rich[last] = .Timeline { id: id.clone(), title: title.clone(), events: move next_ev }
+                    }
+                    _ => errors.push(ScreenDslError { line: line_no, message: "event must appear inside a timeline block" })
+                }
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "event must appear inside a timeline block" })
+            }
+        } else if kw == "kanban" {
+            let id = "rich_${page.next_id}"; page.next_id += 1
+            let title = if pos.len() >= 2 { pos[1].clone() } else { "Board" }
+            rich.push(.Kanban { id, title, columns: [] })
+        } else if kw == "column" {
+            if rich.len() > 0 {
+                let last = rich.len() - 1
+                match rich[last] {
+                    .Kanban { id, title, columns } => {
+                        let ctitle = if pos.len() >= 2 { pos[1].clone() } else { "Column" }
+                        let next_cols = columns.clone()
+                        next_cols.push(RaktKanbanCol { title: ctitle, cards: [] })
+                        rich[last] = .Kanban { id: id.clone(), title: title.clone(), columns: move next_cols }
+                    }
+                    _ => errors.push(ScreenDslError { line: line_no, message: "column must appear inside a kanban block" })
+                }
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "column must appear inside a kanban block" })
+            }
+        } else if kw == "card" {
+            if rich.len() > 0 {
+                let last = rich.len() - 1
+                match rich[last] {
+                    .Kanban { id, title, columns } => {
+                        if columns.len() > 0 {
+                            let ctitle = if pos.len() >= 2 { pos[1].clone() } else { "Task" }
+                            let note = kv_get(kvs, "note")
+                            let next_cols = columns.clone()
+                            let cix = next_cols.len() - 1
+                            next_cols[cix].cards.push((ctitle, note))
+                            rich[last] = .Kanban { id: id.clone(), title: title.clone(), columns: move next_cols }
+                        } else {
+                            errors.push(ScreenDslError { line: line_no, message: "card must appear inside a kanban column" })
+                        }
+                    }
+                    _ => errors.push(ScreenDslError { line: line_no, message: "card must appear inside a kanban column" })
+                }
+            } else {
+                errors.push(ScreenDslError { line: line_no, message: "card must appear inside a kanban column" })
             }
         } else if kw == "callout" {
             let id = "blk_${page.next_id}"; page.next_id += 1
@@ -353,7 +468,7 @@ pub fn screen_dsl_parse(src: str) -> ScreenDslResult {
     }
 
     if page.blocks.len() > 0 { page.selected = .Some(page.blocks[0].id.clone()) }
-    ScreenDslResult { page, errors }
+    ScreenDslResult { page, rich, errors }
 }
 
 /// Serializes any `PageBuilderState` into clean, human- and LLM-readable `.rakt` screen markup.
@@ -424,14 +539,105 @@ pub fn PageBuilderState.from_rakt(src: str) -> raktui.PageBuilderState {
     screen_dsl_parse(src).page
 }
 
-/// Compiles `.rakt` screen markup into schema-validated `DrawnAnswer` JSONL.
-pub fn screen_dsl_to_jsonl(src: str) -> str {
-    screen_dsl_parse(src).page.to_jsonl()
+fn rich_blocks_to_jsonl(rich: Vec<RichRaktBlock>) -> Vec<str> {
+    let out: Vec<str> = []
+    for rb in rich {
+        match rb {
+            .Lines { id, title, points } => {
+                if points.len() > 0 {
+                    let lbls: Vec<str> = ["\"${rakt_escape(p.label)}\"" for p in points]
+                    let vals: Vec<str> = ["${p.value}" for p in points]
+                    out.push("{\"id\":\"$id\",\"kind\":\"lines\",\"title\":\"${rakt_escape(title)}\",\"labels\":[${std.text.join(lbls, ",")}],\"series\":[{\"label\":\"${rakt_escape(title)}\",\"values\":[${std.text.join(vals, ",")}]}]}")
+                }
+            }
+            .Timeline { id, title, events } => {
+                if events.len() > 0 {
+                    let evs: Vec<str> = []
+                    for ev in events {
+                        let note_part = if ev.note.len() > 0 { ",\"text\":\"${rakt_escape(ev.note)}\"" } else { "" }
+                        evs.push("{\"when\":\"${rakt_escape(ev.when)}\",\"title\":\"${rakt_escape(ev.title)}\"$note_part,\"tone\":\"${rakt_tone_name(ev.tone)}\"}")
+                    }
+                    out.push("{\"id\":\"$id\",\"kind\":\"timeline\",\"title\":\"${rakt_escape(title)}\",\"items\":[${std.text.join(evs, ",")}]}")
+                }
+            }
+            .Kanban { id, title, columns } => {
+                if columns.len() > 0 {
+                    out.push("{\"id\":\"${id}_hd\",\"kind\":\"heading\",\"text\":\"${rakt_escape(title)}\"}")
+                    out.push("{\"id\":\"${id}_cols\",\"kind\":\"columns\"}")
+                    for ci in 0..columns.len() {
+                        let col = columns[ci]
+                        let cid = "${id}_c$ci"
+                        out.push("{\"id\":\"$cid\",\"in\":\"${id}_cols\",\"kind\":\"card\",\"title\":\"${rakt_escape(col.title)}\"}")
+                        if col.cards.len() > 0 {
+                            let items: Vec<str> = []
+                            for (ct, cn) in col.cards {
+                                let np = if cn.len() > 0 { ",\"note\":\"${rakt_escape(cn)}\"" } else { "" }
+                                items.push("{\"title\":\"${rakt_escape(ct)}\"$np}")
+                            }
+                            out.push("{\"id\":\"${cid}_list\",\"in\":\"$cid\",\"kind\":\"list\",\"items\":[${std.text.join(items, ",")}]}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
-/// Compiles `.rakt` screen markup into runnable Blood UI code via `DrawnAnswer.source()`.
+fn rich_blocks_to_blood(rich: Vec<RichRaktBlock>) -> Vec<str> {
+    let out: Vec<str> = []
+    for rb in rich {
+        match rb {
+            .Lines { title, points, .. } => {
+                let vals: Vec<str> = ["${p.value}" for p in points]
+                out.push("// Line trend: ${title}")
+                out.push("u.sparkline(\"${rakt_escape(title)}\", [${std.text.join(vals, ", ")}], .Accent)")
+            }
+            .Timeline { title, events, .. } => {
+                out.push("// Timeline: ${title}")
+                out.push("u.panel { u =>")
+                out.push("    u.subheading(\"${rakt_escape(title)}\")")
+                for ev in events {
+                    out.push("    u.kv(\"${rakt_escape(ev.when)}\", \"${rakt_escape(ev.title)}\")")
+                }
+                out.push("}")
+            }
+            .Kanban { title, columns, .. } => {
+                out.push("// Kanban board: ${title}")
+                out.push("u.subheading(\"${rakt_escape(title)}\")")
+                out.push("u.grid(${columns.len()}, ${columns.len()}, 12.0) { u, ci =>")
+                for ci in 0..columns.len() {
+                    let col = columns[ci]
+                    out.push("    if ci == $ci { u.card(\"${rakt_escape(col.title)}\", \"${col.cards.len()} cards\") { u =>")
+                    for (ct, cn) in col.cards {
+                        out.push("        u.kv(\"${rakt_escape(ct)}\", \"${rakt_escape(cn)}\")")
+                    }
+                    out.push("    } }")
+                }
+                out.push("}")
+            }
+        }
+    }
+    out
+}
+
+/// Compiles `.rakt` screen markup (including `lines`, `timeline`, and `kanban` rich blocks) into schema-validated `DrawnAnswer` JSONL.
+pub fn screen_dsl_to_jsonl(src: str) -> str {
+    let parsed = screen_dsl_parse(src)
+    let parts: Vec<str> = []
+    let base = parsed.page.to_jsonl()
+    if base.len() > 0 { parts.push(base) }
+    for line in rich_blocks_to_jsonl(parsed.rich) { parts.push(line.clone()) }
+    std.text.join(parts, "\n")
+}
+
+/// Compiles `.rakt` screen markup into runnable Blood UI code (appending Scoped DSL snippets for `lines`, `timeline`, and `kanban`).
 pub fn screen_dsl_to_blood(src: str) -> str {
-    screen_dsl_parse(src).page.to_blood()
+    let parsed = screen_dsl_parse(src)
+    let base = parsed.page.to_blood()
+    let extra = rich_blocks_to_blood(parsed.rich)
+    if extra.len() == 0 { return base }
+    "$base\n\n// Rich .rakt blocks (Scoped Ui<Msg> DSL):\n${std.text.join(extra, "\n")}"
 }
 
 /// Renders a live split-pane `.rakt` Screen DSL Studio: left `.rakt` source with diagnostics,
@@ -463,7 +669,7 @@ pub fn screen_dsl_studio<Msg: std.Clone>(
                 raktui.icon(mut v, "ic", raktui.icons.CODE, 15.0, t.accent())
                 raktui.words(mut v, t, "ttl", "${parsed.page.page_title} (.rakt)", raktui.WordsSpec { size: .Sm, weight: .Semibold })
                 if parsed.errors.len() == 0 {
-                    raktui.badge(mut v, t, "ok", "0 errors · ${parsed.page.blocks.len()} blocks", raktui.BadgeSpec { tone: .Good, dot: true })
+                    raktui.badge(mut v, t, "ok", "0 errors · ${parsed.page.blocks.len() + parsed.rich.len()} blocks", raktui.BadgeSpec { tone: .Good, dot: true })
                 } else {
                     raktui.badge(mut v, t, "err", "${parsed.errors.len()} parse errors", raktui.BadgeSpec { tone: .Critical, dot: true })
                 }

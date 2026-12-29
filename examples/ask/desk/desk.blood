@@ -48,6 +48,9 @@ pub struct Desk {
     /// The list of them is open.
     shelf: bool = false
     copied: Option<u64> = .None
+    /// Turn index whose generated Blood source preview is expanded, and which turn was just copied.
+    pub blood_open: Option<u64> = .None
+    pub blood_copied: Option<u64> = .None
     /// Donors whose Call was pressed.
     pub calls: Vec<str> = []
     /// Drives the person said yes to.
@@ -78,6 +81,10 @@ pub enum Msg {
     /// Puts the code of a kept block on the clipboard, and says so for a moment.
     Copy(u64)
     Copied
+    /// Copies or toggles the generated Blood UI code for a streamed `.rakt` turn.
+    CopyBlood(u64)
+    ToggleBlood(u64)
+    BloodCopied
 }
 
 /// Starts with a window's first message, as `raktui.live.run` wants one.
@@ -103,6 +110,7 @@ fn Desk.spec(s: Desk) -> raktui.AssistantSpec {
             raktui.Starter { title: "Who can I call for O−?", said: "Donors who may give now, from the centre's own list", prompt: "Who can I call for O−?", category: "Donors", icon: raktui.icons.USERS }
             raktui.Starter { title: "Compare the last three drives", said: "A card for each, from a block the answer makes itself", prompt: "Compare the last three drives", category: "Drives", icon: raktui.icons.CUBE }
             raktui.Starter { title: "Stream a .rakt dispatch board", said: "Hero, KPIs, bars, table, and interactive form streamed from .rakt markup", prompt: "Stream a .rakt dispatch board", category: "DSL", icon: raktui.icons.SPARKLE }
+            raktui.Starter { title: "Stream a rich .rakt ops board", said: "Line trend chart, 3-column kanban, shift timeline, and Blood code export", prompt: "Stream a rich .rakt ops board", category: "DSL", icon: raktui.icons.CODE }
         ]
         composer: raktui.PromptSpec { placeholder: "Ask about the centre", busy: s.live, arrow: true }
         thread: raktui.ThreadSpec { author: "Drop Inn" }
@@ -125,7 +133,28 @@ impl raktui.App<Msg> for Desk {
             raktui.assistant_panel(mut v, t, "ask", s.spec(), s.messages(), s.panel, { move ev => .Panel(move ev) }) { v, i, _ =>
                 let x = s.turns[i]
                 let spec = raktui.DrawnSpec { live: s.live && i + 1 == s.turns.len(), held: x.held, today: TODAY, keeps: true, kept: s.kept.clone() }
-                raktui.drawn_answer_with(mut v, t, "answer", x.answer, x.state, spec, { move ev => .Drawn { turn: i, ev: move ev } }) { v, x => donor_card(mut v, t, x, s.calls) }
+                v.col("turn_$i", ui.Box { w: .Fill, h: .Hug, gap: 10.0 }) { v =>
+                    raktui.drawn_answer_with(mut v, t, "answer", x.answer, x.state, spec, { move ev => .Drawn { turn: i, ev: move ev } }) { v, x => donor_card(mut v, t, x, s.calls) }
+                    if x.is_rakt && (!s.live || i + 1 < s.turns.len()) && x.rakt_buf.len() > 0 {
+                        let is_open = s.blood_open == .Some(i)
+                        let is_copied = s.blood_copied == .Some(i)
+                        v.row("rakt_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 }) { v =>
+                            raktui.badge(mut v, t, "b", "Streamed from .rakt", raktui.BadgeSpec { tone: .Accent, dot: true })
+                            v.row("acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                                raktui.button(mut v, t, "toggle", if is_open { "Hide Blood" } else { "View Blood" }, raktui.ButtonSpec { size: .Xs, variant: .Soft, leading: raktui.icons.CODE }, .ToggleBlood(i))
+                                raktui.button(mut v, t, "copy", if is_copied { "Copied Blood" } else { "Copy Blood" }, raktui.ButtonSpec { size: .Xs, variant: if is_copied { .Primary } else { .Outline }, leading: if is_copied { raktui.icons.CHECK } else { raktui.icons.COPY } }, .CopyBlood(i))
+                            }
+                        }
+                        if is_open {
+                            let blood_code = raktui.screen_dsl_to_blood(rakt_clean(x.rakt_buf))
+                            let code_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 8.0, clip_children: true })
+                            v.col("blood_src", ui.Box { style: code_s, w: .Fill, h: .Hug, pad: ui.Insets.all(12.0), gap: 6.0 }) { v =>
+                                raktui.words(mut v, t, "hd", "GENERATED BLOOD CODE", raktui.WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+                                raktui.words(mut v, t, "src", blood_code, raktui.WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+                            }
+                        }
+                    }
+                }
             }
             if s.shelf { shelf(mut v, t, s) }
         }
@@ -141,6 +170,8 @@ impl raktui.App<Msg> for Desk {
                     if s.live { s.stop() }
                     s.turns = []
                     s.plan = .None
+                    s.blood_open = .None
+                    s.blood_copied = .None
                 }
                 .Some(.Tool(ix)) => if ix == 0 { s.to(if s.talk == .Transfusion { .DropInn } else { .Transfusion }) } else { s.shelf = true }
                 .Some(.Thread(.Again(id))) => s.again(id)
@@ -162,6 +193,15 @@ impl raktui.App<Msg> for Desk {
                 cmds.after(std.time.millis(1500), .Copied)
             }
             .Copied => s.copied = .None
+            .CopyBlood(i) => if i < s.turns.len() && s.turns[i].is_rakt {
+                t.clip(raktui.screen_dsl_to_blood(rakt_clean(s.turns[i].rakt_buf)))
+                s.blood_copied = .Some(i)
+                cmds.after(std.time.millis(1500), .BloodCopied)
+            }
+            .ToggleBlood(i) => if i < s.turns.len() && s.turns[i].is_rakt {
+                s.blood_open = if s.blood_open == .Some(i) { .None } else { .Some(i) }
+            }
+            .BloodCopied => s.blood_copied = .None
             .Remove(i) => if i < s.kept.len() {
                 let _ = s.kept.remove(i) ?? ""
                 s.copied = .None
