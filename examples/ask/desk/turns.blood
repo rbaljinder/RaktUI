@@ -49,12 +49,88 @@ fn Desk.more(mut s: Desk) {
     if s.went >= s.script.len() { s.end() }
 }
 
-/// More of the answer has come.
-pub fn Desk.hear(mut s: Desk, piece: str) { if s.live && s.turns.len() > 0 { s.turns[s.turns.len() - 1].answer.feed(piece) } }
+/// Returns true when the streamed response begins with `.rakt` screen markup (optionally fenced in ```rakt).
+pub fn looks_like_rakt(src: str) -> bool {
+    let t = src.trim_start()
+    t.starts_with("screen ") || t.starts_with("```rakt")
+}
+
+/// Strips optional markdown ```rakt / ``` fences from a `.rakt` stream.
+pub fn rakt_clean(src: str) -> str {
+    let out: Vec<str> = []
+    for raw in src.split("\n") {
+        let tr = raw.trim()
+        if tr.starts_with("```") { continue }
+        out.push(raw.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+fn rakt_complete_lines(src: str) -> str {
+    let last_nl: Option<u64> = .None
+    for i in 0..src.len() {
+        if src.byte(i) == 10u8 { last_nl = .Some(i) }
+    }
+    match last_nl {
+        .Some(ix) => src[0..ix].clone()
+        .None => ""
+    }
+}
+
+fn Turn.sync_rakt(mut x: Turn, kept: Vec<str>, final: bool) {
+    let slice = if final { x.rakt_buf.clone() } else { rakt_complete_lines(x.rakt_buf) }
+    let cleaned = rakt_clean(slice)
+    let ans = raktui.DrawnAnswer.with(own(), kept)
+    if cleaned.trim().len() > 0 {
+        let jsonl = raktui.screen_dsl_to_jsonl(cleaned)
+        if jsonl.len() > 0 { ans.feed("$jsonl\n") }
+    }
+    if final { ans.end() }
+    ans.raw = x.rakt_buf.clone()
+    x.answer = move ans
+}
+
+/// More of the answer has come (accepts both DrawnAnswer JSONL and streaming `.rakt` screens).
+pub fn Desk.hear(mut s: Desk, piece: str) {
+    if !s.live || s.turns.len() == 0 { return }
+    let i = s.turns.len() - 1
+    if !s.turns[i].is_rakt && s.turns[i].answer.raw.len() == 0 {
+        let probe = "${s.turns[i].rakt_buf}$piece"
+        let tr = probe.trim_start()
+        if looks_like_rakt(probe) {
+            s.turns[i].is_rakt = true
+        } else if tr.len() < 8 && ("screen ".starts_with(tr) || "```rakt".starts_with(tr)) {
+            s.turns[i].rakt_buf = probe
+            return
+        } else if s.turns[i].rakt_buf.len() > 0 {
+            let buffered = std.mem.replace(mut s.turns[i].rakt_buf, "")
+            s.turns[i].answer.feed(buffered)
+        }
+    }
+    if s.turns[i].is_rakt {
+        s.turns[i].rakt_buf.push(piece)
+        if piece.contains("\n") {
+            s.turns[i].sync_rakt(s.kept, false)
+        }
+    } else {
+        s.turns[i].answer.feed(piece)
+    }
+}
 
 /// All of the answer has come.
 pub fn Desk.end(mut s: Desk) {
-    if s.live && s.turns.len() > 0 { s.turns[s.turns.len() - 1].answer.end() }
+    if s.live && s.turns.len() > 0 {
+        let i = s.turns.len() - 1
+        if s.turns[i].is_rakt {
+            s.turns[i].sync_rakt(s.kept, true)
+        } else {
+            if s.turns[i].rakt_buf.len() > 0 {
+                let buffered = std.mem.replace(mut s.turns[i].rakt_buf, "")
+                s.turns[i].answer.feed(buffered)
+            }
+            s.turns[i].answer.end()
+        }
+    }
     s.live = false
     s.script = ""
     s.went = 0
@@ -153,6 +229,13 @@ fn Desk.pressed(mut s: Desk, turn: u64, press: raktui.DrawnPress) {
         // Nobody is called: the card only shows that it was pressed.
         "call_donor" => if donor(press.thing.say("donor")) is .Some(d) && d.waits().len() == 0 && !s.calls.contains(d.id) { s.calls.push(d.id.clone()) }
         "ask_drive" | "ask_stock" | "ask_week" | "ask_bay" if s.model.len() == 0 => s.ask(press.label, press.label)
+        _ if press.action.starts_with("submit_") && s.model.len() == 0 => {
+            s.turns[turn].held = true
+            let hosp = press.said("${press.action[7..press.action.len()]}_f0").trim().clone()
+            let dest = if hosp.len() > 0 { hosp } else { "Mercy General" }
+            let ok = "${line("done", "callout", "\"tone\":\"good\",\"title\":${quoted("Dispatched to $dest")},\"text\":${quoted("Submitted live from streamed .rakt form (${press.label}).")}")}\n"
+            s.acts("${press.label}: $dest", press, move ok)
+        }
         _ => {
             s.turns[turn].held = true
             s.ask(press.label, press.json())
