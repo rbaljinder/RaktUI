@@ -311,3 +311,12 @@ mistri's do not.
 
 **everywhere in a window up to 640 wide**: buttons, framed selects and fields of one line are 44 points high, small buttons 36. The cells of a table are
 not, on purpose. The editors have not been looked at in a window 360 wide.
+
+## Beyond mistri (DSL, Pro-Studio, textures, and sync)
+
+- **Scoped Blood UI & Form DSL (`docs/dsl.md`)**: `Ui<Msg>`, `Form<Msg>`, `AppShell<Tab, Msg>`, responsive `Form.columns` / `Ui.grid_auto` / `Ui.responsive`, two-way binding (`Form.bind`, `Form.values`, `Form.values_of<Msg, K>`, `Form.edit`), `History<T>` undo/redo integration, and `Ui.crud_drawer` are covered by headless unit tests (`dsl_tests`, `form_dsl_tests`, `bind_tests`, `history_tests`) and dogfooded in `examples/dispatch` and `showcase`.
+- **Pro-Studio workbench & Page Builder**: `dock_layout`, `node_graph`, `property_grid`, `tree_table`, `track_timeline`, `floating_window`, `log_stream`, and `page_builder` (with Canvas, Scoped Blood, `.rakt`, and JSONL views) are verified in headless scene tests and light/dark showcase captures across Lumen and Brimstone.
+- **Procedural surface textures**: zero-asset GPU-rendered surface presets (`raktui/textures.blood`) render cleanly across light and dark looks without external image assets.
+- **Streaming `.rakt` & `DrawnAnswer`**: `raktui/screen_dsl.blood` parses and compiles `screen`, `hero`, `heading`, `text`, `stats`, `bars`, `table`, `form`, `lines`, `kanban`, `timeline`, `callout`, `progress`, `code`, and `buttons` blocks to schema-valid `DrawnAnswer` JSONL and Scoped Blood code; `examples/ask` streams `.rakt` token-by-token and offers inline Blood preview/copy.
+- **Live whiteboard collaboration**: `raktui/whiteboard_sync.blood` provides a transport-agnostic JSON wire codec and LWW room reconciler for peer cursors, selections, sheet snapshots, and shape patches, paired with `web/js/sync.js` (`BroadcastChannel` + SSE) and `tools/whiteboard_relay.py`.
+
