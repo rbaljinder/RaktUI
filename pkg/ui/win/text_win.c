@@ -1158,6 +1158,7 @@ static void find_more(UiText *t, const uint8_t *spec, uint64_t spec_len, FaceSlo
     cut->track = track;
     rest.face = NULL;
     drop_slot(&rest);
+}
 
 bool ui_text_has_icon_glyph(const UiText *t, uint32_t codepoint) {
     if (!t || !t->slots[UI_FACE_ICON].set || !t->slots[UI_FACE_ICON].face) return false;

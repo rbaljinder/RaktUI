@@ -45,6 +45,8 @@
 #include "../ui_shell_core.h"
 #include "../ui_ime.h"
 #include "../ui_inbox.h"
+#include "../ui_files.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
 #define INBOX_CAP 256
 #define BENCH_MAX 512
@@ -166,6 +168,8 @@ typedef struct MacShell {
     bool               resizing_programmatic;
     float              scale;
     float              ui_scale;
+    // RaktUI: files are held over the window, and the app takes them where they are.
+    bool               files_welcome;
     float              min_w_pt;
     float              min_h_pt;
     uint32_t           w_pt;
@@ -1230,11 +1234,20 @@ static NSString *plain_string_from_ime(id string) {
 
 static NSCursor *ns_cursor_for(uint32_t kind) {
     switch (kind) {
-        case UI_CURSOR_POINTER:   return [NSCursor pointingHandCursor];
-        case UI_CURSOR_TEXT:      return [NSCursor IBeamCursor];
-        case UI_CURSOR_RESIZE_EW: return [NSCursor resizeLeftRightCursor];
-        case UI_CURSOR_RESIZE_NS: return [NSCursor resizeUpDownCursor];
-        default:                  return [NSCursor arrowCursor];
+        case UI_CURSOR_POINTER:     return [NSCursor pointingHandCursor];
+        case UI_CURSOR_TEXT:        return [NSCursor IBeamCursor];
+        case UI_CURSOR_RESIZE_EW:   return [NSCursor resizeLeftRightCursor];
+        case UI_CURSOR_RESIZE_NS:   return [NSCursor resizeUpDownCursor];
+        case UI_CURSOR_GRAB:        return [NSCursor openHandCursor];
+        case UI_CURSOR_GRABBING:    return [NSCursor closedHandCursor];
+        case UI_CURSOR_MOVE:        return [NSCursor openHandCursor];
+        case UI_CURSOR_CROSSHAIR:   return [NSCursor crosshairCursor];
+        case UI_CURSOR_NOT_ALLOWED: return [NSCursor operationNotAllowedCursor];
+        case UI_CURSOR_RESIZE_NWSE:
+        case UI_CURSOR_RESIZE_NESW:
+        case UI_CURSOR_ZOOM_IN:
+        case UI_CURSOR_ZOOM_OUT:    return [NSCursor pointingHandCursor];
+        default:                    return [NSCursor arrowCursor];
     }
 }
 
@@ -1477,6 +1490,13 @@ static _Thread_local bool     tl_test_ime_skip_saw_repeat = false;
 
 static uint32_t translate_mods(NSEventModifierFlags flags);
 
+// RaktUI: keeps these for blood_ui_files_take. False where none is a file.
+static bool files_hold_urls(uint64_t host, NSArray<NSURL *> *urls) {
+    UiFilesDraft d = {0};
+    for (NSURL *url in urls) if (url.isFileURL) ui_files_add(&d, url.fileSystemRepresentation);
+    return ui_files_hold(host, &d);
+}
+
 // Maps standard Edit menu responder actions to the EV_KEY chords Blood handles for keyboard
 // shortcuts (shared by action dispatch and NSUserInterfaceValidations).
 static bool ui_edit_action_key(SEL action, uint32_t *mods_out, int32_t *ch_out, int32_t *kc_out) {
@@ -1602,6 +1622,42 @@ static void dispatch_edit_action(NSView *view, uint64_t handle, SEL action) {
     if (s->left_drag_owner != 0u || s->right_drag_owner != 0u || s->middle_drag_owner != 0u || ([NSEvent pressedMouseButtons] & 7u) != 0u) return;
     inbox_push(s, (HostEvent){ .kind = 3u, .a = -16, .b = -16, .t_ns = shell_now_ns(s) });
     post_wakeup_event();
+}
+
+// RaktUI: files dragged over the window.
+- (NSDragOperation)filesHeld:(id<NSDraggingInfo>)info as:(uint32_t)phase {
+    BORROW_SHELL(s, self.shellHandle);
+    if (!s) return NSDragOperationNone;
+    double inv_ui = (s->ui_scale > 0.0f) ? (1.0 / (double)s->ui_scale) : 1.0;
+    NSPoint pt = [self convertPoint:info.draggingLocation fromView:nil];
+    if (phase != UI_FILES_OVER) s->files_welcome = false;
+    inbox_push(s, (HostEvent){
+        .kind = UI_EV_FILES,
+        .mods = phase,
+        .a = (int32_t)lround(pt.x * inv_ui * 16.0),
+        .b = (int32_t)lround(pt.y * inv_ui * 16.0),
+        .t_ns = shell_now_ns(s),
+    });
+    post_wakeup_event();
+    return s->files_welcome ? NSDragOperationCopy : NSDragOperationNone;
+}
+// AppKit asks again and again while the pointer rests, so the app's answer for a place is heard soon after it is reached.
+- (NSDragOperation)draggingEntered:(id<NSDraggingInfo>)info { return [self filesHeld:info as:UI_FILES_OVER]; }
+- (NSDragOperation)draggingUpdated:(id<NSDraggingInfo>)info { return [self filesHeld:info as:UI_FILES_OVER]; }
+- (void)draggingExited:(id<NSDraggingInfo>)info {
+    BORROW_SHELL(s, self.shellHandle);
+    (void)info;
+    if (!s) return;
+    s->files_welcome = false;
+    inbox_push(s, (HostEvent){ .kind = UI_EV_FILES, .mods = UI_FILES_OUT, .t_ns = shell_now_ns(s) });
+    post_wakeup_event();
+}
+- (BOOL)performDragOperation:(id<NSDraggingInfo>)info {
+    NSArray<NSURL *> *urls = [info.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+                                                                     options:@{NSPasteboardURLReadingFileURLsOnlyKey: @YES}];
+    bool any = files_hold_urls(self.shellHandle, urls);
+    (void)[self filesHeld:info as:any ? UI_FILES_DROPPED : UI_FILES_OUT];
+    return any;
 }
 
 - (void)viewWillStartLiveResize {
@@ -2925,12 +2981,14 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
             win = panel;
         } else {
             NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                                     NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
-                                     NSWindowStyleMaskFullSizeContentView;
+                                     NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+            // RaktUI: a page starts under the title bar, which macOS keeps for its buttons, for moving the window and for
+            // zooming it with a double click. Only a window with a unified toolbar has room for them in the page.
+            if (unified_toolbar) mask |= NSWindowStyleMaskFullSizeContentView;
             win = [[NSWindow alloc] initWithContentRect:rect styleMask:mask backing:NSBackingStoreBuffered defer:NO];
             win.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
             win.titlebarAppearsTransparent = YES;
-            win.titleVisibility = NSWindowTitleHidden;
+            win.titleVisibility = unified_toolbar ? NSWindowTitleHidden : NSWindowTitleVisible;
             if (unified_toolbar) {
                 NSToolbar *toolbar = [[NSToolbar alloc] initWithIdentifier:@"blood.unified"];
 #pragma clang diagnostic push
@@ -3001,6 +3059,7 @@ uint64_t blood_ui_open(uint64_t w, uint64_t h, const uint8_t *title, uint64_t ti
         mv.layerContentsRedrawPolicy = NSViewLayerContentsRedrawDuringViewResize;
         mv.wantsLayer = YES;
         mv.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [mv registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
         [root addSubview:mv];
 
         s->window = win;
@@ -4336,6 +4395,71 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     }
 }
 
+// RaktUI.
+uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->window || !address || len == 0uLL) return 0;
+    @autoreleasepool {
+        NSString *str = [[NSString alloc] initWithBytes:address length:len encoding:NSUTF8StringEncoding];
+        NSURL *url = str ? [NSURL URLWithString:str] : nil;
+        return url && [NSWorkspace.sharedWorkspace openURL:url] ? 1 : 0;
+    }
+}
+
+uint64_t blood_ui_choose_files(uint64_t host, const uint8_t *kinds, uint64_t len, uint64_t flags) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->window || s->headless || ![NSThread isMainThread] || s->window.attachedSheet || (len > 0uLL && !kinds)) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = (flags & 1uLL) != 0uLL;
+        NSMutableArray<UTType *> *types = [NSMutableArray array];
+        NSString *all = len ? [[NSString alloc] initWithBytes:kinds length:len encoding:NSUTF8StringEncoding] : @"";
+        for (NSString *one in [all componentsSeparatedByString:@"\n"]) {
+            UTType *type = one.length ? [UTType typeWithFilenameExtension:one] : nil;
+            if (type) [types addObject:type];
+        }
+        if (types.count) panel.allowedContentTypes = types;
+        [panel beginSheetModalForWindow:s->window completionHandler:^(NSModalResponse said) {
+            if (said != NSModalResponseOK || !files_hold_urls(host, panel.URLs)) return;
+            BORROW_SHELL(now, host);
+            if (!now) return;
+            inbox_push(now, (HostEvent){ .kind = UI_EV_FILES, .mods = UI_FILES_CHOSEN, .t_ns = shell_now_ns(now) });
+            post_wakeup_event();
+        }];
+        return 1;
+    }
+}
+
+uint64_t blood_ui_save_file(uint64_t host, const uint8_t *name, uint64_t name_len, const uint8_t *bytes, uint64_t len) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->window || s->headless || ![NSThread isMainThread] || s->window.attachedSheet || !name || (len > 0uLL && !bytes)) return 0;
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:bytes length:len];
+        NSString *called = [[NSString alloc] initWithBytes:name length:name_len encoding:NSUTF8StringEncoding];
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.canCreateDirectories = YES;
+        if (called.length) panel.nameFieldStringValue = called;
+        [panel beginSheetModalForWindow:s->window completionHandler:^(NSModalResponse said) {
+            NSError *why = nil;
+            if (said == NSModalResponseOK && panel.URL && ![data writeToURL:panel.URL options:NSDataWritingAtomic error:&why]) {
+                (void)[NSApp presentError:why];
+            }
+        }];
+        return 1;
+    }
+}
+
+uint64_t blood_ui_files_take(uint64_t host, uint8_t *out, uint64_t cap) { return ui_files_take(host, out, cap); }
+
+uint64_t blood_ui_files_welcome(uint64_t host, uint64_t yes) {
+    BORROW_SHELL(s, host);
+    if (!s) return 0;
+    s->files_welcome = yes != 0uLL;
+    return 1;
+}
+
 float blood_ui_measure_text(
     uint64_t host,
     const uint8_t *text, uint64_t text_len,
@@ -4664,7 +4788,7 @@ static void apply_cursor_invalidation(uint64_t host) {
 }
 
 uint64_t blood_ui_set_cursor(uint64_t host, uint32_t kind) {
-    if (kind > UI_CURSOR_RESIZE_NS) return 0u;
+    if (kind > UI_CURSOR_MAX) return 0u;
     bool has_win = false;
     {
         BORROW_SHELL(s, host);
@@ -5717,6 +5841,7 @@ uint64_t blood_ui_close(uint64_t host) {
         return UI_CLOSE_WRONG_THREAD;
     }
     (void)ui_host_table_close(&g_shells, host, wake_shell_for_close, finish_close_shell_cb);
+    ui_files_forget(host);
     return 0uLL;
 }
 
@@ -7305,5 +7430,11 @@ bool ui_shell_test_modal_present_no_glyph_budget(void) {
 }
 #endif
 
-uint64_t blood_ui_capabilities(void) { return UI_CAP_MAC_ALL; }
+uint64_t blood_ui_capabilities(void) {
+    uint64_t caps = UI_CAP_MAC_ALL;
+    if ([[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion]) {
+        caps |= UI_CAP_REDUCED_MOTION;
+    }
+    return caps;
+}
 uint64_t blood_ui_now_ns(void) { return any_scripted_headless() ? 0uLL : mac_mono_ns(); }
