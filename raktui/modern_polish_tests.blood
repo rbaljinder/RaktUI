@@ -1,0 +1,213 @@
+/// Regression and feature tests for modern UI defaults, composable Dress mixins,
+/// collaboration primitives (tinted avatars, rich_prose, hover_tray), and widget polish.
+namespace raktui.modern_polish_tests
+
+struct MinimalModernLook {}
+
+impl raktui.Look for MinimalModernLook {
+    fn card(_x: MinimalModernLook) -> raktui.LookCard {
+        raktui.LookCard { id: "minimal_modern", label: "Minimal Modern", base: "lumen" }
+    }
+    fn tokens(_x: MinimalModernLook, mut d: raktui.LookTokens) {
+        d.modern_geometry()
+        d.ink_primary()
+    }
+    fn parts(_x: MinimalModernLook, mut s: raktui.Dress) {
+        s.modern_baseline()
+    }
+}
+
+test "lumen rounded active sidebar items have no curved left inset shadow" {
+    provide { std.sys.Host } {
+        for mode in [raktui.Mode.Light, raktui.Mode.Dark] {
+            let t = raktui.Theme.load("assets", "lumen", "cobalt", mode)?
+            let item = t.part(raktui.parts.shell.WORK_ITEM_ON)
+            let rail = t.part(raktui.parts.shell.WORK_RAIL_ITEM_ON)
+            assert item.shadows.len() == 0
+            assert rail.shadows.len() == 0
+        }
+    }
+}
+
+test "composable LookTokens and Dress presets produce a flat, high-contrast modern theme in 6 lines" {
+    provide { std.sys.Host } {
+        for mode in [raktui.Mode.Light, raktui.Mode.Dark] {
+            let t = raktui.dress(MinimalModernLook {}, "assets", "cobalt", mode)?
+            let item = t.part(raktui.parts.shell.WORK_ITEM_ON)
+            assert item.shadows.len() == 0
+            let cnt = t.part(raktui.parts.shell.WORK_COUNT)
+            assert cnt.bg is .None
+            let btn = t.part(raktui.parts.button.FACE_PRIMARY_MD)
+            let .Some(btn_bg) = btn.bg else { assert false; return }
+            assert btn.gradient is .None
+            assert raktui.contrast(btn.fg, btn_bg) >= 4.5
+            let held = t.part(raktui.parts.button.HELD_PRIMARY_MD)
+            let .Some(held_bg) = held.bg else { assert false; return }
+            assert held_bg == t.raised()
+        }
+    }
+}
+
+test "avatar_tone is deterministic, overflow-safe on long names, and high contrast in both modes" {
+    let a = raktui.avatar_tone("Elena Vasquez", false)
+    let b = raktui.avatar_tone("Elena Vasquez", false)
+    assert a.0 == b.0 && a.1 == b.1
+    for dark in [false, true] {
+        for name in ["Elena Vasquez", "Marcus Chen", "Tomas Lindqvist", "Priya Nair", "Devon Okafor", "Kenji Takahashi", "A very long name with many words to ensure zero overflow traps"] {
+            let (bg, fg) = raktui.avatar_tone(name, dark)
+            assert raktui.contrast(fg, bg) >= 4.5
+        }
+    }
+}
+
+test "parse_rich_runs extracts @mentions, #channels, and inline code chips" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let runs = raktui.parse_rich_runs(
+            t,
+            "Ping @Elena Vasquez in #engineering about `tenant_id` index.",
+            raktui.RichProseSpec { names: ["Elena Vasquez", "Marcus Chen"] },
+        )
+        let saw_mention = false
+        let saw_channel = false
+        let saw_code = false
+        for r in runs {
+            if r.said == "@Elena Vasquez" && r.chip { saw_mention = true }
+            if r.said == "#engineering" && r.chip { saw_channel = true }
+            if r.said == "tenant_id" && r.chip { saw_code = true }
+        }
+        assert saw_mention && saw_channel && saw_code
+    }
+}
+
+struct PresenceHost { t: raktui.Theme }
+
+impl ui.App<u64> for PresenceHost {
+    fn draw(s: PresenceHost, mut v: ui.View<u64>) {
+        v.col("root", ui.Box { w: .Fixed { pt: 360.0 }, h: .Fill, gap: 8.0 }) { v =>
+            raktui.presence_line(
+                mut v, s.t, "peers",
+                [raktui.Peer { id: "p1", name: "Marcus Chen", record: "r1", editing: false }],
+                false,
+                raktui.PeerWords {},
+            )
+            v.rect("below", ui.Box { w: .Fill, h: .Fixed { pt: 24.0 } })
+        }
+    }
+    fn on(mut _s: PresenceHost, _m: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+test "presence_line reserves intrinsic height and never overlaps the next sibling in a column" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let app = PresenceHost { t }
+        let w = ui.Scene.new<u64>(400.0, 200.0)
+        w.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        for _ in 0..3 {
+            let _ = w.step(app, mut sh, ui.OutlineText {})
+            if app.t.follow(w) { w.invalidate() }
+        }
+        let root = ui.Id.root().child("root")
+        let .Some(peers) = w.rect_of(root.child("peers")) else { assert false; return }
+        let .Some(below) = w.rect_of(root.child("below")) else { assert false; return }
+        assert peers.h >= 12.0
+        assert peers.y + peers.h <= below.y + 0.5
+    }
+}
+
+struct AreaHost { t: raktui.Theme, draft: raktui.Draft, resizable: bool = false, with_footer: bool = false }
+
+impl ui.App<u64> for AreaHost {
+    fn draw(s: AreaHost, mut v: ui.View<u64>) {
+        v.col("root", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fill }) { v =>
+            if s.with_footer {
+                raktui.text_area_with(
+                    mut v, s.t, "ta",
+                    raktui.FieldFrame { label: "Comment", reserve: false },
+                    s.draft,
+                    raktui.TextAreaSpec { rows: 2, placeholder: "Write…" },
+                    { move _ => 1u64 },
+                ) { v =>
+                    raktui.button(mut v, s.t, "send", "Send", raktui.ButtonSpec { size: .Xs, variant: .Primary }, 2u64)
+                }
+            } else {
+                raktui.text_area(
+                    mut v, s.t, "ta",
+                    raktui.FieldFrame { label: "Notes", reserve: false },
+                    s.draft,
+                    raktui.TextAreaSpec { rows: 2, resizable: s.resizable },
+                    { move _ => 1u64 },
+                )
+            }
+        }
+    }
+    fn on(mut _s: AreaHost, _m: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+test "text_area hides resize corner grip by default and text_area_with renders unified footer" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let sh = ui.Window.headless(.Light)
+
+        // Default text_area has no corner grip
+        let a1 = AreaHost { t: t.clone(), draft: raktui.Draft.of("hello"), resizable: false }
+        let w1 = ui.Scene.new<u64>(400.0, 240.0)
+        w1.prefer(.Instant)
+        let _ = w1.step(a1, mut sh, ui.OutlineText {})
+        let corner_id = ui.Id.root().child("root").child("ta").child("control").child("area").child("in").child("corner")
+        assert w1.rect_of(corner_id) is .None
+
+        // Opt-in resizable: true shows the corner grip
+        let a2 = AreaHost { t: t.clone(), draft: raktui.Draft.of("hello"), resizable: true }
+        let w2 = ui.Scene.new<u64>(400.0, 240.0)
+        w2.prefer(.Instant)
+        let _ = w2.step(a2, mut sh, ui.OutlineText {})
+        assert w2.rect_of(corner_id) is .Some(_)
+
+        // text_area_with embeds footer inside the unified area box
+        let a3 = AreaHost { t, draft: raktui.Draft.of("hi"), with_footer: true }
+        let w3 = ui.Scene.new<u64>(400.0, 240.0)
+        w3.prefer(.Instant)
+        let _ = w3.step(a3, mut sh, ui.OutlineText {})
+        let foot_id = ui.Id.root().child("root").child("ta").child("control").child("area").child("in").child("foot")
+        let .Some(foot) = w3.rect_of(foot_id) else { assert false; return }
+        assert foot.h >= 20.0
+    }
+}
+
+struct TrayHost { t: raktui.Theme, show: bool }
+
+impl ui.App<u64> for TrayHost {
+    fn draw(s: TrayHost, mut v: ui.View<u64>) {
+        let host = v.scope_id().child("row")
+        v.stack("row", ui.Box { w: .Fixed { pt: 320.0 }, h: .Fixed { pt: 48.0 } }) { v =>
+            raktui.words(mut v, s.t, "msg", "Hello team", raktui.WordsSpec {})
+            raktui.hover_tray(mut v, s.t, "tray", host, raktui.HoverTraySpec { show: s.show }) { v =>
+                raktui.button(mut v, s.t, "reply", "Reply", raktui.ButtonSpec { size: .Xs, variant: .Ghost }, 1u64)
+            }
+        }
+    }
+    fn on(mut _s: TrayHost, _m: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+test "hover_tray renders nothing while hidden and mounts floating pill when shown" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let sh = ui.Window.headless(.Light)
+        let tray_id = ui.Id.root().child("row").child("tray").child("pill")
+
+        let hidden = TrayHost { t: t.clone(), show: false }
+        let w1 = ui.Scene.new<u64>(400.0, 120.0)
+        w1.prefer(.Instant)
+        let _ = w1.step(hidden, mut sh, ui.OutlineText {})
+        assert w1.rect_of(tray_id) is .None
+
+        let shown = TrayHost { t, show: true }
+        let w2 = ui.Scene.new<u64>(400.0, 120.0)
+        w2.prefer(.Instant)
+        let _ = w2.step(shown, mut sh, ui.OutlineText {})
+        let .Some(r) = w2.rect_of(tray_id) else { assert false; return }
+        assert r.w > 20.0 && r.h > 16.0
+    }
+}

@@ -363,3 +363,131 @@ fn rich_push(mut line: Vec<RichBit>, bit: RichBit) {
     let n = line.len()
     if n > 0 && line[n - 1].run == bit.run { line[n - 1].said.push(bit.said) } else { line.push(bit.clone()) }
 }
+
+/// Options for `rich_prose`: inline `@mentions`, `#channel` tags, and `` `code` `` chips within wrapped prose.
+pub struct RichProseSpec {
+    /// Known people names highlighted when preceded by `@`.
+    pub names: Vec<str> = []
+    /// Highlight `#channel` tokens (letters, digits, `-`, `_`) as subtle inline chips.
+    pub channels: bool = true
+    /// Highlight backtick-delimited `` `code` `` spans as monospace inline chips.
+    pub code: bool = true
+    /// Render `@mentions` as soft accent-tinted inline chips (true) or accent text (false).
+    pub chip_mentions: bool = true
+    /// Base text size for the paragraph.
+    pub size: raktui.TextSize = .Sm
+}
+
+/// Parses `text` into styled `Run`s for `@mentions`, `#channels`, and `` `code` `` spans.
+pub fn parse_rich_runs(t: raktui.Theme, text: str, spec: RichProseSpec) -> Vec<Run> {
+    let base_id = raktui.parts.workspace.MESSAGE_WORDS
+    let base = t.text(spec.size).to_owned()
+    let chip_h = base.line()
+    let mention_part = raktui.Part {
+        bg: if spec.chip_mentions { .Some(t.accent_soft()) } else { .None }
+        fg: t.accent_ink()
+        radii: ui.CornerRadii.new(5.0, 5.0, 5.0, 5.0)
+        pad: if spec.chip_mentions { ui.Insets { left: 4.0, right: 4.0, top: 0.0, bottom: 0.0, specified: true } } else { ui.Insets.zero() }
+        h: chip_h
+        ..t.text(spec.size, .Medium).to_owned()
+    }
+    let channel_part = raktui.Part {
+        bg: .Some(t.raised())
+        fg: t.accent_ink()
+        radii: ui.CornerRadii.new(5.0, 5.0, 5.0, 5.0)
+        pad: ui.Insets { left: 4.0, right: 4.0, top: 0.0, bottom: 0.0, specified: true }
+        h: chip_h
+        ..t.text(spec.size, .Medium).to_owned()
+    }
+    let code_base = t.part(raktui.parts.display.CODE).to_owned()
+    let code_part = raktui.Part {
+        bg: .Some(t.raised())
+        fg: t.ink()
+        radii: ui.CornerRadii.new(4.0, 4.0, 4.0, 4.0)
+        pad: ui.Insets { left: 4.0, right: 4.0, top: 0.0, bottom: 0.0, specified: true }
+        h: chip_h
+        size: base.size - 0.5
+        lead: chip_h
+        ..code_base
+    }
+    let runs: Vec<Run> = []
+    let i: u64 = 0
+    let plain_from: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        // Inline `code` span
+        if spec.code && b == '`' {
+            let close: Option<u64> = .None
+            let j = i + 1
+            while j < text.len() && text.byte(j) != '\n' {
+                if text.byte(j) == '`' { close = .Some(j); break }
+                j += 1
+            }
+            if close is .Some(end) && end > i + 1 {
+                if i > plain_from { runs.push(Run { said: text[plain_from..i].clone(), part: base_id, own: [base.clone()] }) }
+                runs.push(Run { said: text[i + 1..end].clone(), part: raktui.parts.display.CODE, chip: true, own: [code_part.clone()] })
+                i = end + 1
+                plain_from = i
+                continue
+            }
+        }
+        // @mention matching longest known name
+        if b == '@' && spec.names.len() > 0 && rich_gap_before(text, i) {
+            if rich_match_name(text, i + 1, spec.names) is .Some(name) {
+                if i > plain_from { runs.push(Run { said: text[plain_from..i].clone(), part: base_id, own: [base.clone()] }) }
+                runs.push(Run { said: "@$name", part: raktui.parts.workspace.MENTION, chip: spec.chip_mentions, own: [mention_part.clone()] })
+                i = i + 1 + name.len()
+                plain_from = i
+                continue
+            }
+        }
+        // #channel token
+        if spec.channels && b == '#' && rich_gap_before(text, i) && i + 1 < text.len() && rich_chan_char(text.byte(i + 1)) {
+            let end = i + 1
+            while end < text.len() && rich_chan_char(text.byte(end)) { end += 1 }
+            if end > i + 1 {
+                if i > plain_from { runs.push(Run { said: text[plain_from..i].clone(), part: base_id, own: [base.clone()] }) }
+                runs.push(Run { said: text[i..end].clone(), part: raktui.parts.workspace.MENTION, chip: true, own: [channel_part.clone()] })
+                i = end
+                plain_from = i
+                continue
+            }
+        }
+        i += 1
+    }
+    if plain_from < text.len() {
+        runs.push(Run { said: text[plain_from..text.len()].clone(), part: base_id, own: [base.clone()] })
+    }
+    runs
+}
+
+/// Renders wrapped prose with automatic inline `@mention`, `#channel`, and `` `code` `` chips.
+pub fn rich_prose<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, text: str, spec: RichProseSpec) {
+    let base = t.text(spec.size).to_owned()
+    let runs = parse_rich_runs(t, text, spec)
+    rich(mut v, t, key, base, runs)
+}
+
+fn rich_gap_before(text: str, at: u64) -> bool {
+    if at == 0 { return true }
+    let prev = text.byte(at - 1)
+    prev == ' ' || prev == '\n' || prev == '\t' || prev == '(' || prev == '['
+}
+
+fn rich_chan_char(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+}
+
+fn rich_match_name(text: str, at: u64, names: [str]) -> Option<str> {
+    let best: Option<str> = .None
+    let rest = text[at..text.len()]
+    for n in names {
+        if n.len() == 0 || !rest.starts_with(n) || (best is .Some(b) && b.len() >= n.len()) { continue }
+        if rest.len() > n.len() {
+            let c = std.text.decode_char(rest, n.len()).c
+            if std.text.is_alphanumeric(c) || rest.byte(n.len()) == '_' { continue }
+        }
+        best = .Some(n.clone())
+    }
+    best
+}
