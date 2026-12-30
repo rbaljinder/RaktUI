@@ -28,7 +28,7 @@ Get this repository:
     git clone https://github.com/rbaljinder/RaktUI
     cd RaktUI
 
-Then Blood 0.0.23 and a C compiler:
+Then Blood 0.0.28 and a C compiler:
 
 - **Mac:** [install Blood](https://github.com/anomalyco/blood#install). Apple's own clang will do: `xcode-select --install` if you never had it.
 - **Linux:** `tools/linux.sh` installs all of it on Ubuntu 24.04. Elsewhere: Blood, clang 16 or newer, and
@@ -36,7 +36,7 @@ Then Blood 0.0.23 and a C compiler:
 - **Windows:** LLVM and Visual Studio's Build Tools, as [Blood's guide](https://github.com/anomalyco/blood/blob/main/docs/windows-bootstrap.md) says. The
   commands are the same but for `.exe` after the name of what they build. It is new here, and was only tried on GitHub's machines so far.
 
-If the shell does not find `blood` after that, it is in `~/.blood/bin`: `export PATH="$HOME/.blood/bin:$PATH"`. An older Blood gets 0.0.23 by itself in
+If the shell does not find `blood` after that, it is in `~/.blood/bin`: `export PATH="$HOME/.blood/bin:$PATH"`. An older Blood gets 0.0.28 by itself in
 this folder. Fetch what the library depends on, once:
 
     blood pkg fetch

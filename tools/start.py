@@ -27,7 +27,6 @@ RAKTUI = {
 # The same for an app on Blood's own toolkit.
 PLAIN = {"raktui": ("plain/raktui", "allow_ffi: true")}
 FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "window")
-LIVE = '    grants: [Grant { via: ["raktui.live", "raktui"], caps: [.Fs], allow_ffi: true }]\n'
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 
 
@@ -45,11 +44,8 @@ def toolchain(rev):
 def deps(text, rev, places):
     """The dependencies of an example, each with where it comes from."""
     out = []
-    live = '"raktui.live"' in text
     pin = f'{"tag" if rev.startswith("v") else "rev"}: "{rev}"'
     for name, more in re.findall(r'Dep \{ name: "([\w.]+)"(.*?) \},', text):
-        if live and name == "raktui":
-            continue
         if name not in places:
             out.append(f'        Dep {{ name: "{name}"{more} }},\n')
             continue
@@ -57,7 +53,7 @@ def deps(text, rev, places):
         caps = re.search(r"caps: \[.*?\]", more)
         words = [f'name: "{name}"', f'source: .Git {{ url: "{REPO}", {pin}, path: "{path}" }}', *([caps[0]] if caps else []), *allowed.split(", ", 1)]
         out.append("        Dep {\n" + "".join(f"            {w}\n" for w in words) + "        }\n")
-    return "\n    deps: [\n" + "".join(out) + "    ]\n" + (LIVE if live else "")
+    return "\n    deps: [\n" + "".join(out) + "    ]\n"
 
 
 def main():
@@ -89,24 +85,30 @@ def main():
 
     example = ROOT / ("plain" if want.example == "window" else "examples") / want.example
     to.mkdir(parents=True, exist_ok=True)
-    for file in sorted(example.glob("*.blood")):
+    files = [(file, file.name) for file in sorted(example.glob("*.blood"))]
+    entry_file = example / "app" / "main.blood"
+    if entry_file.exists():
+        files.append((entry_file, "entry.blood" if (example / "main.blood").exists() else "main.blood"))
+    for file, out_name in files:
         text = file.read_text()
-        if file.name == "package.blood":
+        if out_name == "package.blood":
             text = re.sub(r"\n    deps: \[\n.*?\n    \]\n", lambda _: deps(text, rev, PLAIN if want.example == "window" else RAKTUI), text, flags=re.S)
             text = re.sub(r"^///.*\n", "", text).replace(f'"{want.example}', f'"{name}')
+            if 'entry:' not in text:
+                text = text.replace(f'    name: "{name}"\n', f'    name: "{name}"\n    entry: "{name}.main"\n', 1)
             text = re.sub(r"\n}\s*$", lambda _: f"\n    {toolchain(rev)}\n}}\n", text)
         text = re.sub(rf"^namespace {want.example}\b", f"namespace {name}", text, flags=re.M)
-        if file.name.endswith("_tests.blood"):
+        if out_name.endswith("_tests.blood"):
             text = re.sub(rf"\b{want.example}\.", f"{name}.", text)
         text = re.sub(r'"assets", "(?:workshop|lumen)", "cobalt", \.Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}', text)
         text = re.sub(r'no_look\("(?:workshop|lumen)"', f'no_look("{want.look}"', text)
         if want.inside:
             # It is laid out in the reader's cache folder, and the environment says where that is.
             text = text.replace('raktui.Theme.load("assets", ', f"raktui.Theme.load({name}.carried.folder()?, ")
-            text = re.sub(r"(fn (?:main|show)\(\) -> u8 needs \{ )(?=std\.sys\.Fs)", r"\1std.sys.Env, ", text)
-            if file.name == "package.blood":
+            text = re.sub(r"(fn (?:main|run_main|show)\(\) -> u8 needs \{ )(?=std\.sys\.Fs)", r"\1std.sys.Env, ", text)
+            if out_name == "package.blood":
                 text = re.sub(r"^    caps: \[(?!\.Env)", "    caps: [.Env, ", text, flags=re.M)
-        (to / file.name).write_text(text)
+        (to / out_name).write_text(text)
     (to / ".gitignore").write_text(f"/.blood/\n/{name}\n")
     gather = ["carry.py", str(to), want.look] if want.inside else ["pack.py", str(to / "assets"), want.look]
     if subprocess.run([sys.executable, str(ROOT / "tools" / gather[0]), *gather[1:]], stdout=subprocess.DEVNULL).returncode:

@@ -1,0 +1,69 @@
+/// Four thousand orders in a window that only ever holds those near the ones in sight.
+///
+///     records [http://127.0.0.1:8123]      the window; its API is at that address
+///     records serve                        that API, from the file orders.db on port 8123
+///
+/// Open two windows on the API and what is changed in one shows in the other. Stop the API and go on changing things: they are sent
+/// once it is there again, be it after the window was closed and opened.
+namespace records
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, sql.Error, http.RouteConflict } {
+    let said = std.os.args().get(0) ?? ""
+    provide { std.tasks.PoolTasks, ui.WindowHost, http.DnsLookup } {
+        if said == "serve" {
+            provide { sql.sqlite.Open("orders.db", .{}) } {
+                provide { Orders.Sql(""), http.SseHub.Memory(http.SseHubConfig {}) } {
+                    provide { Orders.Told } { provide { OrdersApi.Served, OrdersApi.Http.App, ApiWithNews, http.WorkerLane.None, http.PipeLane.None, http.Ticker.None } { http.serve_exchange(8123u16)? } }
+                }
+            }
+            return 0u8
+        }
+        let api = if said.len() > 0 { said.clone() } else { "http://127.0.0.1:8123" }
+        let kept = std.sync.Shared.new_mutex<Vec<Order>>(made_up())
+        defer std.sync.Shared.release_mutex(move kept)
+        let t = raktui.Theme.load("assets", "workshop", "cobalt", .Light)?
+        provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), sql.sqlite.Open("orders.db", .{}) } {
+            let ask_db = std.sync.Channel.new<Want>(0)
+            let got_db = std.sync.Channel.new<Result<Got, str>>(0)
+            let gate = std.sync.Shared.new_mutex<u64>(0)
+            let out = 0u8
+            scope {
+                let db = fork {
+                    loop {
+                        let want = ask_db.recv() catch { _ => break }
+                        let res = if want.ask.is_here() {
+                            keep(want.from, want.ask)
+                        } else {
+                            provide { Orders.Sql("") } { work(want.ask) }
+                        }
+                        let _ = got_db.send(move res)
+                    }
+                }
+                out = raktui.live.run_told("Orders", 980.0, 680.0, move t, Screen.new(.Sqlite), Msg.Start, .Standard {}, { want => answer(want, kept, api, ask_db, got_db, gate) }, { ear => news(api) { move one => ear.say(move one) } }, { news => .Heard { news: news.clone() } })
+                ask_db.close()
+                db.join_ok()
+            }
+            ask_db.release()
+            got_db.release()
+            std.sync.Shared.release_mutex(move gate)
+            out
+        }
+    }
+}
+
+/// Does what is wanted at the source it is wanted of.
+fn answer(
+    want: Want, kept: std.sync.Shared<std.sync.Mutex<Vec<Order>>>, api: str,
+    ask_db: std.sync.Channel<Want>, got_db: std.sync.Channel<Result<Got, str>>, gate: std.sync.Shared<std.sync.Mutex<u64>>,
+) -> Result<Got, str> needs { http.Client } {
+    if want.ask.is_here() || want.from is .Sqlite {
+        return std.sync.Shared.with_mutex(gate) { mut _ =>
+            if ask_db.send(want.clone()) is .Ok(_) { got_db.recv() catch { _ => .Err("The database closed.") } } else { .Err("The database closed.") }
+        }
+    }
+    match want.from {
+        .Memory => provide { Orders.Memory(kept) } { work(want.ask) }
+        .Sqlite => .Err("Unreachable")
+        .Api => provide { http.Call.FromClient } { provide { Orders.Http(api) } { work(want.ask) } }
+    }
+}

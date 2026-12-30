@@ -2,12 +2,12 @@
 // updates. Pressing one presses the control it stands for. The browser finds words in it too, and marks them over the pixels.
 
 const ROLES = [
-  'group', 'grid', 'group', 'list', 'listitem', 'heading', null, 'button', 'textbox', 'switch', 'dialog', 'group', null,
+  'group', 'grid', 'group', 'list', 'listitem', 'heading', null, 'button', 'textbox', 'switch', 'dialog', 'group', 'radio', 'img', null,
   'tab', 'tablist', 'menu', 'menuitem',
   'checkbox', 'radio', 'radiogroup', 'slider', 'combobox', 'listbox', 'option', 'progressbar', 'alert', 'status', 'navigation', 'main', 'tabpanel', 'tree', 'treeitem',
 ]
-const LABEL = 6, SWITCH = 9, BUTTON = 7, DIALOG = 10, FIELD = 8, LINK = 12, TAB = 13, ENTRY = 16
-const CHECKBOX = 17, RADIO = 18, SLIDER = 20, OPTION = 23, PROGRESS = 24, TREEITEM = 31
+const LABEL = 6, SWITCH = 9, BUTTON = 7, DIALOG = 10, FIELD = 8, RADIO_BUTTON = 12, LINK = 14, TAB = 15, ENTRY = 18
+const CHECKBOX = 19, RADIO = 20, SLIDER = 22, OPTION = 25, PROGRESS = 26, TREEITEM = 33
 const CHECKED = 1, EXPANDED = 2, SELECTED = 4, DISABLED = 8, SELECTABLE = 16, READ_ONLY = 32, FOLDED = 64
 
 let trees = 0, pen = null
@@ -90,7 +90,7 @@ export function reader(into, field, act) {
       }
       if (to !== null) set(e, 'href', to)
       const chosen = !!(flags & (CHECKED | SELECTED))
-      const checkable = role === SWITCH || role === CHECKBOX || role === RADIO
+      const checkable = role === SWITCH || role === RADIO_BUTTON || role === CHECKBOX || role === RADIO
       const valued = role === SLIDER || role === PROGRESS
       // A box nobody named only holds others together. A link that leads nowhere the browser knows is still one.
       set(e, 'role', role === 0 && !label && !value ? null : role === LINK ? (to === null ? 'link' : null) : role === ENTRY && flags & CHECKED ? 'menuitemcheckbox' : ROLES[role] ?? null)
