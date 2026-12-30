@@ -86,7 +86,7 @@ raktui.app_screen(mut v, t, "app") { u =>
 - **Navigation & overlays**: `u.shell`, `u.nav_item`, `u.breadcrumbs`, `u.segmented` (with `frosted: true` for textured heroes), `u.tabs`, `u.dialog`, `u.drawer`, `u.confirm`, `u.toast_bar`.
 - **Async data & state**: `u.async_view` (`raktui.AsyncData<T>`), `u.remote` (`raktui.Remote<T>`), `u.outbox_banner` (`raktui.Outbox<T>`), `u.banner_error`, `u.skeleton_panel`, `u.empty`.
 - **Tables, charts & content**: `u.table`, `u.table_select`, `u.filter_bar`, `u.search`, `u.chip`, `u.avatar`, `u.bar_chart`, `u.sparkline`, `u.markdown`, `u.kpis`, `u.kpi`, `u.meter`, `u.kv`, `u.code`, `u.callout`.
-- **Data workbench & Pro-Studio**: `u.code_editor`, `u.json_editor`, `u.json_view`, `u.tree`, `u.result_grid`, `u.data_table`, `u.command_palette`, `u.dock`, `u.node_graph`, `u.kanban`, `u.timeline`, `u.property_grid`, `u.tree_table`, `u.log_stream`.
+- **Data & studio workbench**: `u.code_editor`, `u.json_editor`, `u.json_view`, `u.tree`, `u.result_grid`, `u.data_table`, `u.command_palette`, `u.dock`, `u.node_graph`, `u.kanban`, `u.timeline`, `u.property_grid`, `u.tree_table`, `u.log_stream`.
 
 See Bloodpanel stories `layout/dsl`, `workspace/studio-dsl`, and `forms/dsl` to interact with the scoped builders live.
 
