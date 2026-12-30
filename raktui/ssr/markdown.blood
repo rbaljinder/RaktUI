@@ -1,4 +1,6 @@
-/// Markdown + GFM rendering (`pkg/md`), 13-language syntax highlighting (`pkg/syntax`),
+/// Markdown + GFM rendering (`pkg/md`), YAML frontmatter parsing, reading-time estimation,
+/// 13-language syntax highlighting (`pkg/syntax`) with Copy buttons, GitHub admonitions,
+/// heading anchor links, inline `.rakt` -> HTML5/SVG compilation, inline Mermaid -> SVG diagrams,
 /// and automatic heading Table of Contents extraction for public docs and blogs.
 namespace raktui.ssr
 
@@ -10,10 +12,127 @@ pub struct TocEntry {
     pub title: str
 }
 
+/// Parsed YAML frontmatter metadata from the top of a Markdown article or docs page.
+@derive(Eq, Show)
+pub struct Frontmatter {
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub date: str = ""
+    pub author: str = ""
+    pub author_role: str = ""
+    pub author_initials: str = ""
+    pub summary: str = ""
+    pub cover: str = ""
+    pub cover_alt: str = ""
+    pub cover_caption: str = ""
+    pub category: str = ""
+    pub tags: Vec<str> = []
+    pub draft: bool = false
+}
+
 /// Rendered Markdown HTML paired with its extracted heading Table of Contents.
 pub struct MarkdownDoc {
     pub html: html.Html
     pub toc: Vec<TocEntry> = []
+}
+
+/// Full publication article rendered from Markdown with YAML frontmatter, TOC, and reading time.
+pub struct ArticleDoc {
+    pub frontmatter: Frontmatter
+    pub html: html.Html
+    pub toc: Vec<TocEntry> = []
+    pub read_minutes: u64 = 1
+}
+
+fn unquote_yaml(raw: str) -> str {
+    let s = raw.trim()
+    if s.len() >= 2 {
+        let a = s.byte(0)
+        let b = s.byte(s.len() - 1)
+        if (a == '"' && b == '"') || (a == '\'' && b == '\'') {
+            return s[1..s.len() - 1].clone()
+        }
+    }
+    s.clone()
+}
+
+fn parse_yaml_list(raw: str) -> Vec<str> {
+    let s = raw.trim()
+    let inner = if s.starts_with("[") && s.ends_with("]") && s.len() >= 2 {
+        s[1..s.len() - 1].clone()
+    } else {
+        s.clone()
+    }
+    let out: Vec<str> = []
+    for part in inner.split(",") {
+        let v = unquote_yaml(part)
+        if v.len() > 0 { out.push(v) }
+    }
+    out
+}
+
+/// Parses optional leading `---` YAML frontmatter from `source`, returning `(Frontmatter, markdown_body)`.
+pub fn parse_frontmatter(source: str) -> (Frontmatter, str) {
+    let fm = Frontmatter {}
+    if !source.starts_with("---\n") && !source.starts_with("---\r\n") {
+        return (fm, source.clone())
+    }
+    let body_start: u64 = if source.starts_with("---\r\n") { 5 } else { 4 }
+    let end_opt = find_sub(source, "\n---\n", body_start)
+    let end_opt2: Option<(u64, u64)> = match end_opt {
+        .Some(p) => .Some((p, p + 5))
+        .None => match find_sub(source, "\n---\r\n", body_start) {
+            .Some(p) => .Some((p, p + 6))
+            .None => .None
+        }
+    }
+    let .Some((fm_end, rest_start)) = end_opt2 else {
+        return (fm, source.clone())
+    }
+    let header = source[body_start..fm_end].clone()
+    let rest = source[rest_start..source.len()].clone()
+    for line in header.split("\n") {
+        let t = line.trim()
+        if t.len() == 0 || t.starts_with("#") { continue }
+        let .Some(colon) = find_sub(t, ":", 0) else { continue }
+        let key = t[0..colon].trim()
+        let val = t[colon + 1..t.len()].trim()
+        match key {
+            "title" => fm.title = unquote_yaml(val)
+            "subtitle" => fm.subtitle = unquote_yaml(val)
+            "date" => fm.date = unquote_yaml(val)
+            "author" => fm.author = unquote_yaml(val)
+            "author_role" => fm.author_role = unquote_yaml(val)
+            "author_initials" => fm.author_initials = unquote_yaml(val)
+            "summary" => fm.summary = unquote_yaml(val)
+            "cover" => fm.cover = unquote_yaml(val)
+            "cover_alt" => fm.cover_alt = unquote_yaml(val)
+            "cover_caption" => fm.cover_caption = unquote_yaml(val)
+            "category" => fm.category = unquote_yaml(val)
+            "tags" => fm.tags = parse_yaml_list(val)
+            "draft" => fm.draft = unquote_yaml(val) == "true"
+            _ => ()
+        }
+    }
+    (fm, rest)
+}
+
+/// Estimates reading time in whole minutes (at ~220 words/minute, minimum 1).
+pub fn estimate_reading_minutes(text: str) -> u64 {
+    let words: u64 = 0
+    let in_word = false
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let ws = b == ' ' || b == '\n' || b == '\r' || b == '\t'
+        if ws {
+            in_word = false
+        } else if !in_word {
+            words += 1
+            in_word = true
+        }
+    }
+    let mins = (words + 180) / 220
+    if mins == 0 { 1 } else { mins }
 }
 
 fn syntax_class(tone: syntax.Tone) -> str {
@@ -96,12 +215,18 @@ fn find_sub(hay: str, needle: str, from: u64) -> Option<u64> {
 fn strip_html_tags(s: str) -> str {
     let out = ""
     let in_tag = false
+    let start: u64 = 0
     for i in 0..s.len() {
         let b = s.byte(i)
-        if b == '<' { in_tag = true }
-        else if b == '>' { in_tag = false }
-        else if !in_tag { out.push_byte(b) }
+        if b == '<' {
+            if !in_tag && i > start { out.push(s[start..i]) }
+            in_tag = true
+        } else if b == '>' {
+            in_tag = false
+            start = i + 1
+        }
     }
+    if !in_tag && start < s.len() { out.push(s[start..s.len()]) }
     html.decode_entities(out)
 }
 
@@ -132,6 +257,298 @@ pub fn extract_toc(rendered_html: str) -> Vec<TocEntry> {
     out
 }
 
+fn add_heading_anchors(raw_html: str) -> str {
+    let out = ""
+    out.reserve(raw_html.len() + 256)
+    let pos: u64 = 0
+    while pos < raw_html.len() {
+        let next2 = find_sub(raw_html, "<h2 id=\"", pos)
+        let next3 = find_sub(raw_html, "<h3 id=\"", pos)
+        let (start, close_tag) = match (next2, next3) {
+            (.Some(a), .Some(b)) => if a <= b { (a, "</h2>") } else { (b, "</h3>") }
+            (.Some(a), .None) => (a, "</h2>")
+            (.None, .Some(b)) => (b, "</h3>")
+            (.None, .None) => {
+                out.push(raw_html[pos..raw_html.len()])
+                break
+            }
+        }
+        let id_start = start + 8
+        let .Some(id_end) = find_sub(raw_html, "\"", id_start) else {
+            out.push(raw_html[pos..raw_html.len()])
+            break
+        }
+        let .Some(close_pos) = find_sub(raw_html, close_tag, id_end) else {
+            out.push(raw_html[pos..raw_html.len()])
+            break
+        }
+        let id = raw_html[id_start..id_end].clone()
+        out.push(raw_html[pos..close_pos])
+        let anchor = build_html({ mut h =>
+            h.el_text("a", html.Attrs.new().class("rkt-heading-anchor").set("href", "#$id").aria("label", "Permalink"), "#")
+        })
+        out.push(anchor.as_str())
+        out.push(close_tag)
+        pos = close_pos + close_tag.len()
+    }
+    out
+}
+
+fn upgrade_admonitions(raw_html: str) -> str {
+    let out = ""
+    out.reserve(raw_html.len() + 128)
+    let pos: u64 = 0
+    let open_bq = "<blockquote>\n<p>[!"
+    let open_bq2 = "<blockquote><p>[!"
+    while pos < raw_html.len() {
+        let hit1 = find_sub(raw_html, open_bq, pos)
+        let hit2 = find_sub(raw_html, open_bq2, pos)
+        let (start, prefix_len) = match (hit1, hit2) {
+            (.Some(a), .Some(b)) => if a <= b { (a, open_bq.len()) } else { (b, open_bq2.len()) }
+            (.Some(a), .None) => (a, open_bq.len())
+            (.None, .Some(b)) => (b, open_bq2.len())
+            (.None, .None) => {
+                out.push(raw_html[pos..raw_html.len()])
+                break
+            }
+        }
+        out.push(raw_html[pos..start])
+        let kind_start = start + prefix_len
+        let .Some(kind_end) = find_sub(raw_html, "]", kind_start) else {
+            out.push(raw_html[start..raw_html.len()])
+            break
+        }
+        let .Some(bq_end) = find_sub(raw_html, "</blockquote>", kind_end) else {
+            out.push(raw_html[start..raw_html.len()])
+            break
+        }
+        let kind = raw_html[kind_start..kind_end].trim()
+        let (title, tone_cls) = match kind {
+            "TIP" => ("Tip", "rkt-tone-good")
+            "IMPORTANT" => ("Important", "rkt-tone-accent")
+            "WARNING" => ("Warning", "rkt-tone-warning")
+            "CAUTION" => ("Caution", "rkt-tone-critical")
+            _ => ("Note", "rkt-tone-info")
+        }
+        let body_start = kind_end + 1
+        let inner = raw_html[body_start..bq_end].trim()
+        let cleaned = if inner.starts_with("<br>") {
+            inner[4..inner.len()].trim().clone()
+        } else if inner.starts_with("<br />") {
+            inner[6..inner.len()].trim().clone()
+        } else {
+            inner.clone()
+        }
+        let body_html = if cleaned.starts_with("</p>") {
+            cleaned[4..cleaned.len()].trim().clone()
+        } else {
+            "<p>$cleaned"
+        }
+        out.push("<aside class=\"rkt-callout ")
+        out.push(tone_cls)
+        out.push("\" role=\"note\"><div class=\"rkt-callout-title\">")
+        out.push(title)
+        out.push("</div><div class=\"rkt-callout-body\">")
+        out.push(body_html)
+        out.push("</div></aside>")
+        pos = bq_end + 13
+    }
+    out
+}
+
+struct MermaidNode {
+    id: str
+    label: str
+}
+
+struct MermaidEdge {
+    from_idx: u64
+    to_idx: u64
+    label: str
+}
+
+fn parse_mermaid_node_token(raw: str) -> (str, str) {
+    let s = raw.trim()
+    let open_b = find_sub(s, "[", 0)
+    let open_p = find_sub(s, "(", 0)
+    let open_c = find_sub(s, "{", 0)
+    let best: Option<(u64, str)> = .None
+    if open_b is .Some(p) { best = .Some((p, "]")) }
+    if open_p is .Some(p) {
+        match best {
+            .Some((bp, _)) => if p < bp { best = .Some((p, ")")) }
+            .None => best = .Some((p, ")"))
+        }
+    }
+    if open_c is .Some(p) {
+        match best {
+            .Some((bp, _)) => if p < bp { best = .Some((p, "}")) }
+            .None => best = .Some((p, "}"))
+        }
+    }
+    if best is .Some((pos, close_ch)) {
+        let id = s[0..pos].trim().clone()
+        let end_p = find_sub(s, close_ch, pos + 1)
+        let inner = match end_p {
+            .Some(e) => s[pos + 1..e].trim().clone()
+            .None => s[pos + 1..s.len()].trim().clone()
+        }
+        let cleaned = unquote_yaml(inner)
+        let final_id = if id.len() > 0 { id } else { cleaned.clone() }
+        let final_lbl = if cleaned.len() > 0 { cleaned } else { final_id.clone() }
+        return (final_id, final_lbl)
+    }
+    let clean = unquote_yaml(s)
+    (clean.clone(), clean)
+}
+
+fn upsert_mermaid_node(mut nodes: Vec<MermaidNode>, id: str, label: str) -> u64 {
+    for i in 0..nodes.len() {
+        if nodes[i].id == id {
+            if label.len() > nodes[i].label.len() { nodes[i].label = label.clone() }
+            return i
+        }
+    }
+    let idx = nodes.len()
+    nodes.push(MermaidNode { id: id.clone(), label: label.clone() })
+    idx
+}
+
+fn svg_esc(s: str) -> str {
+    let out = ""
+    out.reserve(s.len())
+    let start: u64 = 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let rep = if b == '&' { "&amp;" }
+            else if b == '<' { "&lt;" }
+            else if b == '>' { "&gt;" }
+            else if b == '"' { "&quot;" }
+            else { "" }
+        if rep.len() > 0 {
+            if i > start { out.push(s[start..i]) }
+            out.push(rep)
+            start = i + 1
+        }
+    }
+    if start < s.len() { out.push(s[start..s.len()]) }
+    out
+}
+
+/// Renders a Mermaid flowchart (`flowchart LR`/`TD` or `graph LR`/`TD`) into a theme-aware
+/// inline SVG diagram with zero client JavaScript.
+pub fn render_mermaid_svg(source: str) -> html.Html {
+    let horizontal = true
+    let nodes: Vec<MermaidNode> = []
+    let edges: Vec<MermaidEdge> = []
+    for raw_line in source.split("\n") {
+        let line = raw_line.trim()
+        if line.len() == 0 || line.starts_with("%%") { continue }
+        if line.starts_with("flowchart ") || line.starts_with("graph ") {
+            if line.contains("TD") || line.contains("TB") { horizontal = false }
+            else { horizontal = true }
+            continue
+        }
+        if find_sub(line, "-->", 0) is .Some(arrow) {
+            let lhs = line[0..arrow].trim()
+            let rhs_raw = line[arrow + 3..line.len()].trim()
+            let edge_lbl = ""
+            let rhs = rhs_raw.clone()
+            if rhs_raw.starts_with("|") {
+                if find_sub(rhs_raw, "|", 1) is .Some(end_lbl) {
+                    edge_lbl = rhs_raw[1..end_lbl].trim().clone()
+                    rhs = rhs_raw[end_lbl + 1..rhs_raw.len()].trim().clone()
+                }
+            }
+            let (lid, llbl) = parse_mermaid_node_token(lhs)
+            let (rid, rlbl) = parse_mermaid_node_token(rhs)
+            if lid.len() > 0 && rid.len() > 0 {
+                let fi = upsert_mermaid_node(mut nodes, lid, llbl)
+                let ti = upsert_mermaid_node(mut nodes, rid, rlbl)
+                edges.push(MermaidEdge { from_idx: fi, to_idx: ti, label: edge_lbl })
+            }
+        }
+    }
+    if nodes.is_empty() {
+        return build_html({ mut h =>
+            h.code_block("Mermaid", "mermaid", source)
+        })
+    }
+    let count = nodes.len()
+    let box_h: u64 = 52
+    let gap: u64 = 48
+    let pad: u64 = 24
+    let widths: Vec<u64> = []
+    let xs: Vec<u64> = []
+    let cur_x: u64 = pad
+    let max_w: u64 = 168
+    for i in 0..count {
+        let est = nodes[i].label.len() * 8 + 40
+        let w = if est < 156 { 156u64 } else { est }
+        if w > max_w { max_w = w }
+        widths.push(w)
+        xs.push(cur_x)
+        cur_x += w + gap
+    }
+    let svg_w: u64 = if horizontal { cur_x - gap + pad } else { max_w + pad * 2 + 80 }
+    let svg_h: u64 = if horizontal { 132 } else { pad * 2 + count * box_h + (count - 1) * gap }
+
+    let svg = "<figure class=\"rkt-diagram-frame\"><svg class=\"rkt-diagram-svg\" viewBox=\"0 0 $svg_w $svg_h\" width=\"$svg_w\" height=\"$svg_h\" role=\"img\" aria-label=\"Architecture diagram\">"
+    svg.push("<defs><marker id=\"rkt-arrow\" viewBox=\"0 0 10 10\" refX=\"9\" refY=\"5\" markerWidth=\"7\" markerHeight=\"7\" orient=\"auto-start-reverse\"><path d=\"M 0 1 L 10 5 L 0 9 z\" fill=\"var(--rkt-line-strong)\"/></marker></defs>")
+
+    for e in edges {
+        if horizontal {
+            let x1 = xs[e.from_idx] + widths[e.from_idx]
+            let y1 = svg_h / 2
+            let x2 = xs[e.to_idx]
+            let y2 = svg_h / 2
+            if e.to_idx == e.from_idx + 1 {
+                svg.push("<line x1=\"$x1\" y1=\"$y1\" x2=\"$x2\" y2=\"$y2\" stroke=\"var(--rkt-line-strong)\" stroke-width=\"1.6\" marker-end=\"url(#rkt-arrow)\"/>")
+                if e.label.len() > 0 {
+                    let mx = (x1 + x2) / 2
+                    let my = y1 - 10
+                    svg.push("<text x=\"$mx\" y=\"$my\" text-anchor=\"middle\" font-size=\"11\" fill=\"var(--rkt-muted)\" font-family=\"var(--rkt-font-sans)\">")
+                    svg.push(svg_esc(e.label))
+                    svg.push("</text>")
+                }
+            } else {
+                let sx = xs[e.from_idx] + widths[e.from_idx] / 2
+                let ex = xs[e.to_idx] + widths[e.to_idx] / 2
+                let sy = svg_h / 2 + box_h / 2
+                let cy = svg_h - 8
+                svg.push("<path d=\"M $sx $sy Q ${(sx + ex) / 2} $cy $ex $sy\" fill=\"none\" stroke=\"var(--rkt-accent)\" stroke-width=\"1.5\" stroke-dasharray=\"4 3\" marker-end=\"url(#rkt-arrow)\"/>")
+            }
+        } else {
+            let cx = svg_w / 2
+            let y1 = pad + e.from_idx * (box_h + gap) + box_h
+            let y2 = pad + e.to_idx * (box_h + gap)
+            svg.push("<line x1=\"$cx\" y1=\"$y1\" x2=\"$cx\" y2=\"$y2\" stroke=\"var(--rkt-line-strong)\" stroke-width=\"1.6\" marker-end=\"url(#rkt-arrow)\"/>")
+            if e.label.len() > 0 {
+                let my = (y1 + y2) / 2 + 4
+                svg.push("<text x=\"${cx + 12}\" y=\"$my\" font-size=\"11\" fill=\"var(--rkt-muted)\" font-family=\"var(--rkt-font-sans)\">")
+                svg.push(svg_esc(e.label))
+                svg.push("</text>")
+            }
+        }
+    }
+
+    for i in 0..count {
+        let bw = widths[i]
+        let bx: u64 = if horizontal { xs[i] } else { (svg_w - bw) / 2 }
+        let by: u64 = if horizontal { (svg_h - box_h) / 2 } else { pad + i * (box_h + gap) }
+        let accent_stroke = if i == 0 || i + 1 == count { "var(--rkt-accent)" } else { "var(--rkt-line-strong)" }
+        let fill_col = if i == 0 { "var(--rkt-accent-soft)" } else { "var(--rkt-raised)" }
+        svg.push("<rect x=\"$bx\" y=\"$by\" width=\"$bw\" height=\"$box_h\" rx=\"8\" fill=\"$fill_col\" stroke=\"$accent_stroke\" stroke-width=\"1.4\"/>")
+        let tx = bx + bw / 2
+        let ty = by + box_h / 2 + 5
+        svg.push("<text x=\"$tx\" y=\"$ty\" text-anchor=\"middle\" font-size=\"13\" font-weight=\"600\" fill=\"var(--rkt-ink)\" font-family=\"var(--rkt-font-sans)\">")
+        svg.push(svg_esc(nodes[i].label))
+        svg.push("</text>")
+    }
+    svg.push("</svg></figure>")
+    html.Html.raw_trusted(move svg)
+}
+
 fn highlight_markdown_fences(raw_html: str) -> str {
     let out = ""
     out.reserve(raw_html.len() + 256)
@@ -155,34 +572,59 @@ fn highlight_markdown_fences(raw_html: str) -> str {
         let lang = raw_html[lang_start..lang_end].clone()
         let escaped_code = raw_html[lang_end + 2..code_end].clone()
         let decoded = html.decode_entities(escaped_code)
-        let highlighted = highlight_code_html(lang, decoded)
-        let block = build_html({ mut h =>
-            h.el("div", html.Attrs.new().class("rkt-code-wrap"), { mut h =>
-                h.el("div", html.Attrs.new().class("rkt-code-head"), { mut h =>
-                    h.el_text("span", html.Attrs.new(), lang)
-                })
-                h.el("pre", html.Attrs.new().class("rkt-pre"), { mut h =>
-                    h.el("code", html.Attrs.new().class("language-$lang"), { mut h =>
-                        h.raw_html(highlighted)
+        if lang == "rakt" {
+            let compiled = render_rakt_html(decoded)
+            out.push(compiled.as_str())
+        } else if lang == "mermaid" {
+            let svg = render_mermaid_svg(decoded)
+            out.push(svg.as_str())
+        } else {
+            let highlighted = highlight_code_html(lang, decoded)
+            let block = build_html({ mut h =>
+                h.el("div", html.Attrs.new().class("rkt-code-wrap"), { mut h =>
+                    h.el("div", html.Attrs.new().class("rkt-code-head"), { mut h =>
+                        h.el_text("span", html.Attrs.new(), lang)
+                        h.el_text("button", html.Attrs.new().set("type", "button").class("rkt-copy-btn").data("rkt-copy", "1"), "Copy")
+                    })
+                    h.el("pre", html.Attrs.new().class("rkt-pre"), { mut h =>
+                        h.el("code", html.Attrs.new().class("language-$lang"), { mut h =>
+                            h.raw_html(highlighted)
+                        })
                     })
                 })
             })
-        })
-        out.push(block.as_str())
+            out.push(block.as_str())
+        }
         pos = code_end + 13
     }
     out
 }
 
 /// Renders Markdown/GFM `source` into XSS-safe semantic HTML with syntax-highlighted fenced
-/// code blocks and an automatically extracted Table of Contents.
+/// code blocks (with Copy buttons), inline `.rakt` and Mermaid SVG diagrams, admonitions,
+/// heading permalink anchors, and an automatically extracted Table of Contents.
 pub fn render_markdown(source: str) -> MarkdownDoc {
     let raw = md.to_html(source)
     let toc = extract_toc(raw)
-    let enhanced = highlight_markdown_fences(raw)
+    let with_fences = highlight_markdown_fences(raw)
+    let with_adm = upgrade_admonitions(with_fences)
+    let enhanced = add_heading_anchors(with_adm)
     MarkdownDoc {
         html: html.Html.raw_trusted(move enhanced),
         toc,
+    }
+}
+
+/// Parses optional YAML frontmatter + renders the Markdown body, returning metadata, HTML, TOC, and reading time.
+pub fn render_article(source: str) -> ArticleDoc {
+    let (fm, body) = parse_frontmatter(source)
+    let mins = estimate_reading_minutes(body)
+    let doc = render_markdown(body)
+    ArticleDoc {
+        frontmatter: fm,
+        html: doc.html,
+        toc: doc.toc,
+        read_minutes: mins,
     }
 }
 

@@ -8,13 +8,17 @@
     python3 tools/start.py ../my-app --from studio         a reactive multi-pane studio workbench (dock, node graph, inspector, tree, timeline, logs)
     python3 tools/start.py ../my-app --from window         a window of the app's own, on Blood's own toolkit: docs/toolkit.md
     python3 tools/start.py ../my-app --from figures        a chart, a table and an answer from a model
+    python3 tools/start.py ../my-site --from site          a full-stack SSR + SSG site with RaktUI Theme CSS & WASM islands
+    python3 tools/start.py ../my-blog --from blog          an editorial publication/blog with frontmatter Markdown, Mermaid SVG, RSS/Atom & SSG
+    python3 tools/start.py ../my-docs --from docs          a SaaS landing page, 3-column docs portal (Cmd+K search + TOC) & changelog
+    python3 tools/start.py ../my-shop --from storefront    a sleek editorial SSR storefront with cart drawer & GPU WASM configurator
     python3 tools/start.py ../my-app --look ichor --dark
     python3 tools/start.py ../my-app --inside              the look in the program itself, which then needs nothing beside it
 
 It copies one of `examples/`, names it after the folder, and gathers the look it wears, in a folder `assets` or in `carried.blood`. The app gets RaktUI from GitHub, at the
 commit this folder is at or the one `--at` names, so it can go anywhere.
 """
-import argparse, pathlib, re, subprocess, sys
+import argparse, pathlib, re, shutil, subprocess, sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 REPO = "https://github.com/rbaljinder/RaktUI"
@@ -27,7 +31,9 @@ RAKTUI = {
 }
 # The same for an app on Blood's own toolkit.
 PLAIN = {"raktui": ("plain/raktui", "allow_ffi: true")}
-FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "site", "window")
+FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "site", "blog", "docs", "storefront", "window")
+SSR_EXAMPLES = {"site", "blog", "docs", "storefront"}
+SRC_MAP = {"site": "ssr_site", "blog": "journal", "docs": "docs_portal", "storefront": "storefront"}
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 HTTP_GRANTS = """    grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
@@ -91,7 +97,8 @@ def main():
         sys.exit(f"{want.look} has no palette {palette}. It has {', '.join(palettes)}, and takes any colour such as '#2d4fd6'.")
     rev = want.at or commit()
 
-    src_dir = "ssr_site" if want.example == "site" else want.example
+    is_ssr = want.example in SSR_EXAMPLES
+    src_dir = SRC_MAP.get(want.example, want.example)
     example = ROOT / ("plain" if want.example == "window" else "examples") / src_dir
     to.mkdir(parents=True, exist_ok=True)
     files = [(file, file.name) for file in sorted(example.glob("*.blood"))]
@@ -105,14 +112,14 @@ def main():
             text = re.sub(r"^///.*\n", "", text).replace(f'"{src_dir}', f'"{name}')
             if 'entry:' not in text:
                 text = text.replace(f'    name: "{name}"\n', f'    name: "{name}"\n    entry: "{name}.main"\n', 1)
-            extra = HTTP_GRANTS if want.example == "site" else ""
+            extra = HTTP_GRANTS if is_ssr else ""
             text = re.sub(r"\n}\s*$", lambda _: f"\n{extra}    {toolchain(rev)}\n}}\n", text)
         text = re.sub(rf"^namespace {src_dir}\b", f"namespace {name}", text, flags=re.M)
         if out_name.endswith("_tests.blood"):
             text = re.sub(rf"\b{src_dir}\.", f"{name}.", text)
         text = re.sub(r'"assets", "(?:workshop|lumen)", "cobalt", \.Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}', text)
         text = re.sub(r'no_look\("(?:workshop|lumen)"', f'no_look("{want.look}"', text)
-        if want.inside and want.example != "site":
+        if want.inside and not is_ssr:
             # It is laid out in the reader's cache folder, and the environment says where that is.
             text = text.replace('raktui.Theme.load("assets", ', f"raktui.Theme.load({name}.carried.folder()?, ")
             text = re.sub(r"(fn (?:main|run_main|show)\(\) -> u8 needs \{ )(?=std\.sys\.Fs)", r"\1std.sys.Env, ", text)
@@ -120,17 +127,22 @@ def main():
                 text = re.sub(r"^    caps: \[(?!\.Env)", "    caps: [.Env, ", text, flags=re.M)
         (to / out_name).write_text(text)
     (to / ".gitignore").write_text(f"/.blood/\n/{name}\n")
-    gather = ["carry.py", str(to), want.look] if (want.inside and want.example != "site") else ["pack.py", str(to / "assets"), want.look]
+    gather = ["carry.py", str(to), want.look] if (want.inside and not is_ssr) else ["pack.py", str(to / "assets"), want.look]
     if subprocess.run([sys.executable, str(ROOT / "tools" / gather[0]), *gather[1:]], stdout=subprocess.DEVNULL).returncode:
         sys.exit(1)
+    if (example / "assets").is_dir():
+        for asset in (example / "assets").iterdir():
+            if asset.is_file():
+                shutil.copy2(asset, to / "assets" / asset.name)
 
     try:
         locked = subprocess.run(["blood", "pkg", "lock"], cwd=to).returncode == 0
     except FileNotFoundError:
         locked = False
         print("There is no `blood` on the path. README.md says under \"Try it\" how to get it, and where it lies once installed.")
-    if want.example == "site":
-        print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name} --port 8080\n    ./{name} --build ./dist\n")
+    if is_ssr:
+        extra_build = f"\n    ./{name} --build ./dist" if want.example != "storefront" else ""
+        print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name} --port 8080{extra_build}\n")
     else:
         print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name}\n" + ("" if want.example == "window" else f"\nIn a browser, from RaktUI's folder: python3 tools/page.py {want.folder}\n"))
 
