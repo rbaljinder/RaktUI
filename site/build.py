@@ -30,6 +30,7 @@ subprocess.run([str(bin_path), '--build', str(out)], cwd=root, check=True)
 (out / '_headers').write_text(
     '/pictures/*\n  Cache-Control: public, max-age=86400\n'
     '/docs/pictures/*\n  Cache-Control: public, max-age=86400\n'
+    '/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n'
     '/styles/*\n  Cache-Control: public, max-age=3600\n'
     '/og/*\n  Cache-Control: public, max-age=86400\n'
     '/app/assets/fonts/*.woff2\n  Cache-Control: public, max-age=31536000, immutable\n'
