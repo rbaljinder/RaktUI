@@ -81,13 +81,23 @@ fn page_head(title: str, desc: str, path: str, look: str) -> raktui.ssr.PageHead
     }
 }
 
-fn site_shell(active: str, look: str, content: html.Html) -> html.Html {
+fn session_cfg() -> raktui.ssr.SessionConfig {
+    raktui.ssr.SessionConfig {
+        cookie_name: "rkt_session"
+        secret: "raktui-ssr-demo-session-key-change-in-prod"
+        max_age_s: 86400u64
+        secure: false
+    }
+}
+
+fn site_shell(active: str, look: str, content: html.Html, user: Option<str> = .None) -> html.Html {
     let clean = sanitize_look(look)
     let look_q = if clean == "lumen" { "" } else { "?look=$clean" }
     let links: Vec<raktui.ssr.NavLink> = [
         raktui.ssr.NavLink { label: "Overview", href: "/$look_q", current: active == "home" },
         raktui.ssr.NavLink { label: "Components", href: "/components$look_q", current: active == "components" },
         raktui.ssr.NavLink { label: "Docs", href: "/docs$look_q", current: active == "docs" },
+        raktui.ssr.NavLink { label: if user is .Some(_) { "Account" } else { "Sign in" }, href: if user is .Some(_) { "/account$look_q" } else { "/login$look_q" }, current: active == "account" || active == "login" },
     ]
     let looks = ["lumen", "brimstone", "ichor", "vein", "parlor"]
     raktui.ssr.build_html({ mut h =>
@@ -95,6 +105,8 @@ fn site_shell(active: str, look: str, content: html.Html) -> html.Html {
             for l in looks {
                 let target_href = if active == "components" { "/components?look=$l" }
                     else if active == "docs" { "/docs?look=$l" }
+                    else if active == "login" { "/login?look=$l" }
+                    else if active == "account" { "/account?look=$l" }
                     else { "/?look=$l" }
                 let a = html.Attrs.new().aria("pressed", if l == clean { "true" } else { "false" })
                 h.link_button(l, target_href, .Ghost, true, a)
@@ -213,14 +225,26 @@ fn home_content(look: str, cycle: str, newsletter_msg: Option<(str, raktui.Tone)
             }
         )
 
-        // KPI stat strip
+        // KPI stat strip + live SSE status banner
         h.section("", false, true, { mut h =>
             h.container(false, { mut h =>
-                h.grid(4, { mut h =>
-                    h.stat_card("Client Framework", "0 KB", "Pure semantic HTML5", .Good)
-                    h.stat_card("Live Partial Shim", "~3 KB", "Optional progressive JS", .Good)
-                    h.stat_card("RaktUI Looks", "24", "Live CSS custom properties", .Accent)
-                    h.stat_card("Deploy Modes", "SSR + SSG", "Live binary or static dist/", .Info)
+                h.stack("", { mut h =>
+                    h.grid(4, { mut h =>
+                        h.stat_card("Client Framework", "0 KB", "Pure semantic HTML5", .Good)
+                        h.stat_card("Live Partial Shim", "~4 KB", "Optional progressive JS", .Good)
+                        h.stat_card("RaktUI Looks", "24", "Live CSS custom properties", .Accent)
+                        h.stat_card("Deploy Modes", "SSR + SSG", "Live binary or static dist/", .Info)
+                    })
+                    let sse_attrs = raktui.ssr.with_sse(html.Attrs.new().set("id", "live-status-banner").class("rkt-card rkt-card-raised"), "/events/status")
+                    h.el("div", sse_attrs, { mut h =>
+                        h.row(true, false, { mut h =>
+                            h.row(false, false, { mut h =>
+                                h.badge("SSE Connected", .Good)
+                                h.el_text("span", html.Attrs.new(), "Server-Sent Events (`datastar-patch-elements`) stream ready at /events/status")
+                            })
+                            h.el_text("span", html.Attrs.new().class("rkt-subtle"), "Blood HTTP/1.1 + pkg/http")
+                        })
+                    })
                 })
             })
         })
@@ -488,66 +512,112 @@ fn components_content(look: str, query: str, category: str) -> html.Html {
     })
 }
 
+const DOCS_MARKDOWN: str = """
+# Building Public Sites with raktui.ssr
+
+`raktui.ssr` pairs Blood's security-hardened `pkg/html`, `pkg/http`, `pkg/md`, and `pkg/syntax` with RaktUI's 24-look design system so public web pages stay fast, accessible, and crawlable.
+
+> **Unified Design System**: One `raktui.Theme` drives native macOS/Linux/Windows windows, browser WASM canvases, *and* semantic SSR HTML via CSS custom properties.
+
+## RaktUI Token Bridge
+
+Load any RaktUI look and palette once, then emit `:root` and dark-mode CSS custom properties automatically:
+
+```blood
+let (light, dark) = raktui.ssr.load_look_tokens("assets", "lumen", "cobalt")?
+let css = raktui.ssr.theme_css(light, dark)
+```
+
+## Scoped HTML DSL
+
+Write nested semantic HTML with native Blood control flow and guaranteed context-aware XSS escaping:
+
+```blood
+let body = raktui.ssr.build_html({ mut h =>
+    h.hero("Launch", "Hello from Blood", "Semantic HTML5.", false, { mut h =>
+        h.link_button("Docs", "/docs", .Primary)
+    })
+})
+```
+
+## Progressive Partials & SSE
+
+Use `is_partial` or `respond_page` for instant fragment swaps, and `respond_sse_patches` for real-time `datastar-patch-elements` updates:
+
+```blood
+let frag = raktui.ssr.build_html({ mut h =>
+    h.el_text("span", html.Attrs.new().set("id", "status"), "Healthy")
+})
+raktui.ssr.respond_sse_patches([frag])
+```
+
+## Signed Sessions & CSRF
+
+Built directly on `http.Cookie.sign` (keyed BLAKE3) and constant-time `std.crypto.ct_eq`:
+
+```blood
+if raktui.ssr.require_auth(req, cfg) is .Some(redirect) { return redirect }
+let user = raktui.ssr.session_user(req, cfg)
+```
+
+## Static Export (SSG)
+
+| Mode | Command | Best for |
+| --- | --- | --- |
+| Live SSR | `blood run ssr_site.main -- --port 8080` | Auth, live search, forms, SSE |
+| Static SSG | `blood run ssr_site.main -- --build ./dist` | Marketing sites, docs, blogs on CDN |
+
+```bash
+python3 tools/start.py ../my-site --from site --look lumen
+```
+"""
+
 fn docs_content(look: str) -> html.Html {
     let clean = sanitize_look(look)
+    let md_doc = raktui.ssr.render_markdown(DOCS_MARKDOWN)
+    let toc_pairs: Vec<(str, str)> = []
+    for item in md_doc.toc {
+        toc_pairs.push((item.title.clone(), item.id.clone()))
+    }
     raktui.ssr.build_html({ mut h =>
         h.section("", false, true, { mut h =>
             h.container(false, { mut h =>
                 h.stack("lg", { mut h =>
                     h.breadcrumbs([("Home", "/?look=$clean"), ("Docs", "")])
                     h.el("div", html.Attrs.new().class("rkt-docs-grid"), { mut h =>
-                        h.toc("On this page", [
-                            ("Why SSR for Public Sites", "why-ssr"),
-                            ("RaktUI Token Bridge", "tokens"),
-                            ("Scoped HTML DSL", "dsl"),
-                            ("Progressive Partials", "partials"),
-                            ("Static Export (SSG)", "ssg"),
-                        ])
-                        h.stack("xl", { mut h =>
-                            h.stack("sm", { mut h =>
-                                h.heading(1, "Building Public Sites with raktui.ssr")
-                                h.p("raktui.ssr pairs Blood's security-hardened pkg/html and pkg/http with RaktUI's 24-look design system so public web pages stay fast, accessible, and search-engine friendly.", true, false)
-                            })
-                            h.stack("sm", { mut h =>
-                                h.heading(2, "Why SSR for Public Sites", "why-ssr")
-                                h.p("Canvas-based WASM excels for dense applications like editors, whiteboards, and studios. Public sites need immediate HTML5 first paint, Open Graph previews, semantic landmarks, browser reader mode, and effortless crawlability.")
-                            })
-                            h.stack("sm", { mut h =>
-                                h.heading(2, "RaktUI Token Bridge", "tokens")
-                                h.p("Load any RaktUI look and palette once, then emit CSS custom properties for light and dark modes automatically:")
-                                h.code_block("tokens_example.blood", "blood", """
-let (light, dark) = raktui.ssr.load_look_tokens("assets", "lumen", "cobalt")?
-let css = raktui.ssr.theme_css(light, dark)
-""")
-                            })
-                            h.stack("sm", { mut h =>
-                                h.heading(2, "Scoped HTML DSL", "dsl")
-                                h.p("Write nested semantic HTML with native Blood control flow and guaranteed XSS escaping:")
-                                h.code_block("page_example.blood", "blood", """
-let body = raktui.ssr.build_html({ mut h =>
-    h.hero("Launch", "Hello from Blood", "Semantic HTML5.", false, { mut h =>
-        h.link_button("Docs", "/docs", .Primary)
+                        h.toc("On this page", toc_pairs)
+                        h.el("article", html.Attrs.new().class("rkt-prose"), { mut h =>
+                            h.raw_html(md_doc.html)
+                        })
+                    })
+                })
+            })
+        })
     })
-})
-""")
-                            })
-                            h.stack("sm", { mut h =>
-                                h.heading(2, "Progressive Partials", "partials")
-                                h.p("Use respond_page to return just the updated HTML fragment when X-Rakt-Partial is set, or the full document shell on reloads and search crawlers:")
-                                h.code_block("route_example.blood", "blood", """
-raktui.ssr.respond_page(req, head, html.Css.empty(), frag, { inner =>
-    site_shell("components", look, inner)
-})
-""")
-                            })
-                            h.stack("sm", { mut h =>
-                                h.heading(2, "Static Export (SSG)", "ssg")
-                                h.p("Generate a complete static site folder (with clean URLs, styles, sitemap.xml, robots.txt, and rss.xml) using StaticSite:")
-                                h.code_block("ssg_example.blood", "blood", """
-let site = raktui.ssr.StaticSite.new("https://raktui.dev")
-site.add_page("/", home_doc, "1.0")
-site.write_to("./dist")?
-""")
+}
+
+fn login_content(look: str, error_msg: str = "") -> html.Html {
+    let clean = sanitize_look(look)
+    let tok = raktui.ssr.csrf_token(session_cfg().secret, "login")
+    raktui.ssr.build_html({ mut h =>
+        h.section("", false, false, { mut h =>
+            h.container(true, { mut h =>
+                h.stack("lg", { mut h =>
+                    h.breadcrumbs([("Home", "/?look=$clean"), ("Sign in", "")])
+                    h.card(false, false, "", { mut h =>
+                        h.stack("", { mut h =>
+                            h.badge("Signed BLAKE3 Cookie + CSRF", .Accent)
+                            h.heading(2, "Sign in to your RaktUI SSR session")
+                            h.p("Demonstrates HttpOnly keyed-BLAKE3 session cookies, constant-time CSRF verification, and the require_auth route guard.", true, false)
+                            if error_msg.len() > 0 {
+                                h.callout("Sign-in failed", error_msg, .Critical)
+                            }
+                            h.form("/actions/login", "post", html.Attrs.new(), { mut h =>
+                                h.csrf_input(tok)
+                                h.field("login-email", "Email", "Any valid email signs into the demo session.", { mut h =>
+                                    h.text_input("login-email", "email", "email", "", "ada@blood.dev", true)
+                                })
+                                h.button("Sign in", .Primary, false, "submit")
                             })
                         })
                     })
@@ -555,6 +625,58 @@ site.write_to("./dist")?
             })
         })
     })
+}
+
+fn account_content(look: str, email: str) -> html.Html {
+    let clean = sanitize_look(look)
+    let tok = raktui.ssr.csrf_token(session_cfg().secret, email)
+    raktui.ssr.build_html({ mut h =>
+        h.section("", false, false, { mut h =>
+            h.container(true, { mut h =>
+                h.stack("lg", { mut h =>
+                    h.breadcrumbs([("Home", "/?look=$clean"), ("Account", "")])
+                    h.card(false, true, "", { mut h =>
+                        h.stack("", { mut h =>
+                            h.row(true, false, { mut h =>
+                                h.heading(2, "Signed-in Session")
+                                h.badge("Verified Cookie", .Good)
+                            })
+                            h.p("Authenticated via HttpOnly BLAKE3-signed cookie as $email.", true, false)
+                            h.callout("Protected Route", "This page is guarded by raktui.ssr.require_auth; unauthenticated visitors are redirected to /login.", .Info)
+                            h.form("/actions/logout", "post", html.Attrs.new(), { mut h =>
+                                h.csrf_input(tok)
+                                h.button("Sign out", .Default, false, "submit")
+                            })
+                        })
+                    })
+                })
+            })
+        })
+    })
+}
+
+fn serve_wasm_asset(file: str) -> http.Response needs { std.sys.Fs } {
+    if file.len() == 0 || file.contains("..") || file.contains("/") || file.contains("\\") {
+        return http.Response.status(400u16)
+    }
+    let candidates = [".artifacts/web/$file", "web/js/$file"]
+    for path in candidates {
+        let found = try { std.sys.Fs.exists(path)? } catch { _ => false }
+        if found {
+            let bytes = try { std.sys.Fs.read(path)? } catch { _ => return http.Response.status(500u16) }
+            let ct = if file.ends_with(".wasm") { "application/wasm" }
+                else if file.ends_with(".js") { "text/javascript; charset=utf-8" }
+                else if file.ends_with(".css") { "text/css; charset=utf-8" }
+                else { "application/octet-stream" }
+            return http.Response {
+                status: 200u16
+                content_type: ct
+                headers: "Cache-Control: public, max-age=300\r\n"
+                body: .Bytes(move bytes)
+            }
+        }
+    }
+    http.Response.status(404u16)
 }
 
 fn site_sitemap() -> str {
@@ -571,7 +693,7 @@ fn site_rss() -> str {
         link: "https://raktui.dev"
         description: "Semantic server-rendered HTML, RaktUI design tokens, and static sites in Blood."
         items: [
-            raktui.ssr.RssItem { title: "Introducing raktui.ssr", link: "https://raktui.dev/docs", description: "Semantic HTML5, 24 RaktUI looks as CSS custom properties, progressive partials, and SSG." },
+            raktui.ssr.RssItem { title: "Introducing raktui.ssr", link: "https://raktui.dev/docs", description: "Semantic HTML5, 24 RaktUI looks as CSS custom properties, Markdown + syntax highlighting, SSE, sessions/CSRF, and SSG." },
             raktui.ssr.RssItem { title: "Multi-target .rakt Compilation", link: "https://raktui.dev/#rakt-ssr", description: "Compile one .rakt screen spec to native GPU, WASM, and SEO-friendly HTML + SVG." },
         ]
     })
@@ -591,36 +713,44 @@ pub layer SsrSiteApp: http.App needs { std.sys.Fs } {
         b.add(.Get, "/robots.txt", 8)?
         b.add(.Get, "/rss.xml", 9)?
         b.add(.Get, "/favicon.svg", 10)?
+        b.add(.Get, "/login", 11)?
+        b.add(.Post, "/actions/login", 12)?
+        b.add(.Post, "/actions/logout", 13)?
+        b.add(.Get, "/account", 14)?
+        b.add(.Get, "/events/status", 15)?
+        b.add(.Get, "/wasm/{file}", 16)?
     }
 
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(ans) { return ans }
         let look = sanitize_look(raktui.ssr.query_get(req, "look") ?? "lumen")
+        let cfg = session_cfg()
+        let user = raktui.ssr.session_user(req, cfg)
         match req.route_id {
             0 => {
                 let cycle = raktui.ssr.query_get(req, "cycle") ?? "annual"
                 let content = home_content(look, cycle, .None)
                 let head = page_head("Semantic HTML in Blood", "Server-rendered HTML5, RaktUI Theme tokens, progressive partials, and static site generation in Blood.", "/", look)
-                raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("home", look, content)))
+                raktui.ssr.with_security_headers(raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("home", look, content, user))))
             }
             1 => {
                 let q = raktui.ssr.query_get(req, "q") ?? ""
                 let cat = raktui.ssr.query_get(req, "cat") ?? "All"
                 if raktui.ssr.is_partial(req) {
-                    return raktui.ssr.respond_fragment(catalog_results_fragment(q, cat))
+                    return raktui.ssr.with_security_headers(raktui.ssr.respond_fragment(catalog_results_fragment(q, cat)))
                 }
                 let content = components_content(look, q, cat)
                 let head = page_head("Components", "Browse semantic RaktUI SSR components with live server-rendered filtering.", "/components", look)
-                raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("components", look, content)))
+                raktui.ssr.with_security_headers(raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("components", look, content, user))))
             }
             2 => {
                 let content = docs_content(look)
-                let head = page_head("Documentation", "Guide to raktui.ssr: design tokens, scoped HTML DSL, progressive partials, WASM islands, and SSG.", "/docs", look)
-                raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("docs", look, content)))
+                let head = page_head("Documentation", "Guide to raktui.ssr: design tokens, Markdown + syntax highlighting, progressive partials, SSE, sessions/CSRF, WASM islands, and SSG.", "/docs", look)
+                raktui.ssr.with_security_headers(raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("docs", look, content, user))))
             }
             3 => {
                 let cycle = raktui.ssr.query_get(req, "cycle") ?? "annual"
-                raktui.ssr.respond_fragment(pricing_fragment(cycle))
+                raktui.ssr.with_security_headers(raktui.ssr.respond_fragment(pricing_fragment(cycle)))
             }
             4 => {
                 let fields = raktui.ssr.form_fields(req)
@@ -636,11 +766,11 @@ pub layer SsrSiteApp: http.App needs { std.sys.Fs } {
                     let frag = raktui.ssr.build_html({ mut h =>
                         h.callout(if valid { "Subscribed" } else { "Check your email" }, msg, tone)
                     })
-                    return raktui.ssr.respond_fragment(move frag, if valid { 200u16 } else { 422u16 })
+                    return raktui.ssr.with_security_headers(raktui.ssr.respond_fragment(move frag, if valid { 200u16 } else { 422u16 }))
                 }
                 let content = home_content(look, "annual", .Some((msg, tone)))
                 let head = page_head("Semantic HTML in Blood", "Server-rendered HTML5 in Blood.", "/", look)
-                raktui.ssr.respond_html(if valid { 200u16 } else { 422u16 }, raktui.ssr.document(head, html.Css.empty(), site_shell("home", look, content)))
+                raktui.ssr.with_security_headers(raktui.ssr.respond_html(if valid { 200u16 } else { 422u16 }, raktui.ssr.document(head, html.Css.empty(), site_shell("home", look, content, user))))
             }
             5 => raktui.ssr.respond_css(raktui.ssr.base_css(), 600)
             6 => raktui.ssr.respond_css(look_css_for(look), 300)
@@ -653,6 +783,57 @@ pub layer SsrSiteApp: http.App needs { std.sys.Fs } {
                 headers: "Cache-Control: public, max-age=86400\r\n"
                 body: .Text("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"8\" fill=\"#2d4fd6\"/><text x=\"16\" y=\"22\" text-anchor=\"middle\" font-family=\"system-ui,sans-serif\" font-size=\"18\" font-weight=\"800\" fill=\"#fff\">R</text></svg>")
             }
+            11 => {
+                let head = page_head("Sign in", "Signed BLAKE3 cookie session demo.", "/login", look)
+                raktui.ssr.with_security_headers(raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("login", look, login_content(look), user))))
+            }
+            12 => {
+                let fields = raktui.ssr.form_fields(req)
+                if !raktui.ssr.check_csrf(req, fields, cfg.secret, "login") {
+                    let head = page_head("Sign in", "CSRF verification failed.", "/login", look)
+                    return raktui.ssr.with_security_headers(raktui.ssr.respond_html(403u16, raktui.ssr.document(head, html.Css.empty(), site_shell("login", look, login_content(look, "Invalid or missing CSRF token."), user))))
+                }
+                let email = raktui.ssr.form_get(fields, "email").trim()
+                if email.len() < 5 || !email.contains("@") {
+                    let head = page_head("Sign in", "Invalid email.", "/login", look)
+                    return raktui.ssr.with_security_headers(raktui.ssr.respond_html(422u16, raktui.ssr.document(head, html.Css.empty(), site_shell("login", look, login_content(look, "Enter a valid email address."), user))))
+                }
+                let cookie_hdr = raktui.ssr.set_session_header(cfg, email)
+                raktui.ssr.with_security_headers(raktui.ssr.with_header(raktui.ssr.respond_redirect("/account", 303u16), cookie_hdr))
+            }
+            13 => {
+                let fields = raktui.ssr.form_fields(req)
+                let scope = user ?? ""
+                if scope.len() > 0 && !raktui.ssr.check_csrf(req, fields, cfg.secret, scope) {
+                    return raktui.ssr.with_security_headers(http.Response.status(403u16))
+                }
+                let clear_hdr = raktui.ssr.clear_session_header(cfg)
+                raktui.ssr.with_security_headers(raktui.ssr.with_header(raktui.ssr.respond_redirect("/", 303u16), clear_hdr))
+            }
+            14 => {
+                if raktui.ssr.require_auth(req, cfg, "/login") is .Some(guard_res) {
+                    return raktui.ssr.with_security_headers(move guard_res)
+                }
+                let who = user ?? "guest"
+                let head = page_head("Account", "Protected signed-session account page.", "/account", look)
+                raktui.ssr.with_security_headers(raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), site_shell("account", look, account_content(look, who), .Some(who)))))
+            }
+            15 => {
+                let patch = raktui.ssr.build_html({ mut h =>
+                    let a = raktui.ssr.with_sse(html.Attrs.new().set("id", "live-status-banner").class("rkt-card rkt-card-raised"), "/events/status")
+                    h.el("div", a, { mut h =>
+                        h.row(true, false, { mut h =>
+                            h.row(false, false, { mut h =>
+                                h.badge("SSE Live Patch", .Good)
+                                h.el_text("span", html.Attrs.new(), "Patched live over text/event-stream via Blood http.sse_patch_elements (datastar-patch-elements).")
+                            })
+                            h.el_text("span", html.Attrs.new().class("rkt-subtle"), "All systems nominal · 0.3 ms")
+                        })
+                    })
+                })
+                raktui.ssr.respond_sse_patches([patch])
+            }
+            16 => serve_wasm_asset(req.param(0) ?? "")
             _ => http.Response.status(404u16)
         }
     }

@@ -48,6 +48,8 @@ pub struct IslandSpec {
     pub id: str
     pub name: str
     pub wasm_url: str
+    pub host_js_url: str = "/wasm/page.js"
+    pub assets_url: str = "/wasm/assets"
     pub look: str = "lumen"
     pub palette: str = "cobalt"
     pub height_px: u64 = 360
@@ -94,13 +96,15 @@ pub fn wasm_island(spec: IslandSpec, fallback: html.Html) -> html.Html {
         t.attr("class", "rkt-island")
         t.attr("data-rkt-island", spec.name)
         t.attr("data-rkt-wasm", spec.wasm_url)
+        t.attr("data-rkt-host", spec.host_js_url)
+        t.attr("data-rkt-assets", spec.assets_url)
         t.attr("data-rkt-look", spec.look)
         t.attr("data-rkt-palette", spec.palette)
         t.attr("data-rkt-load", spec.load.as_str())
         t.attr("data-rkt-height", "${spec.height_px}")
     }, { mut b =>
         b.element_with("div", { mut t => t.attr("class", "rkt-island-head") }, { mut b =>
-            b.element("span", [("class", "rkt-badge rakt-island-badge rkt-tone-accent")], "WASM Island")
+            b.element("span", [("class", "rkt-badge rkt-tone-accent"), ("data-rkt-island-status", "1")], "WASM Island")
             b.element("span", [], "${spec.name} · ${spec.look} · ${spec.load.as_str()}")
             if spec.load is .Click {
                 b.element("button", [("type", "button"), ("class", "rkt-btn rkt-btn-sm"), ("data-rkt-boot-island", spec.id.clone())], "Launch Interactive Canvas")
@@ -123,9 +127,9 @@ pub fn mode_init_js() -> html.Js {
     html.Js.raw_trusted(r#"(function(){try{var m=localStorage.getItem('rkt-mode');if(m==='dark'||m==='light')document.documentElement.setAttribute('data-mode',m);}catch(e){}})();"#)
 }
 
-/// Tiny (~3 KB) zero-dependency progressive-enhancement runtime for partial HTML swaps,
+/// Tiny (~4 KB) zero-dependency progressive-enhancement runtime for partial HTML swaps,
 /// debounced live inputs, SSE fragment patching (`datastar-patch-elements` & `patch`),
-/// native `<dialog>` triggers, look stylesheet swaps, and dark/light mode toggling.
+/// live RaktUI WASM island booting, native `<dialog>` triggers, and dark/light mode toggling.
 pub fn live_runtime_js() -> html.Js {
     html.Js.raw_trusted(LIVE_RUNTIME_JS.clone())
 }
@@ -178,7 +182,59 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
       if (busyEl) busyEl.classList.remove('rkt-busy');
     }
   }
+  async function bootIsland(fig) {
+    if (!fig || fig.dataset.rktBooted === '1') return;
+    fig.dataset.rktBooted = '1';
+    var badge = fig.querySelector('[data-rkt-island-status]');
+    var body = fig.querySelector('.rkt-island-body');
+    var btn = fig.querySelector('[data-rkt-boot-island]');
+    var wasmUrl = fig.getAttribute('data-rkt-wasm');
+    var hostUrl = fig.getAttribute('data-rkt-host') || '/wasm/page.js';
+    var assetsUrl = fig.getAttribute('data-rkt-assets') || '/wasm/assets';
+    var look = fig.getAttribute('data-rkt-look') || 'lumen';
+    var palette = fig.getAttribute('data-rkt-palette') || 'cobalt';
+    var heightPx = parseInt(fig.getAttribute('data-rkt-height') || '360', 10) || 360;
+    var rootMode = document.documentElement.getAttribute('data-mode');
+    var dark = rootMode ? (rootMode === 'dark') : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (badge) badge.textContent = 'Loading WASM...';
+    if (btn) btn.disabled = true;
+    try {
+      var probe = await fetch(wasmUrl, { method: 'HEAD' });
+      if (!probe.ok) throw new Error('WASM module not mounted at ' + wasmUrl + ' (HTTP ' + probe.status + ')');
+      var mod = await import(hostUrl);
+      if (typeof mod.open !== 'function') throw new Error('Host module missing open() export');
+      var canvas = document.createElement('canvas');
+      canvas.style.cssText = 'display:block;width:100%;height:' + heightPx + 'px;border-radius:var(--rkt-radius-control);user-select:none;';
+      var fallbackHtml = body.innerHTML;
+      body.innerHTML = '';
+      body.appendChild(canvas);
+      var app = await mod.open(canvas, {
+        embedded: true, wasm: wasmUrl, assets: assetsUrl, look: look, palette: palette, dark: dark,
+        onfail: function() { body.innerHTML = fallbackHtml; if (badge) badge.textContent = 'Fallback Active'; }
+      });
+      await app.shown;
+      if (badge) badge.textContent = 'Live GPU WASM';
+      if (btn) btn.remove();
+    } catch (err) {
+      fig.dataset.rktBooted = '0';
+      if (btn) btn.disabled = false;
+      if (badge) badge.textContent = 'SEO Fallback';
+      if (body && !body.querySelector('.rkt-island-note')) {
+        var note = document.createElement('p');
+        note.className = 'rkt-subtle rkt-island-note';
+        note.style.marginTop = '0.75rem';
+        note.textContent = 'Canvas not mounted (' + (err && err.message ? err.message : 'offline') + '). Semantic HTML fallback remains active.';
+        body.appendChild(note);
+      }
+    }
+  }
   document.addEventListener('click', function(ev) {
+    var bootBtn = ev.target.closest('[data-rkt-boot-island]');
+    if (bootBtn) {
+      ev.preventDefault();
+      bootIsland(document.getElementById(bootBtn.getAttribute('data-rkt-boot-island')));
+      return;
+    }
     var modeBtn = ev.target.closest('[data-rkt-mode-toggle]');
     if (modeBtn) {
       ev.preventDefault();
@@ -271,6 +327,20 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
       runSwap(window.location.href, { method: 'GET' }, ev.state.rktTarget, ev.state.rktSwap || 'inner', false, null);
     } else {
       window.location.reload();
+    }
+  });
+  document.querySelectorAll('[data-rkt-island]').forEach(function(fig) {
+    var mode = fig.getAttribute('data-rkt-load');
+    if (mode === 'load') {
+      bootIsland(fig);
+    } else if (mode === 'visible' && typeof IntersectionObserver === 'function') {
+      var io = new IntersectionObserver(function(entries) {
+        if (entries.some(function(e) { return e.isIntersecting; })) {
+          io.disconnect();
+          bootIsland(fig);
+        }
+      }, { rootMargin: '200px' });
+      io.observe(fig);
     }
   });
   document.querySelectorAll('[data-rkt-sse]').forEach(function(el) {

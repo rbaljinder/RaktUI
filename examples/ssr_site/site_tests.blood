@@ -100,3 +100,58 @@ test "export_static generates complete static site bundle" {
         assert std.sys.Fs.exists("${dir.path()}/rss.xml")?
     }
 }
+
+test "docs page renders Markdown with 13-language syntax highlighting and auto-extracted TOC" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let res = http.call(.Get, "/docs")
+        assert res.status == 200u16
+        assert res.headers.contains("X-Content-Type-Options: nosniff")
+        assert res.headers.contains("X-Frame-Options: DENY")
+        let s = body_str(res)
+        assert s.contains("rkt-prose")
+        assert s.contains("rkt-syn-kw")
+        assert s.contains("href=\"#raktui-token-bridge\"")
+    }
+}
+
+test "SSE status endpoint emits valid datastar-patch-elements frames" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let res = http.call(.Get, "/events/status")
+        assert res.status == 200u16
+        assert res.content_type == "text/event-stream; charset=utf-8"
+        let s = body_str(res)
+        assert s.contains("event: datastar-patch-elements")
+        assert s.contains("id=\"live-status-banner\"")
+    }
+}
+
+test "signed cookie auth flow enforces CSRF and protects /account with require_auth" {
+    provide { std.sys.Host, SsrSiteApp } {
+        // Unauthenticated /account redirects to /login
+        let unauth = http.call(.Get, "/account")
+        assert unauth.status == 303u16
+        assert unauth.headers.contains("Location: /login")
+
+        // Missing/invalid CSRF on POST /actions/login returns 403
+        let bad_csrf = http.call(.Post, "/actions/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=ada%40blood.dev&_csrf=invalid")
+        assert bad_csrf.status == 403u16
+
+        // Valid CSRF signs in and returns HttpOnly signed Set-Cookie
+        let tok = raktui.ssr.csrf_token(session_cfg().secret, "login")
+        let ok_login = http.call(.Post, "/actions/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=ada%40blood.dev&_csrf=$tok")
+        assert ok_login.status == 303u16
+        assert ok_login.headers.contains("Set-Cookie: rkt_session=")
+
+        // Authenticated request with signed session cookie accesses /account
+        let signed = raktui.ssr.sign_session(session_cfg(), "ada@blood.dev")
+        let authed = http.call(.Get, "/account", "Cookie: rkt_session=$signed\r\n")
+        assert authed.status == 200u16
+        assert body_str(authed).contains("ada@blood.dev")
+
+        // Logout clears session cookie
+        let out_tok = raktui.ssr.csrf_token(session_cfg().secret, "ada@blood.dev")
+        let logged_out = http.call(.Post, "/actions/logout", "Cookie: rkt_session=$signed\r\nContent-Type: application/x-www-form-urlencoded\r\n", "_csrf=$out_tok")
+        assert logged_out.status == 303u16
+        assert logged_out.headers.contains("Max-Age=0")
+    }
+}

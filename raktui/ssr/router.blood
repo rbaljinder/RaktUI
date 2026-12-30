@@ -1,0 +1,64 @@
+/// Composable SSR layout rendering, response header middleware, and session/CSRF route guards.
+namespace raktui.ssr
+
+/// Standard web security headers applied to public SSR HTML responses.
+pub struct SecurityHeaders {
+    pub frame_options: str = "DENY"
+    pub referrer_policy: str = "strict-origin-when-cross-origin"
+    pub content_type_nosniff: bool = true
+}
+
+/// Appends one CRLF-terminated header line to `res`.
+pub fn with_header(move res: http.Response, line: str) -> http.Response {
+    if line.len() == 0 { return res }
+    let hdrs = res.headers.clone()
+    hdrs.push(line)
+    if !line.ends_with("\r\n") { hdrs.push("\r\n") }
+    http.Response {
+        status: res.status,
+        content_type: res.content_type,
+        headers: hdrs,
+        body: res.body,
+    }
+}
+
+/// Attaches standard web security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`).
+pub fn with_security_headers(move res: http.Response, cfg: SecurityHeaders = SecurityHeaders {}) -> http.Response {
+    let hdrs = res.headers.clone()
+    if cfg.content_type_nosniff { hdrs.push("X-Content-Type-Options: nosniff\r\n") }
+    if cfg.frame_options.len() > 0 { hdrs.push("X-Frame-Options: ${cfg.frame_options}\r\n") }
+    if cfg.referrer_policy.len() > 0 { hdrs.push("Referrer-Policy: ${cfg.referrer_policy}\r\n") }
+    http.Response {
+        status: res.status,
+        content_type: res.content_type,
+        headers: hdrs,
+        body: res.body,
+    }
+}
+
+/// Route guard: returns `.None` when `req` carries a valid signed session cookie,
+/// or `.Some(redirect)` (303 to `login_path`, or 401 fragment on partial requests) when unauthenticated.
+pub fn require_auth(req: http.Request, cfg: SessionConfig, login_path: str = "/login") -> Option<http.Response> {
+    if session_user(req, cfg) is .Some(_) { return .None }
+    if is_partial(req) {
+        let frag = build_html({ mut h =>
+            h.callout("Sign in required", "Please sign in to continue.", .Warning)
+        })
+        return .Some(respond_fragment(move frag, 401u16))
+    }
+    .Some(respond_redirect(login_path, 303u16))
+}
+
+/// Composable page layout renderer: negotiates partial vs. full document automatically
+/// and attaches standard web security headers.
+pub fn render_layout(
+    req: http.Request,
+    head: PageHead,
+    inline_css: html.Css,
+    fragment: html.Html,
+    wrap_shell: (html.Html) -> html.Html,
+    live: bool = true,
+) -> http.Response {
+    let res = respond_page(req, head, inline_css, fragment, wrap_shell, live)
+    with_security_headers(move res)
+}

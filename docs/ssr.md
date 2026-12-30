@@ -13,11 +13,14 @@
 Run the flagship multi-page demo site (`examples/ssr_site`):
 
 ```bash
-# Live Blood HTTP SSR server (partial swaps, live search, theme switcher, forms)
+# Live Blood HTTP SSR server (partial swaps, live search, SSE, signed sessions, Markdown docs)
 blood run ssr_site.main -- --port 8080
 
 # Zero-server Static Site Generation (SSG) for Cloudflare Pages / GitHub Pages / CDN
 blood run ssr_site.main -- --build ./dist --look lumen
+
+# Scaffold a new standalone SSR + SSG site outside this repo
+python3 tools/start.py ../my-site --from site --look lumen
 ```
 
 ## Core building blocks
@@ -33,7 +36,7 @@ let css = raktui.ssr.theme_css(light, dark)
 
 `theme_css` emits `:root`, `@media (prefers-color-scheme: dark)`, and explicit `:root[data-mode="dark"]` variables alongside a clean, accessible, zero-dependency semantic stylesheet (`base_css()`).
 
-### 2. Scoped Semantic HTML DSL (`HtmlUi`)
+### 2. Scoped Semantic HTML DSL (`HtmlUi`) & Markdown + Syntax Highlighting
 
 Mirroring `raktui.Ui<Msg>`, `build_html` streams directly into Blood's security-hardened `html.Buffer` — every text node, attribute, URL, CSS value, and JSON-LD block is context-escaped automatically:
 
@@ -48,22 +51,31 @@ let body = raktui.ssr.build_html({ mut h =>
 })
 ```
 
-Included semantic components: `navbar`, `hero`, `section`, `container`, `stack`, `row`, `grid`, `split`, `card`, `stat_card`, `pricing_card`, `callout`, `badge`, `table`, `code_block`, `accordion_item` (`<details>`/`<summary>`), `dialog` (`<dialog>`), `form`, `field`, `text_input`, `textarea`, `select`, `progress`, `breadcrumbs`, `toc`, `footer`, and `wasm_island`.
-
-### 3. Progressive Hypermedia Partials (~3 KB, zero framework)
-
-Attach typed attributes (`with_get`, `with_post`, `with_input_get`, `with_sse`, `with_dialog_open`, `with_mode_toggle`) to ordinary `<a href>`, `<form>`, and `<input>` elements. On the server, `respond_page` or `is_partial(req)` checks `X-Rakt-Partial` (and `HX-Request`) to return either just the updated HTML fragment or the complete `<!DOCTYPE html>` shell:
+For docs and blogs, `render_markdown(source)` uses Blood's `pkg/md` + `pkg/syntax` (13 languages) to emit `.rkt-prose` HTML with syntax-highlighted code blocks and an automatically extracted `toc: Vec<TocEntry>`:
 
 ```blood
-if raktui.ssr.is_partial(req) {
-    return raktui.ssr.respond_fragment(catalog_results_fragment(q, cat))
-}
-raktui.ssr.respond_html(200u16, raktui.ssr.document(head, html.Css.empty(), full_page))
+let doc = raktui.ssr.render_markdown(markdown_source)
 ```
 
-When JavaScript is disabled, every link, form, look switcher, and `<details>` disclosure continues working over standard HTTP.
+### 3. Progressive Hypermedia Partials, SSE & Live WASM Islands
 
-### 4. One `.rakt` Markup -> Desktop, WASM, and Semantic HTML
+Attach typed attributes (`with_get`, `with_post`, `with_input_get`, `with_sse`, `with_dialog_open`, `with_mode_toggle`) to ordinary `<a href>`, `<form>`, and `<input>` elements. On the server, `respond_page` or `is_partial(req)` checks `X-Rakt-Partial` (and `HX-Request`) to return either just the updated HTML fragment or the complete `<!DOCTYPE html>` shell.
+
+For live server-pushed updates, `respond_sse_patches` wraps Blood's `http.sse_patch_elements` (`datastar-patch-elements`) to replace elements by `id` over `text/event-stream`.
+
+For heavy interactive widgets, `wasm_island` renders crawlable semantic fallback HTML inside `<figure>` and progressively boots RaktUI's `web/js/page.js` WASM canvas on `.Click`, `.Visible` (`IntersectionObserver`), or `.Immediate` load — keeping the fallback active whenever WebAssembly isn't mounted.
+
+### 4. Signed Cookie Sessions, CSRF & Security Middleware
+
+Built directly on Blood's `http.Cookie.sign`/`verify` (keyed BLAKE3) and constant-time `std.crypto.ct_eq`:
+
+```blood
+if raktui.ssr.require_auth(req, cfg, "/login") is .Some(guard) { return guard }
+if !raktui.ssr.check_csrf(req, fields, cfg.secret, scope) { return http.Response.status(403u16) }
+raktui.ssr.with_security_headers(raktui.ssr.with_header(res, raktui.ssr.set_session_header(cfg, email)))
+```
+
+### 5. One `.rakt` Markup -> Desktop, WASM, and Semantic HTML
 
 Compile the same `.rakt` declarative screen markup (`hero`, `stats`, `bars`, `table`, `form`, `callout`, `progress`, `code`, `buttons`, `lines` SVG chart, `timeline`, `kanban`) directly to semantic HTML:
 
@@ -71,13 +83,11 @@ Compile the same `.rakt` declarative screen markup (`hero`, `stats`, `bars`, `ta
 let html_fragment = raktui.ssr.render_rakt_html(source)
 ```
 
-### 5. SEO & Static Site Generation (`StaticSite`)
+### 6. SEO, Static Site Generation (`StaticSite`) & Zero-Socket Tests
 
 `PageHead` emits canonical links, Open Graph, Twitter Cards, and Schema.org JSON-LD (`application/ld+json`). Built-in `sitemap_xml`, `robots_txt`, `rss_xml`, and `StaticSite.write_to(out_dir)` export a complete static bundle ready for any CDN.
 
-### 6. Zero-socket HTTP testing
-
-Because `raktui.ssr` sits directly on Blood's `http.App`, every route, partial swap, form submission, and XML endpoint can be unit-tested in-process with `http.call(...)` and no open sockets:
+Every route, partial swap, SSE endpoint, signed session, and CSRF check can be unit-tested in-process with `http.call(...)`:
 
 ```bash
 blood test raktui/ssr

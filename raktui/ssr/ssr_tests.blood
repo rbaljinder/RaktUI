@@ -182,3 +182,71 @@ test "StaticSite writes clean nested routes, sitemap.xml, and robots.txt" {
         assert std.sys.Fs.exists("${dir.path()}/robots.txt")?
     }
 }
+
+test "render_markdown extracts TOC, syntax-highlights Blood code, and escapes raw HTML" {
+    let src = """
+# Guide
+
+Intro with <script>alert(1)</script> text.
+
+## Getting Started
+
+```blood
+pub fn greet(name: str) -> str {
+    // greeting
+    "hello $$name"
+}
+```
+
+### Next Steps
+
+| Feature | Status |
+| --- | --- |
+| SSR | Ready |
+"""
+    let doc = render_markdown(src)
+    assert doc.toc.len() == 2
+    assert doc.toc[0].level == 2 && doc.toc[0].id == "getting-started" && doc.toc[0].title == "Getting Started"
+    assert doc.toc[1].level == 3 && doc.toc[1].id == "next-steps" && doc.toc[1].title == "Next Steps"
+    let s = doc.html.as_str()
+    assert !s.contains("<script>alert(1)</script>")
+    assert s.contains("rkt-syn-kw")
+    assert s.contains("rkt-syn-str")
+    assert s.contains("rkt-syn-com")
+    assert s.contains("<table>")
+}
+
+test "signed session cookies and constant-time CSRF tokens verify and reject tampering" {
+    let cfg = SessionConfig { secret: "super-secret-dev-key-32-bytes-long!" }
+    let signed = sign_session(cfg, "ada@blood.dev")
+    assert signed.len() > 64
+    assert verify_session_value(cfg, signed) == .Some("ada@blood.dev")
+    assert verify_session_value(cfg, "${signed}x") is .None
+    assert verify_session_value(SessionConfig { secret: "wrong-secret" }, signed) is .None
+
+    let set_hdr = set_session_header(cfg, "ada@blood.dev")
+    assert set_hdr.starts_with("Set-Cookie: rkt_session=")
+    assert set_hdr.contains("HttpOnly")
+    assert clear_session_header(cfg).contains("Max-Age=0")
+
+    let tok = csrf_token(cfg.secret, "ada@blood.dev")
+    assert tok.len() == 64
+    assert verify_csrf(cfg.secret, "ada@blood.dev", tok)
+    assert !verify_csrf(cfg.secret, "other@blood.dev", tok)
+    assert !verify_csrf(cfg.secret, "ada@blood.dev", "deadbeef")
+}
+
+test "SSE partial patch framing and security header middleware emit valid wire formats" {
+    let frag = build_html({ mut h => h.el_text("span", html.Attrs.new().set("id", "live-clock"), "Healthy · 99.98%") })
+    let res = respond_sse_patches([frag])
+    assert res.status == 200u16
+    assert res.content_type == "text/event-stream; charset=utf-8"
+    let body = match res.body { .Text(s) => s, _ => "" }
+    assert body.contains("event: datastar-patch-elements")
+    assert body.contains("data: elements <span id=\"live-clock\">Healthy · 99.98%</span>")
+
+    let secured = with_security_headers(respond_text(200u16, "ok"))
+    assert secured.headers.contains("X-Content-Type-Options: nosniff")
+    assert secured.headers.contains("X-Frame-Options: DENY")
+    assert secured.headers.contains("Referrer-Policy: strict-origin-when-cross-origin")
+}
