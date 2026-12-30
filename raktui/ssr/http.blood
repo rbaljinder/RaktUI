@@ -91,6 +91,62 @@ pub fn respond_redirect(location: str, status: u16 = 303u16) -> http.Response {
     }
 }
 
+/// Maps common web & RaktUI WASM asset file extensions to their HTTP `Content-Type`.
+pub fn mime_type_for(path: str) -> str {
+    if path.ends_with(".wasm") { "application/wasm" }
+    else if path.ends_with(".js") || path.ends_with(".mjs") { "text/javascript; charset=utf-8" }
+    else if path.ends_with(".css") { "text/css; charset=utf-8" }
+    else if path.ends_with(".json") { "application/json; charset=utf-8" }
+    else if path.ends_with(".txt") { "text/plain; charset=utf-8" }
+    else if path.ends_with(".html") || path.ends_with(".htm") { "text/html; charset=utf-8" }
+    else if path.ends_with(".svg") { "image/svg+xml" }
+    else if path.ends_with(".png") { "image/png" }
+    else if path.ends_with(".jpg") || path.ends_with(".jpeg") { "image/jpeg" }
+    else if path.ends_with(".webp") { "image/webp" }
+    else if path.ends_with(".woff2") { "font/woff2" }
+    else if path.ends_with(".woff") { "font/woff" }
+    else if path.ends_with(".ttf") { "font/ttf" }
+    else if path.ends_with(".xml") { "application/xml; charset=utf-8" }
+    else { "application/octet-stream" }
+}
+
+fn clean_rel_path(raw: str) -> Option<str> {
+    let trimmed = raw.trim()
+    while trimmed.starts_with("/") {
+        trimmed = trimmed[1..trimmed.len()].clone()
+    }
+    if trimmed.len() == 0 { return .None }
+    if trimmed.contains("\\") || trimmed.contains("\0") { return .None }
+    for seg in trimmed.split("/") {
+        if seg.len() == 0 || seg == "." || seg == ".." { return .None }
+    }
+    .Some(trimmed)
+}
+
+/// Safely serves a nested static file under `roots` (searched in order), rejecting path traversal,
+/// backslashes, empty segments, and NUL bytes. Ideal for serving `web/build.py` outputs
+/// (`*.wasm`, `js/*.js`, `assets/looks/*.txt`, `assets/fonts/*`, `assets/emoji.rgba`).
+pub fn serve_static_dirs(roots: Vec<str>, rel_path: str, max_age_s: u64 = 300) -> http.Response needs { std.sys.Fs } {
+    let .Some(clean) = clean_rel_path(rel_path) else {
+        return http.Response.status(400u16)
+    }
+    for root in roots {
+        let base = if root.ends_with("/") { root[0..root.len() - 1] } else { root }
+        let full = "$base/$clean"
+        let found = try { std.sys.Fs.exists(full)? } catch { _ => false }
+        if found {
+            let bytes = try { std.sys.Fs.read(full)? } catch { _ => return http.Response.status(500u16) }
+            return http.Response {
+                status: 200u16,
+                content_type: mime_type_for(clean),
+                headers: "Cache-Control: public, max-age=$max_age_s\r\n",
+                body: .Bytes(move bytes),
+            }
+        }
+    }
+    http.Response.status(404u16)
+}
+
 fn bytes_to_str_lossy(raw: [u8]) -> str {
     let out = ""
     out.reserve(raw.len)

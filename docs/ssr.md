@@ -65,7 +65,25 @@ For live server-pushed updates, `respond_sse_patches` wraps Blood's `http.sse_pa
 
 For heavy interactive widgets, `wasm_island` renders crawlable semantic fallback HTML inside `<figure>` and progressively boots RaktUI's `web/js/page.js` WASM canvas on `.Click`, `.Visible` (`IntersectionObserver`), or `.Immediate` load — keeping the fallback active whenever WebAssembly isn't mounted.
 
-### 4. Signed Cookie Sessions, CSRF & Security Middleware
+### 4. Bidirectional HTML ↔ WASM Bridge (Zero Hand-Written JS)
+
+`raktui/ssr/bridge.blood` pairs RaktUI's WASM exports (`page_told`, `page_post`, `page_dress`) with semantic HTML attributes and Blood HTTP/SSE responses so HTML and GPU WASM stay in lockstep without writing JavaScript:
+
+- **Typed initial props (`IslandProps`)**: serialize structured state safely to JSON and deliver it to the WASM app via `app.tell("props", json)` on boot.
+- **HTML → WASM (`with_island_tell`)**: attach `data-rkt-tell`, `data-rkt-topic`, and `data-rkt-payload` to any button, link, or form to call `app.tell(topic, payload)` (auto-booting or queuing until ready).
+- **WASM → HTML DOM (`with_island_bind`)**: mirror any `Theme.post(topic, payload)` call directly into matching HTML badges, labels, or inputs (`data-rkt-bind="island-id:topic"`).
+- **WASM → Blood server → HTML (`IslandSpec.action_url` + `parse_island_event`)**: forward `Theme.post` events to a Blood POST endpoint and swap the returned HTML fragment into `action_target`.
+- **Server → HTML + WASM (`with_island_tell_header`, `with_look_header`, `respond_sse_tell`)**: push `X-Rakt-Tell`, `X-Rakt-Look`, or SSE `rakt-island-tell` frames from any Blood route straight into live WASM canvases.
+- **Live theme sync (`sync_mode: true`)**: toggling dark/light mode in the HTML navbar automatically calls `app.dress({ dark })` on every mounted WASM island in the same click.
+- **Nested static asset serving (`serve_static_dirs`)**: serve `web/build.py` bundles (`*.wasm`, `js/page.js`, `assets/looks/*.txt`, `assets/fonts/*`) safely behind `/wasm/*path`.
+
+```blood
+// Build the WASM island bundle once, then run the SSR server:
+// python3 web/build.py dispatch
+// blood run ssr_site.main -- --port 8080
+```
+
+### 5. Signed Cookie Sessions, CSRF & Security Middleware
 
 Built directly on Blood's `http.Cookie.sign`/`verify` (keyed BLAKE3) and constant-time `std.crypto.ct_eq`:
 
@@ -75,7 +93,7 @@ if !raktui.ssr.check_csrf(req, fields, cfg.secret, scope) { return http.Response
 raktui.ssr.with_security_headers(raktui.ssr.with_header(res, raktui.ssr.set_session_header(cfg, email)))
 ```
 
-### 5. One `.rakt` Markup -> Desktop, WASM, and Semantic HTML
+### 6. One `.rakt` Markup -> Desktop, WASM, and Semantic HTML
 
 Compile the same `.rakt` declarative screen markup (`hero`, `stats`, `bars`, `table`, `form`, `callout`, `progress`, `code`, `buttons`, `lines` SVG chart, `timeline`, `kanban`) directly to semantic HTML:
 
@@ -83,13 +101,21 @@ Compile the same `.rakt` declarative screen markup (`hero`, `stats`, `bars`, `ta
 let html_fragment = raktui.ssr.render_rakt_html(source)
 ```
 
-### 6. SEO, Static Site Generation (`StaticSite`) & Zero-Socket Tests
+### 7. SEO, Static Site Generation (`StaticSite`) & Zero-Socket Tests
 
 `PageHead` emits canonical links, Open Graph, Twitter Cards, and Schema.org JSON-LD (`application/ld+json`). Built-in `sitemap_xml`, `robots_txt`, `rss_xml`, and `StaticSite.write_to(out_dir)` export a complete static bundle ready for any CDN.
 
-Every route, partial swap, SSE endpoint, signed session, and CSRF check can be unit-tested in-process with `http.call(...)`:
+Every route, partial swap, island bridge endpoint, SSE stream, signed session, and CSRF check can be unit-tested in-process with `http.call(...)`:
 
 ```bash
 blood test raktui/ssr
 blood test examples/ssr_site
 ```
+
+### 8. Using `raktui.ssr` with `rbaljinder/rakt`
+
+`raktui.ssr` is designed as the **UI, design-token, and HTML ↔ WASM island rendering layer** — independent of any specific full-stack router or database:
+
+- **In `RaktUI` (`raktui.ssr`)**: Theme -> CSS tokens, semantic `HtmlUi` components, Markdown + syntax highlighting, `.rakt` -> HTML/SVG, `IslandProps` + `wasm_island` + `live_runtime_js`, `X-Rakt-Partial` / `X-Rakt-Tell` / `X-Rakt-Look` / `rakt-island-tell` protocol helpers, and `StaticSite`.
+- **In `rakt`**: file-based / typed routing, nested layouts + loaders/actions, middleware pipelines, database/auth/caching integration, dev server / live reload, and deployment adapters — rendering `raktui.ssr` pages and islands directly into Blood `http.Response` values.
+

@@ -48,13 +48,18 @@ pub struct IslandSpec {
     pub id: str
     pub name: str
     pub wasm_url: str
-    pub host_js_url: str = "/wasm/page.js"
+    pub host_js_url: str = "/wasm/js/page.js"
     pub assets_url: str = "/wasm/assets"
     pub look: str = "lumen"
     pub palette: str = "cobalt"
     pub height_px: u64 = 360
     pub load: IslandLoad = .Visible
     pub caption: str = ""
+    pub props_json: str = ""
+    pub action_url: str = ""
+    pub action_target: str = ""
+    pub action_swap: Swap = .Inner
+    pub sync_mode: bool = true
 }
 
 /// Attaches a progressive GET partial-swap action to `attrs`.
@@ -73,7 +78,7 @@ pub fn with_input_get(move attrs: html.Attrs, url: str, target: str, debounce_ms
     attrs.data("rkt-input-get", url).data("rkt-target", target).data("rkt-debounce", "$debounce_ms")
 }
 
-/// Attaches a Server-Sent Events stream (`http.sse_patch_elements` / `datastar-patch-elements` or `patch`).
+/// Attaches a Server-Sent Events stream (`http.sse_patch_elements` / `datastar-patch-elements`, `patch`, or `rakt-island-tell`).
 pub fn with_sse(move attrs: html.Attrs, url: str) -> html.Attrs {
     attrs.data("rkt-sse", url)
 }
@@ -102,6 +107,11 @@ pub fn wasm_island(spec: IslandSpec, fallback: html.Html) -> html.Html {
         t.attr("data-rkt-palette", spec.palette)
         t.attr("data-rkt-load", spec.load.as_str())
         t.attr("data-rkt-height", "${spec.height_px}")
+        t.attr("data-rkt-sync-mode", if spec.sync_mode { "true" } else { "false" })
+        if spec.props_json.len() > 0 { t.attr("data-rkt-props", spec.props_json) }
+        if spec.action_url.len() > 0 { t.attr("data-rkt-island-action", spec.action_url) }
+        if spec.action_target.len() > 0 { t.attr("data-rkt-island-target", spec.action_target) }
+        t.attr("data-rkt-island-swap", spec.action_swap.as_str())
     }, { mut b =>
         b.element_with("div", { mut t => t.attr("class", "rkt-island-head") }, { mut b =>
             b.element("span", [("class", "rkt-badge rkt-tone-accent"), ("data-rkt-island-status", "1")], "WASM Island")
@@ -127,15 +137,88 @@ pub fn mode_init_js() -> html.Js {
     html.Js.raw_trusted(r#"(function(){try{var m=localStorage.getItem('rkt-mode');if(m==='dark'||m==='light')document.documentElement.setAttribute('data-mode',m);}catch(e){}})();"#)
 }
 
-/// Tiny (~4 KB) zero-dependency progressive-enhancement runtime for partial HTML swaps,
-/// debounced live inputs, SSE fragment patching (`datastar-patch-elements` & `patch`),
-/// live RaktUI WASM island booting, native `<dialog>` triggers, and dark/light mode toggling.
+/// Tiny (~5 KB) zero-dependency progressive-enhancement runtime for partial HTML swaps,
+/// debounced live inputs, SSE fragment & island patching (`datastar-patch-elements`, `patch`,
+/// `rakt-island-tell`), bidirectional RaktUI WASM island mounting (`app.tell` / `onpost` / `app.dress`),
+/// native `<dialog>` triggers, and dark/light mode toggling.
 pub fn live_runtime_js() -> html.Js {
     html.Js.raw_trusted(LIVE_RUNTIME_JS.clone())
 }
 
 priv const LIVE_RUNTIME_JS: str = r#"(function(){
   var timers = new WeakMap();
+  var islands = new Map();
+  function getIslandEntry(id) {
+    if (!id) return null;
+    var entry = islands.get(id);
+    if (!entry) {
+      entry = { app: null, fig: document.getElementById(id), queue: [] };
+      islands.set(id, entry);
+    }
+    return entry;
+  }
+  function safeTell(app, topic, payload) {
+    try {
+      if (app && typeof app.tell === 'function') app.tell(topic, payload == null ? '' : String(payload));
+    } catch (e) {}
+  }
+  function tellIsland(id, topic, payload, autoBoot) {
+    var entry = getIslandEntry(id);
+    if (!entry) return;
+    if (entry.app) {
+      safeTell(entry.app, topic, payload);
+      return;
+    }
+    entry.queue.push([topic, payload == null ? '' : String(payload)]);
+    var fig = entry.fig || document.getElementById(id);
+    if (fig) {
+      entry.fig = fig;
+      if (autoBoot !== false && fig.dataset.rktBooted !== '1') bootIsland(fig);
+    }
+  }
+  function dressAllIslands(patch) {
+    islands.forEach(function(entry) {
+      if (!entry.app || !entry.fig) return;
+      if (entry.fig.getAttribute('data-rkt-sync-mode') === 'false') return;
+      try { entry.app.dress(patch); } catch (e) {}
+    });
+  }
+  function handleIslandPost(fig, topic, payload) {
+    var id = fig ? fig.id : '';
+    var text = payload == null ? '' : String(payload);
+    if (id) {
+      var key = id + ':' + topic;
+      document.querySelectorAll('[data-rkt-bind]').forEach(function(el) {
+        if (el.getAttribute('data-rkt-bind') !== key) return;
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') el.value = text;
+        else el.textContent = text;
+      });
+      document.querySelectorAll('[data-rkt-forward]').forEach(function(el) {
+        if (el.getAttribute('data-rkt-forward') !== key) return;
+        var dest = el.getAttribute('data-rkt-forward-to') || '';
+        var cut = dest.indexOf(':');
+        if (cut > 0) tellIsland(dest.slice(0, cut), dest.slice(cut + 1) || topic, text, false);
+      });
+      try {
+        fig.dispatchEvent(new CustomEvent('rkt:island-post', { bubbles: true, detail: { island: id, topic: topic, payload: text } }));
+      } catch (e) {}
+    }
+    var actionUrl = fig ? fig.getAttribute('data-rkt-island-action') : '';
+    if (actionUrl) {
+      var params = new URLSearchParams();
+      params.append('island', id);
+      params.append('topic', topic);
+      params.append('payload', text);
+      runSwap(
+        actionUrl,
+        { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: params.toString() },
+        fig.getAttribute('data-rkt-island-target') || '',
+        fig.getAttribute('data-rkt-island-swap') || 'inner',
+        false,
+        null
+      );
+    }
+  }
   function applyHtml(targetSel, htmlText, swap) {
     var tpl = document.createElement('template');
     tpl.innerHTML = htmlText;
@@ -176,6 +259,21 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
         var link = document.getElementById('rkt-theme-link');
         if (link) link.setAttribute('href', swapCss);
       }
+      var swapLook = res.headers.get('X-Rakt-Look');
+      if (swapLook) {
+        var patch = { look: swapLook };
+        var swapPal = res.headers.get('X-Rakt-Palette');
+        if (swapPal) patch.palette = swapPal;
+        dressAllIslands(patch);
+      }
+      var tellHdr = res.headers.get('X-Rakt-Tell');
+      if (tellHdr) {
+        var first = tellHdr.indexOf('|');
+        var second = first >= 0 ? tellHdr.indexOf('|', first + 1) : -1;
+        if (first > 0 && second > first) {
+          tellIsland(tellHdr.slice(0, first), tellHdr.slice(first + 1, second), tellHdr.slice(second + 1), false);
+        }
+      }
     } catch (err) {
       if (opts.method === 'GET' && pushUrl) window.location.assign(url);
     } finally {
@@ -185,15 +283,18 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
   async function bootIsland(fig) {
     if (!fig || fig.dataset.rktBooted === '1') return;
     fig.dataset.rktBooted = '1';
+    var entry = getIslandEntry(fig.id);
+    if (entry) entry.fig = fig;
     var badge = fig.querySelector('[data-rkt-island-status]');
     var body = fig.querySelector('.rkt-island-body');
     var btn = fig.querySelector('[data-rkt-boot-island]');
     var wasmUrl = fig.getAttribute('data-rkt-wasm');
-    var hostUrl = fig.getAttribute('data-rkt-host') || '/wasm/page.js';
+    var hostUrl = fig.getAttribute('data-rkt-host') || '/wasm/js/page.js';
     var assetsUrl = fig.getAttribute('data-rkt-assets') || '/wasm/assets';
     var look = fig.getAttribute('data-rkt-look') || 'lumen';
     var palette = fig.getAttribute('data-rkt-palette') || 'cobalt';
     var heightPx = parseInt(fig.getAttribute('data-rkt-height') || '360', 10) || 360;
+    var propsJson = fig.getAttribute('data-rkt-props') || '';
     var rootMode = document.documentElement.getAttribute('data-mode');
     var dark = rootMode ? (rootMode === 'dark') : window.matchMedia('(prefers-color-scheme: dark)').matches;
     if (badge) badge.textContent = 'Loading WASM...';
@@ -203,16 +304,33 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
       if (!probe.ok) throw new Error('WASM module not mounted at ' + wasmUrl + ' (HTTP ' + probe.status + ')');
       var mod = await import(hostUrl);
       if (typeof mod.open !== 'function') throw new Error('Host module missing open() export');
+      var stage = document.createElement('div');
+      stage.className = 'rkt-island-stage';
+      stage.style.cssText = 'position:relative;width:100%;height:' + heightPx + 'px;overflow:hidden;border-radius:var(--rkt-radius-control);';
       var canvas = document.createElement('canvas');
-      canvas.style.cssText = 'display:block;width:100%;height:' + heightPx + 'px;border-radius:var(--rkt-radius-control);user-select:none;';
+      canvas.style.cssText = 'display:block;width:100%;height:100%;user-select:none;';
+      stage.appendChild(canvas);
       var fallbackHtml = body.innerHTML;
       body.innerHTML = '';
-      body.appendChild(canvas);
+      body.appendChild(stage);
       var app = await mod.open(canvas, {
         embedded: true, wasm: wasmUrl, assets: assetsUrl, look: look, palette: palette, dark: dark,
-        onfail: function() { body.innerHTML = fallbackHtml; if (badge) badge.textContent = 'Fallback Active'; }
+        onpost: function(topic, payload) { handleIslandPost(fig, topic, payload); },
+        onfail: function() {
+          if (entry) entry.app = null;
+          body.innerHTML = fallbackHtml;
+          if (badge) badge.textContent = 'Fallback Active';
+        }
       });
       await app.shown;
+      if (entry) entry.app = app;
+      if (propsJson) safeTell(app, 'props', propsJson);
+      if (entry && entry.queue.length) {
+        while (entry.queue.length) {
+          var item = entry.queue.shift();
+          safeTell(app, item[0], item[1]);
+        }
+      }
       if (badge) badge.textContent = 'Live GPU WASM';
       if (btn) btn.remove();
     } catch (err) {
@@ -235,6 +353,17 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
       bootIsland(document.getElementById(bootBtn.getAttribute('data-rkt-boot-island')));
       return;
     }
+    var tellEl = ev.target.closest('[data-rkt-tell]');
+    if (tellEl && tellEl.tagName !== 'FORM') {
+      ev.preventDefault();
+      tellIsland(
+        tellEl.getAttribute('data-rkt-tell'),
+        tellEl.getAttribute('data-rkt-topic') || 'event',
+        tellEl.getAttribute('data-rkt-payload') || '',
+        true
+      );
+      return;
+    }
     var modeBtn = ev.target.closest('[data-rkt-mode-toggle]');
     if (modeBtn) {
       ev.preventDefault();
@@ -245,6 +374,7 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
       root.setAttribute('data-mode', next);
       try { localStorage.setItem('rkt-mode', next); } catch (e) {}
       modeBtn.setAttribute('aria-pressed', next === 'dark' ? 'true' : 'false');
+      dressAllIslands({ dark: next === 'dark' });
       return;
     }
     var dlgBtn = ev.target.closest('[data-rkt-dialog]');
@@ -286,6 +416,20 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
     }
   });
   document.addEventListener('submit', function(ev) {
+    var tellForm = ev.target.closest('form[data-rkt-tell]');
+    if (tellForm) {
+      ev.preventDefault();
+      var obj = {};
+      new FormData(tellForm).forEach(function(v, k) { obj[k] = String(v); });
+      var fixedPayload = tellForm.getAttribute('data-rkt-payload');
+      tellIsland(
+        tellForm.getAttribute('data-rkt-tell'),
+        tellForm.getAttribute('data-rkt-topic') || 'submit',
+        fixedPayload && fixedPayload.length ? fixedPayload : JSON.stringify(obj),
+        true
+      );
+      return;
+    }
     var form = ev.target.closest('form[data-rkt-post], form[data-rkt-get]');
     if (!form) return;
     ev.preventDefault();
@@ -363,5 +507,19 @@ priv const LIVE_RUNTIME_JS: str = r#"(function(){
     }
     src.addEventListener('datastar-patch-elements', function(ev) { patchFromData(ev.data || ''); });
     src.addEventListener('patch', function(ev) { patchFromData(ev.data || ''); });
+    src.addEventListener('rakt-island-tell', function(ev) {
+      var raw = ev.data || '';
+      var i1 = raw.indexOf('\n');
+      if (i1 < 0) return;
+      var i2 = raw.indexOf('\n', i1 + 1);
+      var islandId = raw.slice(0, i1);
+      var topic = i2 < 0 ? raw.slice(i1 + 1) : raw.slice(i1 + 1, i2);
+      var payload = i2 < 0 ? '' : raw.slice(i2 + 1);
+      tellIsland(islandId, topic, payload, false);
+    });
   });
+  window.raktuiSSR = {
+    tell: tellIsland,
+    boot: function(id) { return bootIsland(document.getElementById(id)); }
+  };
 })();"#
