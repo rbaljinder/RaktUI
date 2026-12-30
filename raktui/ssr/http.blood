@@ -91,6 +91,84 @@ pub fn respond_redirect(location: str, status: u16 = 303u16) -> http.Response {
     }
 }
 
+/// Returns an SVG image response (`image/svg+xml; charset=utf-8`), e.g. for `og_card_svg`.
+pub fn respond_svg(status: u16, svg: str, max_age_s: u64 = 3600) -> http.Response {
+    http.Response {
+        status,
+        content_type: "image/svg+xml; charset=utf-8",
+        headers: "Cache-Control: public, max-age=$max_age_s\r\n",
+        body: .Text(svg.clone()),
+    }
+}
+
+fn etag_hex_nibble(n: u64) -> u8 {
+    if n < 10 { (48u64 + n).to_u8() } else { (87u64 + n).to_u8() }
+}
+
+fn u64_hex16(v: u64) -> str {
+    let out = ""
+    out.reserve(16)
+    let shift: u64 = 60
+    loop {
+        out.push_byte(etag_hex_nibble((v >> shift) & 15u64))
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}
+
+fn mix_etag_byte(h: u64, b: u8) -> u64 {
+    let x = h ^ b.to_u64()
+    x.wrapping_mul(1099511628211u64)
+}
+
+/// Computes a deterministic HTTP ETag (`"..."`) for text content via 64-bit FNV-1a.
+pub fn etag_for_str(text: str) -> str {
+    let h: u64 = 14695981039346656037u64
+    for i in 0..text.len() {
+        h = mix_etag_byte(h, text.byte(i))
+    }
+    let hex = u64_hex16(h)
+    "\"$hex\""
+}
+
+/// Attaches `ETag` and `Cache-Control` to `res`, returning `304 Not Modified` when `If-None-Match` matches.
+pub fn with_etag(req: http.Request, move res: http.Response, max_age_s: u64 = 300) -> http.Response {
+    let tag = match res.body {
+        .Text(s) => etag_for_str(s)
+        .Bytes(b) => {
+            let h: u64 = 14695981039346656037u64
+            for i in 0..b.len() {
+                h = mix_etag_byte(h, b[i])
+            }
+            let hex = u64_hex16(h)
+            "\"$hex\""
+        }
+        _ => "\"0\""
+    }
+    if req.header("If-None-Match") is .Some(inm) {
+        if inm.trim() == tag || inm.trim() == "W/$tag" {
+            return http.Response {
+                status: 304u16,
+                content_type: "",
+                headers: "ETag: $tag\r\nCache-Control: public, max-age=$max_age_s\r\n",
+                body: .Empty,
+            }
+        }
+    }
+    let hdrs = res.headers.clone()
+    hdrs.push("ETag: $tag\r\n")
+    if !hdrs.contains("Cache-Control:") {
+        hdrs.push("Cache-Control: public, max-age=$max_age_s\r\n")
+    }
+    http.Response {
+        status: res.status,
+        content_type: res.content_type,
+        headers: hdrs,
+        body: res.body,
+    }
+}
+
 /// Maps common web & RaktUI WASM asset file extensions to their HTTP `Content-Type`.
 pub fn mime_type_for(path: str) -> str {
     if path.ends_with(".wasm") { "application/wasm" }

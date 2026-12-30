@@ -1,0 +1,838 @@
+/// VECTRA — Native Distributed Storage Engine (Public SaaS Landing, 3-Column Docs Portal & Changelog).
+/// Built 100% in Blood on `raktui.ssr` (`StyleProfile.Studio` + `StyleProfile.Docs`).
+namespace docs_portal
+
+const SITE_NAME: str = "VECTRA"
+const SITE_DOMAIN: str = "vectra.db"
+const SITE_BASE: str = "https://vectra.db"
+
+pub struct DocPage {
+    pub slug: str
+    pub group: str
+    pub title: str
+    pub summary: str
+    pub markdown: str
+}
+
+fn studio_tokens() -> (raktui.ssr.SsrTokens, raktui.ssr.SsrTokens) {
+    let light = raktui.ssr.SsrTokens {
+        name: "vectra",
+        dark: false,
+        ground: "#f8f9fb",
+        surface: "#ffffff",
+        raised: "#f0f3f7",
+        field: "#ffffff",
+        nav_ground: "#ffffff",
+        head_ground: "#f0f3f7",
+        ink: "#0f172a",
+        muted: "#475569",
+        subtle: "#64748b",
+        line: "#e2e8f0",
+        line_strong: "#cbd5e1",
+        line_control: "#cbd5e1",
+        accent: "#0f52ba",
+        accent_ink: "#0b4199",
+        accent_soft: "#ebf2ff",
+        on_accent: "#ffffff",
+        primary: "#0f172a",
+        on_primary: "#ffffff",
+        link: "#0b4199",
+        focus: "#0f52ba",
+    }
+    let dark = raktui.ssr.SsrTokens {
+        name: "vectra",
+        dark: true,
+        ground: "#0a0d12",
+        surface: "#11161f",
+        raised: "#18202c",
+        field: "#0e131b",
+        nav_ground: "#0d1118",
+        head_ground: "#151c27",
+        ink: "#f1f5f9",
+        muted: "#94a3b8",
+        subtle: "#64748b",
+        line: "#1e293b",
+        line_strong: "#334155",
+        line_control: "#3b4b63",
+        accent: "#38bdf8",
+        accent_ink: "#7dd3fc",
+        accent_soft: "#0f2537",
+        on_accent: "#08121c",
+        primary: "#f1f5f9",
+        on_primary: "#0a0d12",
+        link: "#7dd3fc",
+        focus: "#38bdf8",
+        neutral: raktui.ssr.ToneTokens { ink: "#cbd5e1", soft: "#1a2230", line: "#2e3b4e", solid: "#94a3b8" },
+        info: raktui.ssr.ToneTokens { ink: "#7dd3fc", soft: "#0f2537", line: "#1d4261", solid: "#38bdf8" },
+        good: raktui.ssr.ToneTokens { ink: "#86efac", soft: "#0e291b", line: "#1c4d33", solid: "#4ade80" },
+        warning: raktui.ssr.ToneTokens { ink: "#fcd34d", soft: "#2c1f0a", line: "#523a12", solid: "#fbbf24" },
+        critical: raktui.ssr.ToneTokens { ink: "#fca5a5", soft: "#301315", line: "#5c2327", solid: "#f87171" },
+        shadow_sm: "0 1px 2px rgba(0, 0, 0, 0.45)",
+        shadow_md: "0 10px 28px -8px rgba(0, 0, 0, 0.65)",
+        shadow_lg: "0 24px 56px -12px rgba(0, 0, 0, 0.80)",
+    }
+    (light, dark)
+}
+
+fn studio_css() -> html.Css {
+    let (light, dark) = studio_tokens()
+    raktui.ssr.theme_css_with(light, dark, .Studio)
+}
+
+fn docs_css() -> html.Css {
+    let (light, dark) = studio_tokens()
+    raktui.ssr.theme_css_with(light, dark, .Docs)
+}
+
+pub fn doc_pages() -> Vec<DocPage> {
+    [
+        DocPage {
+            slug: "quickstart",
+            group: "Getting Started",
+            title: "Quickstart",
+            summary: "Boot a three-node deterministic cluster and run your first linearizable transaction in under 60 seconds.",
+            markdown: """
+Vectra ships as a single 14 MB native binary with zero external runtime dependencies. Every write commits through an fsynced zero-copy write-ahead log before acknowledging the client.
+
+> [!TIP]
+> For local development, pass `--single-node` to run a deterministic in-memory WAL without configuring peer TLS certificates.
+
+## Install the Binary
+
+Fetch the verified release binary or compile straight from source with Blood `0.0.28`:
+
+```bash
+curl -fsSL https://vectra.db/install.sh | sh
+vectra init --cluster prod-us-east --nodes 3
+vectra serve --data /var/lib/vectra --listen 127.0.0.1:7420
+```
+
+## Write Pipeline Overview
+
+Every client mutation traverses four deterministic stages without garbage-collection pauses:
+
+```mermaid
+flowchart LR
+    C[Client SDK] --> R[Raft Leader]
+    R --> W[Zero-Copy WAL]
+    W --> Q[Quorum Ack]
+    Q --> S[MVCC Index]
+```
+
+## First Blood Transaction
+
+Transactions verify schema and isolation modes at compile time:
+
+```blood
+let db = vectra.connect("127.0.0.1:7420")?
+db.tx(.Serializable, { mut tx =>
+    tx.put("accounts/42/balance", "12450")?
+    tx.put("ledger/tx-901", "settled")?
+})?
+```
+
+## Production Latency Profile
+
+Measured across three `c7g.2xlarge` nodes over 10 GbE with `fsync=always`:
+
+```rakt
+screen "Cluster Benchmarks"
+  stats
+    metric "P50 Write" "19 µs"
+    metric "P99 Write" "48 µs"
+    metric "Throughput" "410k ops/s"
+    metric "Binary Size" "14 MB"
+  bars good "Throughput Retention Under Failover"
+    bar "Steady Quorum" 100
+    bar "Follower Restart" 97
+    bar "Leader Stepdown" 92
+```
+""",
+        },
+        DocPage {
+            slug: "architecture",
+            group: "Core Concepts",
+            title: "Storage Architecture",
+            summary: "Direct I/O page cache, deterministic Raft log compaction, and crash-safe MVCC snapshots.",
+            markdown: """
+Vectra separates consensus ordering from page-level storage so compaction never stalls foreground quorum heartbeats.
+
+## Zero-Copy Write-Ahead Log
+
+Incoming Raft log batches map directly into pre-allocated 64 MB ring segments using `io_uring`. Checksums use hardware-accelerated BLAKE3 frames verified on every follower append.
+
+> [!IMPORTANT]
+> Never mount Vectra's WAL directory on network-attached volumes that reorder `fdatasync` barriers. Always use local NVMe or strict write-through block devices.
+
+## Snapshot & Compaction Flow
+
+```mermaid
+flowchart LR
+    L[Active WAL] --> M[Immutable Memtable]
+    M --> K[SSTable Flush]
+    K --> C[Background Compaction]
+```
+
+## Page Layout Guarantees
+
+All B-tree leaves align to 4 KiB sectors with copy-on-write parent pointers so torn pages are impossible even under abrupt power loss.
+""",
+        },
+        DocPage {
+            slug: "replication",
+            group: "Core Concepts",
+            title: "Raft Replication",
+            summary: "Pre-vote elections, read leases, witness nodes, and zero-downtime membership changes.",
+            markdown: """
+Vectra implements multi-group Raft with leader read leases so linearizable reads complete locally in under 12 microseconds.
+
+## Quorum & Witness Topology
+
+Deploy two full storage replicas plus one lightweight witness node to achieve multi-AZ fault tolerance at two-thirds the disk footprint.
+
+> [!WARNING]
+> Removing two voting members simultaneously without waiting for joint consensus commitment will stall the Raft group until quorum is restored.
+
+## Lease Renewal Cycle
+
+```mermaid
+flowchart LR
+    H[Leader Heartbeat] --> F[Follower Lease Ack]
+    F --> R[Local Linearizable Read]
+```
+""",
+        },
+        DocPage {
+            slug: "api-reference",
+            group: "Reference",
+            title: "Wire Protocol & SDK",
+            summary: "Typed Blood client, HTTP/2 JSON bridge, and CLI administration flags.",
+            markdown: """
+Vectra exposes both a binary framed TCP protocol on port `7420` and a strict HTTP/2 administration API on port `7421`.
+
+## Client Configuration
+
+All SDK clients support automatic leader discovery, mTLS rotation, and idempotency keys on every mutation.
+
+```blood
+let cfg = vectra.Config {
+    endpoints: ["10.0.1.11:7420", "10.0.1.12:7420", "10.0.1.13:7420"],
+    timeout_ms: 250,
+    read_mode: .Linearizable,
+}
+let client = vectra.open(cfg)?
+```
+
+> [!NOTE]
+> Use `.FollowerRead` for analytical dashboards that tolerate up to 150 ms of replication lag while offloading read traffic from the leader.
+""",
+        },
+    ]
+}
+
+fn find_doc(slug: str) -> Option<DocPage> {
+    let target = if slug.len() == 0 { "quickstart" } else { slug }
+    for p in doc_pages() {
+        if p.slug == target { return .Some(p.clone()) }
+    }
+    .None
+}
+
+fn doc_index(slug: str) -> Option<u64> {
+    let all = doc_pages()
+    for i in 0..all.len() {
+        if all[i].slug == slug { return .Some(i) }
+    }
+    .None
+}
+
+pub fn changelog_items() -> Vec<raktui.ssr.ChangelogItem> {
+    [
+        raktui.ssr.ChangelogItem {
+            version: "v2.4.0",
+            date: "2026-12-22",
+            title: "Zero-copy Raft snapshots & io_uring WAL batching",
+            tag: "Engine",
+            tone: .Good,
+            summary: "Streaming follower catch-up now transfers compressed SSTable extents directly from disk to socket without userspace buffer copies.",
+            bullets: [
+                "Cuts P99 write tail latency by 31% under heavy snapshot transfers.",
+                "Adds automatic BLAKE3 frame verification on every replicated WAL segment.",
+                "Reduces cold follower recovery time for 50 GB shards from 4m 10s to 52s.",
+            ],
+        },
+        raktui.ssr.ChangelogItem {
+            version: "v2.3.2",
+            date: "2026-12-08",
+            title: "Multi-AZ witness nodes & pre-vote stabilization",
+            tag: "Replication",
+            tone: .Info,
+            summary: "Lightweight voting-only witness nodes enable 3-zone Raft quorums while keeping full storage copies in two primary regions.",
+            bullets: [
+                "Prevents disruptive term increments when partitioned followers reconnect.",
+                "Adds `vectra cluster rebalance --dry-run` for planned rack maintenance.",
+            ],
+        },
+        raktui.ssr.ChangelogItem {
+            version: "v2.3.0",
+            date: "2026-11-19",
+            title: "Typed Blood 0.0.28 SDK & automatic idempotency tokens",
+            tag: "SDK",
+            tone: .Accent,
+            summary: "Compile-time verified isolation modes and structured retry budgets built directly into the native Blood client.",
+            bullets: [
+                "Zero-allocation key prefix iterators for range scans.",
+                "Automatic leader redirect caching with exponential jitter.",
+            ],
+        },
+    ]
+}
+
+fn faq_entries() -> Vec<(str, str)> {
+    [
+        ("How is Vectra deployed in production?", "Vectra compiles to a single 14 MB static Linux or macOS binary with no JVM, Node.js, or external coordinator. Run three nodes on bare metal, VMs, or Kubernetes StatefulSets."),
+        ("Does Vectra guarantee strict serializability?", "Yes. All default reads and writes execute through leader read leases and Raft quorum commits, delivering linearizable strict serializability across partitions."),
+        ("Can I export this documentation portal as a static site?", "Yes. Running the server binary with --build ./dist emits standalone HTML5, CSS, RSS, Atom, sitemap, and branded Open Graph SVG cards ready for any CDN."),
+        ("What license does the Community tier use?", "The single-node and 3-node Community engine is Apache 2.0 licensed with full access to the Blood SDK, CLI tools, and Prometheus metrics."),
+    ]
+}
+
+fn search_items() -> Vec<raktui.ssr.SearchItem> {
+    let out: Vec<raktui.ssr.SearchItem> = []
+    for p in doc_pages() {
+        out.push(raktui.ssr.SearchItem {
+            title: p.title.clone(),
+            href: "/docs/${p.slug}",
+            meta: "Docs · ${p.group}",
+            keywords: p.summary.clone(),
+        })
+    }
+    for c in changelog_items() {
+        out.push(raktui.ssr.SearchItem {
+            title: "${c.version} — ${c.title}",
+            href: "/changelog",
+            meta: "Changelog · ${c.tag}",
+            keywords: c.summary.clone(),
+        })
+    }
+    out
+}
+
+fn nav_links(active: str) -> Vec<raktui.ssr.NavLink> {
+    [
+        raktui.ssr.NavLink { label: "Product", href: "/", current: active == "home" },
+        raktui.ssr.NavLink { label: "Docs", href: "/docs/quickstart", current: active == "docs" },
+        raktui.ssr.NavLink { label: "Changelog", href: "/changelog", current: active == "changelog" },
+        raktui.ssr.NavLink { label: "Pricing", href: "/#pricing", current: false },
+    ]
+}
+
+fn render_shell(active: str, content: html.Html) -> html.Html {
+    let links = nav_links(active)
+    raktui.ssr.build_html({ mut h =>
+        h.announcement_bar("Vectra 2.4 introduces zero-copy Raft snapshots & io_uring WAL batching.", "Read release notes →", "/changelog")
+        h.navbar("V", SITE_NAME, "/", links.clone(), { mut h =>
+            let sa = raktui.ssr.with_dialog_open(html.Attrs.new(), "vectra-search")
+            h.button("Search ⌘K", .Ghost, true, "button", sa)
+            h.button("Theme", .Ghost, true, "button", raktui.ssr.with_mode_toggle(html.Attrs.new()))
+            h.link_button("Quickstart", "/docs/quickstart", .Primary, true)
+            h.mobile_nav_button("vectra-mobile-nav", "Menu")
+        })
+        h.mobile_nav_drawer("vectra-mobile-nav", SITE_NAME, links)
+        h.command_search_dialog("vectra-search", "Search documentation and releases...", search_items())
+        h.main({ mut h => h.raw_html(content) })
+        h.footer({ mut h =>
+            h.row(true, true, { mut h =>
+                h.stack("xs", { mut h =>
+                    h.el_text("strong", html.Attrs.new(), "$SITE_NAME · Native Distributed Storage")
+                    h.p("Public SaaS landing, 3-column docs portal, and changelog rendered natively in Blood with raktui.ssr.", false, true)
+                })
+                h.row(false, true, { mut h =>
+                    h.link_button("Docs", "/docs/quickstart", .Ghost, true)
+                    h.link_button("Changelog", "/changelog", .Ghost, true)
+                    h.link_button("RSS", "/rss.xml", .Ghost, true)
+                    h.link_button("Atom", "/atom.xml", .Ghost, true)
+                })
+            })
+        })
+        h.toast_region()
+    })
+}
+
+pub fn render_landing_page(inline_css: bool = false) -> html.Html {
+    let faqs = faq_entries()
+    let inner = raktui.ssr.build_html({ mut h =>
+        h.hero(
+            "Native Distributed Storage · Release 2.4",
+            "Deterministic storage at wire speed.",
+            "Linearizable multi-group Raft, zero-copy io_uring WAL, and typed Blood transactions compiled into a single 14 MB native binary.",
+            true,
+            { mut h =>
+                h.link_button("Read the Quickstart", "/docs/quickstart", .Primary)
+                h.link_button("Explore Architecture", "/docs/architecture", .Default)
+                h.link_button("Changelog", "/changelog", .Ghost)
+            },
+        )
+        h.container(false, { mut h =>
+            h.logo_strip("Built for latency-critical infrastructure teams", ["MERIDIAN", "NORTHSTAR", "KOVA AUDIO", "SOLSTICE LABS", "ARCHIVAL"])
+        })
+        h.section("capabilities", false, false, { mut h =>
+            h.container(false, { mut h =>
+                h.stack("lg", { mut h =>
+                    h.stack("xs", { mut h =>
+                        h.eyebrow("Architecture")
+                        h.heading(2, "Engineered for predictable tail latency.")
+                        h.p("No garbage-collection stalls, no external ZooKeeper cluster, and no multi-gigabyte container images.", true, false)
+                    })
+                    h.feature_bento([
+                        raktui.ssr.BentoItem {
+                            eyebrow: "TAIL LATENCY",
+                            metric: "48 µs P99",
+                            title: "Direct io_uring write-ahead log",
+                            description: "Pre-allocated 64 MB ring segments with hardware BLAKE3 checksums commit quorum writes without page-cache jitter.",
+                            span_wide: true,
+                        },
+                        raktui.ssr.BentoItem {
+                            eyebrow: "FOOTPRINT",
+                            metric: "14 MB",
+                            title: "Single static binary",
+                            description: "Zero JVM, zero sidecars, and instant 120 ms cold start across bare metal and containers.",
+                            span_wide: false,
+                        },
+                        raktui.ssr.BentoItem {
+                            eyebrow: "CONSENSUS",
+                            metric: "12 µs",
+                            title: "Local leader read leases",
+                            description: "Strictly linearizable reads served straight from leader memory with zero extra quorum round-trip.",
+                            span_wide: false,
+                        },
+                        raktui.ssr.BentoItem {
+                            eyebrow: "OPERATIONS",
+                            metric: "3-AZ Quorum",
+                            title: "Witness topology & zero-copy snapshots",
+                            description: "Rebalance shards and recover 50 GB followers in under a minute without impacting foreground query budgets.",
+                            span_wide: true,
+                        },
+                    ])
+                })
+            })
+        })
+        h.section("code", true, false, { mut h =>
+            h.container(false, { mut h =>
+                h.split({ mut h =>
+                    h.stack("md", { mut h =>
+                        h.eyebrow("Developer Experience")
+                        h.heading(2, "One protocol across Blood, CLI, and SQL.")
+                        h.p("Switch between typed native transactions, scriptable cluster CLI commands, and ANSI SQL queries with zero impedance mismatch.", true, false)
+                        h.spec_table("Verified Production Envelope", [
+                            ("Isolation Level", "Strict Serializable (MVCC + Raft)"),
+                            ("Wire Protocol", "Framed Binary (7420) & HTTP/2 (7421)"),
+                            ("Checksums", "Hardware BLAKE3 per 4 KiB frame"),
+                            ("Cold Startup", "120 ms to active quorum"),
+                        ])
+                    })
+                    h.code_tabs("landing-code-tabs", [
+                        raktui.ssr.CodeTab {
+                            label: "Blood",
+                            language: "blood",
+                            code: "let db = vectra.connect(\"127.0.0.1:7420\")?\ndb.tx(.Serializable, { mut tx =>\n    let bal = tx.get_u64(\"acct:42\")?\n    tx.put_u64(\"acct:42\", bal + 250)?\n})?",
+                        },
+                        raktui.ssr.CodeTab {
+                            label: "CLI",
+                            language: "bash",
+                            code: "vectra init --cluster prod-us --nodes 3\nvectra serve --data /var/lib/vectra\nvectra status --latency-percentiles",
+                        },
+                        raktui.ssr.CodeTab {
+                            label: "SQL",
+                            language: "sql",
+                            code: "BEGIN ISOLATION LEVEL SERIALIZABLE;\nUPDATE accounts SET balance = balance + 250 WHERE id = 42;\nCOMMIT;",
+                        },
+                    ])
+                })
+            })
+        })
+        h.section("pricing", true, false, { mut h =>
+            h.container(false, { mut h =>
+                h.stack("lg", { mut h =>
+                    h.stack("xs", { mut h =>
+                        h.eyebrow("Pricing")
+                        h.heading(2, "Predictable infrastructure licensing.")
+                    })
+                    h.grid(3, { mut h =>
+                        h.pricing_card(raktui.ssr.PricingTier {
+                            name: "Community",
+                            price: "$$0",
+                            period: "/ forever",
+                            description: "Full single-node and 3-node Apache 2.0 engine.",
+                            features: ["Up to 3 Raft voting nodes", "Native Blood SDK & CLI", "Prometheus & OpenTelemetry export"],
+                            cta_label: "Start Free",
+                            cta_href: "/docs/quickstart",
+                            featured: false,
+                        })
+                        h.pricing_card(raktui.ssr.PricingTier {
+                            name: "Team",
+                            price: "$$290",
+                            period: "/ cluster / mo",
+                            description: "Multi-region witness nodes, encrypted backups, and audit logs.",
+                            badge: "Popular",
+                            features: ["Unlimited shards & read replicas", "Continuous S3 point-in-time recovery", "24/7 engineering Slack channel"],
+                            cta_label: "Read Cluster Docs",
+                            cta_href: "/docs/replication",
+                            featured: true,
+                        })
+                        h.pricing_card(raktui.ssr.PricingTier {
+                            name: "Dedicated",
+                            price: "Custom",
+                            period: "annual",
+                            description: "FIPS compliance, custom SLA, and direct kernel-tuning support.",
+                            features: ["Dedicated solutions architect", "Custom hardware benchmark validation", "99.995% availability SLA"],
+                            cta_label: "View API Reference",
+                            cta_href: "/docs/api-reference",
+                            featured: false,
+                        })
+                    })
+                })
+            })
+        })
+        h.section("testimonials", true, false, { mut h =>
+            h.container(false, { mut h =>
+                h.grid(2, { mut h =>
+                    h.testimonial_card(
+                        "Replacing our three-tier cache and coordinator stack with Vectra cut our P99 checkout latency from 14 ms down to 190 microseconds.",
+                        "Elena Rostova",
+                        "Principal Infrastructure Engineer",
+                        "Meridian Clearing",
+                    )
+                    h.testimonial_card(
+                        "Shipping one 14 MB binary with built-in Raft snapshots turned cluster upgrades from a weekend maintenance window into a two-minute rolling deploy.",
+                        "Marcus Thorne",
+                        "VP of Platform",
+                        "Northstar Telemetry",
+                    )
+                })
+            })
+        })
+        h.section("faq", true, false, { mut h =>
+            h.container(true, { mut h =>
+                h.stack("md", { mut h =>
+                    h.eyebrow("FAQ")
+                    h.heading(2, "Frequently asked questions")
+                    h.faq_list(faqs.clone())
+                })
+            })
+        })
+    })
+    let head = raktui.ssr.PageHead {
+        title: "$SITE_NAME — Deterministic Native Distributed Storage",
+        description: "Linearizable Raft storage engine compiled into a single 14 MB native binary with 48 us P99 writes.",
+        canonical: "$SITE_BASE/",
+        stylesheet_href: if inline_css { "" } else { "/styles/studio.css" },
+        rss_href: "/rss.xml",
+        atom_href: "/atom.xml",
+        og: raktui.ssr.OpenGraph { site_name: SITE_NAME, image: "$SITE_BASE/og/home.svg" },
+        json_ld_raw: .Some(raktui.ssr.json_ld_faq(faqs)),
+    }
+    let css = if inline_css { studio_css() } else { html.Css.raw_trusted("") }
+    raktui.ssr.document(head, css, render_shell("home", inner), true)
+}
+
+fn build_docs_sidebar(current_slug: str) -> Vec<raktui.ssr.DocsNavGroup> {
+    let gs: Vec<raktui.ssr.NavLink> = []
+    let cc: Vec<raktui.ssr.NavLink> = []
+    let rf: Vec<raktui.ssr.NavLink> = []
+    for p in doc_pages() {
+        let link = raktui.ssr.NavLink { label: p.title.clone(), href: "/docs/${p.slug}", current: p.slug == current_slug }
+        if p.group == "Getting Started" { gs.push(link) }
+        else if p.group == "Core Concepts" { cc.push(link) }
+        else { rf.push(link) }
+    }
+    [
+        raktui.ssr.DocsNavGroup { title: "Getting Started", items: gs },
+        raktui.ssr.DocsNavGroup { title: "Core Concepts", items: cc },
+        raktui.ssr.DocsNavGroup { title: "Reference", items: rf },
+    ]
+}
+
+pub fn render_doc_page(slug: str, inline_css: bool = false) -> Option<html.Html> {
+    let .Some(page) = find_doc(slug) else { return .None }
+    let rendered = raktui.ssr.render_markdown(page.markdown)
+    let toc_pairs: Vec<(str, str)> = []
+    for entry in rendered.toc {
+        toc_pairs.push((entry.title.clone(), "#${entry.id}"))
+    }
+    let all = doc_pages()
+    let prev_title = ""
+    let prev_href = ""
+    let next_title = ""
+    let next_href = ""
+    if doc_index(page.slug) is .Some(idx) {
+        if idx > 0 {
+            prev_title = all[idx - 1].title.clone()
+            prev_href = "/docs/${all[idx - 1].slug}"
+        }
+        if idx + 1 < all.len() {
+            next_title = all[idx + 1].title.clone()
+            next_href = "/docs/${all[idx + 1].slug}"
+        }
+    }
+    let inner = raktui.ssr.build_html({ mut h =>
+        h.section("docs-main", false, true, { mut h =>
+            h.container(false, { mut h =>
+                h.docs_shell(build_docs_sidebar(page.slug), toc_pairs, "vectra-search", { mut h =>
+                    h.stack("md", { mut h =>
+                        h.breadcrumbs([("Docs", "/docs/quickstart"), (page.group.clone(), ""), (page.title.clone(), "")])
+                        h.eyebrow(page.group.clone())
+                        h.heading(1, page.title.clone())
+                        h.p(page.summary.clone(), true, false)
+                        h.divider()
+                        h.el("article", html.Attrs.new().class("rkt-prose"), { mut h =>
+                            h.raw_html(rendered.html)
+                        })
+                        if page.slug == "api-reference" {
+                            h.spec_table("Default Ports & Protocols", [
+                                ("Client RPC", "TCP 7420 (Framed Binary + mTLS)"),
+                                ("Admin & Metrics", "HTTP/2 7421 (/health, /metrics)"),
+                                ("Peer Raft", "TCP 7422 (Mutual TLS 1.3)"),
+                            ])
+                        }
+                        h.prev_next_nav(prev_title, prev_href, next_title, next_href)
+                    })
+                })
+            })
+        })
+    })
+    let head = raktui.ssr.PageHead {
+        title: "${page.title} — $SITE_NAME Docs",
+        description: page.summary.clone(),
+        canonical: "$SITE_BASE/docs/${page.slug}",
+        stylesheet_href: if inline_css { "" } else { "/styles/docs.css" },
+        rss_href: "/rss.xml",
+        atom_href: "/atom.xml",
+        og: raktui.ssr.OpenGraph {
+            title: "${page.title} — $SITE_NAME Docs",
+            description: page.summary.clone(),
+            site_name: SITE_NAME,
+            image: "$SITE_BASE/og/${page.slug}.svg",
+        },
+        json_ld_raw: .Some(raktui.ssr.json_ld_breadcrumb([
+            ("Home", "$SITE_BASE/"),
+            ("Docs", "$SITE_BASE/docs/quickstart"),
+            (page.title, "$SITE_BASE/docs/${page.slug}"),
+        ])),
+    }
+    let css = if inline_css { docs_css() } else { html.Css.raw_trusted("") }
+    .Some(raktui.ssr.document(head, css, render_shell("docs", inner), true))
+}
+
+fn render_changelog_list(tag: str) -> html.Html {
+    let tags: Vec<(str, str, bool)> = [
+        ("All", "/changelog?tag=All", tag.len() == 0 || tag == "All"),
+        ("Engine", "/changelog?tag=Engine", tag == "Engine"),
+        ("Replication", "/changelog?tag=Replication", tag == "Replication"),
+        ("SDK", "/changelog?tag=SDK", tag == "SDK"),
+    ]
+    raktui.ssr.build_html({ mut h =>
+        h.stack("lg", { mut h =>
+            h.tag_bar(tags, "#changelog-list")
+            h.el("div", html.Attrs.new().class("rkt-changelog"), { mut h =>
+                for item in changelog_items() {
+                    if tag.len() == 0 || tag == "All" || item.tag == tag {
+                        h.changelog_entry(item)
+                    }
+                }
+            })
+        })
+    })
+}
+
+pub fn render_changelog_page(tag: str = "", inline_css: bool = false) -> html.Html {
+    let list_frag = render_changelog_list(tag)
+    let inner = raktui.ssr.build_html({ mut h =>
+        h.section("changelog-head", false, false, { mut h =>
+            h.container(true, { mut h =>
+                h.stack("md", { mut h =>
+                    h.eyebrow("Release Notes")
+                    h.heading(1, "Changelog")
+                    h.p("Every storage engine milestone, consensus improvement, and SDK release shipped in Vectra.", true, false)
+                    h.el("div", html.Attrs.new().set("id", "changelog-list"), { mut h =>
+                        h.raw_html(list_frag)
+                    })
+                })
+            })
+        })
+    })
+    let head = raktui.ssr.PageHead {
+        title: "Changelog — $SITE_NAME",
+        description: "Release history for Vectra distributed storage.",
+        canonical: "$SITE_BASE/changelog",
+        stylesheet_href: if inline_css { "" } else { "/styles/studio.css" },
+        rss_href: "/rss.xml",
+        atom_href: "/atom.xml",
+        og: raktui.ssr.OpenGraph { site_name: SITE_NAME, image: "$SITE_BASE/og/changelog.svg" },
+    }
+    let css = if inline_css { studio_css() } else { html.Css.raw_trusted("") }
+    raktui.ssr.document(head, css, render_shell("changelog", inner), true)
+}
+
+fn build_feed() -> raktui.ssr.RssFeed {
+    let items: Vec<raktui.ssr.RssItem> = []
+    for c in changelog_items() {
+        items.push(raktui.ssr.RssItem {
+            title: "${c.version} — ${c.title}",
+            link: "$SITE_BASE/changelog#${c.version}",
+            description: c.summary.clone(),
+            pub_date: "${c.date}T08:00:00Z",
+            guid: "$SITE_BASE/changelog#${c.version}",
+        })
+    }
+    raktui.ssr.RssFeed {
+        title: "$SITE_NAME Release Notes",
+        link: "$SITE_BASE/changelog",
+        description: "Vectra engine, replication, and SDK releases.",
+        items,
+    }
+}
+
+fn build_sitemap() -> str {
+    let entries: Vec<raktui.ssr.SitemapEntry> = [
+        raktui.ssr.SitemapEntry { loc: "$SITE_BASE/", priority: "1.0" },
+        raktui.ssr.SitemapEntry { loc: "$SITE_BASE/changelog", priority: "0.8" },
+    ]
+    for p in doc_pages() {
+        entries.push(raktui.ssr.SitemapEntry { loc: "$SITE_BASE/docs/${p.slug}", priority: "0.9" })
+    }
+    raktui.ssr.sitemap_xml(entries)
+}
+
+pub fn render_og_card(slug: str) -> str {
+    let (light, _) = studio_tokens()
+    if slug == "changelog" {
+        return raktui.ssr.og_card_svg("RELEASE NOTES", "Vectra Changelog", "Zero-copy Raft snapshots, witness nodes, and typed Blood SDK updates.", SITE_DOMAIN, light)
+    }
+    if find_doc(slug) is .Some(p) {
+        return raktui.ssr.og_card_svg("DOCUMENTATION · ${p.group}", p.title, p.summary, SITE_DOMAIN, light)
+    }
+    raktui.ssr.og_card_svg("RELEASE 2.4 · NATIVE ENGINE", "Deterministic storage at wire speed.", "48 us P99 Raft storage compiled into a 14 MB native binary.", SITE_DOMAIN, light)
+}
+
+pub layer DocsPortalApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/docs", 1)?
+        b.add(.Get, "/docs/*slug", 2)?
+        b.add(.Get, "/changelog", 3)?
+        b.add(.Get, "/og/*slug", 4)?
+        b.add(.Get, "/styles/studio.css", 5)?
+        b.add(.Get, "/styles/docs.css", 6)?
+        b.add(.Get, "/rss.xml", 7)?
+        b.add(.Get, "/atom.xml", 8)?
+        b.add(.Get, "/sitemap.xml", 9)?
+        b.add(.Get, "/robots.txt", 10)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(ans) { return ans }
+        match req.route_id {
+            0 => raktui.ssr.with_security_headers(raktui.ssr.with_etag(req, raktui.ssr.respond_html(200u16, render_landing_page(false)), 60))
+            1 => raktui.ssr.respond_redirect("/docs/quickstart", 302u16)
+            2 => {
+                let slug = req.param(0) ?? "quickstart"
+                match render_doc_page(slug, false) {
+                    .Some(page) => raktui.ssr.with_security_headers(raktui.ssr.with_etag(req, raktui.ssr.respond_html(200u16, move page), 300))
+                    .None => http.Response.status(404u16)
+                }
+            }
+            3 => {
+                let tag = raktui.ssr.query_get(req, "tag") ?? ""
+                if raktui.ssr.is_partial(req) {
+                    return raktui.ssr.with_security_headers(raktui.ssr.respond_fragment(render_changelog_list(tag)))
+                }
+                raktui.ssr.with_security_headers(raktui.ssr.with_etag(req, raktui.ssr.respond_html(200u16, render_changelog_page(tag, false)), 60))
+            }
+            4 => {
+                let raw = req.param(0) ?? "home.svg"
+                let slug = if raw.ends_with(".svg") { raw[0..raw.len() - 4].clone() } else { raw }
+                raktui.ssr.with_etag(req, raktui.ssr.respond_svg(200u16, render_og_card(slug), 3600), 3600)
+            }
+            5 => raktui.ssr.with_etag(req, raktui.ssr.respond_css(studio_css(), 3600), 3600)
+            6 => raktui.ssr.with_etag(req, raktui.ssr.respond_css(docs_css(), 3600), 3600)
+            7 => raktui.ssr.respond_xml(200u16, raktui.ssr.rss_xml(build_feed()))
+            8 => raktui.ssr.respond_xml(200u16, raktui.ssr.atom_xml(build_feed()))
+            9 => raktui.ssr.respond_xml(200u16, build_sitemap())
+            10 => raktui.ssr.respond_text(200u16, raktui.ssr.robots_txt("$SITE_BASE/sitemap.xml"))
+            _ => http.Response.status(404u16)
+        }
+    }
+}
+
+pub fn build_static(out_dir: str) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    let site = raktui.ssr.StaticSite.new(SITE_BASE)
+    site.add_file("styles/studio.css", studio_css().as_str().to_owned())
+    site.add_file("styles/docs.css", docs_css().as_str().to_owned())
+    site.add_page("/", render_landing_page(false), "1.0")
+    site.add_page("/changelog", render_changelog_page("", false), "0.8")
+    site.add_file("og/home.svg", render_og_card("home"))
+    site.add_file("og/changelog.svg", render_og_card("changelog"))
+    for p in doc_pages() {
+        if render_doc_page(p.slug, false) is .Some(page) {
+            site.add_page("/docs/${p.slug}", page, "0.9")
+        }
+        site.add_file("og/${p.slug}.svg", render_og_card(p.slug))
+    }
+    site.add_file("rss.xml", raktui.ssr.rss_xml(build_feed()))
+    site.add_file("atom.xml", raktui.ssr.atom_xml(build_feed()))
+    let _ = site.write_to(out_dir)?
+}
+
+fn parse_port_str(s: str, fallback: u16) -> u16 {
+    let n: u64 = 0
+    let ok = s.len() > 0
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b < '0' || b > '9' { ok = false; break }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    if !ok || n == 0 || n > 65535 { fallback } else { n.to_u16() }
+}
+
+pub fn run_main() -> u8 needs { std.sys.Host } {
+    let port: u16 = 8092u16
+    let build_dir = ""
+    let args = std.os.args()
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--port" && i + 1 < args.len() {
+            port = parse_port_str(args[i + 1], 8092u16)
+            i += 2
+        } else if args[i] == "--build" && i + 1 < args.len() {
+            build_dir = args[i + 1].clone()
+            i += 2
+        } else {
+            i += 1
+        }
+    }
+    if build_dir.len() > 0 {
+        try {
+            build_static(build_dir)?
+            std.sys.Stdio.eprintln("VECTRA static docs & landing site written to $build_dir")
+            return 0u8
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("VECTRA static export failed")
+                return 1u8
+            }
+        }
+    }
+    provide { DocsPortalApp } {
+        std.sys.Stdio.eprintln("VECTRA docs & landing listening on http://127.0.0.1:$port")
+        try {
+            http.serve(port)?
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("VECTRA server failed on port $port")
+                return 1u8
+            }
+        }
+    }
+    0u8
+}

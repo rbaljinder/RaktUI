@@ -19,8 +19,11 @@ blood run ssr_site.main -- --port 8080
 # Zero-server Static Site Generation (SSG) for Cloudflare Pages / GitHub Pages / CDN
 blood run ssr_site.main -- --build ./dist --look lumen
 
-# Scaffold a new standalone SSR + SSG site outside this repo
+# Scaffold standalone public-web starters outside this repo
 python3 tools/start.py ../my-site --from site --look lumen
+python3 tools/start.py ../my-blog --from blog --look lumen
+python3 tools/start.py ../my-docs --from docs --look lumen
+python3 tools/start.py ../my-shop --from storefront --look lumen
 ```
 
 ## Core building blocks
@@ -118,4 +121,13 @@ blood test examples/ssr_site
 
 - **In `RaktUI` (`raktui.ssr`)**: Theme -> CSS tokens, semantic `HtmlUi` components, Markdown + syntax highlighting, `.rakt` -> HTML/SVG, `IslandProps` + `wasm_island` + `live_runtime_js`, `X-Rakt-Partial` / `X-Rakt-Tell` / `X-Rakt-Look` / `rakt-island-tell` protocol helpers, and `StaticSite`.
 - **In `rakt`**: file-based / typed routing, nested layouts + loaders/actions, middleware pipelines, database/auth/caching integration, dev server / live reload, and deployment adapters — rendering `raktui.ssr` pages and islands directly into Blood `http.Response` values.
+
+### 9. Public-Web Style Profiles & Component Kits
+
+Layer curated typographic and surface profiles over any RaktUI look via `theme_css_with(light, dark, profile)` (`StyleProfile.Editorial`, `.Publication`, `.Studio`, `.Docs`), paired with first-class `HtmlUi` kits:
+
+- **Storefront & Commerce**: `media_hero`, `product_card`, `drawer` (native `<dialog>` slide-over), `swatch_picker`, `quantity_stepper`, `spec_table`, `gallery`, `picture`, and `json_ld_product`. See `examples/storefront`.
+- **Blog, Magazine & Publication**: `render_article` (YAML frontmatter + reading time + heading anchors + Copy buttons + GitHub admonitions + inline ` ```rakt ` HTML & ` ```mermaid ` SVG diagrams), `reading_progress`, `article_header`, `byline`, `post_card`, `tag_bar`, `newsletter_box`, `prev_next_nav`, `json_ld_article`, `og_card_svg`, `atom_xml`, and `with_etag` (`304 Not Modified`). See `examples/journal`.
+- **Docs Portal, SaaS Landing & Changelog**: `docs_shell` (3-column responsive layout + scrollspy TOC), `command_search_dialog` (`Cmd+K` / `/`), `code_tabs`, `announcement_bar`, `mobile_nav_drawer`, `feature_bento`, `logo_strip`, `testimonial_card`, `faq_list` + `json_ld_faq`, `changelog_entry`, `filter_bar`, and `json_ld_breadcrumb`. See `examples/docs_portal`.
+
 
