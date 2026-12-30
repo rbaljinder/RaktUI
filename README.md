@@ -10,7 +10,7 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 
 *One app, four of the looks: Plain, Brimstone, Blood and Gumdrop. Nothing in the app differs but the look it asks for.*
 
-- **Components** for whole products and pro studio tools: tables that sort, group, edit, select cell ranges, export to CSV/TSV/JSON/Markdown, and hold a hundred thousand rows; static and streaming ring-buffer telemetry charts; forms, pickers, boards, a scheduler, code/JSON/rule/block-document/diff-merge editors, recursive dock layouts, node-graph editors, property inspectors, multi-column tree-tables, multi-track playhead timelines, live log streams, a visual page builder, menus, dialogs, an app's frame, and the parts of an assistant. Made for the keyboard as well as the pointer.
+- **Components** for whole products and studio workbenches: tables that sort, group, edit, select cell ranges, export to CSV/TSV/JSON/Markdown, and hold a hundred thousand rows; static and streaming ring-buffer telemetry charts; forms, pickers, boards, a scheduler, code/JSON/rule/block-document/diff-merge editors, recursive dock layouts, node-graph editors, property inspectors, multi-column tree-tables, multi-track playhead timelines, live log streams, a visual page builder, menus, dialogs, an app's frame, and the parts of an assistant. Made for the keyboard as well as the pointer.
 - **Scoped `Ui<Msg>`, `Form<Msg>`, and `.rakt` DSL**: write concise, zero-allocation Blood UI with hierarchical auto-keying, two-way data binding (`f.values_of`, `f.bind`), responsive `u.grid_auto` / `b.columns`, declarative `u.command_bar` / `u.export_bar`, and indentation-based `.rakt` screen markup with CLI codegen (`tools/rakt_dsl.py`). See [`docs/dsl.md`](docs/dsl.md).
 - **Procedural GPU Surface Textures & `Dress` Presets**: orthogonal `Color × Shape × Surface` gradients, 10 optical/tactile finishes (`RibbedGlass`, `Smoke`, `LiquidMetal`, `Halftone`, `Dither`, `Silk`, `Grain`, and more), and composable `Dress` presets drawn natively on the GPU with zero image assets. See [`docs/textures.md`](docs/textures.md).
 - **Looks** that change more than colours: shape, type, spacing, borders and shadows. An app can change its look, palette, mode
@@ -85,7 +85,7 @@ And `python3 tools/page.py ../my-app`, from this folder again, puts the same app
 | `--from list` | a list with undo, kept in a file, with tests that need no window |
 | `--from form` | a form worked by keyboard that says what is wrong with it |
 | `--from dispatch` | a multi-screen operations console built with the scoped `Ui<Msg>` and `Form<Msg>` DSL |
-| `--from studio` | a reactive 4-pane Pro-Studio workbench (`dock_layout`, `node_graph`, `property_grid`, `tree_table`, `track_timeline`, `log_stream`, `command_palette`) |
+| `--from studio` | a reactive 4-pane studio workbench (`dock_layout`, `node_graph`, `property_grid`, `tree_table`, `track_timeline`, `log_stream`, `command_palette`) |
 | `--from figures` | a chart, a table and an answer as it comes from a model |
 | `--from window` | a chart, a table and an answer in a window the app opens itself, on [Blood's own toolkit](docs/toolkit.md) |
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
