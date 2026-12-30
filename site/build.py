@@ -64,7 +64,7 @@ def whole(source, name, module, *turns):
     for was, now in turns:
         assert was in text, was
         text = text.replace(was, now, 1)
-    text = text.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<base href="app/">', 1)
+    text = text.replace('<meta charset="utf-8">', '<meta charset="utf-8">\n<link rel="icon" type="image/svg+xml" href="/brand/raktui-icon.svg">\n<base href="app/">', 1)
     (out / name).write_text(text)
 
 
