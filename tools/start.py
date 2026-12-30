@@ -5,6 +5,7 @@
     python3 tools/start.py ../my-app --from list           a list with undo, kept in a file
     python3 tools/start.py ../my-app --from form           a form that says what is wrong with it
     python3 tools/start.py ../my-app --from dispatch       a multi-screen operations console built with the scoped Ui<Msg> & Form<Msg> DSL
+    python3 tools/start.py ../my-app --from studio         a reactive multi-pane Pro-Studio workbench (dock, node graph, inspector, tree, timeline, logs)
     python3 tools/start.py ../my-app --from window         a window of the app's own, on Blood's own toolkit: docs/toolkit.md
     python3 tools/start.py ../my-app --from figures        a chart, a table and an answer from a model
     python3 tools/start.py ../my-app --look ichor --dark
@@ -25,7 +26,7 @@ RAKTUI = {
 }
 # The same for an app on Blood's own toolkit.
 PLAIN = {"raktui": ("plain/raktui", "allow_ffi: true")}
-FROM = ("counter", "list", "form", "figures", "dispatch", "window")
+FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "window")
 LIVE = '    grants: [Grant { via: ["raktui.live", "raktui"], caps: [.Fs], allow_ffi: true }]\n'
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 
