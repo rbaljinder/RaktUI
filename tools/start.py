@@ -27,7 +27,6 @@ RAKTUI = {
 # The same for an app on Blood's own toolkit.
 PLAIN = {"raktui": ("plain/raktui", "allow_ffi: true")}
 FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "window")
-LIVE = f'    grants: [Grant {{ via: ["raktui.live", "raktui"], source: .Git {{ url: "{REPO}", path: "raktui" }}, caps: [.Fs], allow_ffi: true }}]\n'
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 
 
@@ -45,11 +44,8 @@ def toolchain(rev):
 def deps(text, rev, places):
     """The dependencies of an example, each with where it comes from."""
     out = []
-    live = '"raktui.live"' in text
     pin = f'{"tag" if rev.startswith("v") else "rev"}: "{rev}"'
     for name, more in re.findall(r'Dep \{ name: "([\w.]+)"(.*?) \},', text):
-        if live and name == "raktui":
-            continue
         if name not in places:
             out.append(f'        Dep {{ name: "{name}"{more} }},\n')
             continue
@@ -57,7 +53,7 @@ def deps(text, rev, places):
         caps = re.search(r"caps: \[.*?\]", more)
         words = [f'name: "{name}"', f'source: .Git {{ url: "{REPO}", {pin}, path: "{path}" }}', *([caps[0]] if caps else []), *allowed.split(", ", 1)]
         out.append("        Dep {\n" + "".join(f"            {w}\n" for w in words) + "        }\n")
-    return "\n    deps: [\n" + "".join(out) + "    ]\n" + (LIVE if live else "")
+    return "\n    deps: [\n" + "".join(out) + "    ]\n"
 
 
 def main():
