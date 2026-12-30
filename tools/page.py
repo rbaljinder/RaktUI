@@ -85,6 +85,7 @@ pub fn page_open(width: f32, height: f32, dark: bool, density: u32, still: bool,
 """
     out += call("turn", "", "f64", "-1.0", [f"provide {{ {given} }} {{ p.turn() }}"], "Draws what has changed; the milliseconds until it wants to be called again.")
     out += call("asks", "mut out: [u8]", "u32", "0u32", ["let n = out.len()", f"{p}.asks(mut out[0u64..n])"], "The look the app asked for, for the page to fetch; its length.")
+    out += call("post", "mut out: [u8]", "u32", "0u32", ["let n = out.len()", f"{p}.take_post(mut out[0u64..n])"], "Next outbound message posted via `Theme.post` as `topic\\npayload`; pass empty slice to peek byte length.")
     out += call("dress", "dark: bool, density: u32, look: [u8], palette: [u8], tables: [u8]", "", "", [f"{p}.dress(look, palette, dark, density, tables)"])
     out += call("refont", "", "", "", [f"provide {{ ui.WindowHost }} {{ {p}.refont() }}"], "Fonts have come that the last frame had to do without.")
     out += call("emoji", "rgba: [u8]", "", "", [f"provide {{ ui.WindowHost }} {{ {p}.emoji(rgba) }}"])
