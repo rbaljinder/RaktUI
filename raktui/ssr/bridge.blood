@@ -1,0 +1,190 @@
+/// Typed HTML ↔ RaktUI WASM island bridge and server-action protocol.
+///
+/// Enables zero-hand-written-JS bidirectional communication between server-rendered HTML,
+/// Blood HTTP/SSE endpoints (including `rbaljinder/rakt` routes), and mounted RaktUI GPU
+/// WASM canvases (`web/js/page.js` `app.tell` / `onpost` / `app.dress`):
+/// - `IslandProps`: safe JSON prop serialization delivered via `app.tell("props", json)` on boot
+/// - `with_island_tell`: server-rendered HTML controls that message a live WASM island
+/// - `with_island_bind`: live DOM elements mirrored from WASM `Theme.post(topic, payload)`
+/// - `with_island_forward`: declarative island-to-island event routing
+/// - `parse_island_event` & `with_island_tell_header`: round-trip WASM -> Blood server -> HTML + WASM
+/// - `sse_tell_frame` & `respond_sse_tell`: push live server events into mounted WASM islands
+namespace raktui.ssr
+
+/// Escapes `s` as a double-quoted JSON string literal safe inside HTML attributes and scripts.
+pub fn json_quote(s: str) -> str {
+    let out = "\""
+    out.reserve(s.len() + 8)
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '"' { out.push("\\\"") }
+        else if b == '\\' { out.push("\\\\") }
+        else if b == '\n' { out.push("\\n") }
+        else if b == '\r' { out.push("\\r") }
+        else if b == '\t' { out.push("\\t") }
+        else if b == '<' { out.push("\\u003c") }
+        else if b == '>' { out.push("\\u003e") }
+        else if b == '&' { out.push("\\u0026") }
+        else if b < 0x20u8 { out.push(" ") }
+        else { out.push_byte(b) }
+    }
+    out.push("\"")
+    out
+}
+
+fn sanitize_header_part(s: str) -> str {
+    let out = ""
+    out.reserve(s.len())
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '\r' || b == '\n' { out.push(" ") }
+        else { out.push_byte(b) }
+    }
+    out
+}
+
+/// Strongly-typed initial props builder serialized to JSON and sent to a mounted WASM island
+/// via `app.tell("props", json)` as soon as `app.shown` resolves.
+pub struct IslandProps {
+    entries: Vec<(str, str)> = []
+}
+
+pub fn IslandProps.new() -> IslandProps {
+    IslandProps {}
+}
+
+pub fn IslandProps.text(move p: IslandProps, key: str, value: str) -> IslandProps {
+    p.entries.push((key.clone(), json_quote(value)))
+    p
+}
+
+pub fn IslandProps.int(move p: IslandProps, key: str, value: i64) -> IslandProps {
+    p.entries.push((key.clone(), "$value"))
+    p
+}
+
+pub fn IslandProps.uint(move p: IslandProps, key: str, value: u64) -> IslandProps {
+    p.entries.push((key.clone(), "$value"))
+    p
+}
+
+pub fn IslandProps.flag(move p: IslandProps, key: str, value: bool) -> IslandProps {
+    p.entries.push((key.clone(), if value { "true" } else { "false" }))
+    p
+}
+
+/// Appends an already-formatted JSON value (array, object, number, etc.) under `key`.
+pub fn IslandProps.raw_json(move p: IslandProps, key: str, json_value: str) -> IslandProps {
+    p.entries.push((key.clone(), json_value.clone()))
+    p
+}
+
+pub fn IslandProps.is_empty(p: IslandProps) -> bool {
+    p.entries.is_empty()
+}
+
+/// Serializes all collected fields into a compact JSON object string.
+pub fn IslandProps.to_json(p: IslandProps) -> str {
+    let out = "{"
+    for i in 0..p.entries.len() {
+        if i > 0 { out.push(",") }
+        let (k, v) = p.entries[i]
+        out.push(json_quote(k))
+        out.push(":")
+        out.push(v)
+    }
+    out.push("}")
+    out
+}
+
+/// Attaches a declarative HTML -> WASM command to a button, link, or form.
+/// Clicking (or submitting) delivers `(topic, payload)` to `island_id` via `app.tell(topic, payload)`
+/// (queuing automatically if the island is still booting).
+pub fn with_island_tell(move attrs: html.Attrs, island_id: str, topic: str, payload: str = "") -> html.Attrs {
+    attrs
+        .data("rkt-tell", island_id)
+        .data("rkt-topic", topic)
+        .data("rkt-payload", payload)
+}
+
+/// Binds a server-rendered HTML element to live outbound messages from a WASM island
+/// (`Theme.post(topic, payload)`). Text elements update `textContent`; inputs update `value`.
+pub fn with_island_bind(move attrs: html.Attrs, island_id: str, topic: str) -> html.Attrs {
+    attrs.data("rkt-bind", "$island_id:$topic")
+}
+
+/// Declares an island-to-island event bridge: when `from_island` posts `topic`,
+/// the runtime forwards the payload to `to_island` via `app.tell(to_topic, payload)`.
+pub fn with_island_forward(
+    move attrs: html.Attrs,
+    from_island: str,
+    topic: str,
+    to_island: str,
+    to_topic: str = "",
+) -> html.Attrs {
+    let target_topic = if to_topic.len() > 0 { to_topic } else { topic }
+    attrs
+        .data("rkt-forward", "$from_island:$topic")
+        .data("rkt-forward-to", "$to_island:$target_topic")
+}
+
+/// Decoded outbound event sent by a WASM island (`Theme.post(topic, payload)`) to an `action_url`.
+pub struct IslandEvent {
+    pub island: str
+    pub topic: str
+    pub payload: str
+}
+
+/// Parses an outbound island event POSTed by `live_runtime_js` to an `IslandSpec.action_url`.
+pub fn parse_island_event(req: http.Request) -> IslandEvent {
+    let fields = form_fields(req)
+    IslandEvent {
+        island: form_get(fields, "island"),
+        topic: form_get(fields, "topic"),
+        payload: form_get(fields, "payload"),
+    }
+}
+
+/// Attaches `X-Rakt-Tell: <island_id>|<topic>|<payload>` to an HTTP response so a server action
+/// can swap an HTML fragment and simultaneously push a message into a live WASM island.
+pub fn with_island_tell_header(
+    move res: http.Response,
+    island_id: str,
+    topic: str,
+    payload: str = "",
+) -> http.Response {
+    let clean_id = sanitize_header_part(island_id)
+    let clean_topic = sanitize_header_part(topic)
+    let clean_payload = sanitize_header_part(payload)
+    with_header(move res, "X-Rakt-Tell: $clean_id|$clean_topic|$clean_payload")
+}
+
+/// Attaches look/palette/CSS sync headers to a partial response so both the HTML stylesheet
+/// and every mounted RaktUI WASM island switch themes together (`app.dress(...)`).
+pub fn with_look_header(
+    move res: http.Response,
+    look: str,
+    palette: str = "",
+    css_href: str = "",
+) -> http.Response {
+    let r1 = with_header(move res, "X-Rakt-Look: ${sanitize_header_part(look)}")
+    let r2 = if palette.len() > 0 {
+        with_header(move r1, "X-Rakt-Palette: ${sanitize_header_part(palette)}")
+    } else { r1 }
+    if css_href.len() > 0 {
+        with_header(move r2, "X-Rakt-Css: ${sanitize_header_part(css_href)}")
+    } else { r2 }
+}
+
+/// Encodes an SSE `rakt-island-tell` event frame that pushes `(topic, payload)` directly
+/// into a mounted RaktUI WASM island (`app.tell(topic, payload)`).
+pub fn sse_tell_frame(island_id: str, topic: str, payload: str, id: str = "") -> str {
+    let clean_id = sanitize_header_part(island_id)
+    let clean_topic = sanitize_header_part(topic)
+    sse_event_frame("rakt-island-tell", id, "$clean_id\n$clean_topic\n$payload")
+}
+
+/// Returns an HTTP `text/event-stream` response pushing one live `rakt-island-tell` message.
+pub fn respond_sse_tell(island_id: str, topic: str, payload: str) -> http.Response {
+    respond_sse([sse_tell_frame(island_id, topic, payload)])
+}

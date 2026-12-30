@@ -250,3 +250,85 @@ test "SSE partial patch framing and security header middleware emit valid wire f
     assert secured.headers.contains("X-Frame-Options: DENY")
     assert secured.headers.contains("Referrer-Policy: strict-origin-when-cross-origin")
 }
+
+test "IslandProps, bridge attributes, headers, and SSE island tell frames format safely" {
+    let props = IslandProps.new()
+        .text("screen", "orders")
+        .text("note", "a\"b<script>&\nc")
+        .uint("limit", 25u64)
+        .flag("live", true)
+        .to_json()
+    assert props.contains("\"screen\":\"orders\"")
+    assert props.contains("\"limit\":25")
+    assert props.contains("\"live\":true")
+    assert !props.contains("<script>")
+    assert props.contains("\\u003cscript\\u003e")
+
+    let island = wasm_island(IslandSpec {
+        id: "studio-island"
+        name: "dispatch"
+        wasm_url: "/wasm/dispatch.wasm"
+        props_json: props
+        action_url: "/actions/island"
+        action_target: "#island-log"
+        load: .Click
+    }, build_html({ mut h => h.p("Fallback") }))
+    let s = island.as_str()
+    assert s.contains("data-rkt-host=\"/wasm/js/page.js\"")
+    assert s.contains("data-rkt-props=")
+    assert s.contains("data-rkt-island-action=\"/actions/island\"")
+    assert s.contains("data-rkt-island-target=\"#island-log\"")
+    assert s.contains("data-rkt-sync-mode=\"true\"")
+
+    let btn = build_html({ mut h =>
+        h.button("Orders", .Default, true, "button", with_island_tell(html.Attrs.new(), "studio-island", "screen", "orders"))
+        h.el_text("span", with_island_bind(html.Attrs.new(), "studio-island", "screen"), "Orders")
+        h.el_text("div", with_island_forward(html.Attrs.new(), "island-a", "pick", "island-b", "select"), "")
+    })
+    let bs = btn.as_str()
+    assert bs.contains("data-rkt-tell=\"studio-island\"")
+    assert bs.contains("data-rkt-topic=\"screen\"")
+    assert bs.contains("data-rkt-payload=\"orders\"")
+    assert bs.contains("data-rkt-bind=\"studio-island:screen\"")
+    assert bs.contains("data-rkt-forward=\"island-a:pick\"")
+    assert bs.contains("data-rkt-forward-to=\"island-b:select\"")
+
+    let res = with_look_header(
+        with_island_tell_header(respond_text(200u16, "ok"), "studio-island", "screen", "crew\r\nX-Evil: 1"),
+        "brimstone",
+        "ember",
+        "/styles/theme.css?look=brimstone"
+    )
+    assert res.headers.contains("X-Rakt-Tell: studio-island|screen|crew  X-Evil: 1\r\n")
+    assert res.headers.contains("X-Rakt-Look: brimstone\r\n")
+    assert res.headers.contains("X-Rakt-Palette: ember\r\n")
+    assert res.headers.contains("X-Rakt-Css: /styles/theme.css?look=brimstone\r\n")
+
+    let sse = respond_sse_tell("studio-island", "screen", "orders")
+    let sse_body = match sse.body { .Text(t) => t, _ => "" }
+    assert sse_body.contains("event: rakt-island-tell")
+    assert sse_body.contains("data: studio-island")
+    assert sse_body.contains("data: screen")
+    assert sse_body.contains("data: orders")
+}
+
+test "serve_static_dirs serves nested assets and rejects traversal paths" {
+    provide { std.sys.Host } {
+        let dir = std.testing.TempDir.new()?
+        defer std.testing.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("${dir.path()}/assets/looks")?
+        std.sys.write_text("${dir.path()}/assets/looks/lumen-light.txt", "=palettes\n")?
+
+        let ok = serve_static_dirs([dir.path()], "assets/looks/lumen-light.txt", 60)
+        assert ok.status == 200u16
+        assert ok.content_type == "text/plain; charset=utf-8"
+
+        let bad1 = serve_static_dirs([dir.path()], "../etc/passwd", 60)
+        assert bad1.status == 400u16
+        let bad2 = serve_static_dirs([dir.path()], "assets\\looks\\x.txt", 60)
+        assert bad2.status == 400u16
+        let missing = serve_static_dirs([dir.path()], "assets/looks/nope.txt", 60)
+        assert missing.status == 404u16
+    }
+}
+
