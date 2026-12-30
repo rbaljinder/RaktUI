@@ -49,7 +49,7 @@ anything new. What is known to be off stands in [status](status.md).
 
 - **Windows and Linux as good as the Mac.** Windows is drawn and used on GitHub's machines: a graphics card, a screen with small dots, typing with an input
   method and a screen reader are still to be tried there. Wayland and input methods on Linux.
-- **Names that stay.** Versions `0.0.1` and `0.0.2` are tagged; names may still change until they settle. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
+- **Names that stay.** Versions `0.0.1` through `0.0.3` are tagged; names may still change until they settle. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
   check sees to it that no public name goes or changes without being in there.
 
 ## After that

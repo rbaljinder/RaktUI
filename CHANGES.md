@@ -4,6 +4,35 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. The first tag is `v0.0.1`; a section from before it is named
 by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
+## `v0.0.3`, 30 December 2026, after `v0.0.2`
+
+Upgrades the workspace to **Blood 0.0.28** and introduces **`raktui.ssr`** — an opt-in server-rendered HTML5, Static Site Generation (SSG), and bidirectional **HTML ↔ RaktUI GPU WASM island** package sharing RaktUI's 24 looks and `.rakt` screen markup. `package.blood` can pin `tag: "v0.0.3"`.
+
+**Something else to write**
+
+- RaktUI now targets **Blood 0.0.28**. In your app's folder:
+
+      blood toolchain use 0.0.28
+      blood pkg update
+
+- No breaking changes to existing `raktui` GPU component signatures since `v0.0.2` (0 public names removed or changed).
+
+**New**
+
+- **Server-rendered HTML5 & RaktUI Theme -> CSS Token Bridge (`raktui/ssr`, `docs/ssr.md`)**:
+  - `SsrTokens`, `load_look_tokens`, `theme_css`, `token_vars_css`, and `base_css`: extracts colors (gamma-accurate linear sRGB -> hex), semantic tones, radii, shadows, and typography from any loaded `raktui.Theme` into `:root` / dark-mode CSS custom properties, plus zero-file presets (`lumen`, `brimstone`, `ichor`, `vein`, `parlor`).
+  - Scoped `HtmlUi` / `build_html` builder over Blood's XSS-safe `pkg/html` (`navbar`, `hero`, `section`, `container`, `stack`, `row`, `grid`, `split`, `card`, `stat_card`, `pricing_card`, `callout`, `badge`, `button`, `link_button`, `accordion_item`, `dialog`, `code_block`, `table`, `form`, `field`, `text_input`, `textarea`, `select`, `progress`, `breadcrumbs`, `toc`, `tabs`, `pagination`, `kv_list`, `empty_state`, `avatar`, `toast_region`, `oob_toast`, `footer`, `wasm_island`).
+  - `render_markdown` + `highlight_code_html` using Blood's `pkg/md` and 13-language `pkg/syntax` lexer with automatic heading TOC extraction.
+  - Progressive hypermedia attributes (`with_get`, `with_post`, `with_input_get`, `with_sse`, `with_dialog_open`, `with_mode_toggle`), `datastar-patch-elements` SSE helpers (`sse_patch_frame`, `respond_sse_patches`), out-of-band toast notifications (`oob_toast`), and keyed BLAKE3 signed cookie sessions + constant-time CSRF (`auth.blood`, `router.blood`).
+  - SEO metadata & zero-server Static Site Generation: `PageHead`, `OpenGraph`, `JsonLdPage`, `sitemap_xml`, `robots_txt`, `rss_xml`, and `StaticSite` (including `add_bytes` and recursive `copy_dir` for bundling compiled WASM islands and assets to static CDNs).
+- **Bidirectional HTML ↔ RaktUI GPU WASM Island Bridge (`raktui/ssr/bridge.blood`, `raktui/ssr/live.blood`, `raktui/ssr/http.blood`)**:
+  - `IslandProps` safe JSON prop serialization delivered via `app.tell("props", json)` on boot, declarative `with_island_tell` (HTML → WASM), `with_island_bind` (WASM `Theme.post` → live DOM mirror), `with_island_forward` (island-to-island routing), `parse_island_event` + `IslandSpec.action_url`, `with_island_tell_header` (`X-Rakt-Tell`), `with_look_header` (`X-Rakt-Look`), `respond_sse_tell` (`event: rakt-island-tell`), synchronized HTML + GPU WASM Dark/Light theme switching via `app.dress({ dark })`, and safe nested static asset serving (`serve_static_dirs` behind `/wasm/*path`).
+- **Multi-target `.rakt` HTML5 + SVG compilation**:
+  - In Blood: `raktui.ssr.render_rakt_html` / `render_screen_doc_html` compiling `.rakt` specs (including inline `<svg>` line charts, kanban boards, and timelines) directly to semantic HTML5.
+  - In CLI: `tools/rakt_dsl.py --html` and `--page` emitting semantic HTML5 + SVG fragments or standalone light/dark RaktUI-styled HTML documents.
+- **Flagship demo & starter template**:
+  - `examples/ssr_site` multi-page SSR + SSG + live `dispatch.wasm` island demo site (with 11 zero-socket loopback HTTP & SSG tests) and `python3 tools/start.py ../my-site --from site` starter verified end-to-end in CI.
+
 ## `v0.0.2`, 30 December 2026, after `v0.0.1`
 
 Over 420 components, 25 looks, studio workbenches, the Scoped `Ui<Msg>` / `Form<Msg>` / `.rakt` DSL with two-way data binding, procedural GPU surface textures, block & diff/merge editors, streaming telemetry charts, RFC-4180 data export, and live two-way WASM multiplayer sync. `package.blood` can pin `tag: "v0.0.2"`.
