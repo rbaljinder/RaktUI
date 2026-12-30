@@ -35,7 +35,8 @@ anything new. What is known to be off stands in [status](status.md).
 - **Rich editors, charts & answers.** Code editor Find & Replace + bracket matching + minimap, spreadsheet formulas & custom cell renderers in `range_grid`, chart range zoom + locale formatting + squarified `treemap_chart`, whiteboard alignment guides + peer cursors + expanded Mermaid bridge, and `diagram`/`diff`/`code` blocks with structured self-repair prompts in `DrawnAnswer`.
 - **Pro-Studio workbench & Visual Page Builder.** Recursive `dock_layout`, interactive `node_graph`, studio `property_grid`, virtualized multi-column `tree_table`, multi-track `track_timeline`, cross-pane drag-and-drop + `floating_window`, live `log_stream`, and Puck-style `page_builder` (exporting idiomatic Scoped Blood, `.rakt`, and JSONL) — with semantic ARIA roles and 360pt narrow-viewport ergonomics.
 - **Scoped DSL, Two-Way Binding & Procedural Textures.** Idiomatic `Ui<Msg>` and `Form<Msg>` builders (`docs/dsl.md`), three pure-TEA two-way binding modes (`f.values`, zero-`impl` enum-keyed `f.values_of`, and `BindModel<K>` `f.bind`), responsive `u.grid_auto` / `u.responsive` / auto-stacking `Form.columns`, `History<T>` undo/redo (`u.undo_bar`), `u.crud_drawer`, GPU procedural surface textures (`docs/textures.md`), `examples/dispatch` + `web/dispatch` WASM starter (`--from dispatch`), and incremental `.rakt` streaming (`lines`, `kanban`, `timeline`) + Blood export in `examples/ask`.
-- **Live multiplayer whiteboard sync.** Transport-agnostic JSON wire protocol and LWW room reconciler (`raktui/whiteboard_sync.blood`), browser `BroadcastChannel` + SSE bridge (`web/js/sync.js`), zero-dependency Python relay (`tools/whiteboard_relay.py`), and the full-bleed `examples/board` + `web/board` collaborative demo.
+- **Live multiplayer whiteboard & two-way WASM bridge.** Outbound host event queue (`Theme.post` / `Theme.posted`, `Page.take_post`, `page_post` WASM export, JS `onpost`), transport-agnostic JSON wire protocol and LWW room reconciler (`raktui/whiteboard_sync.blood`), browser `BroadcastChannel` + SSE bridge (`web/js/sync.js`), zero-dependency Python relay (`tools/whiteboard_relay.py`), and the full-bleed `examples/board` + `web/board` live multi-tab collaborative demo.
+- **Block editor, streaming telemetry, diff/merge & data export.** GPU Notion/Linear-style `doc_editor` with `/` slash-command picker and lossless Markdown round-trip, real-time ring-buffer `live_chart` with warning/critical threshold bands and P95 readouts, native LCS `merge_diff_viewer` (Split/Unified toggle, collapsible context, per-hunk Accept New / Keep Old merge resolution), RFC-4180 CSV/TSV/JSON/Markdown `data_export` toolkit + `Ui.export_bar` + declarative `Ui.command_bar`, flagship reactive `examples/studio` + `web/studio` + `--from studio` workbench, and modern UI defaults with composable `Dress` presets, `hover_tray`, and collaborator `peers`.
 
 ## Now
 
@@ -47,7 +48,7 @@ anything new. What is known to be off stands in [status](status.md).
 
 - **Windows and Linux as good as the Mac.** Windows is drawn and used on GitHub's machines: a graphics card, a screen with small dots, typing with an input
   method and a screen reader are still to be tried there. Wayland and input methods on Linux.
-- **Names that stay.** The first version is tagged, 0.0.1, and names may still change after it, until they settle. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
+- **Names that stay.** Versions `0.0.1` and `0.0.2` are tagged; names may still change until they settle. What changes is written down in [CHANGES.md](../CHANGES.md) already, and a
   check sees to it that no public name goes or changes without being in there.
 
 ## After that

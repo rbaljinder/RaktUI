@@ -4,7 +4,9 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. The first tag is `v0.0.1`; a section from before it is named
 by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Next, after `v0.0.1`
+## `v0.0.2`, 30 December 2026, after `v0.0.1`
+
+Over 420 components, 25 looks, Pro-Studio workbenches, the Scoped `Ui<Msg>` / `Form<Msg>` / `.rakt` DSL with two-way data binding, procedural GPU surface textures, block & diff/merge editors, streaming telemetry charts, RFC-4180 data export, and live two-way WASM multiplayer sync. `package.blood` can pin `tag: "v0.0.2"`.
 
 **Something else to write**
 
@@ -26,25 +28,32 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - Apps start with reduced motion (`Motion.Still`) when the operating system or browser asks for reduced motion.
 - `raktui.composer` shows `Shift` and `Enter` as separate keycaps in its footer hint, and `raktui.proposal` uses plain-language summary copy (`N changes ready to apply`).
 - Focus rings now paint in a late pass above adjacent siblings while keeping ancestor scroll clips; `raktui.area_chart` shades area fills in every look including `lumen`; Look Maker keeps disabled primary buttons and grouped avatars legible on bright/pastel tints; Mermaid sequence labels add padded backing plates; whiteboard arrows clear ovals along the outward normal; truncated sentences strip trailing periods before `…`; and the sidebar search button shortens to `Search…` before crowding `Ctrl+K`.
+- Modernized default shell, sidebar, avatar, rich-text, and text-area visual polish across all looks.
 
 **New**
 
 - `raktui.unfolds(open)`: the flags of a control that opens something. A screen reader hears that it is shut, also before it was ever opened. The
   library's own menus, pickers, folds and trees say it.
 - In a browser an app can have the keys for zooming: `open(canvas, { keys: '0+-=', … })`.
-- Fifteen additional ARIA / native accessibility roles (`Checkbox`, `Radio`, `RadioGroup`, `Slider`, `ComboBox`, `ListBox`, `Option`, `ProgressBar`, `Alert`, `Status`, `Navigation`, `Main`, `TabPanel`, `Tree`, `TreeItem`) wired across desktop and browser hosts.
+- Fifteen additional ARIA / native accessibility roles (`Checkbox`, `Radio`, `RadioGroup`, `Slider`, `ComboBox`, `ListBox`, `Option`, `ProgressBar`, `Alert`, `Status`, `Navigation`, `Main`, `TabPanel`, `Tree`, `TreeItem`) wired across desktop and browser hosts, plus Pro-Studio ARIA roles and 360pt narrow-viewport ergonomics.
 - Two-finger touch and trackpad pinch-to-zoom on web zoomable surfaces (whiteboard, diagrams, and Bloodpanel) plus nine additional pointer cursors (`Grab`, `Grabbing`, `Move`, `Crosshair`, `ResizeNwSe`, `ResizeNeSw`, `NotAllowed`, `ZoomIn`, `ZoomOut`).
 - `raktui.wcag_contrast`, `raktui.Theme.audit_contrast`, `raktui.color_hex`, and `raktui.ratio_text`: WCAG 2.1 linear-sRGB contrast auditing across semantic tokens and text-bearing component parts, surfaced in Bloodpanel's new `maker/matrix` story and Look Maker's `Matrix & audit` tab.
 - Built-in GPU DevTools overlay inspector (`Theme.inspect`, `Theme.toggle_inspect`, `Theme.inspect_contrast`, and opt-in keyboard shortcut via `Theme.allow_inspect_shortcut`), plus Bloodpanel's toolbar **Inspect** button.
 - Bidirectional Mermaid ↔ Whiteboard conversion (`raktui.easel.Sheet.mermaid`, `raktui.sheet_to_mermaid`, `raktui.diagram_to_sheet`, and `from_chart` support for flowcharts, state diagrams, mindmaps, git graphs, and timelines), kind-matched `DrawnAnswer` streaming skeletons, and `raktui.drawn_copy_button`.
-- **Pro-Studio workbench suite**: recursive split/tabbed `dock_layout`, interactive `node_graph` with Bezier wires and typed ports, categorized `property_grid` inspector, virtualized multi-column `tree_table`, multi-track playhead `track_timeline`, cross-pane drag-and-drop & floating windows (`floating_window`), live streaming `log_stream`, keymap inspector, and Puck-style visual `page_builder` (with Canvas, Scoped Blood, `.rakt`, and JSONL tabs).
+- **Pro-Studio workbench suite & flagship app**: recursive split/tabbed `dock_layout`, interactive `node_graph` with Bézier wires and typed ports, categorized `property_grid` inspector, virtualized multi-column `tree_table`, multi-track playhead `track_timeline`, cross-pane drag-and-drop & floating windows (`floating_window`), live streaming `log_stream`, keymap inspector, Puck-style visual `page_builder` (with Canvas, Scoped Blood, `.rakt`, and JSONL tabs), and the full-bleed reactive `examples/studio` + `web/studio` + `tools/start.py --from studio` workbench.
+- **GPU Block Document Editor (`raktui/doc_editor.blood`)**: Notion/Linear-style `doc_editor` & `Ui.doc_editor` supporting 9 block kinds (`Heading1`, `Heading2`, `Paragraph`, `Bullet`, `Todo`, `Callout`, `Code`, `Quote`, `Divider`), `/` slash-command menu, inline editing, reorder/duplicate/delete, and lossless `DocState.from_markdown` / `to_markdown` round-trip.
+- **Real-Time Streaming Telemetry Chart (`raktui/live_chart.blood`)**: fixed-capacity `LiveSeries` ring buffers (`push`, `latest`, `min`, `max`, `avg`, `p95`), warning/critical `LiveThreshold` bands, multi-series GPU waveform `live_chart` & `Ui.live_chart`, series toggles, pause/resume/clear controls, and live tabular stat readouts.
+- **Interactive Diff & Merge Viewer (`raktui/diff_viewer.blood`)**: native LCS line diffing (`compute_merge_diff`), Side-by-Side (`Split`) and `Unified` view toggle, collapsible unchanged context runs, per-hunk `Keep Old` / `Accept New` merge resolution (`MergeDiffState.resolved_text()`), and `Ui.merge_diff`.
+- **Data Export Toolkit & Declarative Command Bar (`raktui/data_export.blood`)**: RFC-4180 CSV, TSV, JSON, and GitHub-Flavored Markdown exporters for tables and `RangeSheet`, `Theme.save_export`, `Ui.export_bar`, and declarative `CommandEntry` / `Ui.command_bar` over `command_palette`.
+- **Composable `Dress` presets & collaboration primitives**: `raktui/core/dress_presets.blood`, `raktui/hover_tray.blood`, and enhanced collaborator `peers` / `avatar` / `rich` primitives.
+- **Two-way WASM outbound host post queue & live multiplayer whiteboard**: `Theme.post` / `Theme.posted`, `Page.take_post`, `@export("page_post")` across all web modules, JS `onpost` draining in `web/js/page.js`, transport-agnostic `raktui/whiteboard_sync.blood`, `web/js/sync.js`, `tools/whiteboard_relay.py`, and the live multi-tab `examples/board` + `web/board` demo.
 - **Idiomatic Scoped Blood UI DSL (`docs/dsl.md`)**:
-  - `raktui.ui_view` / `Ui<Msg>` (`stack`, `row`, `card`, `panel`, `grid`, `grid_auto`, `responsive`, `is_compact`, `split`, `tabs`, `table`, `crud_drawer`, `undo_bar`, `dock`, `node_graph`, `property_grid`, `tree_table`, `track_timeline`, `log_stream`, `page_builder`) and multi-screen `AppShell<Tab, Msg>`.
+  - `raktui.ui_view` / `Ui<Msg>` (`stack`, `row`, `card`, `panel`, `grid`, `grid_auto`, `responsive`, `is_compact`, `split`, `tabs`, `table`, `crud_drawer`, `undo_bar`, `dock`, `node_graph`, `property_grid`, `tree_table`, `track_timeline`, `log_stream`, `page_builder`, `doc_editor`, `live_chart`, `merge_diff`, `export_bar`, `command_bar`) and multi-screen `AppShell<Tab, Msg>`.
   - Declarative Form DSL (`raktui.form_view` / `Form<Msg>` with responsive `Form.columns`, fluent `F.*` field builders, and validation).
   - First-class two-way data binding (`raktui.bind.blood`): `Form.bind`, `Form.values`, `Form.values_of<Msg, K>`, `Form.edit`, `Form.edits`, `Form.field_for`, `FormMsg<E>`, `FieldEdit<K>`, `ValueEdit`, and `History<T>` binding helpers (`take_undo`, `apply_edit`, `apply_value`).
   - Tier 3 `.rakt` Screen Markup DSL (`raktui/screen_dsl.blood`, `tools/rakt_dsl.py`): parser, lossless `PageBuilderState` round-trip, rich `lines`/`kanban`/`timeline` blocks, live token-by-token `.rakt` streaming and one-click Blood code export in `examples/ask`, and live split-pane `screen_dsl_studio`.
 - **Procedural GPU surface textures (`raktui/textures.blood`)**: zero-asset shader-driven surface recipes (`TextureKind`, `TextureSpec`, `TexturePreset`, `ui.paint_texture`) and interactive Texture Studio story.
-- **Examples & Web starters**: multi-screen Scoped DSL `examples/dispatch` app (with web WASM build `web/dispatch` and `tools/start.py --from dispatch` starter) and live multiplayer whiteboard sync (`raktui/whiteboard_sync.blood`, `web/js/sync.js`, `tools/whiteboard_relay.py`).
+- **Examples & Web starters**: multi-screen Scoped DSL `examples/dispatch` app (`web/dispatch`, `--from dispatch`), reactive `examples/studio` workbench (`web/studio`, `--from studio`), and live multiplayer `examples/board` (`web/board`).
 
 ## `v0.0.1`, 26 December 2026, after `95f7a295`
 
