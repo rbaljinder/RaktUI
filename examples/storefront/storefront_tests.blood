@@ -1,0 +1,88 @@
+/// Unit and in-process HTTP integration tests for the KOVA SSR storefront & GPU WASM Studio bridge.
+namespace storefront
+
+test "home page renders editorial SSR HTML, SEO metadata, and GPU WASM studio island" {
+    let cart = std.sync.Shared.new_mutex<CartState>(CartState {})
+    defer { std.sync.Shared.release_mutex(move cart) }
+    provide { StorefrontApp(cart), std.sys.Host } {
+        let res = http.call_req(http.TestReq.get("/"))
+        assert res.status == 200
+        let body = res.body_text() ?? ""
+        assert body.contains("Precision Acoustic Instruments.")
+        assert body.contains("Reference 01") && body.contains("Monolith S2") && body.contains("Field DAC-1")
+        assert body.contains("data-rkt-island=\"KOVA Acoustic Studio\"")
+        assert body.contains("data-rkt-wasm=\"/wasm/storefront_studio.wasm\"")
+        assert body.contains("data-rkt-island-action=\"/api/studio/add-build\"")
+        assert body.contains("application/ld+json")
+        assert body.contains("data-rkt-mode-toggle")
+    }
+}
+
+test "live partial catalog filtering, search, sorting, and SEO product pages work end-to-end" {
+    let cart = std.sync.Shared.new_mutex<CartState>(CartState {})
+    defer { std.sync.Shared.release_mutex(move cart) }
+    provide { StorefrontApp(cart), std.sys.Host } {
+        let cat_res = http.call_req(http.TestReq.get("/partials/catalog?cat=DACs").header("X-Rakt-Partial", "1"))
+        let cat_body = cat_res.body_text() ?? ""
+        assert cat_res.status == 200 && !cat_body.contains("<!DOCTYPE html>")
+        assert cat_body.contains("Field DAC-1") && !cat_body.contains("Turntable T1")
+
+        let q_res = http.call_req(http.TestReq.get("/partials/catalog?q=walnut").header("X-Rakt-Partial", "1"))
+        let q_body = q_res.body_text() ?? ""
+        assert q_res.status == 200 && q_body.contains("Turntable T1") && !q_body.contains("Field DAC-1")
+
+        let pdp = http.call_req(http.TestReq.get("/product/field-dac-1"))
+        let pdp_body = pdp.body_text() ?? ""
+        assert pdp.status == 200 && pdp_body.contains("Dual-Mono 32-bit / 768 kHz") && pdp_body.contains("\"kind\":\"Product\"")
+    }
+}
+
+test "shopping bag mutations and WASM studio add_build action update state, OOB count, toast, and X-Rakt-Tell" {
+    let cart = std.sync.Shared.new_mutex<CartState>(CartState {})
+    defer { std.sync.Shared.release_mutex(move cart) }
+    provide { StorefrontApp(cart), std.sys.Host } {
+        // 1. Add catalog item via progressive partial POST
+        let add1 = http.call_req(
+            http.TestReq.post("/cart/add")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("X-Rakt-Partial", "1")
+                .body_text("slug=reference-01-obsidian")
+        )
+        let add1_body = add1.body_text() ?? ""
+        assert add1.status == 200
+        assert add1_body.contains("Reference 01") && add1_body.contains("data-rkt-oob=\"outer\"") && add1_body.contains(">1</span>")
+        assert add1_body.contains("Added to Bag")
+
+        // 2. Add custom build directly from the GPU WASM Studio island (Theme.post("add_build", ...))
+        let build = http.call_req(
+            http.TestReq.post("/api/studio/add-build")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("X-Rakt-Partial", "1")
+                .body_text("island=kova-studio&topic=add_build&payload=reference-01%7CReference+01%7CRaw+Titanium%7CWarm+Vinyl%7C4.4mm+Balanced+Cable%7C634")
+        )
+        let build_body = build.body_text() ?? ""
+        assert build.status == 200
+        assert build_body.contains("Bespoke Studio Build") && build_body.contains("Raw Titanium") && build_body.contains("Warm Vinyl")
+        assert build_body.contains(">2</span>")
+        assert build.header("x-rakt-tell") == .Some("kova-studio|bag_added|2")
+
+        // 3. Passive WASM mirror events return 204 without touching the bag
+        let passive = http.call_req(
+            http.TestReq.post("/api/studio/add-build")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("X-Rakt-Partial", "1")
+                .body_text("island=kova-studio&topic=price&payload=%24634")
+        )
+        assert passive.status == 204
+
+        // 4. Checkout clears bag and generates confirmation number
+        let co = http.call_req(
+            http.TestReq.post("/cart/checkout")
+                .header("Content-Type", "application/x-www-form-urlencoded")
+                .header("X-Rakt-Partial", "1")
+                .body_text("")
+        )
+        let co_body = co.body_text() ?? ""
+        assert co.status == 200 && co_body.contains("KOVA-1042") && co_body.contains(">0</span>")
+    }
+}
