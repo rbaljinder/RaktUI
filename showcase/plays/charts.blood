@@ -8,6 +8,7 @@ pub struct State {
     /// The numbers behind the sparkline and the bars, moved on by "Another week".
     turn: u64 = 0
     door: Option<raktui.FunnelDoor> = .None
+    live: raktui.LiveChartState = sample_live_telemetry()
 }
 
 @derive(Show)
@@ -17,13 +18,28 @@ pub enum Msg {
     Another
     /// Something was done to the chart over time, and the stretch or the time it was done to.
     Timed(raktui.ChartEvent, Option<(i64, i64)>)
+    Live(raktui.LiveChartEvent)
 }
 
 pub fn stories() -> Vec<bloodpanel.Story> {
     [
-        area_story(), line_story(), time_story(), bar_story(), composed_story(), scatter_story(), donut_story(), breakdown_story(), funnel_story(), steps_story(), heatmap_story(), treemap_story(), radar_story()
+        area_story(), line_story(), time_story(), live_story(), bar_story(), composed_story(), scatter_story(), donut_story(), breakdown_story(), funnel_story(), steps_story(), heatmap_story(), treemap_story(), radar_story()
         gauge_story(), sparkline_story(), bars_story()
     ]
+}
+
+fn sample_live_telemetry() -> raktui.LiveChartState {
+    let p99 = raktui.LiveSeries.new("p99", "API P99", "ms", .Accent, 64)
+    let p50 = raktui.LiveSeries.new("p50", "API Median", "ms", .Good, 64)
+    let db = raktui.LiveSeries.new("db", "DB Query", "ms", .Info, 64)
+    for i in 0u64..64 {
+        let x = i.to_f64()
+        let spike = if i >= 42 && i <= 50 { (4.5 - std.f64.abs(x - 46.0)) * 7.5 } else { 0.0 }
+        p99.push(36.0 + std.f64.sin(x * 0.24) * 9.0 + std.f64.cos(x * 0.61) * 3.5 + spike)
+        p50.push(16.0 + std.f64.sin(x * 0.21 + 0.5) * 3.2 + spike * 0.25)
+        db.push(9.5 + std.f64.cos(x * 0.31) * 2.1 + spike * 0.18)
+    }
+    raktui.LiveChartState.of([p99, p50, db])
 }
 
 const MONTHS: Vec<str> = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
@@ -97,6 +113,7 @@ pub fn on(mut s: State, mut _t: raktui.Theme, mut _now: bloodpanel.Values, msg: 
         }
         .Door(door) => { s.door = .Some(door) }
         .Another => { s.turn += 1 }
+        .Live(ev) => { let _ = s.live.take(ev.clone()) }
     }
 }
 
@@ -109,6 +126,26 @@ fn carded(mut v: ui.View<Msg>, t: raktui.Theme, title: str, said: str, w: f32, b
 
 pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Msg>) {
     match now.story {
+        "charts/live-telemetry" => showcase.middle(mut v, 840.0) { v =>
+            let thresholds: Vec<raktui.LiveThreshold> = if now.on("thresholds") {
+                [
+                    raktui.LiveThreshold { label: "Warn", value: 55.0, tone: .Warning }
+                    raktui.LiveThreshold { label: "SLA Breach", value: 72.0, tone: .Critical }
+                ]
+            } else { [] }
+            let spec = raktui.LiveChartSpec {
+                title: "Dispatch Gateway Latency"
+                subtitle: "64-sample fixed ring buffer · multi-series GPU waveform"
+                unit: "ms"
+                width: 790.0
+                height: 240.0
+                thresholds
+                show_area: now.on("area")
+                show_stats: now.on("stats")
+                show_controls: true
+            }
+            raktui.live_chart(mut v, t, "live", s.live, spec) { ev => .Live(ev.clone()) }
+        }
         "charts/line" => carded(mut v, t, "Gifts", "By month, last year", 860.0) { v =>
             let st = if now.on("zoom") && s.chart.zoom is .None { raktui.ChartState { zoom: .Some((3, 8)), ..s.chart } } else { s.chart }
             let spec = raktui.ChartSpec { zoomable: now.on("zoom") || now.on("range"), ..line_spec(t, now) }
@@ -671,3 +708,28 @@ fn treemap_story() -> bloodpanel.Story {
         notes: "Squarified proportional tiles show part-to-whole composition at a glance. Point or walk with arrow keys to inspect exact values and shares."
     }
 }
+
+fn live_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "charts/live-telemetry"
+        title: "Streaming telemetry"
+        about: "Fixed-capacity ring-buffer waveform chart with threshold bands, pause/resume, and live P95 readouts."
+        w: 880.0
+        h: 480.0
+        controls: [bloodpanel.toggle("thresholds", true), bloodpanel.toggle("area", true), bloodpanel.toggle("stats", true)]
+        source: """
+            raktui.live_chart(mut v, t, "live", s.live, raktui.LiveChartSpec {
+                title: "Dispatch Gateway Latency"
+                unit: "ms"
+                show_area: {area}
+                show_stats: {stats}
+                thresholds: [
+                    raktui.LiveThreshold { label: "Warn", value: 55.0, tone: .Warning }
+                    raktui.LiveThreshold { label: "SLA Breach", value: 72.0, tone: .Critical }
+                ]
+            }) { ev => .Live(ev.clone()) }
+            """
+        notes: "Use `LiveSeries.push(val)` on each incoming sample tick. Toggle any series chip to isolate a trace, or Pause to inspect a spike without losing incoming framing."
+    }
+}
+

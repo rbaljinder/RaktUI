@@ -1,0 +1,426 @@
+/// Real-time streaming telemetry chart with fixed-capacity ring buffers (`LiveSeries`),
+/// warning/critical threshold bands (`LiveThreshold`), multi-series GPU waveform rendering,
+/// live summary readouts (`Last`, `Avg`, `P95`, `Max`), and pause/resume controls.
+namespace raktui
+
+/// Fixed-capacity streaming time-series ring buffer.
+pub struct LiveSeries {
+    pub id: str
+    pub label: str
+    pub unit: str = ""
+    pub tone: Tone = .Accent
+    pub capacity: u64 = 120
+    pub visible: bool = true
+    pub samples: Vec<f64> = []
+}
+
+/// Creates a new `LiveSeries` ring buffer with `capacity` (minimum 4).
+pub fn LiveSeries.new(id: str, label: str, unit: str = "", tone: Tone = .Accent, capacity: u64 = 120) -> LiveSeries {
+    LiveSeries { id: id.clone(), label: label.clone(), unit: unit.clone(), tone, capacity: std.num.max(capacity, 4) }
+}
+
+/// Appends `value` into the ring buffer, evicting the oldest sample once full. Ignores non-finite values.
+pub fn LiveSeries.push(mut s: LiveSeries, value: f64) {
+    if !std.f64.is_finite(value) { return }
+    let cap = std.num.max(s.capacity, 4)
+    while s.samples.len() >= cap {
+        let _ = s.samples.remove(0) catch { _ => break }
+    }
+    s.samples.push(value)
+}
+
+/// Clears all buffered samples.
+pub fn LiveSeries.clear(mut s: LiveSeries) { s.samples = [] }
+
+/// Most recent sample, if any.
+pub fn LiveSeries.latest(s: LiveSeries) -> Option<f64> {
+    if s.samples.len() == 0 { .None } else { .Some(s.samples[s.samples.len() - 1]) }
+}
+
+/// Minimum sample currently in the window.
+pub fn LiveSeries.min(s: LiveSeries) -> Option<f64> {
+    if s.samples.len() == 0 { return .None }
+    let lo = s.samples[0]
+    for i in 1..s.samples.len() { if s.samples[i] < lo { lo = s.samples[i] } }
+    .Some(lo)
+}
+
+/// Maximum sample currently in the window.
+pub fn LiveSeries.max(s: LiveSeries) -> Option<f64> {
+    if s.samples.len() == 0 { return .None }
+    let hi = s.samples[0]
+    for i in 1..s.samples.len() { if s.samples[i] > hi { hi = s.samples[i] } }
+    .Some(hi)
+}
+
+/// Arithmetic mean across all buffered samples.
+pub fn LiveSeries.avg(s: LiveSeries) -> Option<f64> {
+    if s.samples.len() == 0 { return .None }
+    let sum: f64 = 0.0
+    for i in 0..s.samples.len() { sum += s.samples[i] }
+    .Some(sum / s.samples.len().to_f64())
+}
+
+/// 95th percentile across all buffered samples.
+pub fn LiveSeries.p95(s: LiveSeries) -> Option<f64> {
+    let n = s.samples.len()
+    if n == 0 { return .None }
+    let sorted = s.samples.clone()
+    // Insertion sort is fast and allocation-free for typical telemetry windows (<= 512 pts).
+    for i in 1..n {
+        let key = sorted[i]
+        let j = i
+        while j > 0 && sorted[j - 1] > key {
+            sorted[j] = sorted[j - 1]
+            j -= 1
+        }
+        sorted[j] = key
+    }
+    let idx_f = ((n - 1).to_f64() * 0.95).ceil()
+    let idx = std.num.min(idx_f.to_u64(), n - 1)
+    .Some(sorted[idx])
+}
+
+/// Horizontal warning or critical threshold band rendered across the telemetry plot.
+pub struct LiveThreshold {
+    pub label: str
+    pub value: f64
+    pub tone: Tone = .Warning
+}
+
+/// Events emitted by `live_chart`.
+@derive(Show)
+pub enum LiveChartEvent {
+    TogglePause
+    Clear
+    ToggleSeries(str)
+    StepSample
+}
+
+/// Owned streaming chart state holding multiple `LiveSeries` ring buffers.
+pub struct LiveChartState {
+    pub series: Vec<LiveSeries> = []
+    pub paused: bool = false
+    pub tick: u64 = 0
+}
+
+pub fn LiveChartState.of(series: Vec<LiveSeries>) -> LiveChartState {
+    LiveChartState { series: series.clone(), paused: false, tick: 0 }
+}
+
+/// Pushes `value` into the series matching `id` unless the chart is paused.
+pub fn LiveChartState.push(mut s: LiveChartState, id: str, value: f64) -> bool {
+    if s.paused { return false }
+    for i in 0..s.series.len() {
+        if s.series[i].id == id {
+            s.series[i].push(value)
+            s.tick += 1
+            return true
+        }
+    }
+    false
+}
+
+/// Applies a `LiveChartEvent` to `s`. Returns `true` if state changed.
+pub fn LiveChartState.take(mut s: LiveChartState, ev: LiveChartEvent) -> bool {
+    match ev {
+        .TogglePause => { s.paused = !s.paused; true }
+        .Clear => {
+            for i in 0..s.series.len() { s.series[i].clear() }
+            true
+        }
+        .ToggleSeries(id) => {
+            for i in 0..s.series.len() {
+                if s.series[i].id == id {
+                    s.series[i].visible = !s.series[i].visible
+                    return true
+                }
+            }
+            false
+        }
+        .StepSample => false
+    }
+}
+
+/// Configuration for `live_chart`.
+pub struct LiveChartSpec {
+    pub title: str = "Live Telemetry"
+    pub subtitle: str = ""
+    pub unit: str = ""
+    pub width: f32 = 760.0
+    pub height: f32 = 240.0
+    pub y_min: Option<f64> = .None
+    pub y_max: Option<f64> = .None
+    pub thresholds: Vec<LiveThreshold> = []
+    pub show_area: bool = true
+    pub show_stats: bool = true
+    pub show_controls: bool = true
+}
+
+fn fmt_live_val(v: f64, unit: str) -> str {
+    let abs_v = std.f64.abs(v)
+    let digits: u64 = if abs_v >= 100.0 { 0 } else if abs_v >= 10.0 { 1 } else { 2 }
+    let s = std.text.fmt_f64_fixed(v, digits)
+    if unit.len() > 0 { "$s $unit" } else { s }
+}
+
+fn live_extent(state: LiveChartState, spec: LiveChartSpec) -> (f64, f64) {
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    let any = false
+    for i in 0..state.series.len() {
+        let ser = state.series[i]
+        if !ser.visible { continue }
+        for j in 0..ser.samples.len() {
+            let x = ser.samples[j]
+            if !any { lo = x; hi = x; any = true } else {
+                if x < lo { lo = x }
+                if x > hi { hi = x }
+            }
+        }
+    }
+    for i in 0..spec.thresholds.len() {
+        let tv = spec.thresholds[i].value
+        if !any { lo = 0.0; hi = tv * 1.15; any = true } else {
+            if tv > hi { hi = tv * 1.12 }
+            if tv < lo { lo = tv * 0.9 }
+        }
+    }
+    if !any { lo = 0.0; hi = 100.0 }
+    let pad = if hi > lo { (hi - lo) * 0.12 } else { 5.0 }
+    let final_lo = match spec.y_min { .Some(m) => m, .None => std.f64.max(0.0, lo - pad) }
+    let final_hi = match spec.y_max { .Some(m) => m, .None => hi + pad }
+    if final_hi <= final_lo { (final_lo, final_lo + 1.0) } else { (final_lo, final_hi) }
+}
+
+fn live_marks(t: Theme, state: LiveChartState, spec: LiveChartSpec, w: f32, h: f32) -> Vec<ChartMark> {
+    let marks: Vec<ChartMark> = []
+    let wf = w.to_f64()
+    let hf = h.to_f64()
+    let pad_l: f64 = 48.0
+    let pad_r: f64 = 16.0
+    let pad_t: f64 = 16.0
+    let pad_b: f64 = 24.0
+    let plot_w = std.f64.max(20.0, wf - pad_l - pad_r)
+    let plot_h = std.f64.max(20.0, hf - pad_t - pad_b)
+    let (lo, hi) = live_extent(state, spec)
+    let span = hi - lo
+    let base = t.surface()
+
+    // Subtle plot background
+    marks.push(ChartMark.Block { at: ui.Rect.new(pad_l.to_f32(), pad_t.to_f32(), plot_w.to_f32(), plot_h.to_f32()), ink: t.ground(), radius: 6.0 })
+
+    // Threshold bands (translucent tint above threshold + dashed line + label)
+    for i in 0..spec.thresholds.len() {
+        let th = spec.thresholds[i]
+        let norm = std.f64.clamp((th.value - lo) / span, 0.0, 1.0)
+        let ty = pad_t + plot_h - norm * plot_h
+        let tint = t.tone(th.tone)
+        let band_h = std.f64.max(0.0, ty - pad_t)
+        if band_h > 1.0 {
+            marks.push(ChartMark.Block {
+                at: ui.Rect.new(pad_l.to_f32(), pad_t.to_f32(), plot_w.to_f32(), band_h.to_f32())
+                ink: chart_veil(tint.solid, 0.08, t.ground())
+                radius: 0.0
+            })
+        }
+        marks.push(ChartMark.Line {
+            a: ChartPt { x: pad_l, y: ty }
+            b: ChartPt { x: pad_l + plot_w, y: ty }
+            width: 1.25
+            ink: tint.solid
+            dash: 5.0
+            gap: 4.0
+            round: false
+        })
+        marks.push(ChartMark.Words {
+            said: "${th.label} (${fmt_live_val(th.value, spec.unit)})"
+            x: pad_l + plot_w - 6.0
+            y: std.f64.max(pad_t + 12.0, ty - 5.0)
+            at: .End
+            ink: tint.ink
+            skin: parts.charts.AXIS
+            plate: .Some(t.ground())
+        })
+    }
+
+    // Horizontal Y gridlines (4 divisions)
+    let grid_ink = t.line()
+    let axis_ink = t.ink_muted()
+    for step in 0u64..5 {
+        let frac = step.to_f64() / 4.0
+        let gy = pad_t + plot_h - frac * plot_h
+        let val = lo + frac * span
+        marks.push(ChartMark.Line {
+            a: ChartPt { x: pad_l, y: gy }
+            b: ChartPt { x: pad_l + plot_w, y: gy }
+            width: 1.0
+            ink: grid_ink
+            dash: if step == 0 { 0.0 } else { 2.0 }
+            gap: if step == 0 { 0.0 } else { 3.0 }
+            round: false
+        })
+        marks.push(ChartMark.Words {
+            said: fmt_live_val(val, "")
+            x: pad_l - 6.0
+            y: gy + 3.5
+            at: .End
+            ink: axis_ink
+            skin: parts.charts.AXIS
+            plate: .None
+        })
+    }
+
+    // Waveforms for each visible series
+    let drawn_area = false
+    for si in 0..state.series.len() {
+        let ser = state.series[si]
+        if !ser.visible || ser.samples.len() == 0 { continue }
+        let tint = t.tone(ser.tone)
+        let ink = tint.solid
+        let n = ser.samples.len()
+        let cap = std.num.max(ser.capacity, n)
+        let pts: Vec<ChartPt> = []
+        let foot: Vec<ChartPt> = []
+        for i in 0..n {
+            // Right-align newest sample to the live edge
+            let slot = cap - n + i
+            let x = if cap <= 1 { pad_l + plot_w } else { pad_l + (slot.to_f64() / (cap - 1).to_f64()) * plot_w }
+            let norm = std.f64.clamp((ser.samples[i] - lo) / span, 0.0, 1.0)
+            let y = pad_t + plot_h - norm * plot_h
+            pts.push(ChartPt { x, y })
+            foot.push(ChartPt { x, y: pad_t + plot_h })
+        }
+        if spec.show_area && !drawn_area && pts.len() >= 2 {
+            marks.push(ChartMark.Area {
+                top: pts.clone()
+                foot: move foot
+                veil: Veil { ink, base: t.ground(), a0: 0.22, a1: 0.02, y0: pad_t, y1: pad_t + plot_h }
+            })
+            drawn_area = true
+        }
+        for i in 1..pts.len() {
+            marks.push(ChartMark.Line { a: pts[i - 1], b: pts[i], width: 2.0, ink, dash: 0.0, gap: 0.0, round: true })
+        }
+        // Highlight live head dot at the rightmost sample
+        let last = pts[pts.len() - 1]
+        chart_dot(mut marks, last.x, last.y, 3.6, ink, base, 1.6)
+    }
+
+    // X-axis window caption
+    marks.push(ChartMark.Words {
+        said: "Live window (newest right)"
+        x: pad_l + plot_w
+        y: hf - 5.0
+        at: .End
+        ink: axis_ink
+        skin: parts.charts.AXIS
+        plate: .None
+    })
+    marks
+}
+
+/// Renders a real-time multi-series streaming telemetry chart with threshold bands,
+/// interactive legend series toggles, pause/resume controls, and live Last/Avg/P95/Max readouts.
+pub fn live_chart<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: Theme,
+    key: str,
+    state: LiveChartState,
+    spec: LiveChartSpec,
+    send: |LiveChartEvent| -> Msg
+) {
+    let card_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 12.0 })
+    let outer = v.open_col(key, ui.Box { style: card_s, w: .Fill, h: .Hug, pad: ui.Insets.all(16.0), gap: 12.0 })
+    defer v.end(move outer)
+
+    // Header row
+    let hd = v.open_row("hd", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 })
+    let hl = v.open_col("hl", ui.Box { w: .Hug, h: .Hug, gap: 2.0 })
+    let title_row = v.open_row("tr", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+    words(mut v, t, "title", spec.title, WordsSpec { size: .Sm, weight: .Semibold })
+    badge(mut v, t, "live_b", if state.paused { "Paused" } else { "Streaming" }, BadgeSpec { tone: if state.paused { .Warning } else { .Good }, dot: true })
+    v.end(move title_row)
+    if spec.subtitle.len() > 0 {
+        words(mut v, t, "sub", spec.subtitle, WordsSpec { size: .Xs, ink: .Muted })
+    }
+    v.end(move hl)
+
+    if spec.show_controls {
+        let hr = v.open_row("hr", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 })
+        button(mut v, t, "pause", if state.paused { "Resume" } else { "Pause" }, ButtonSpec { size: .Xs, variant: if state.paused { .Primary } else { .Outline } }, send(.TogglePause))
+        button(mut v, t, "clr", "Clear", ButtonSpec { size: .Xs, variant: .Ghost, leading: icons.TRASH }, send(.Clear))
+        v.end(move hr)
+    }
+    v.end(move hd)
+
+    // Series legend toggles
+    if state.series.len() > 0 {
+        let leg = v.open_row("leg", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 })
+        for i in 0..state.series.len() {
+            let ser = state.series[i]
+            let latest_s = match ser.latest() {
+                .Some(val) => fmt_live_val(val, if ser.unit.len() > 0 { ser.unit } else { spec.unit })
+                .None => "—"
+            }
+            let chip_lbl = "${ser.label}: $latest_s"
+            button(mut v, t, "ser_$i", chip_lbl, ButtonSpec { size: .Xs, variant: if ser.visible { .Soft } else { .Ghost } }, send(.ToggleSeries(ser.id.clone())))
+        }
+        v.end(move leg)
+    }
+
+    // GPU plot surface
+    let plot_w = std.f32.max(spec.width, 320.0)
+    let plot_h = std.f32.max(spec.height, 140.0)
+    let marks = live_marks(t, state, spec, plot_w, plot_h)
+    let clip_s = v.style(ui.Style { clip_children: true, radius: 8.0 })
+    let pw = v.open_stack("plot", ui.Box { style: clip_s, ..ui.Box.fixed(plot_w, plot_h) })
+    paint_chart(mut v, t, "marks", plot_w, plot_h, marks)
+    v.end(move pw)
+
+    // Live readout strip for primary visible series
+    if spec.show_stats {
+        let primary_ix: Option<u64> = .None
+        for i in 0..state.series.len() {
+            if state.series[i].visible { primary_ix = .Some(i); break }
+        }
+        if primary_ix is .Some(pi) {
+            let ser = state.series[pi]
+            let u = if ser.unit.len() > 0 { ser.unit.clone() } else { spec.unit.clone() }
+            let strip = v.open_row("stats", ui.Box { w: .Fill, h: .Hug, gap: 8.0 })
+            draw_live_stat(mut v, t, "last", "Latest (${ser.label})", match ser.latest() { .Some(x) => fmt_live_val(x, u), .None => "—" }, ser.tone)
+            draw_live_stat(mut v, t, "avg", "Window Avg", match ser.avg() { .Some(x) => fmt_live_val(x, u), .None => "—" }, .Info)
+            draw_live_stat(mut v, t, "p95", "P95", match ser.p95() { .Some(x) => fmt_live_val(x, u), .None => "—" }, .Warning)
+            draw_live_stat(mut v, t, "max", "Peak Max", match ser.max() { .Some(x) => fmt_live_val(x, u), .None => "—" }, .Critical)
+            v.end(move strip)
+        }
+    }
+}
+
+fn draw_live_stat<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, label: str, val: str, tone: Tone) {
+    let cs = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+    let g = v.open_col(key, ui.Box { style: cs, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 2.0 })
+    let top = v.open_row("t", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 })
+    let dot_s = v.style(ui.Style { bg: .Some(t.tone(tone).solid), radius: 3.0 })
+    v.rect("d", ui.Box { style: dot_s, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+    words(mut v, t, "l", label, WordsSpec { size: .Xxs, ink: .Muted })
+    v.end(move top)
+    words(mut v, t, "v", val, WordsSpec { size: .Sm, weight: .Semibold, face: .Tabular })
+    v.end(move g)
+}
+
+/// Scoped DSL wrapper for `live_chart`.
+pub fn Ui.live_chart<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    state: LiveChartState,
+    on_ev: |LiveChartEvent| -> Msg,
+    title: str = "Live Telemetry",
+    unit: str = "",
+    width: f32 = 720.0,
+    height: f32 = 220.0,
+    thresholds: Vec<LiveThreshold> = [],
+    key: str = ""
+) {
+    let k = u.key(key)
+    live_chart(mut u.v, u.t, k, state, LiveChartSpec { title: title.clone(), unit: unit.clone(), width, height, thresholds: thresholds.clone() }, on_ev)
+}
