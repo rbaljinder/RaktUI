@@ -1,0 +1,462 @@
+/// Flagship Reactive Pro-Studio Workbench App:
+/// Full-bleed `ShellSpec.flush` workspace combining `dock_layout`, `tree_table`, `node_graph`,
+/// `property_grid`, `track_timeline`, `log_stream`, and `Ctrl+K` `command_palette` with live
+/// cross-pane reactivity.
+///
+///     studio                                    interactive desktop workbench
+///     studio --look lumen --dark                dark mode
+///     studio --palette                          start with command palette open
+///     studio --picture FILE --size 1400x880     render a PNG screenshot headlessly
+namespace studio
+
+/// Owned workbench state synchronizing all 6 Pro-Studio panes.
+pub struct App {
+    pub shell: raktui.ShellState = raktui.ShellState { rail: true }
+    pub dock: raktui.DockState = starter_dock()
+    pub tree: raktui.TreeTableState = starter_tree_state()
+    pub graph: raktui.NodeGraphState = starter_graph()
+    pub props: raktui.PropertyGridState = starter_props("n2")
+    pub timeline: raktui.TrackTimelineState = starter_timeline()
+    pub logs: raktui.LogStreamState = raktui.LogStreamState {}
+    pub entries: Vec<raktui.LogEntry> = starter_logs()
+    pub cmd_open: bool = false
+    pub cmd_state: raktui.CommandState = raktui.CommandState {}
+    pub selected_node: str = "n2"
+    pub log_seq: u64 = 6
+    pub status: str = "Selected Thermal Guard · 4 nodes · 120 FPS"
+}
+
+@derive(Show)
+pub enum Msg {
+    Shell(raktui.ShellEvent)
+    Dock(raktui.DockEvent)
+    Tree(raktui.TreeTableEvent)
+    Graph(raktui.NodeGraphEvent)
+    Props(raktui.PropertyEvent)
+    Timeline(raktui.TrackTimelineEvent)
+    Logs(raktui.LogStreamEvent)
+    TogglePalette
+    ClosePalette
+    Cmd(raktui.CommandEvent)
+    ResetLayout
+}
+
+pub fn starter_dock() -> raktui.DockState {
+    let d = raktui.DockState.leaf([
+        raktui.DockTab { id: "graph", title: "Node Graph", icon: raktui.icons.GIT_DIFF, closable: false }
+        raktui.DockTab { id: "timeline", title: "Sequencer", icon: raktui.icons.CLOCK, closable: false }
+    ])
+    let _left = d.split_pane_at(0, .Horizontal, 0.23, true, [
+        raktui.DockTab { id: "scene", title: "Scene Tree", icon: raktui.icons.LIST, closable: false }
+    ])
+    let _right = d.split_pane_at(0, .Horizontal, 0.70, false, [
+        raktui.DockTab { id: "inspector", title: "Inspector", icon: raktui.icons.SLIDERS, closable: false }
+    ])
+    let _bottom = d.split_pane_at(0, .Vertical, 0.66, false, [
+        raktui.DockTab { id: "logs", title: "Event Console", icon: raktui.icons.TERMINAL, closable: false }
+    ])
+    d
+}
+
+pub fn starter_tree_state() -> raktui.TreeTableState {
+    let st = raktui.TreeTableState {}
+    st.expanded = ["root", "pipeline"]
+    st.selected = .Some("n2")
+    st
+}
+
+pub fn starter_graph() -> raktui.NodeGraphState {
+    let g = raktui.NodeGraphState.of(
+        [
+            raktui.GraphNode {
+                id: "n1", title: "Telemetry Feed", category: "SOURCE", tone: .Info, x: 16.0, y: 36.0, w: 186.0
+                subtitle: "gRPC · 120 msg/s", status: "LIVE"
+                outputs: [
+                    raktui.GraphPort { id: "stream", label: "Events", kind: .Json }
+                    raktui.GraphPort { id: "clock", label: "Tick", kind: .Signal }
+                ]
+            }
+            raktui.GraphNode {
+                id: "n2", title: "Thermal Guard", category: "FILTER", tone: .Accent, x: 238.0, y: 20.0, w: 192.0
+                subtitle: "2.0–6.0 °C window", status: "ACTIVE"
+                inputs: [raktui.GraphPort { id: "in", label: "Events", kind: .Json }]
+                outputs: [
+                    raktui.GraphPort { id: "pass", label: "Nominal", kind: .Json }
+                    raktui.GraphPort { id: "alert", label: "Anomaly", kind: .Signal }
+                ]
+            }
+            raktui.GraphNode {
+                id: "n3", title: "GPU Surface", category: "RENDER", tone: .Good, x: 468.0, y: 20.0, w: 186.0
+                subtitle: "lumen / cobalt · 3.8 ms", status: "120 FPS"
+                inputs: [
+                    raktui.GraphPort { id: "data", label: "Scene", kind: .Json }
+                    raktui.GraphPort { id: "sync", label: "Sync", kind: .Signal }
+                ]
+            }
+            raktui.GraphNode {
+                id: "n4", title: "Pager Alert", category: "DISPATCH", tone: .Warning, x: 468.0, y: 182.0, w: 186.0
+                subtitle: "On-call escalation", status: "ARMED"
+                inputs: [raktui.GraphPort { id: "trig", label: "Trigger", kind: .Signal }]
+            }
+        ],
+        [
+            raktui.GraphWire { id: 1, from_node: "n1", from_port: "stream", to_node: "n2", to_port: "in", active: true }
+            raktui.GraphWire { id: 2, from_node: "n2", from_port: "pass", to_node: "n3", to_port: "data", active: true }
+            raktui.GraphWire { id: 3, from_node: "n1", from_port: "clock", to_node: "n3", to_port: "sync", active: false }
+            raktui.GraphWire { id: 4, from_node: "n2", from_port: "alert", to_node: "n4", to_port: "trig", active: true }
+        ],
+    )
+    g.selected = ["n2"]
+    g.zoom = 0.96
+    g
+}
+
+pub fn props_for_node(node_id: str, x: f32, y: f32, title: str, subtitle: str, enabled: bool) -> raktui.PropertyGridState {
+    raktui.PropertyGridState.of([
+        raktui.PropSection {
+            id: "node", title: "Selected Node"
+            fields: [
+                raktui.PropField { id: "title", label: "Label", value: .Text { value: title.clone(), default: title.clone(), placeholder: "Node title" } }
+                raktui.PropField { id: "sub", label: "Detail", value: .Text { value: subtitle.clone(), default: subtitle.clone(), placeholder: "Subtitle" } }
+                raktui.PropField { id: "enabled", label: "Active", value: .Toggle { value: enabled, default: true } }
+            ]
+        }
+        raktui.PropSection {
+            id: "transform", title: "Canvas Position"
+            fields: [
+                raktui.PropField { id: "pos", label: "Origin", value: .Vec2 { x: x.to_f64(), y: y.to_f64(), default_x: x.to_f64(), default_y: y.to_f64(), x_label: "X", y_label: "Y", step: 4.0, unit: "pt" } }
+                raktui.PropField { id: "gain", label: "Priority", value: .Number { value: if node_id == "n2" { 85.0 } else { 50.0 }, default: 50.0, min: 0.0, max: 100.0, step: 5.0, unit: "%" } }
+            ]
+        }
+    ])
+}
+
+pub fn starter_props(node_id: str) -> raktui.PropertyGridState {
+    props_for_node(node_id, 238.0, 20.0, "Thermal Guard", "2.0–6.0 °C window", true)
+}
+
+pub fn starter_timeline() -> raktui.TrackTimelineState {
+    raktui.TrackTimelineState {
+        playhead: 2.4
+        duration: 10.0
+        px_per_sec: 72.0
+        tracks: [
+            raktui.TrackLane {
+                id: "cam", name: "Viewport", kind: "GPU", tone: .Accent
+                clips: [
+                    raktui.TrackClip { id: "c1", label: "Intro Sweep", start: 0.2, duration: 3.2, tone: .Accent, detail: "EaseOut" }
+                    raktui.TrackClip { id: "c2", label: "Inspector Focus", start: 3.8, duration: 3.0, tone: .Info, detail: "60fps" }
+                ]
+                keyframes: [raktui.TrackKeyframe { id: "k1", time: 0.2, label: "Start" }, raktui.TrackKeyframe { id: "k2", time: 3.4, label: "Hold" }]
+            }
+            raktui.TrackLane {
+                id: "guard", name: "Thermal", kind: "RULE", tone: .Warning
+                clips: [
+                    raktui.TrackClip { id: "c3", label: "Warmup Window", start: 0.0, duration: 4.8, tone: .Good, detail: "2–6 °C" }
+                    raktui.TrackClip { id: "c4", label: "Peak Load", start: 5.2, duration: 3.4, tone: .Warning, detail: "alert" }
+                ]
+            }
+        ]
+    }
+}
+
+pub fn starter_logs() -> Vec<raktui.LogEntry> {
+    [
+        raktui.LogEntry { id: "l1", ts: "09:14:01.084", level: .Info, service: "studio", message: "Docked 4 panes (Scene Tree, Node Graph, Inspector, Console)", fields: [raktui.LogField { key: "fps", value: "120" }] }
+        raktui.LogEntry { id: "l2", ts: "09:14:01.210", level: .Debug, service: "graph", message: "Loaded 4 pipeline nodes and 4 typed wires", fields: [raktui.LogField { key: "active", value: "n2" }] }
+        raktui.LogEntry { id: "l3", ts: "09:14:01.902", level: .Info, service: "inspector", message: "Bound property grid to Thermal Guard (238, 20)" }
+        raktui.LogEntry { id: "l4", ts: "09:14:02.415", level: .Warn, service: "thermal", message: "Bay-02 probe reading 5.6 °C (threshold 6.0 °C)", fields: [raktui.LogField { key: "bay", value: "02" }] }
+        raktui.LogEntry { id: "l5", ts: "09:14:03.004", level: .Info, service: "timeline", message: "Playhead synced at 00:02.40 (snap enabled)" }
+    ]
+}
+
+fn scene_columns() -> Vec<raktui.TreeColumn> {
+    [
+        raktui.TreeColumn { label: "ms", width: 64.0, align_right: true, agg: .Sum, unit: "ms" }
+    ]
+}
+
+fn App.scene_rows(s: App) -> Vec<raktui.TreeTableRow> {
+    let rows: Vec<raktui.TreeTableRow> = [
+        raktui.TreeTableRow { id: "root", parent: "", label: "Studio Scene", icon: raktui.icons.CUBE, cells: [.Empty] }
+        raktui.TreeTableRow { id: "pipeline", parent: "root", label: "Pipeline", icon: raktui.icons.GIT_DIFF, cells: [.Empty] }
+    ]
+    for i in 0..s.graph.nodes.len() {
+        let n = s.graph.nodes[i]
+        let ms = if n.id == "n1" { 0.8 } else if n.id == "n2" { 1.4 } else if n.id == "n3" { 3.8 } else { 0.3 }
+        rows.push(raktui.TreeTableRow {
+            id: n.id.clone()
+            parent: "pipeline"
+            label: n.title.clone()
+            icon: raktui.icons.FILE_CODE
+            cells: [
+                .Number { value: ms, unit: "ms" }
+            ]
+        })
+    }
+    rows
+}
+
+fn studio_commands() -> Vec<raktui.CommandGroup> {
+    [
+        raktui.CommandGroup {
+            heading: "Graph & Selection"
+            items: [
+                raktui.Command { id: "auto", label: "Auto-Layout Node Graph", shortcut: "L", icon: raktui.icons.GIT_DIFF }
+                raktui.Command { id: "fit", label: "Fit Graph to Viewport", shortcut: "F", icon: raktui.icons.EYE }
+                raktui.Command { id: "sel-n1", label: "Select Telemetry Feed", shortcut: "1", icon: raktui.icons.FILE_CODE }
+                raktui.Command { id: "sel-n2", label: "Select Thermal Guard", shortcut: "2", icon: raktui.icons.FILE_CODE }
+                raktui.Command { id: "sel-n3", label: "Select GPU Surface", shortcut: "3", icon: raktui.icons.FILE_CODE }
+                raktui.Command { id: "sel-n4", label: "Select Pager Alert", shortcut: "4", icon: raktui.icons.FILE_CODE }
+            ]
+        }
+        raktui.CommandGroup {
+            heading: "Workbench"
+            items: [
+                raktui.Command { id: "play", label: "Toggle Timeline Play/Pause", shortcut: "Space", icon: raktui.icons.CLOCK }
+                raktui.Command { id: "reset", label: "Reset Dock Layout", shortcut: "R", icon: raktui.icons.COLUMNS }
+                raktui.Command { id: "clear-logs", label: "Clear Event Console", shortcut: "X", icon: raktui.icons.TRASH }
+            ]
+        }
+    ]
+}
+
+pub fn App.push_log(mut s: App, level: raktui.LogLevel, service: str, message: str) {
+    let id = "l${s.log_seq}"
+    s.log_seq += 1
+    s.entries.push(raktui.LogEntry { id, ts: "09:14:0${s.log_seq % 9}.${(s.log_seq * 73) % 900 + 100}", level, service: service.clone(), message: message.clone() })
+}
+
+/// Synchronizes selection across `tree_table`, `node_graph`, `property_grid`, and `log_stream`.
+pub fn App.select_node(mut s: App, node_id: str, source: str) {
+    for i in 0..s.graph.nodes.len() {
+        if s.graph.nodes[i].id == node_id {
+            let n = s.graph.nodes[i]
+            s.selected_node = node_id.clone()
+            s.tree.selected = .Some(node_id.clone())
+            s.graph.selected = [node_id.clone()]
+            s.props = props_for_node(node_id, n.x, n.y, n.title, n.subtitle, n.status != "PAUSED")
+            s.status = "Selected ${n.title} (${n.x.round().to_i64()}, ${n.y.round().to_i64()}) · via $source"
+            s.push_log(.Info, source, "Selected node '${n.title}' ($node_id)")
+            return
+        }
+    }
+}
+
+fn App.apply_props_to_graph(mut s: App) {
+    let ix: Option<u64> = .None
+    for i in 0..s.graph.nodes.len() {
+        if s.graph.nodes[i].id == s.selected_node { ix = .Some(i); break }
+    }
+    let .Some(ni) = ix else { return }
+    for si in 0..s.props.sections.len() {
+        for fi in 0..s.props.sections[si].fields.len() {
+            let f = s.props.sections[si].fields[fi]
+            match (f.id, f.value) {
+                ("title", .Text { value, .. }) => { if value.len() > 0 { s.graph.nodes[ni].title = value.clone() } }
+                ("sub", .Text { value, .. }) => { s.graph.nodes[ni].subtitle = value.clone() }
+                ("enabled", .Toggle { value, .. }) => { s.graph.nodes[ni].status = if value { "ACTIVE" } else { "PAUSED" } }
+                ("pos", .Vec2 { x, y, .. }) => { s.graph.nodes[ni].x = x.to_f32(); s.graph.nodes[ni].y = y.to_f32() }
+                _ => ()
+            }
+        }
+    }
+}
+
+fn App.shell_spec(s: App) -> raktui.ShellSpec {
+    raktui.ShellSpec {
+        window: true
+        flush: true
+        acted: true
+        sidebar: raktui.SidebarSpec {
+            workspaces: [raktui.Workspace { id: "studio", name: "RaktStudio" }]
+            items: [
+                raktui.SideItem { id: "workbench", label: "Pipeline Studio", icon: raktui.icons.COLUMNS }
+                raktui.SideItem { id: "graph", label: "Node Graph", icon: raktui.icons.GIT_DIFF }
+                raktui.SideItem { id: "timeline", label: "Sequencer", icon: raktui.icons.CLOCK }
+            ]
+            active: "workbench"
+        }
+        trail: [
+            raktui.Crumb { label: "RaktStudio" }
+            raktui.Crumb { label: s.status.clone() }
+        ]
+    }
+}
+
+impl raktui.App<Msg> for App {
+    fn draw(s: App, t: raktui.Theme, mut v: ui.View<Msg>) {
+        let spec = s.shell_spec()
+        raktui.app_shell(mut v, t, "shell", spec, s.shell, { move ev => .Shell(move ev) }) { v, part =>
+            match part {
+                .Actions => {
+                    v.row("acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                        raktui.badge(mut v, t, "fps", "120 FPS", raktui.BadgeSpec { tone: .Good, dot: true })
+                        raktui.button(mut v, t, "cmd", "Commands (Ctrl+K)", raktui.ButtonSpec { size: .Xs, variant: .Soft, leading: raktui.icons.TERMINAL }, .TogglePalette)
+                        raktui.button(mut v, t, "rst", "Reset Dock", raktui.ButtonSpec { size: .Xs, variant: .Outline, leading: raktui.icons.COLUMNS }, .ResetLayout)
+                    }
+                }
+                .Main => {
+                    let rows = s.scene_rows()
+                    let cols = scene_columns()
+                    raktui.dock_layout(mut v, t, "dock", s.dock, raktui.DockSpec { framed: false }, { move ev => .Dock(move ev) }) { v, move tab_id =>
+                        match tab_id {
+                            "scene" => {
+                                raktui.tree_table(mut v, t, "tree", cols.clone(), rows.clone(), s.tree, raktui.TreeTableSpec { primary_label: "Scene Node", primary_width: 210.0, tall: 640.0, framed: false }) { move ev => .Tree(move ev) }
+                            }
+                            "graph" => {
+                                raktui.node_graph(mut v, t, "graph", s.graph, raktui.NodeGraphSpec { minimap: true, show_toolbar: true, show_grid: true }) { move ev => .Graph(move ev) }
+                            }
+                            "timeline" => {
+                                raktui.track_timeline(mut v, t, "tl", s.timeline, raktui.TrackTimelineSpec { framed: false }) { move ev => .Timeline(move ev) }
+                            }
+                            "inspector" => {
+                                raktui.property_grid(mut v, t, "props", s.props, raktui.PropertyGridSpec { title: "Inspector", subtitle: s.selected_node.clone(), label_width: 68.0, framed: false }) { move ev => .Props(move ev) }
+                            }
+                            "logs" => {
+                                raktui.log_stream(mut v, t, "logs", s.entries, s.logs, raktui.LogStreamSpec { tall: 230.0, framed: false, hints: [("Ctrl+K", "Commands"), ("L", "Auto-Layout"), ("Space", "Play/Pause")] }) { move ev => .Logs(move ev) }
+                            }
+                            _ => {
+                                raktui.words(mut v, t, "unk", "Unknown pane: $tab_id", raktui.WordsSpec { size: .Sm, ink: .Muted })
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+
+        if s.cmd_open {
+            raktui.command_palette(mut v, t, "pal", studio_commands(), s.cmd_state, raktui.CommandSpec { placeholder: "Run workbench command..." }, .ClosePalette) { move ev => .Cmd(move ev) }
+        }
+    }
+
+    fn on(mut s: App, mut _t: raktui.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Shell(ev) => {
+                let spec = s.shell_spec()
+                let _ = s.shell.take(spec, ev.clone())
+            }
+            .Dock(ev) => s.dock.take(ev.clone())
+            .Tree(ev) => {
+                s.tree.take(s.scene_rows(), ev.clone())
+                if ev is .Select(id) {
+                    s.select_node(id.clone(), "scene_tree")
+                }
+            }
+            .Graph(ev) => {
+                s.graph.take(ev.clone())
+                match ev {
+                    .Select { node, .. } => s.select_node(node.clone(), "node_graph")
+                    .MoveEnd => {
+                        for i in 0..s.graph.nodes.len() {
+                            if s.graph.nodes[i].id == s.selected_node {
+                                let n = s.graph.nodes[i]
+                                s.props = props_for_node(s.selected_node, n.x, n.y, n.title, n.subtitle, n.status != "PAUSED")
+                                s.push_log(.Debug, "node_graph", "Moved '${n.title}' to (${n.x.round().to_i64()}, ${n.y.round().to_i64()})")
+                            }
+                        }
+                    }
+                    .AutoLayout => s.push_log(.Info, "node_graph", "Ran automatic DAG layout")
+                    _ => ()
+                }
+            }
+            .Props(ev) => {
+                s.props.take(ev.clone())
+                s.apply_props_to_graph()
+                match ev {
+                    .SetText { id, value } => s.push_log(.Debug, "inspector", "Updated $id = '$value' on ${s.selected_node}")
+                    .SetToggle { id, value } => s.push_log(.Info, "inspector", "Set $id = $value on ${s.selected_node}")
+                    .StepVec2 { .. } | .ScrubEnd => s.push_log(.Debug, "inspector", "Synced transform to node ${s.selected_node}")
+                    _ => ()
+                }
+            }
+            .Timeline(ev) => {
+                s.timeline.take(ev.clone())
+                match ev {
+                    .PlayToggle => s.push_log(.Info, "timeline", if s.timeline.playing { "Playback started" } else { "Playback paused" })
+                    .Seek(sec) => s.push_log(.Debug, "timeline", "Scrubbed playhead to ${sec}s")
+                    _ => ()
+                }
+            }
+            .Logs(ev) => s.logs.take(s.entries, ev.clone())
+            .TogglePalette => {
+                s.cmd_open = !s.cmd_open
+                s.cmd_state = raktui.CommandState {}
+            }
+            .ClosePalette => s.cmd_open = false
+            .Cmd(ev) => {
+                if s.cmd_state.take(studio_commands(), ev.clone()) is .Some(id) {
+                    s.cmd_open = false
+                    match id {
+                        "auto" => { s.graph.take(.AutoLayout); s.push_log(.Info, "command", "Auto-laid out node graph") }
+                        "fit" => { s.graph.take(.FitView); s.push_log(.Info, "command", "Fit graph to viewport") }
+                        "sel-n1" => s.select_node("n1", "command")
+                        "sel-n2" => s.select_node("n2", "command")
+                        "sel-n3" => s.select_node("n3", "command")
+                        "sel-n4" => s.select_node("n4", "command")
+                        "play" => { s.timeline.take(.PlayToggle); s.push_log(.Info, "command", "Toggled sequencer playback") }
+                        "reset" => { s.dock = starter_dock(); s.push_log(.Info, "command", "Reset dock layout to default 4-pane split") }
+                        "clear-logs" => s.entries = []
+                        _ => ()
+                    }
+                }
+            }
+            .ResetLayout => {
+                s.dock = starter_dock()
+                s.push_log(.Info, "dock", "Reset dock layout to default 4-pane split")
+            }
+        }
+    }
+}
+
+struct Args { assets: str, look: str, palette: str, dark: bool, custom_theme: bool, show_palette: bool, picture: str, w: f32, h: f32 }
+
+fn parse_args() -> Args needs { std.sys.Env } {
+    let a = Args { assets: "assets", look: "lumen", palette: "cobalt", dark: false, custom_theme: false, show_palette: false, picture: "", w: 1400.0, h: 880.0 }
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == "--dark" { a.dark = true; a.custom_theme = true }
+        if args[i] == "--palette-open" { a.show_palette = true }
+        if i + 1 == args.len() { break }
+        let next = args[i + 1].clone()
+        match args[i] {
+            "--assets" => { a.assets = move next; a.custom_theme = true }
+            "--look" => { a.look = move next; a.custom_theme = true }
+            "--palette" => { a.palette = move next; a.custom_theme = true }
+            "--picture" => { a.picture = move next }
+            "--size" => {
+                let by = next.split("x")
+                if by.len() == 2 {
+                    a.w = (by[0].parse_u64() ?? 1400).to_f32()
+                    a.h = (by[1].parse_u64() ?? 880).to_f32()
+                }
+            }
+            _ => ()
+        }
+    }
+    a
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let a = parse_args()
+    provide { ui.WindowHost } {
+        let t = if a.custom_theme {
+            raktui.Theme.load(a.assets, a.look, a.palette, if a.dark { .Dark } else { .Light }) catch {
+                std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("studio: ${raktui.no_look(a.look, path)}"); return 1u8 }
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("studio: malformed look table"); return 1u8 }
+            }
+        } else {
+            raktui.Theme.load("assets", "lumen", "cobalt", .Light) catch {
+                std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("studio: ${raktui.no_look("lumen", path)}"); return 1u8 }
+                std.Malformed { .. } => { std.sys.Stdio.eprintln("studio: malformed look table"); return 1u8 }
+            }
+        }
+        let app = App {}
+        if a.show_palette { app.cmd_open = true }
+        if a.picture.len() > 0 {
+            return if raktui.picture(a.picture, a.w, a.h, move t, move app) is .Drawn { 0u8 } else { 3u8 }
+        }
+        raktui.run("RaktStudio — Reactive Workbench", a.w, a.h, move t, move app)
+    }
+}
