@@ -1,0 +1,251 @@
+/// Compiles RaktUI's `.rakt` declarative screen DSL directly into clean, responsive,
+/// semantic SSR HTML + inline SVG charts.
+///
+/// The exact same `.rakt` markup renders natively on desktop GPU, browser WASM GPU,
+/// and now SEO-crawlable server-rendered HTML.
+namespace raktui.ssr
+
+fn parse_bar_num(s: str) -> f64 {
+    let t = s.trim()
+    let acc: f64 = 0.0
+    let frac: f64 = 0.1
+    let in_frac = false
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b >= '0' && b <= '9' {
+            let d = (b - '0').to_f64()
+            if in_frac { acc += d * frac; frac *= 0.1 } else { acc = acc * 10.0 + d }
+        } else if b == '.' && !in_frac {
+            in_frac = true
+        }
+    }
+    acc
+}
+
+fn render_page_block(mut h: HtmlUi, b: raktui.PageBlock) {
+    match b.kind {
+        .Heading => {
+            h.stack("xs", { mut h =>
+                h.heading(2, b.title)
+                if b.note.len() > 0 { h.p(b.note, true, false) }
+            })
+        }
+        .Hero => {
+            h.card(false, true, b.id, { mut h =>
+                h.stack("sm", { mut h =>
+                    if b.preset.len() > 0 { h.badge(b.preset, .Accent) }
+                    h.heading(2, b.title)
+                    if b.note.len() > 0 { h.p(b.note, true, false) }
+                })
+            })
+        }
+        .Text => {
+            h.p(b.body)
+        }
+        .Stats => {
+            h.stack("sm", { mut h =>
+                if b.title.len() > 0 { h.heading(3, b.title) }
+                h.grid(3, { mut h =>
+                    for item in b.items {
+                        h.stat_card(item.0, item.1, "", b.tone)
+                    }
+                })
+            })
+        }
+        .Bars => {
+            let max_v: f64 = 1.0
+            for item in b.items {
+                let v = parse_bar_num(item.1)
+                if v > max_v { max_v = v }
+            }
+            h.card(false, false, b.id, { mut h =>
+                h.stack("sm", { mut h =>
+                    if b.title.len() > 0 { h.heading(3, b.title) }
+                    if b.note.len() > 0 { h.p(b.note, true, false) }
+                    for item in b.items {
+                        let v = parse_bar_num(item.1)
+                        let pct = (v / max_v * 100.0).to_u64()
+                        let clamped = if pct > 100 { 100 } else { pct }
+                        let st = html.Style.new().set("width", html.Css.Value.percent(clamped.to_f32()))
+                        h.el("div", html.Attrs.new().class("rkt-bar-row"), { mut h =>
+                            h.el_text("span", html.Attrs.new(), item.0)
+                            h.el("div", html.Attrs.new().class("rkt-bar-track"), { mut h =>
+                                h.el("div", html.Attrs.new().class("rkt-bar-fill").style(st), { _ => () })
+                            })
+                            h.el_text("span", html.Attrs.new().class("rkt-bar-val"), item.1)
+                        })
+                    }
+                })
+            })
+        }
+        .Table => {
+            h.stack("sm", { mut h =>
+                if b.title.len() > 0 { h.heading(3, b.title) }
+                h.table("", b.columns, b.rows)
+            })
+        }
+        .Form => {
+            h.card(false, false, b.id, { mut h =>
+                h.stack("", { mut h =>
+                    if b.title.len() > 0 { h.heading(3, b.title) }
+                    h.form("#", "post", html.Attrs.new(), { mut h =>
+                        for idx in 0..b.items.len() {
+                            let item = b.items[idx]
+                            let req = item.1.ends_with("*")
+                            let kind = if item.1.starts_with("email") { "email" }
+                                else if item.1.starts_with("phone") { "tel" }
+                                else if item.1.starts_with("number") { "number" }
+                                else { "text" }
+                            let fid = "${b.id}-f$idx"
+                            h.field(fid, item.0, "", { mut h =>
+                                h.text_input(fid, fid, kind, "", item.0, req)
+                            })
+                        }
+                        let cta = if b.primary_label.len() > 0 { b.primary_label } else { "Submit" }
+                        h.button(cta, .Primary, false, "submit")
+                    })
+                })
+            })
+        }
+        .Callout => {
+            h.callout(b.title, b.body, b.tone)
+        }
+        .Progress => {
+            let pct = if b.max > 0.0 { (b.value / b.max * 100.0).to_u64() } else { 0 }
+            h.card(false, false, b.id, { mut h =>
+                h.stack("xs", { mut h =>
+                    h.progress(b.title, pct)
+                    if b.note.len() > 0 { h.p(b.note, false, true) }
+                })
+            })
+        }
+        .Code => {
+            h.code_block(b.title, b.language, b.body)
+        }
+        .Buttons => {
+            h.row(false, false, { mut h =>
+                if b.primary_label.len() > 0 { h.button(b.primary_label, .Primary) }
+                if b.secondary_label.len() > 0 { h.button(b.secondary_label, .Default) }
+            })
+        }
+    }
+}
+
+fn render_lines_svg(mut h: HtmlUi, title: str, points: Vec<raktui.RaktPoint>) {
+    h.card(false, false, "", { mut h =>
+        h.stack("sm", { mut h =>
+            if title.len() > 0 { h.heading(3, title) }
+            if points.len() >= 2 {
+                let min_v = points[0].value
+                let max_v = points[0].value
+                for pt in points {
+                    if pt.value < min_v { min_v = pt.value }
+                    if pt.value > max_v { max_v = pt.value }
+                }
+                let span = if max_v > min_v { max_v - min_v } else { 1.0 }
+                let poly = ""
+                let n = points.len()
+                for i in 0..n {
+                    let x = 24.0 + (i.to_f64() / (n - 1).to_f64()) * 552.0
+                    let y = 136.0 - ((points[i].value - min_v) / span) * 112.0
+                    if i > 0 { poly.push(" ") }
+                    poly.push("${x.to_i64()},${y.to_i64()}")
+                }
+                h.buf.element_with("svg", { mut t =>
+                    t.attr("viewBox", "0 0 600 160")
+                    t.attr("role", "img")
+                    t.attr("aria-label", if title.len() > 0 { title } else { "Line chart" })
+                }, { mut b =>
+                    b.element_with("polyline", { mut t =>
+                        t.attr("fill", "none")
+                        t.attr("stroke", "var(--rkt-accent)")
+                        t.attr("stroke-width", "3")
+                        t.attr("stroke-linecap", "round")
+                        t.attr("stroke-linejoin", "round")
+                        t.attr("points", poly)
+                    }, { _ => () })
+                    for i in 0..n {
+                        let cx = 24.0 + (i.to_f64() / (n - 1).to_f64()) * 552.0
+                        let cy = 136.0 - ((points[i].value - min_v) / span) * 112.0
+                        b.element_with("circle", { mut t =>
+                            t.attr("cx", "${cx.to_i64()}")
+                            t.attr("cy", "${cy.to_i64()}")
+                            t.attr("r", "4.5")
+                            t.attr("fill", "var(--rkt-accent)")
+                        }, { _ => () })
+                    }
+                })
+                h.row(true, false, { mut h =>
+                    for pt in points {
+                        h.el_text("span", html.Attrs.new().class("rkt-subtle"), pt.label)
+                    }
+                })
+            }
+        })
+    })
+}
+
+fn render_rich_block(mut h: HtmlUi, blk: raktui.RichRaktBlock) {
+    match blk {
+        .Lines { id: _, title, points } => render_lines_svg(mut h, title, points)
+        .Timeline { id: _, title, events } => {
+            h.card(false, false, "", { mut h =>
+                h.stack("sm", { mut h =>
+                    if title.len() > 0 { h.heading(3, title) }
+                    h.el("ol", html.Attrs.new().class("rkt-timeline"), { mut h =>
+                        for ev in events {
+                            h.el("li", html.Attrs.new(), { mut h =>
+                                h.row(true, false, { mut h =>
+                                    h.el_text("strong", html.Attrs.new(), ev.title)
+                                    h.badge(ev.when, ev.tone)
+                                })
+                                if ev.note.len() > 0 { h.p(ev.note, true, false) }
+                            })
+                        }
+                    })
+                })
+            })
+        }
+        .Kanban { id: _, title, columns } => {
+            h.stack("sm", { mut h =>
+                if title.len() > 0 { h.heading(3, title) }
+                h.el("div", html.Attrs.new().class("rkt-kanban"), { mut h =>
+                    for col in columns {
+                        h.el("div", html.Attrs.new().class("rkt-kanban-col"), { mut h =>
+                            h.row(true, false, { mut h =>
+                                h.el_text("strong", html.Attrs.new(), col.title)
+                                h.badge("${col.cards.len()}", .Neutral)
+                            })
+                            for c in col.cards {
+                                h.el("div", html.Attrs.new().class("rkt-kanban-card"), { mut h =>
+                                    h.el_text("div", html.Attrs.new().class("rkt-label"), c.0)
+                                    if c.1.len() > 0 { h.p(c.1, false, true) }
+                                })
+                            }
+                        })
+                    }
+                })
+            })
+        }
+    }
+}
+
+/// Renders an already-parsed `raktui.ScreenDslResult` as semantic SSR HTML.
+pub fn render_screen_doc_html(doc: raktui.ScreenDslResult) -> html.Html {
+    build_html({ mut h =>
+        h.stack("lg", { mut h =>
+            for blk in doc.page.blocks {
+                render_page_block(mut h, blk)
+            }
+            for rich in doc.rich {
+                render_rich_block(mut h, rich)
+            }
+        })
+    })
+}
+
+/// Parses `.rakt` screen markup and compiles it directly into semantic SSR HTML.
+pub fn render_rakt_html(source: str) -> html.Html {
+    let parsed = raktui.screen_dsl_parse(source)
+    render_screen_doc_html(parsed)
+}

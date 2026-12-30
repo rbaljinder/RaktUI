@@ -1,0 +1,157 @@
+/// Zero-socket loopback HTTP tests and SSG export verification for `examples/ssr_site`.
+namespace ssr_site
+
+fn body_str(res: http.Response) -> str {
+    match res.body {
+        .Text(s) => s.clone()
+        _ => ""
+    }
+}
+
+test "landing page serves semantic HTML5, SEO tags, .rakt SSR, and WASM island fallback" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let res = http.call(.Get, "/")
+        assert res.status == 200u16
+        assert res.content_type == "text/html; charset=utf-8"
+        let s = body_str(res)
+        assert s.starts_with("<!DOCTYPE html>")
+        assert s.contains("<main id=\"main-content\">")
+        assert s.contains("Semantic HTML websites at native Blood speed.")
+        assert s.contains("Edge Performance Snapshot")
+        assert s.contains("data-rkt-island=\"dispatch-workbench\"")
+        assert s.contains("Live Dispatch Queue (Crawlable Fallback)")
+        assert s.contains("type=\"application/ld+json\"")
+    }
+}
+
+test "components catalog supports full page and live X-Rakt-Partial search filtering" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let full = http.call(.Get, "/components")
+        assert full.status == 200u16
+        assert body_str(full).starts_with("<!DOCTYPE html>")
+
+        let partial = http.call(.Get, "/components?q=island", "X-Rakt-Partial: 1\r\n")
+        assert partial.status == 200u16
+        let ps = body_str(partial)
+        assert !ps.starts_with("<!DOCTYPE html>")
+        assert ps.contains("wasm_island")
+        assert !ps.contains("pricing_card")
+    }
+}
+
+test "pricing action swaps monthly and annual partial fragments" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let monthly = http.call(.Get, "/actions/pricing?cycle=monthly", "X-Rakt-Partial: 1\r\n")
+        assert monthly.status == 200u16
+        assert body_str(monthly).contains("$24")
+
+        let annual = http.call(.Get, "/actions/pricing?cycle=annual", "X-Rakt-Partial: 1\r\n")
+        assert annual.status == 200u16
+        assert body_str(annual).contains("$19")
+    }
+}
+
+test "newsletter POST validates input and returns inline partial feedback or full fallback" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let bad = http.call(.Post, "/actions/newsletter", "X-Rakt-Partial: 1\r\nContent-Type: application/x-www-form-urlencoded\r\n", "email=nope")
+        assert bad.status == 422u16
+        assert body_str(bad).contains("Please enter a valid email address")
+
+        let ok = http.call(.Post, "/actions/newsletter", "X-Rakt-Partial: 1\r\nContent-Type: application/x-www-form-urlencoded\r\n", "email=ada%40blood.dev&role=hybrid")
+        assert ok.status == 200u16
+        assert body_str(ok).contains("Confirmed ada@blood.dev for hybrid release notes.")
+    }
+}
+
+test "theme CSS, sitemap.xml, robots.txt, and rss.xml endpoints serve valid responses" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let css = http.call(.Get, "/styles/theme.css?look=brimstone")
+        assert css.status == 200u16
+        assert css.content_type == "text/css; charset=utf-8"
+        assert body_str(css).contains("--rkt-accent:")
+
+        let sm = http.call(.Get, "/sitemap.xml")
+        assert sm.status == 200u16
+        assert body_str(sm).contains("<loc>https://raktui.dev/components</loc>")
+
+        let rb = http.call(.Get, "/robots.txt")
+        assert rb.status == 200u16
+        assert body_str(rb).contains("Sitemap: https://raktui.dev/sitemap.xml")
+
+        let rss = http.call(.Get, "/rss.xml")
+        assert rss.status == 200u16
+        assert body_str(rss).contains("<rss version=\"2.0\">")
+    }
+}
+
+test "export_static generates complete static site bundle" {
+    provide { std.sys.Host } {
+        let dir = std.testing.TempDir.new()?
+        defer std.testing.TempDir.close_quiet(move dir)
+        let n = export_static(dir.path(), "lumen")?
+        assert n == 9
+        assert std.sys.Fs.exists("${dir.path()}/index.html")?
+        assert std.sys.Fs.exists("${dir.path()}/components/index.html")?
+        assert std.sys.Fs.exists("${dir.path()}/docs/index.html")?
+        assert std.sys.Fs.exists("${dir.path()}/styles/base.css")?
+        assert std.sys.Fs.exists("${dir.path()}/styles/theme.css")?
+        assert std.sys.Fs.exists("${dir.path()}/sitemap.xml")?
+        assert std.sys.Fs.exists("${dir.path()}/robots.txt")?
+        assert std.sys.Fs.exists("${dir.path()}/rss.xml")?
+    }
+}
+
+test "docs page renders Markdown with 13-language syntax highlighting and auto-extracted TOC" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let res = http.call(.Get, "/docs")
+        assert res.status == 200u16
+        assert res.headers.contains("X-Content-Type-Options: nosniff")
+        assert res.headers.contains("X-Frame-Options: DENY")
+        let s = body_str(res)
+        assert s.contains("rkt-prose")
+        assert s.contains("rkt-syn-kw")
+        assert s.contains("href=\"#raktui-token-bridge\"")
+    }
+}
+
+test "SSE status endpoint emits valid datastar-patch-elements frames" {
+    provide { std.sys.Host, SsrSiteApp } {
+        let res = http.call(.Get, "/events/status")
+        assert res.status == 200u16
+        assert res.content_type == "text/event-stream; charset=utf-8"
+        let s = body_str(res)
+        assert s.contains("event: datastar-patch-elements")
+        assert s.contains("id=\"live-status-banner\"")
+    }
+}
+
+test "signed cookie auth flow enforces CSRF and protects /account with require_auth" {
+    provide { std.sys.Host, SsrSiteApp } {
+        // Unauthenticated /account redirects to /login
+        let unauth = http.call(.Get, "/account")
+        assert unauth.status == 303u16
+        assert unauth.headers.contains("Location: /login")
+
+        // Missing/invalid CSRF on POST /actions/login returns 403
+        let bad_csrf = http.call(.Post, "/actions/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=ada%40blood.dev&_csrf=invalid")
+        assert bad_csrf.status == 403u16
+
+        // Valid CSRF signs in and returns HttpOnly signed Set-Cookie
+        let tok = raktui.ssr.csrf_token(session_cfg().secret, "login")
+        let ok_login = http.call(.Post, "/actions/login", "Content-Type: application/x-www-form-urlencoded\r\n", "email=ada%40blood.dev&_csrf=$tok")
+        assert ok_login.status == 303u16
+        assert ok_login.headers.contains("Set-Cookie: rkt_session=")
+
+        // Authenticated request with signed session cookie accesses /account
+        let signed = raktui.ssr.sign_session(session_cfg(), "ada@blood.dev")
+        let authed = http.call(.Get, "/account", "Cookie: rkt_session=$signed\r\n")
+        assert authed.status == 200u16
+        assert body_str(authed).contains("ada@blood.dev")
+
+        // Logout clears session cookie
+        let out_tok = raktui.ssr.csrf_token(session_cfg().secret, "ada@blood.dev")
+        let logged_out = http.call(.Post, "/actions/logout", "Cookie: rkt_session=$signed\r\nContent-Type: application/x-www-form-urlencoded\r\n", "_csrf=$out_tok")
+        assert logged_out.status == 303u16
+        assert logged_out.headers.contains("Max-Age=0")
+    }
+}

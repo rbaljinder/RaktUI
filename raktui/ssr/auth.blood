@@ -1,0 +1,102 @@
+/// Signed cookie sessions (`http.Cookie.sign` / `verify` with keyed BLAKE3 + constant-time `ct_eq`)
+/// and CSRF token generation/verification for SSR forms and SaaS apps.
+namespace raktui.ssr
+
+/// Configuration for signed session cookies.
+pub struct SessionConfig {
+    pub cookie_name: str = "rkt_session"
+    pub secret: str
+    pub max_age_s: u64 = 604800
+    pub secure: bool = false
+    pub same_site: http.SameSite = .Lax
+    pub path: str = "/"
+}
+
+/// Signs `user_id` into a cookie-safe value (`hex(payload).hex(blake3_tag)`).
+pub fn sign_session(cfg: SessionConfig, user_id: str) -> str {
+    let sec: [u8] = cfg.secret
+    http.Cookie.sign(sec, user_id)
+}
+
+/// Verifies a signed session cookie value, returning the authenticated `user_id` or `None`.
+pub fn verify_session_value(cfg: SessionConfig, signed: str) -> Option<str> {
+    let sec: [u8] = cfg.secret
+    http.Cookie.verify(sec, signed)
+}
+
+/// Extracts and verifies the authenticated session user from `req`'s `Cookie` header.
+pub fn session_user(req: http.Request, cfg: SessionConfig) -> Option<str> {
+    let .Some(cookie_hdr) = req.header("Cookie") else { return .None }
+    let .Some(raw) = http.Cookie.get(cookie_hdr, cfg.cookie_name) else { return .None }
+    verify_session_value(cfg, raw)
+}
+
+/// Formats a `Set-Cookie: ...\r\n` header line storing a signed `user_id` session cookie.
+pub fn set_session_header(cfg: SessionConfig, user_id: str) -> str {
+    let signed = sign_session(cfg, user_id)
+    if signed.len() == 0 { return "" }
+    let opts = http.CookieOptions {
+        http_only: true,
+        secure: cfg.secure,
+        same_site: cfg.same_site,
+        path: cfg.path.clone(),
+        max_age: .Some(cfg.max_age_s),
+    }
+    match http.Cookie.format(cfg.cookie_name, signed, opts) {
+        .Some(v) => "Set-Cookie: $v\r\n"
+        .None => ""
+    }
+}
+
+/// Formats a `Set-Cookie: ...\r\n` header line that expires and clears the session cookie.
+pub fn clear_session_header(cfg: SessionConfig) -> str {
+    let opts = http.CookieOptions {
+        http_only: true,
+        secure: cfg.secure,
+        same_site: cfg.same_site,
+        path: cfg.path.clone(),
+        max_age: .Some(0u64),
+    }
+    match http.Cookie.format(cfg.cookie_name, "", opts) {
+        .Some(v) => "Set-Cookie: $v\r\n"
+        .None => ""
+    }
+}
+
+priv const CSRF_CONTEXT: str = "raktui ssr csrf token v1"
+
+/// Derives a keyed BLAKE3 hex CSRF token bound to `secret` and `scope` (e.g. session ID or `"anon"`).
+pub fn csrf_token(secret: str, scope: str) -> str {
+    let sec: [u8] = secret
+    if sec.len == 0 { return "" }
+    let key: [u8; 32] = std.hash.blake3_derive_key(CSRF_CONTEXT, sec)
+    defer std.mem.volatile_zero(mut key)
+    let raw: [u8] = scope
+    let tag: [u8; 32] = std.hash.blake3_keyed(key, raw)
+    defer std.mem.volatile_zero(mut tag)
+    let out: str = std.text.with_capacity(64u64)
+    std.enc.push_hex(mut out, tag, 32u64)
+    out
+}
+
+/// Verifies `candidate` against the expected CSRF token for `(secret, scope)` in constant time.
+pub fn verify_csrf(secret: str, scope: str, candidate: str) -> bool {
+    let want = csrf_token(secret, scope)
+    if want.len() == 0 || candidate.len() != want.len() { return false }
+    let a: [u8] = want
+    let b: [u8] = candidate
+    std.crypto.ct_eq(a, b)
+}
+
+/// Verifies CSRF from either the `_csrf` form field or the `X-CSRF-Token` request header.
+pub fn check_csrf(req: http.Request, fields: Vec<(str, str)>, secret: str, scope: str) -> bool {
+    let form_tok = form_get(fields, "_csrf")
+    if form_tok.len() > 0 && verify_csrf(secret, scope, form_tok) { return true }
+    if req.header("X-CSRF-Token") is .Some(hdr_tok) && verify_csrf(secret, scope, hdr_tok) { return true }
+    false
+}
+
+/// Emits a hidden `<input type="hidden" name="_csrf" value="...">` inside an SSR `<form>`.
+pub fn HtmlUi.csrf_input(mut h: HtmlUi, token: str) {
+    h.void_el("input", html.Attrs.new().set("type", "hidden").set("name", "_csrf").set("value", token))
+}

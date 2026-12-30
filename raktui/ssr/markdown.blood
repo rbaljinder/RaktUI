@@ -1,0 +1,196 @@
+/// Markdown + GFM rendering (`pkg/md`), 13-language syntax highlighting (`pkg/syntax`),
+/// and automatic heading Table of Contents extraction for public docs and blogs.
+namespace raktui.ssr
+
+/// One extracted heading entry (`<h2>` or `<h3>`) from a Markdown document.
+@derive(Eq, Show)
+pub struct TocEntry {
+    pub level: u64
+    pub id: str
+    pub title: str
+}
+
+/// Rendered Markdown HTML paired with its extracted heading Table of Contents.
+pub struct MarkdownDoc {
+    pub html: html.Html
+    pub toc: Vec<TocEntry> = []
+}
+
+fn syntax_class(tone: syntax.Tone) -> str {
+    match tone {
+        .Keyword => "rkt-syn-kw"
+        .StringLit => "rkt-syn-str"
+        .Comment => "rkt-syn-com"
+        .Number | .Constant => "rkt-syn-num"
+        .Type => "rkt-syn-type"
+        .Function => "rkt-syn-fn"
+        .Property | .Parameter => "rkt-syn-prop"
+        .Operator | .Punctuation => "rkt-syn-op"
+        .Addition => "rkt-syn-add"
+        .Deletion => "rkt-syn-del"
+        .Info => "rkt-syn-info"
+        _ => ""
+    }
+}
+
+/// Highlights `code` in `language` (Blood, Rust, Swift, Kotlin, JS/TS, Python, Shell, JSON,
+/// C, SQL, YAML/TOML, Diff, generic) into XSS-safe HTML `<span>` elements styled by RaktUI tokens.
+pub fn highlight_code_html(language: str, code: str) -> html.Html {
+    let lex = syntax.start(language)
+    let b = html.Buffer.with_capacity(code.len() * 2 + 64)
+    let spans: Vec<syntax.Span> = []
+    let at: u64 = 0
+    let n = code.len()
+    while at <= n {
+        let nl = at
+        while nl < n && code.byte(nl) != '\n' { nl += 1 }
+        let line = code[at..nl].clone()
+        spans.clear()
+        syntax.lex_line(mut lex, line, mut spans)
+        let cursor: u64 = 0
+        for sp in spans {
+            if sp.start > cursor && sp.start <= line.len() {
+                b.text(line[cursor..sp.start].clone())
+            }
+            let s0 = if sp.start <= line.len() { sp.start } else { line.len() }
+            let s1 = if sp.end <= line.len() { sp.end } else { line.len() }
+            if s1 > s0 {
+                let seg = line[s0..s1].clone()
+                let cls = syntax_class(sp.tone)
+                if cls.len() > 0 {
+                    b.element_with("span", { mut t => t.attr("class", cls) }, { mut b => b.text(seg) })
+                } else {
+                    b.text(seg)
+                }
+            }
+            if s1 > cursor { cursor = s1 }
+        }
+        if cursor < line.len() {
+            b.text(line[cursor..line.len()].clone())
+        }
+        if nl < n {
+            b.text("\n")
+            at = nl + 1
+        } else {
+            break
+        }
+    }
+    b.finish()
+}
+
+fn find_sub(hay: str, needle: str, from: u64) -> Option<u64> {
+    if needle.len() == 0 || from + needle.len() > hay.len() { return .None }
+    let limit = hay.len() - needle.len()
+    let i = from
+    while i <= limit {
+        let ok = true
+        for j in 0..needle.len() {
+            if hay.byte(i + j) != needle.byte(j) { ok = false; break }
+        }
+        if ok { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+fn strip_html_tags(s: str) -> str {
+    let out = ""
+    let in_tag = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '<' { in_tag = true }
+        else if b == '>' { in_tag = false }
+        else if !in_tag { out.push_byte(b) }
+    }
+    html.decode_entities(out)
+}
+
+/// Extracts `<h2>` and `<h3>` headings with `id="..."` attributes from rendered HTML into `TocEntry` items.
+pub fn extract_toc(rendered_html: str) -> Vec<TocEntry> {
+    let out: Vec<TocEntry> = []
+    let pos: u64 = 0
+    while pos < rendered_html.len() {
+        let next2 = find_sub(rendered_html, "<h2 id=\"", pos)
+        let next3 = find_sub(rendered_html, "<h3 id=\"", pos)
+        let (start, level, close_tag) = match (next2, next3) {
+            (.Some(a), .Some(b)) => if a <= b { (a, 2u64, "</h2>") } else { (b, 3u64, "</h3>") }
+            (.Some(a), .None) => (a, 2u64, "</h2>")
+            (.None, .Some(b)) => (b, 3u64, "</h3>")
+            (.None, .None) => break
+        }
+        let id_start = start + 8
+        let .Some(id_end) = find_sub(rendered_html, "\"", id_start) else { break }
+        let .Some(gt) = find_sub(rendered_html, ">", id_end) else { break }
+        let .Some(close_pos) = find_sub(rendered_html, close_tag, gt + 1) else { break }
+        let id = rendered_html[id_start..id_end].clone()
+        let title = strip_html_tags(rendered_html[gt + 1..close_pos].clone()).trim().clone()
+        if id.len() > 0 && title.len() > 0 {
+            out.push(TocEntry { level, id, title })
+        }
+        pos = close_pos + close_tag.len()
+    }
+    out
+}
+
+fn highlight_markdown_fences(raw_html: str) -> str {
+    let out = ""
+    out.reserve(raw_html.len() + 256)
+    let pos: u64 = 0
+    let marker = "<pre><code class=\"language-"
+    while pos < raw_html.len() {
+        let .Some(hit) = find_sub(raw_html, marker, pos) else {
+            out.push(raw_html[pos..raw_html.len()])
+            break
+        }
+        out.push(raw_html[pos..hit])
+        let lang_start = hit + marker.len()
+        let .Some(lang_end) = find_sub(raw_html, "\">", lang_start) else {
+            out.push(raw_html[hit..raw_html.len()])
+            break
+        }
+        let .Some(code_end) = find_sub(raw_html, "</code></pre>", lang_end + 2) else {
+            out.push(raw_html[hit..raw_html.len()])
+            break
+        }
+        let lang = raw_html[lang_start..lang_end].clone()
+        let escaped_code = raw_html[lang_end + 2..code_end].clone()
+        let decoded = html.decode_entities(escaped_code)
+        let highlighted = highlight_code_html(lang, decoded)
+        let block = build_html({ mut h =>
+            h.el("div", html.Attrs.new().class("rkt-code-wrap"), { mut h =>
+                h.el("div", html.Attrs.new().class("rkt-code-head"), { mut h =>
+                    h.el_text("span", html.Attrs.new(), lang)
+                })
+                h.el("pre", html.Attrs.new().class("rkt-pre"), { mut h =>
+                    h.el("code", html.Attrs.new().class("language-$lang"), { mut h =>
+                        h.raw_html(highlighted)
+                    })
+                })
+            })
+        })
+        out.push(block.as_str())
+        pos = code_end + 13
+    }
+    out
+}
+
+/// Renders Markdown/GFM `source` into XSS-safe semantic HTML with syntax-highlighted fenced
+/// code blocks and an automatically extracted Table of Contents.
+pub fn render_markdown(source: str) -> MarkdownDoc {
+    let raw = md.to_html(source)
+    let toc = extract_toc(raw)
+    let enhanced = highlight_markdown_fences(raw)
+    MarkdownDoc {
+        html: html.Html.raw_trusted(move enhanced),
+        toc,
+    }
+}
+
+/// Renders a Markdown document inside a styled `.rkt-prose` container and returns its TOC entries.
+pub fn HtmlUi.markdown(mut h: HtmlUi, source: str) -> Vec<TocEntry> {
+    let doc = render_markdown(source)
+    h.el("div", html.Attrs.new().class("rkt-prose"), { mut h =>
+        h.raw_html(doc.html)
+    })
+    doc.toc
+}

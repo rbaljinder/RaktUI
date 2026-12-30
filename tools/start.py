@@ -22,12 +22,20 @@ REPO = "https://github.com/rbaljinder/RaktUI"
 RAKTUI = {
     "raktui": ("raktui", "allow_ffi: true"),
     "raktui.live": ("raktui/live", "allow_ffi: true"),
+    "raktui.ssr": ("raktui/ssr", "allow_ffi: true"),
     "ui": ("pkg/ui", 'allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"]'),
 }
 # The same for an app on Blood's own toolkit.
 PLAIN = {"raktui": ("plain/raktui", "allow_ffi: true")}
-FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "window")
+FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "site", "window")
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
+HTTP_GRANTS = """    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["raktui", "ui"], source: .Git { url: "https://github.com/rbaljinder/RaktUI", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+    ]
+"""
 
 
 def commit():
@@ -83,7 +91,8 @@ def main():
         sys.exit(f"{want.look} has no palette {palette}. It has {', '.join(palettes)}, and takes any colour such as '#2d4fd6'.")
     rev = want.at or commit()
 
-    example = ROOT / ("plain" if want.example == "window" else "examples") / want.example
+    src_dir = "ssr_site" if want.example == "site" else want.example
+    example = ROOT / ("plain" if want.example == "window" else "examples") / src_dir
     to.mkdir(parents=True, exist_ok=True)
     files = [(file, file.name) for file in sorted(example.glob("*.blood"))]
     entry_file = example / "app" / "main.blood"
@@ -93,16 +102,17 @@ def main():
         text = file.read_text()
         if out_name == "package.blood":
             text = re.sub(r"\n    deps: \[\n.*?\n    \]\n", lambda _: deps(text, rev, PLAIN if want.example == "window" else RAKTUI), text, flags=re.S)
-            text = re.sub(r"^///.*\n", "", text).replace(f'"{want.example}', f'"{name}')
+            text = re.sub(r"^///.*\n", "", text).replace(f'"{src_dir}', f'"{name}')
             if 'entry:' not in text:
                 text = text.replace(f'    name: "{name}"\n', f'    name: "{name}"\n    entry: "{name}.main"\n', 1)
-            text = re.sub(r"\n}\s*$", lambda _: f"\n    {toolchain(rev)}\n}}\n", text)
-        text = re.sub(rf"^namespace {want.example}\b", f"namespace {name}", text, flags=re.M)
+            extra = HTTP_GRANTS if want.example == "site" else ""
+            text = re.sub(r"\n}\s*$", lambda _: f"\n{extra}    {toolchain(rev)}\n}}\n", text)
+        text = re.sub(rf"^namespace {src_dir}\b", f"namespace {name}", text, flags=re.M)
         if out_name.endswith("_tests.blood"):
-            text = re.sub(rf"\b{want.example}\.", f"{name}.", text)
+            text = re.sub(rf"\b{src_dir}\.", f"{name}.", text)
         text = re.sub(r'"assets", "(?:workshop|lumen)", "cobalt", \.Light', f'"assets", "{want.look}", "{palette}", .{"Dark" if want.dark else "Light"}', text)
         text = re.sub(r'no_look\("(?:workshop|lumen)"', f'no_look("{want.look}"', text)
-        if want.inside:
+        if want.inside and want.example != "site":
             # It is laid out in the reader's cache folder, and the environment says where that is.
             text = text.replace('raktui.Theme.load("assets", ', f"raktui.Theme.load({name}.carried.folder()?, ")
             text = re.sub(r"(fn (?:main|run_main|show)\(\) -> u8 needs \{ )(?=std\.sys\.Fs)", r"\1std.sys.Env, ", text)
@@ -110,7 +120,7 @@ def main():
                 text = re.sub(r"^    caps: \[(?!\.Env)", "    caps: [.Env, ", text, flags=re.M)
         (to / out_name).write_text(text)
     (to / ".gitignore").write_text(f"/.blood/\n/{name}\n")
-    gather = ["carry.py", str(to), want.look] if want.inside else ["pack.py", str(to / "assets"), want.look]
+    gather = ["carry.py", str(to), want.look] if (want.inside and want.example != "site") else ["pack.py", str(to / "assets"), want.look]
     if subprocess.run([sys.executable, str(ROOT / "tools" / gather[0]), *gather[1:]], stdout=subprocess.DEVNULL).returncode:
         sys.exit(1)
 
@@ -119,7 +129,10 @@ def main():
     except FileNotFoundError:
         locked = False
         print("There is no `blood` on the path. README.md says under \"Try it\" how to get it, and where it lies once installed.")
-    print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name}\n" + ("" if want.example == "window" else f"\nIn a browser, from RaktUI's folder: python3 tools/page.py {want.folder}\n"))
+    if want.example == "site":
+        print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name} --port 8080\n    ./{name} --build ./dist\n")
+    else:
+        print(f"\n{want.folder} is ready.{'' if locked else ' It still needs `blood pkg lock`.'} Now:\n\n    cd {want.folder}\n    blood build {name}.main -o {name}\n    ./{name}\n" + ("" if want.example == "window" else f"\nIn a browser, from RaktUI's folder: python3 tools/page.py {want.folder}\n"))
 
 
 main()
