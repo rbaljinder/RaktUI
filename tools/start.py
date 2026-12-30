@@ -31,7 +31,9 @@ FROM = ("counter", "list", "form", "figures", "dispatch", "studio", "site", "win
 LOOKS = sorted({f.name.rsplit("-", 1)[0] for f in (ROOT / "assets/themes").iterdir()})
 HTTP_GRANTS = """    grants: [
         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls"], source: .Blood, caps: [.Fs] }
         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+        Grant { via: ["raktui", "ui"], source: .Git { url: "https://github.com/rbaljinder/RaktUI", path: "pkg/ui" }, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
     ]
 """
 
