@@ -186,12 +186,27 @@ pub struct StaticFile {
     pub content: str
 }
 
+/// One generated binary asset in a static site export.
+pub struct StaticBytesFile {
+    pub path: str
+    pub bytes: Vec<u8>
+}
+
+/// One recursive directory copy in a static site export (e.g. `.artifacts/web` -> `wasm`).
+pub struct StaticDirCopy {
+    pub src_dir: str
+    pub dst_prefix: str
+}
+
 /// Zero-server Static Site Generator (SSG) collector.
 /// Add pages (`"/"` -> `"index.html"`, `"/docs"` -> `"docs/index.html"`), stylesheets,
-/// `sitemap.xml`, `robots.txt`, and `rss.xml`, then call `write_to(out_dir)`.
+/// binary files, WASM asset directories (`copy_dir`), `sitemap.xml`, `robots.txt`, and `rss.xml`,
+/// then call `write_to(out_dir)`.
 pub struct StaticSite {
     pub base_url: str
     pub files: Vec<StaticFile> = []
+    pub binary_files: Vec<StaticBytesFile> = []
+    pub dir_copies: Vec<StaticDirCopy> = []
     pub sitemap: Vec<SitemapEntry> = []
 }
 
@@ -225,6 +240,17 @@ pub fn StaticSite.add_file(mut site: StaticSite, rel_path: str, content: str) {
     site.files.push(StaticFile { path: rel_path.clone(), content: content.clone() })
 }
 
+/// Registers a binary asset (e.g. `"wasm/dispatch.wasm"`, `"favicon.png"`).
+pub fn StaticSite.add_bytes(mut site: StaticSite, rel_path: str, move bytes: Vec<u8>) {
+    site.binary_files.push(StaticBytesFile { path: rel_path.clone(), bytes })
+}
+
+/// Schedules a recursive directory copy into `out_dir/dst_prefix` during `write_to`.
+/// Missing source directories are skipped safely when `write_to` runs.
+pub fn StaticSite.copy_dir(mut site: StaticSite, src_dir: str, dst_prefix: str = "") {
+    site.dir_copies.push(StaticDirCopy { src_dir: src_dir.clone(), dst_prefix: dst_prefix.clone() })
+}
+
 fn parent_dir(path: str) -> Option<str> {
     let last: i64 = -1
     for i in 0..path.len() {
@@ -233,7 +259,27 @@ fn parent_dir(path: str) -> Option<str> {
     if last > 0 { .Some(path[0..last.to_u64()].clone()) } else { .None }
 }
 
-/// Writes every registered page, asset, `sitemap.xml`, and `robots.txt` into `out_dir`.
+fn copy_tree_recursive(src: str, dst: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(src)? { return 0 }
+    std.sys.Fs.make_dir_all(dst)?
+    let written: u64 = 0
+    for entry in std.sys.Fs.list(src)? {
+        let s_path = "$src/${entry.name}"
+        let d_path = "$dst/${entry.name}"
+        match entry.kind {
+            .Dir => { written += copy_tree_recursive(s_path, d_path)? }
+            .File => {
+                let data = std.sys.Fs.read(s_path)?
+                std.sys.Fs.write(d_path, data)?
+                written += 1
+            }
+            _ => ()
+        }
+    }
+    written
+}
+
+/// Writes every registered page, text/binary asset, copied asset directory, `sitemap.xml`, and `robots.txt` into `out_dir`.
 /// Returns the number of files written.
 pub fn StaticSite.write_to(site: StaticSite, out_dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all(out_dir)?
@@ -245,6 +291,19 @@ pub fn StaticSite.write_to(site: StaticSite, out_dir: str) -> u64 needs { std.sy
         }
         std.sys.write_text(full, f.content)?
         written += 1
+    }
+    for bf in site.binary_files {
+        let full = "$out_dir/${bf.path}"
+        if parent_dir(full) is .Some(dir) {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        std.sys.Fs.write(full, bf.bytes)?
+        written += 1
+    }
+    for dc in site.dir_copies {
+        let clean_dst = dc.dst_prefix.trim()
+        let dst = if clean_dst.len() > 0 { "$out_dir/$clean_dst" } else { out_dir.clone() }
+        written += copy_tree_recursive(dc.src_dir, dst)?
     }
     if !site.sitemap.is_empty() {
         let base = if site.base_url.ends_with("/") { site.base_url[0..site.base_url.len() - 1] } else { site.base_url }
