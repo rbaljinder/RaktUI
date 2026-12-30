@@ -1,0 +1,269 @@
+/// Live multiplayer whiteboard demo: full-bleed `ShellSpec.flush` canvas, `WhiteboardSyncRoom`
+/// wire reconciliation, simulated collaborator presence, and bidirectional Mermaid import/export.
+///
+///     board                                     interactive desktop window
+///     board --look lumen --dark                 dark mode
+///     board --room sprint-4 --peers             start with simulated collaborators active
+///     board --picture FILE --size 1280x820      render a PNG screenshot headlessly
+namespace board
+
+/// What the collaborative board app keeps.
+pub struct App {
+    pub shell: raktui.ShellState = raktui.ShellState {}
+    pub board: raktui.WhiteboardState = starter_board()
+    pub room: raktui.WhiteboardSyncRoom = raktui.WhiteboardSyncRoom.join("sprint-4", "you", "You", 1)
+    pub show_mermaid: bool = false
+    pub mermaid_draft: raktui.Draft = raktui.Draft {}
+    pub demo_peers: bool = false
+    pub peer_step: u64 = 0
+    pub status: str = "Ready · room sprint-4"
+    pub last_wire: str = ""
+}
+
+@derive(Show)
+pub enum Msg {
+    Shell(raktui.ShellEvent)
+    Board(raktui.WhiteboardAct)
+    SetRoom(str)
+    TogglePeers
+    StepPeers
+    ToggleMermaid
+    EditMermaid(raktui.Draft)
+    ApplyMermaid
+    CopyWire
+    RemoteWire(str)
+}
+
+/// Starter architecture sheet so the canvas opens immediately populated and ready to collaborate on.
+pub fn starter_board() -> raktui.WhiteboardState {
+    let sh = raktui.easel.Sheet { name: "Cold-Chain Architecture" }
+    sh.shapes.push(raktui.easel.Shape { id: 1, kind: .Box, x: 80.0, y: 120.0, w: 180.0, h: 80.0, text: "API Gateway" })
+    sh.shapes.push(raktui.easel.Shape { id: 2, kind: .Box, x: 350.0, y: 60.0, w: 190.0, h: 80.0, text: "Dispatch Service" })
+    sh.shapes.push(raktui.easel.Shape { id: 3, kind: .Box, x: 350.0, y: 200.0, w: 190.0, h: 80.0, text: "Cold-Chain Telemetry" })
+    sh.shapes.push(raktui.easel.Shape { id: 4, kind: .Box, x: 630.0, y: 130.0, w: 180.0, h: 80.0, text: "Audit Ledger" })
+    sh.shapes.push(raktui.easel.Shape { id: 5, kind: .Arrow, x: 260.0, y: 150.0, w: 90.0, h: -40.0, from: 1, to: 2 })
+    sh.shapes.push(raktui.easel.Shape { id: 6, kind: .Arrow, x: 260.0, y: 170.0, w: 90.0, h: 60.0, from: 1, to: 3 })
+    sh.shapes.push(raktui.easel.Shape { id: 7, kind: .Arrow, x: 540.0, y: 105.0, w: 90.0, h: 55.0, from: 2, to: 4 })
+    sh.shapes.push(raktui.easel.Shape { id: 8, kind: .Arrow, x: 540.0, y: 235.0, w: 90.0, h: -55.0, from: 3, to: 4 })
+    sh.shapes.push(raktui.easel.Shape { id: 9, kind: .Note, x: 80.0, y: 260.0, w: 200.0, h: 90.0, text: "Open two tabs with ?app=board to sync live!" })
+    raktui.WhiteboardState.of(move sh)
+}
+
+/// Applies simulated peer presence frames through the real `WhiteboardSyncRoom` wire codec.
+pub fn App.seed_demo_peers(mut s: App) {
+    let shift = (s.peer_step % 4).to_f32() * 28.0
+    let maya = raktui.whiteboard_sync_encode(.Presence {
+        peer_id: "maya"
+        name: "Maya"
+        hue: 2
+        cursor: .Some(raktui.easel.Pt { x: 420.0 + shift, y: 115.0 + shift * 0.4 })
+        selected: [2]
+    })
+    let liam = raktui.whiteboard_sync_encode(.Presence {
+        peer_id: "liam"
+        name: "Liam"
+        hue: 4
+        cursor: .Some(raktui.easel.Pt { x: 670.0 - shift * 0.5, y: 180.0 + shift * 0.3 })
+        selected: [4]
+    })
+    let _ = s.room.apply(mut s.board, maya)
+    let _ = s.room.apply(mut s.board, liam)
+    s.demo_peers = true
+    s.status = "2 live peers in #${s.room.room_id} · rev ${s.room.rev}"
+}
+
+pub fn App.clear_demo_peers(mut s: App) {
+    let _ = s.room.apply(mut s.board, raktui.whiteboard_sync_encode(.Leave { peer_id: "maya" }))
+    let _ = s.room.apply(mut s.board, raktui.whiteboard_sync_encode(.Leave { peer_id: "liam" }))
+    s.demo_peers = false
+    s.status = "Solo in #${s.room.room_id} · rev ${s.room.rev}"
+}
+
+fn App.shell_spec(s: App) -> raktui.ShellSpec {
+    raktui.ShellSpec {
+        window: true
+        flush: true
+        acted: true
+        sidebar: raktui.SidebarSpec {
+            workspaces: [raktui.Workspace { id: "rakt", name: "RaktBoard" }]
+            items: [
+                raktui.SideItem { id: "sprint-4", label: "Sprint 4 Arch", icon: raktui.icons.CUBE }
+                raktui.SideItem { id: "incident", label: "Incident Flow", icon: raktui.icons.BELL }
+                raktui.SideItem { id: "onboarding", label: "Onboarding Map", icon: raktui.icons.USERS }
+            ]
+            active: s.room.room_id.clone()
+        }
+        trail: [
+            raktui.Crumb { label: "Boards" }
+            raktui.Crumb { label: "#${s.room.room_id}" }
+        ]
+    }
+}
+
+impl raktui.App<Msg> for App {
+    fn draw(s: App, t: raktui.Theme, mut v: ui.View<Msg>) {
+        let spec = s.shell_spec()
+        raktui.app_shell(mut v, t, "shell", spec, s.shell, { move ev => .Shell(move ev) }) { v, part =>
+            match part {
+                .Actions => {
+                    v.row("acts", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 }) { v =>
+                        let peer_txt = if s.room.peers.len() == 0 { "Solo" } else { "${s.room.peers.len()} peers" }
+                        raktui.badge(mut v, t, "peers_b", peer_txt, raktui.BadgeSpec { tone: if s.room.peers.len() > 0 { .Good } else { .Neutral }, dot: true })
+                        raktui.button(mut v, t, "sim", if s.demo_peers { "Hide Peers" } else { "Simulate Peers" }, raktui.ButtonSpec { size: .Xs, variant: if s.demo_peers { .Soft } else { .Outline }, leading: raktui.icons.USERS }, .TogglePeers)
+                        raktui.button(mut v, t, "mmd", if s.show_mermaid { "Hide Mermaid" } else { "Mermaid" }, raktui.ButtonSpec { size: .Xs, variant: if s.show_mermaid { .Primary } else { .Outline }, leading: raktui.icons.CODE }, .ToggleMermaid)
+                        raktui.button(mut v, t, "wire", "Copy Sync JSON", raktui.ButtonSpec { size: .Xs, variant: .Ghost, leading: raktui.icons.COPY }, .CopyWire)
+                    }
+                }
+                .Main => {
+                    v.row("stage_row", ui.Box { w: .Fill, h: .Fill }) { v =>
+                        v.col("wb_wrap", ui.Box { w: .Fill, h: .Fill }) { v =>
+                            let wb_spec = s.room.spec(raktui.WhiteboardSpec {
+                                name: s.board.easel.sheet.name.clone()
+                                me: s.room.self_name.clone()
+                                now: "just now"
+                                names: ["Maya", "Liam", "Priya"]
+                            })
+                            raktui.whiteboard(mut v, t, "wb", s.board, wb_spec, { move act => .Board(move act) }) { _v => }
+                        }
+                        if s.show_mermaid {
+                            let panel_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()) })
+                            v.col("mmd_pane", ui.Box { style: panel_s, w: .Fixed { pt: 340.0 }, h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0 }) { v =>
+                                v.row("mh", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween }) { v =>
+                                    raktui.words(mut v, t, "t", "Mermaid Bridge", raktui.WordsSpec { size: .Sm, weight: .Semibold })
+                                    raktui.badge(mut v, t, "b", "Bidirectional", raktui.BadgeSpec { tone: .Accent })
+                                }
+                                raktui.words(mut v, t, "hint", "Edit Mermaid flowchart markup below and click Apply to merge shapes onto the live whiteboard.", raktui.WordsSpec { size: .Xs, ink: .Muted, fit: .Wrap })
+                                raktui.text_area(mut v, t, "mmd_in", raktui.FieldFrame { label: "Mermaid flowchart" }, s.mermaid_draft, raktui.TextAreaSpec { rows: 14, mono: true }) { move d => .EditMermaid(move d) }
+                                v.row("mb", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { v =>
+                                    raktui.button(mut v, t, "close", "Close", raktui.ButtonSpec { size: .Sm, variant: .Ghost }, .ToggleMermaid)
+                                    raktui.button(mut v, t, "apply", "Apply to Board", raktui.ButtonSpec { size: .Sm, variant: .Primary, leading: raktui.icons.CHECK }, .ApplyMermaid)
+                                }
+                                raktui.words(mut v, t, "st", s.status, raktui.WordsSpec { size: .Xs, ink: .Muted, fit: .Wrap })
+                            }
+                        }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+
+    fn on(mut s: App, mut t: raktui.Theme, msg: Msg, mut _cmds: ui.Cmds<Msg>) {
+        match msg {
+            .Shell(ev) => {
+                let spec = s.shell_spec()
+                if s.shell.take(spec, ev.clone()) is .Some(.Side(.Page(id))) {
+                    s.room.room_id = id.clone()
+                    s.status = "Switched to room #${id}"
+                }
+            }
+            .Board(act) => {
+                s.board.take(mut t, act.clone())
+                if s.room.broadcast_if_changed(s.board) is .Some(wire) {
+                    s.last_wire = move wire
+                    s.status = "Synced rev ${s.room.rev} · ${s.board.easel.sheet.shapes.len()} shapes"
+                }
+                if s.show_mermaid {
+                    s.mermaid_draft = raktui.Draft.of(s.board.easel.sheet.mermaid())
+                }
+            }
+            .SetRoom(room) => {
+                let cleaned = room.trim()
+                if cleaned.len() > 0 {
+                    s.room.room_id = cleaned.clone()
+                    s.status = "Joined room #${cleaned}"
+                }
+            }
+            .TogglePeers => {
+                if s.demo_peers { s.clear_demo_peers() } else { s.seed_demo_peers() }
+            }
+            .StepPeers => {
+                s.peer_step += 1
+                if s.demo_peers { s.seed_demo_peers() }
+            }
+            .ToggleMermaid => {
+                s.show_mermaid = !s.show_mermaid
+                if s.show_mermaid {
+                    s.mermaid_draft = raktui.Draft.of(s.board.easel.sheet.mermaid())
+                }
+            }
+            .EditMermaid(d) => s.mermaid_draft = d.clone()
+            .ApplyMermaid => {
+                let added = s.board.hear(s.mermaid_draft.text.clone())
+                if s.room.broadcast_if_changed(s.board) is .Some(wire) {
+                    s.last_wire = move wire
+                }
+                s.status = if added > 0 { "Imported $added shapes from Mermaid" } else { "No new Mermaid shapes parsed" }
+            }
+            .CopyWire => {
+                let wire = raktui.whiteboard_sync_encode(.SheetSync {
+                    peer_id: s.room.self_id.clone()
+                    rev: s.room.rev + 1
+                    sheet_text: s.board.easel.sheet.written()
+                })
+                t.clip(wire.clone())
+                s.last_wire = move wire
+                s.status = "Copied sync JSON (${s.last_wire.len()} bytes)"
+            }
+            .RemoteWire(wire) => {
+                if s.room.apply(mut s.board, wire) {
+                    s.status = "Applied remote update · ${s.room.peers.len()} peers · rev ${s.room.rev}"
+                    if s.show_mermaid {
+                        s.mermaid_draft = raktui.Draft.of(s.board.easel.sheet.mermaid())
+                    }
+                }
+            }
+        }
+    }
+}
+
+struct Args { assets: str, look: str, palette: str, dark: bool, room: str, peers: bool, mermaid: bool, picture: str, w: f32, h: f32 }
+
+fn parse_args() -> Args needs { std.sys.Env } {
+    let a = Args { assets: "assets", look: "lumen", palette: "cobalt", dark: false, room: "sprint-4", peers: false, mermaid: false, picture: "", w: 1280.0, h: 820.0 }
+    let args = std.os.args()
+    for i in 0..args.len() {
+        if args[i] == "--dark" { a.dark = true }
+        if args[i] == "--peers" { a.peers = true }
+        if args[i] == "--mermaid" { a.mermaid = true }
+        if i + 1 == args.len() { break }
+        let next = args[i + 1].clone()
+        match args[i] {
+            "--assets" => { a.assets = move next }
+            "--look" => { a.look = move next }
+            "--palette" => { a.palette = move next }
+            "--room" => { a.room = move next }
+            "--picture" => { a.picture = move next }
+            "--size" => {
+                let by = next.split("x")
+                if by.len() == 2 {
+                    a.w = (by[0].parse_u64() ?? 1280).to_f32()
+                    a.h = (by[1].parse_u64() ?? 820).to_f32()
+                }
+            }
+            _ => ()
+        }
+    }
+    a
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let a = parse_args()
+    provide { ui.WindowHost } {
+        let t = raktui.Theme.load(a.assets, a.look, a.palette, if a.dark { .Dark } else { .Light }) catch {
+            std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("board: ${raktui.no_look(a.look, path)}"); return 1u8 }
+            std.Malformed { .. } => { std.sys.Stdio.eprintln("board: malformed look table"); return 1u8 }
+        }
+        let app = App {}
+        app.room.room_id = a.room.clone()
+        if a.peers { app.seed_demo_peers() }
+        if a.mermaid {
+            app.show_mermaid = true
+            app.mermaid_draft = raktui.Draft.of(app.board.easel.sheet.mermaid())
+        }
+        if a.picture.len() > 0 {
+            return if raktui.picture(a.picture, a.w, a.h, move t, move app) is .Drawn { 0u8 } else { 3u8 }
+        }
+        raktui.run("RaktBoard — #${a.room}", a.w, a.h, move t, move app)
+    }
+}
