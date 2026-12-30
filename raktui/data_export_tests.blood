@@ -1,0 +1,78 @@
+/// Tests for the Data Export Toolkit & Declarative `Ui.command_bar` DSL (`raktui/data_export.blood`).
+namespace raktui.data_export_tests
+
+test "RFC-4180 CSV, TSV, JSON, and Markdown table exporters handle commas, quotes, pipes, and newlines" {
+    let headers: Vec<str> = ["Item", "Notes", "Qty"]
+    let rows: Vec<Vec<str>> = [
+        ["Cryo Bag", "Keep at 2, 4 \"cold\"\nchecked", "12"]
+        ["Filter | Kit", "Ready\tOK", "4"]
+    ]
+
+    let csv = raktui.table_to_csv(headers, rows)
+    assert csv.contains("\"Keep at 2, 4 \"\"cold\"\"\nchecked\"")
+    assert csv.contains("Item,Notes,Qty\r\n")
+
+    let tsv = raktui.table_to_tsv(headers, rows)
+    assert tsv.contains("Item\tNotes\tQty\n")
+    assert tsv.contains("Ready OK")
+
+    let js = raktui.table_to_json(headers, rows)
+    let parsed = std.json.Value.parse(js)?
+    assert parsed is .List { .. }
+    assert js.contains("Cryo Bag")
+
+    let md = raktui.table_to_markdown(headers, rows)
+    assert md.contains("| Item | Notes | Qty |")
+    assert md.contains("| --- | --- | --- |")
+    assert md.contains("Filter \\| Kit")
+}
+
+test "RangeSheet exports cleanly across all four formats and Theme.save_export queues downloads" {
+    let cols: Vec<raktui.RangeColumn> = [
+        raktui.RangeColumn { id: "drive", label: "Drive" }
+        raktui.RangeColumn { id: "units", label: "Units" }
+    ]
+    let rows: Vec<raktui.RangeRow> = [
+        raktui.RangeRow { id: "r1", cells: [raktui.RangeCell { shown: .Words("North, Ward") }, raktui.RangeCell { shown: .Number(42.0) }] }
+        raktui.RangeRow { id: "r2", cells: [raktui.RangeCell { shown: .Words("South Clinic") }, raktui.RangeCell { shown: .Number(19.0) }] }
+    ]
+    let .Some(sheet) = raktui.RangeSheet.of(move cols, move rows, false) else { assert false; return }
+
+    let csv = raktui.range_sheet_to_csv(sheet)
+    assert csv.contains("\"North, Ward\",42")
+    let md = raktui.range_sheet_to_markdown(sheet)
+    assert md.contains("| South Clinic | 19 |")
+
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        t.save_export("report", csv, .Csv)
+        let saved = t.kept()
+        assert saved.len() == 1 && saved[0].0 == "report.csv" && saved[0].1.len() > 10
+    }
+}
+
+test "command_groups_from buckets flat entries and Ui.export_bar + Ui.command_bar render headlessly" {
+    let entries: Vec<raktui.CommandEntry> = [
+        raktui.CommandEntry { id: "new", group: "File", label: "New Document", shortcut: "Ctrl+N" }
+        raktui.CommandEntry { id: "exp", group: "Export", label: "Export CSV", shortcut: "Ctrl+E" }
+        raktui.CommandEntry { id: "save", group: "File", label: "Save File", shortcut: "Ctrl+S" }
+    ]
+    let groups = raktui.command_groups_from(entries)
+    assert groups.len() == 2
+    assert groups[0].heading == "File" && groups[0].items.len() == 2
+    assert groups[1].heading == "Export" && groups[1].items.len() == 1
+
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let sc = ui.Scene.open<str>(512u64, 900.0, 600.0)
+        sc.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = sc.step_with(true, mut sh, ui.OutlineText {}, { open, mut v =>
+            raktui.build(mut v, t, "root") { mut u =>
+                u.export_bar({ fmt => fmt.ext() })
+                u.command_bar(open, entries, raktui.CommandState {}, "close", { move _ev => "cmd" })
+            }
+        })
+        assert sc.node_count() > 25
+    }
+}

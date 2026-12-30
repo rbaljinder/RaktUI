@@ -1,0 +1,276 @@
+/// RFC-4180 Data Export Toolkit (CSV, TSV, JSON, GitHub-Flavored Markdown) for tables and `RangeSheet`,
+/// plus Scoped DSL `Ui.export_bar(...)` and declarative `Ui.command_bar(...)` over `command_palette`.
+namespace raktui
+
+/// Supported tabular export formats.
+@derive(Copy, Eq, Show)
+pub enum ExportFormat {
+    Csv
+    Tsv
+    Json
+    Markdown
+}
+
+pub fn ExportFormat.label(f: ExportFormat) -> str {
+    match f {
+        .Csv => "CSV"
+        .Tsv => "TSV"
+        .Json => "JSON"
+        .Markdown => "Markdown"
+    }
+}
+
+pub fn ExportFormat.ext(f: ExportFormat) -> str {
+    match f {
+        .Csv => "csv"
+        .Tsv => "tsv"
+        .Json => "json"
+        .Markdown => "md"
+    }
+}
+
+/// Escapes a single cell according to RFC 4180: wraps in double quotes and doubles internal quotes
+/// whenever `cell` contains `,`, `"`, `\n`, or `\r`.
+pub fn csv_escape(cell: str) -> str {
+    let needs_quote = false
+    for i in 0..cell.len() {
+        let b = cell.byte(i)
+        if b == ',' || b == '"' || b == '\n' || b == '\r' {
+            needs_quote = true
+            break
+        }
+    }
+    if !needs_quote { return cell.clone() }
+    let escaped = cell.replace("\"", "\"\"")
+    "\"$escaped\""
+}
+
+/// Sanitizes a cell for TSV export by replacing tabs and line breaks with single spaces.
+pub fn tsv_escape(cell: str) -> str {
+    cell.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ")
+}
+
+/// Escapes pipe delimiters and line breaks for GitHub-Flavored Markdown table cells.
+pub fn md_cell_escape(cell: str) -> str {
+    cell.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("|", "\\|")
+}
+
+fn export_join(parts: Vec<str>, sep: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out = "${out}${sep}${parts[i]}" } else { out = parts[i].clone() }
+    }
+    out
+}
+
+/// Exports tabular `headers` and `rows` to RFC-4180 CSV (`\r\n` line endings).
+pub fn table_to_csv(headers: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let lines: Vec<str> = []
+    if headers.len() > 0 {
+        let hs: Vec<str> = [csv_escape(headers[i]) for i in 0..headers.len()]
+        lines.push(export_join(hs, ","))
+    }
+    for r in 0..rows.len() {
+        let row = rows[r]
+        let cells: Vec<str> = [csv_escape(row[c]) for c in 0..row.len()]
+        lines.push(export_join(cells, ","))
+    }
+    export_join(lines, "\r\n")
+}
+
+/// Exports tabular `headers` and `rows` to tab-separated values (TSV).
+pub fn table_to_tsv(headers: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let lines: Vec<str> = []
+    if headers.len() > 0 {
+        let hs: Vec<str> = [tsv_escape(headers[i]) for i in 0..headers.len()]
+        lines.push(export_join(hs, "\t"))
+    }
+    for r in 0..rows.len() {
+        let row = rows[r]
+        let cells: Vec<str> = [tsv_escape(row[c]) for c in 0..row.len()]
+        lines.push(export_join(cells, "\t"))
+    }
+    export_join(lines, "\n")
+}
+
+/// Exports tabular `headers` and `rows` as a JSON array of objects keyed by column header.
+pub fn table_to_json(headers: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let items = std.buf.new<std.json.Value>()
+    for r in 0..rows.len() {
+        let obj = std.json.object()
+        let row = rows[r]
+        let cols = std.num.max(headers.len(), row.len())
+        for c in 0..cols {
+            let key = if c < headers.len() && headers[c].len() > 0 { headers[c].clone() } else { "col_${c + 1}" }
+            let val = if c < row.len() { row[c].clone() } else { "" }
+            obj.push(key, std.json.Value.Str { value: val })
+        }
+        items.push(std.json.ObjectBuilder.finish(move obj))
+    }
+    std.json.Value.List { items: move items }.encode()
+}
+
+/// Exports tabular `headers` and `rows` as a GitHub-Flavored Markdown table.
+pub fn table_to_markdown(headers: Vec<str>, rows: Vec<Vec<str>>) -> str {
+    let cols = headers.len()
+    for r in 0..rows.len() {
+        if rows[r].len() > cols { cols = rows[r].len() }
+    }
+    if cols == 0 { return "" }
+    let lines: Vec<str> = []
+    let hcells: Vec<str> = []
+    let seps: Vec<str> = []
+    for c in 0..cols {
+        let h = if c < headers.len() { md_cell_escape(headers[c]) } else { "Column ${c + 1}" }
+        hcells.push(h)
+        seps.push("---")
+    }
+    lines.push("| ${export_join(hcells, " | ")} |")
+    lines.push("| ${export_join(seps, " | ")} |")
+    for r in 0..rows.len() {
+        let rcells: Vec<str> = []
+        for c in 0..cols {
+            let v = if c < rows[r].len() { md_cell_escape(rows[r][c]) } else { "" }
+            rcells.push(v)
+        }
+        lines.push("| ${export_join(rcells, " | ")} |")
+    }
+    export_join(lines, "\n")
+}
+
+/// Dispatches tabular export to CSV, TSV, JSON, or Markdown.
+pub fn table_export(headers: Vec<str>, rows: Vec<Vec<str>>, fmt: ExportFormat) -> str {
+    match fmt {
+        .Csv => table_to_csv(headers, rows)
+        .Tsv => table_to_tsv(headers, rows)
+        .Json => table_to_json(headers, rows)
+        .Markdown => table_to_markdown(headers, rows)
+    }
+}
+
+fn range_sheet_parts(sheet: RangeSheet) -> (Vec<str>, Vec<Vec<str>>) {
+    let headers: Vec<str> = [sheet.columns[c].label.clone() for c in 0..sheet.columns.len()]
+    let rows: Vec<Vec<str>> = []
+    for r in 0..sheet.rows.len() {
+        let row: Vec<str> = [
+            if c < sheet.rows[r].cells.len() { sheet.rows[r].cells[c].shown.text() } else { "" }
+            for c in 0..sheet.columns.len()
+        ]
+        rows.push(move row)
+    }
+    (headers, rows)
+}
+
+/// Exports a `RangeSheet` directly to RFC-4180 CSV.
+pub fn range_sheet_to_csv(sheet: RangeSheet) -> str {
+    let (h, r) = range_sheet_parts(sheet)
+    table_to_csv(h, r)
+}
+
+/// Exports a `RangeSheet` directly to TSV.
+pub fn range_sheet_to_tsv(sheet: RangeSheet) -> str {
+    let (h, r) = range_sheet_parts(sheet)
+    table_to_tsv(h, r)
+}
+
+/// Exports a `RangeSheet` directly to JSON.
+pub fn range_sheet_to_json(sheet: RangeSheet) -> str {
+    let (h, r) = range_sheet_parts(sheet)
+    table_to_json(h, r)
+}
+
+/// Exports a `RangeSheet` directly to GitHub-Flavored Markdown.
+pub fn range_sheet_to_markdown(sheet: RangeSheet) -> str {
+    let (h, r) = range_sheet_parts(sheet)
+    table_to_markdown(h, r)
+}
+
+/// Exports a `RangeSheet` in the requested `ExportFormat`.
+pub fn range_sheet_export(sheet: RangeSheet, fmt: ExportFormat) -> str {
+    let (h, r) = range_sheet_parts(sheet)
+    table_export(h, r, fmt)
+}
+
+/// Triggers a native file save dialog (or browser file download) for an exported payload.
+pub fn Theme.save_export(mut t: Theme, stem: str, content: str, fmt: ExportFormat) {
+    let filename = "${stem}.${fmt.ext()}"
+    t.save(filename, std.bytes.of_str(content))
+}
+
+/// Scoped DSL export action strip emitting `on_export(ExportFormat)` for CSV, TSV, JSON, and Markdown.
+pub fn Ui.export_bar<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    on_export: |ExportFormat| -> Msg,
+    label: str = "Export",
+    key: str = ""
+) {
+    let k = u.key(key)
+    let g = u.v.open_row(k, ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 })
+    defer u.v.end(move g)
+    if label.len() > 0 {
+        words(mut u.v, u.t, "lbl", label, WordsSpec { size: .Xs, ink: .Muted, weight: .Medium })
+    }
+    button(mut u.v, u.t, "csv", "CSV", ButtonSpec { size: .Xs, variant: .Outline, leading: icons.FILE_CSV }, on_export(.Csv))
+    button(mut u.v, u.t, "tsv", "TSV", ButtonSpec { size: .Xs, variant: .Outline, leading: icons.DOWNLOAD_SIMPLE }, on_export(.Tsv))
+    button(mut u.v, u.t, "json", "JSON", ButtonSpec { size: .Xs, variant: .Outline, leading: icons.CODE }, on_export(.Json))
+    button(mut u.v, u.t, "md", "Markdown", ButtonSpec { size: .Xs, variant: .Outline, leading: icons.FILE_TEXT }, on_export(.Markdown))
+}
+
+// ============================================================================
+// Declarative Command Palette DSL (`CommandEntry` + `Ui.command_bar`)
+// ============================================================================
+
+/// Flat declarative entry for `Ui.command_bar`; automatically grouped by `group`.
+pub struct CommandEntry {
+    pub id: str
+    pub label: str
+    pub group: str = "Actions"
+    pub shortcut: str = ""
+    pub icon: str = ""
+    pub keywords: Vec<str> = []
+}
+
+/// Groups a flat slice of `CommandEntry` values into ordered `CommandGroup` buckets.
+pub fn command_groups_from(entries: Vec<CommandEntry>) -> Vec<CommandGroup> {
+    let groups: Vec<CommandGroup> = []
+    for i in 0..entries.len() {
+        let e = entries[i]
+        let heading = if e.group.len() > 0 { e.group.clone() } else { "Actions" }
+        let cmd = Command {
+            id: e.id.clone()
+            label: e.label.clone()
+            shortcut: e.shortcut.clone()
+            icon: e.icon.clone()
+            keywords: e.keywords.clone()
+        }
+        let found = false
+        for gi in 0..groups.len() {
+            if groups[gi].heading == heading {
+                groups[gi].items.push(cmd.clone())
+                found = true
+                break
+            }
+        }
+        if !found {
+            groups.push(CommandGroup { heading, items: [cmd] })
+        }
+    }
+    groups
+}
+
+/// Declarative Scoped DSL wrapper over `command_palette` accepting flat `CommandEntry` items.
+pub fn Ui.command_bar<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    open: bool,
+    entries: Vec<CommandEntry>,
+    state: CommandState,
+    on_close: Msg,
+    send: |move CommandEvent| -> Msg,
+    placeholder: str = "Type a command...",
+    key: str = ""
+) {
+    if !open { return }
+    let k = u.key(key)
+    let groups = command_groups_from(entries)
+    command_palette(mut u.v, u.t, k, groups, state, CommandSpec { placeholder: placeholder.clone() }, on_close, send)
+}
