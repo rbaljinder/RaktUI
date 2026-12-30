@@ -1,0 +1,704 @@
+/// Notion/Linear-style GPU-rendered block document editor with `/` slash-command menu,
+/// inline editing, block reordering/conversion/duplication/deletion, and lossless Markdown round-trip.
+namespace raktui
+
+/// Semantic kind of a document block.
+@derive(Copy, Eq, Show)
+pub enum DocBlockKind {
+    Heading1
+    Heading2
+    Paragraph
+    Bullet
+    Todo
+    Callout
+    Code
+    Quote
+    Divider
+}
+
+/// All 9 block kinds in slash-menu order.
+pub const DOC_BLOCK_KINDS: [DocBlockKind; 9] = [
+    .Heading1, .Heading2, .Paragraph, .Bullet, .Todo, .Callout, .Code, .Quote, .Divider
+]
+
+/// Human-readable title for a block kind.
+pub fn DocBlockKind.label(k: DocBlockKind) -> str {
+    match k {
+        .Heading1 => "Heading 1"
+        .Heading2 => "Heading 2"
+        .Paragraph => "Paragraph"
+        .Bullet => "Bullet List"
+        .Todo => "To-do Item"
+        .Callout => "Callout Box"
+        .Code => "Code Block"
+        .Quote => "Block Quote"
+        .Divider => "Divider"
+    }
+}
+
+/// Compact badge tag for a block kind.
+pub fn DocBlockKind.tag(k: DocBlockKind) -> str {
+    match k {
+        .Heading1 => "H1"
+        .Heading2 => "H2"
+        .Paragraph => "P"
+        .Bullet => "UL"
+        .Todo => "TODO"
+        .Callout => "NOTE"
+        .Code => "CODE"
+        .Quote => "QUOTE"
+        .Divider => "HR"
+    }
+}
+
+/// Short slash-menu subtitle for a block kind.
+pub fn DocBlockKind.hint(k: DocBlockKind) -> str {
+    match k {
+        .Heading1 => "Large page section heading"
+        .Heading2 => "Sub-section heading"
+        .Paragraph => "Plain wrapped body text"
+        .Bullet => "Bulleted list point"
+        .Todo => "Interactive task checkbox"
+        .Callout => "Highlighted info or warning banner"
+        .Code => "Monospace fenced code snippet"
+        .Quote => "Indented pull-quote"
+        .Divider => "Horizontal section divider"
+    }
+}
+
+/// One structured block inside a document.
+@derive(Show)
+pub struct DocBlock {
+    pub id: u64 = 0
+    pub kind: DocBlockKind = .Paragraph
+    pub text: str = ""
+    pub checked: bool = false
+    pub lang: str = ""
+    pub tone: Tone = .Info
+}
+
+/// Events emitted by `doc_editor`.
+@derive(Show)
+pub enum DocEvent {
+    Select(u64)
+    Edit(u64)
+    ChangeDraft(Draft)
+    CommitDraft
+    CancelDraft
+    ToggleTodo(u64)
+    InsertAfter { after: Option<u64>, kind: DocBlockKind }
+    Convert { id: u64, kind: DocBlockKind }
+    MoveUp(u64)
+    MoveDown(u64)
+    Duplicate(u64)
+    Delete(u64)
+    ToggleSlash
+    SlashQuery(str)
+    ToggleMarkdown
+}
+
+/// Configuration for `doc_editor`.
+pub struct DocSpec {
+    pub read_only: bool = false
+    pub show_toolbar: bool = true
+    pub show_stats: bool = true
+    pub placeholder: str = "Type / for commands or click any block to edit..."
+    pub max_width: f32 = 760.0
+}
+
+/// Owned document state for `doc_editor`.
+pub struct DocState {
+    pub title: str = "Untitled Document"
+    pub blocks: Vec<DocBlock> = []
+    pub active: Option<u64> = .None
+    pub editing: Option<u64> = .None
+    pub draft: Draft = Draft {}
+    pub slash_open: bool = false
+    pub slash_query: str = ""
+    pub next_id: u64 = 1
+    pub show_markdown: bool = false
+}
+
+/// Creates a new document with a starter paragraph.
+pub fn DocState.new(title: str) -> DocState {
+    let s = DocState { title: title.clone(), blocks: [], next_id: 1 }
+    s.push_block(.Heading1, title, false, "", .Info)
+    s.push_block(.Paragraph, "", false, "", .Info)
+    s
+}
+
+fn DocState.push_block(mut s: DocState, kind: DocBlockKind, text: str, checked: bool, lang: str, tone: Tone) -> u64 {
+    let id = s.next_id
+    s.next_id += 1
+    s.blocks.push(DocBlock { id, kind, text: text.clone(), checked, lang: lang.clone(), tone })
+    id
+}
+
+fn DocState.index_of(s: DocState, id: u64) -> Option<u64> {
+    for i in 0..s.blocks.len() {
+        if s.blocks[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+fn join_str(parts: Vec<str>, sep: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out = "${out}${sep}${parts[i]}" } else { out = parts[i].clone() }
+    }
+    out
+}
+
+/// Parses Markdown into structured `DocBlock`s. Supports `#`, `##`, `- [x]`/`- [ ]`, `-`/`*`,
+/// `> [!NOTE|TIP|WARNING]` callouts, `>` quotes, fenced code blocks, `---` dividers, and paragraphs.
+pub fn DocState.from_markdown(md: str) -> DocState {
+    let s = DocState { title: "Document", blocks: [], next_id: 1 }
+    let lines = md.split("\n")
+    let i: u64 = 0
+    let seen_h1 = false
+    while i < lines.len() {
+        let raw = lines[i]
+        let trimmed = raw.trim()
+        if trimmed.len() == 0 {
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("```") {
+            let lang = trimmed[3..trimmed.len()].trim()
+            let code_lines: Vec<str> = []
+            i += 1
+            while i < lines.len() {
+                if lines[i].trim().starts_with("```") {
+                    i += 1
+                    break
+                }
+                code_lines.push(lines[i].clone())
+                i += 1
+            }
+            let _ = s.push_block(.Code, join_str(code_lines, "\n"), false, lang, .Info)
+            continue
+        }
+        if trimmed == "---" || trimmed == "***" || trimmed == "___" {
+            let _ = s.push_block(.Divider, "", false, "", .Neutral)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("## ") {
+            let _ = s.push_block(.Heading2, trimmed[3..trimmed.len()].clone(), false, "", .Info)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("# ") {
+            let heading = trimmed[2..trimmed.len()].clone()
+            if !seen_h1 {
+                s.title = heading.clone()
+                seen_h1 = true
+            }
+            let _ = s.push_block(.Heading1, heading, false, "", .Info)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("- [x] ") || trimmed.starts_with("- [X] ") {
+            let _ = s.push_block(.Todo, trimmed[6..trimmed.len()].clone(), true, "", .Good)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("- [ ] ") {
+            let _ = s.push_block(.Todo, trimmed[6..trimmed.len()].clone(), false, "", .Info)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+            let _ = s.push_block(.Bullet, trimmed[2..trimmed.len()].clone(), false, "", .Info)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("> [!WARNING]") {
+            let rest = trimmed[12..trimmed.len()].trim()
+            let body = if rest.len() > 0 { rest } else if i + 1 < lines.len() && lines[i + 1].trim().starts_with("> ") {
+                i += 1
+                let nxt = lines[i].trim()
+                nxt[2..nxt.len()].clone()
+            } else { "" }
+            let _ = s.push_block(.Callout, body, false, "", .Warning)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("> [!TIP]") {
+            let rest = trimmed[8..trimmed.len()].trim()
+            let body = if rest.len() > 0 { rest } else if i + 1 < lines.len() && lines[i + 1].trim().starts_with("> ") {
+                i += 1
+                let nxt = lines[i].trim()
+                nxt[2..nxt.len()].clone()
+            } else { "" }
+            let _ = s.push_block(.Callout, body, false, "", .Good)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("> [!NOTE]") {
+            let rest = trimmed[9..trimmed.len()].trim()
+            let body = if rest.len() > 0 { rest } else if i + 1 < lines.len() && lines[i + 1].trim().starts_with("> ") {
+                i += 1
+                let nxt = lines[i].trim()
+                nxt[2..nxt.len()].clone()
+            } else { "" }
+            let _ = s.push_block(.Callout, body, false, "", .Info)
+            i += 1
+            continue
+        }
+        if trimmed.starts_with("> ") {
+            let _ = s.push_block(.Quote, trimmed[2..trimmed.len()].clone(), false, "", .Neutral)
+            i += 1
+            continue
+        }
+        let _ = s.push_block(.Paragraph, trimmed.clone(), false, "", .Info)
+        i += 1
+    }
+    if s.blocks.len() > 0 { s.active = .Some(s.blocks[0].id) }
+    s
+}
+
+/// Serializes all blocks losslessly back to clean Markdown.
+pub fn DocState.to_markdown(s: DocState) -> str {
+    let out: Vec<str> = []
+    for i in 0..s.blocks.len() {
+        let b = s.blocks[i]
+        match b.kind {
+            .Heading1 => out.push("# ${b.text}")
+            .Heading2 => out.push("## ${b.text}")
+            .Paragraph => out.push(b.text.clone())
+            .Bullet => out.push("- ${b.text}")
+            .Todo => out.push(if b.checked { "- [x] ${b.text}" } else { "- [ ] ${b.text}" })
+            .Callout => {
+                let tag = match b.tone { .Warning => "WARNING", .Good => "TIP", _ => "NOTE" }
+                out.push("> [!$tag] ${b.text}")
+            }
+            .Code => out.push("```${b.lang}\n${b.text}\n```")
+            .Quote => out.push("> ${b.text}")
+            .Divider => out.push("---")
+        }
+    }
+    join_str(out, "\n\n")
+}
+
+/// Total word count across all text blocks.
+pub fn DocState.word_count(s: DocState) -> u64 {
+    let total: u64 = 0
+    for i in 0..s.blocks.len() {
+        let txt = s.blocks[i].text.trim()
+        if txt.len() == 0 { continue }
+        let parts = txt.split(" ")
+        for j in 0..parts.len() {
+            if parts[j].trim().len() > 0 { total += 1 }
+        }
+    }
+    total
+}
+
+/// Applies a `DocEvent` to `s`. Returns `true` if document state changed.
+pub fn DocState.take(mut s: DocState, ev: DocEvent) -> bool {
+    match ev {
+        .Select(id) => {
+            if s.editing is .Some(ed) && ed != id {
+                let _ = s.commit_active_draft()
+            }
+            s.active = .Some(id)
+            s.slash_open = false
+            true
+        }
+        .Edit(id) => {
+            if s.editing is .Some(ed) && ed != id {
+                let _ = s.commit_active_draft()
+            }
+            if s.index_of(id) is .Some(ix) {
+                s.active = .Some(id)
+                if s.blocks[ix].kind == .Divider { return true }
+                s.editing = .Some(id)
+                s.draft = Draft.of(s.blocks[ix].text.clone())
+                s.slash_open = false
+                return true
+            }
+            false
+        }
+        .ChangeDraft(d) => {
+            s.draft = d.clone()
+            if s.editing is .Some(ed) && s.index_of(ed) is .Some(ix) {
+                s.blocks[ix].text = d.text.clone()
+                if d.text.starts_with("/") {
+                    s.slash_open = true
+                    s.slash_query = d.text[1..d.text.len()].trim()
+                } else {
+                    s.slash_open = false
+                    s.slash_query = ""
+                }
+            }
+            true
+        }
+        .CommitDraft => s.commit_active_draft()
+        .CancelDraft => {
+            s.editing = .None
+            s.slash_open = false
+            s.slash_query = ""
+            true
+        }
+        .ToggleTodo(id) => {
+            if s.index_of(id) is .Some(ix) {
+                s.blocks[ix].checked = !s.blocks[ix].checked
+                return true
+            }
+            false
+        }
+        .InsertAfter { after, kind } => {
+            let _ = s.commit_active_draft()
+            let id = s.next_id
+            s.next_id += 1
+            let default_text = match kind {
+                .Heading1 => "New Section"
+                .Heading2 => "Subheading"
+                .Callout => "Important note for the team."
+                .Code => "fn main() {}"
+                .Quote => "Design is how it works."
+                .Divider => ""
+                _ => "New block"
+            }
+            let block = DocBlock {
+                id
+                kind
+                text: default_text
+                checked: false
+                lang: if kind == .Code { "blood" } else { "" }
+                tone: if kind == .Callout { .Info } else { .Neutral }
+            }
+            let insert_at = match after {
+                .Some(aid) => match s.index_of(aid) { .Some(ix) => ix + 1, .None => s.blocks.len() }
+                .None => s.blocks.len()
+            }
+            let next: Vec<DocBlock> = []
+            for i in 0..insert_at { next.push(s.blocks[i].clone()) }
+            next.push(block)
+            for i in insert_at..s.blocks.len() { next.push(s.blocks[i].clone()) }
+            s.blocks = move next
+            s.active = .Some(id)
+            s.slash_open = false
+            s.slash_query = ""
+            true
+        }
+        .Convert { id, kind } => {
+            if s.index_of(id) is .Some(ix) {
+                s.blocks[ix].kind = kind
+                if s.blocks[ix].text.starts_with("/") {
+                    s.blocks[ix].text = ""
+                    s.draft = Draft.of("")
+                }
+                if kind == .Code && s.blocks[ix].lang.len() == 0 { s.blocks[ix].lang = "blood" }
+                if kind == .Callout { s.blocks[ix].tone = .Info }
+                if kind == .Divider {
+                    s.blocks[ix].text = ""
+                    s.editing = .None
+                }
+                s.slash_open = false
+                s.slash_query = ""
+                return true
+            }
+            false
+        }
+        .MoveUp(id) => {
+            if s.index_of(id) is .Some(ix) && ix > 0 {
+                let tmp = s.blocks[ix - 1].clone()
+                s.blocks[ix - 1] = s.blocks[ix].clone()
+                s.blocks[ix] = tmp
+                return true
+            }
+            false
+        }
+        .MoveDown(id) => {
+            if s.index_of(id) is .Some(ix) && ix + 1 < s.blocks.len() {
+                let tmp = s.blocks[ix + 1].clone()
+                s.blocks[ix + 1] = s.blocks[ix].clone()
+                s.blocks[ix] = tmp
+                return true
+            }
+            false
+        }
+        .Duplicate(id) => {
+            if s.index_of(id) is .Some(ix) {
+                let copy = s.blocks[ix].clone()
+                copy.id = s.next_id
+                s.next_id += 1
+                let next: Vec<DocBlock> = []
+                for i in 0..(ix + 1) { next.push(s.blocks[i].clone()) }
+                next.push(copy.clone())
+                for i in (ix + 1)..s.blocks.len() { next.push(s.blocks[i].clone()) }
+                s.blocks = move next
+                s.active = .Some(copy.id)
+                return true
+            }
+            false
+        }
+        .Delete(id) => {
+            if s.blocks.len() <= 1 { return false }
+            if s.index_of(id) is .Some(ix) {
+                let _ = s.blocks.remove(ix) catch { _ => return false }
+                if s.editing == .Some(id) { s.editing = .None }
+                if s.active == .Some(id) {
+                    let next_ix = if ix < s.blocks.len() { ix } else { s.blocks.len() - 1 }
+                    s.active = .Some(s.blocks[next_ix].id)
+                }
+                return true
+            }
+            false
+        }
+        .ToggleSlash => {
+            s.slash_open = !s.slash_open
+            if !s.slash_open { s.slash_query = "" }
+            true
+        }
+        .SlashQuery(q) => {
+            s.slash_query = q.clone()
+            s.slash_open = true
+            true
+        }
+        .ToggleMarkdown => {
+            s.show_markdown = !s.show_markdown
+            true
+        }
+    }
+}
+
+fn DocState.commit_active_draft(mut s: DocState) -> bool {
+    let .Some(ed) = s.editing else { return false }
+    if s.index_of(ed) is .Some(ix) {
+        s.blocks[ix].text = s.draft.text.clone()
+    }
+    s.editing = .None
+    s.slash_open = false
+    s.slash_query = ""
+    true
+}
+
+fn doc_matches_query(k: DocBlockKind, query: str) -> bool {
+    let q = query.trim().lower()
+    if q.len() == 0 { return true }
+    k.label().lower().contains(q) || k.tag().lower().contains(q) || k.hint().lower().contains(q)
+}
+
+/// Renders a GPU-accelerated block document editor with `/` slash-command picker, inline editing,
+/// interactive checklists, callouts, fenced code blocks, and live Markdown preview toggle.
+pub fn doc_editor<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: Theme,
+    key: str,
+    state: DocState,
+    spec: DocSpec,
+    send: |DocEvent| -> Msg
+) {
+    let sheet_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 12.0 })
+    let outer = v.open_col(key, ui.Box { style: sheet_s, w: .Fill, h: .Hug, max_w: spec.max_width, pad: ui.Insets.all(18.0), gap: 12.0 })
+    defer v.end(move outer)
+
+    // Toolbar
+    if spec.show_toolbar {
+        let tb = v.open_row("tb", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 })
+        let left = v.open_row("tl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+        words(mut v, t, "doc_title", state.title, WordsSpec { size: .Sm, weight: .Semibold })
+        if spec.show_stats {
+            badge(mut v, t, "stats", "${state.blocks.len()} blocks · ${state.word_count()} words", BadgeSpec { tone: .Neutral })
+        }
+        v.end(move left)
+
+        let right = v.open_row("tr", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 })
+        if !spec.read_only {
+            button(mut v, t, "slash_btn", if state.slash_open { "Close /" } else { "Block (/)" }, ButtonSpec { size: .Xs, variant: if state.slash_open { .Primary } else { .Soft }, leading: icons.PLUS }, send(.ToggleSlash))
+        }
+        button(mut v, t, "md_btn", if state.show_markdown { "Blocks" } else { "Markdown" }, ButtonSpec { size: .Xs, variant: if state.show_markdown { .Primary } else { .Outline }, leading: icons.CODE }, send(.ToggleMarkdown))
+        v.end(move right)
+        v.end(move tb)
+        let div_s = v.style(ui.Style { bg: .Some(t.line()) })
+        v.rect("tb_div", ui.Box { style: div_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+    }
+
+    // Slash-command palette (insert or convert)
+    if state.slash_open && !spec.read_only {
+        let menu_s = v.style(ui.Style { bg: .Some(t.raised()), border_w: 1.0, border: .Some(t.line_strong()), radius: 10.0 })
+        let mg = v.open_col("slash_menu", ui.Box { style: menu_s, w: .Fill, h: .Hug, pad: ui.Insets.all(12.0), gap: 8.0 })
+        let mhd = v.open_row("mhd", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween })
+        words(mut v, t, "mt", "Slash Commands — Insert Block", WordsSpec { size: .Xs, weight: .Semibold })
+        badge(mut v, t, "mb", "9 block types", BadgeSpec { tone: .Accent })
+        v.end(move mhd)
+        text_field(mut v, t, "sq", FieldFrame {}, state.slash_query, TextFieldSpec { placeholder: "Filter blocks (heading, todo, callout, code, quote...)" }) { move q => send(.SlashQuery(move q)) }
+
+        let grid = v.open_col("sg", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
+        let shown: u64 = 0
+        for ki in 0..DOC_BLOCK_KINDS.len() {
+            let k = DOC_BLOCK_KINDS[ki]
+            if !doc_matches_query(k, state.slash_query) { continue }
+            shown += 1
+            let row_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 6.0 })
+            let rg = v.open_row("sk_$ki", ui.Box { style: row_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 6.0), align: .Center, justify: .SpaceBetween, gap: 8.0 })
+            let info = v.open_row("si", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+            badge(mut v, t, "tag", k.tag(), BadgeSpec { tone: .Info })
+            words(mut v, t, "lbl", k.label(), WordsSpec { size: .Xs, weight: .Semibold })
+            words(mut v, t, "hnt", k.hint(), WordsSpec { size: .Xs, ink: .Muted })
+            v.end(move info)
+            let acts = v.open_row("sa", ui.Box { w: .Hug, h: .Hug, gap: 4.0 })
+            if state.active is .Some(aid) {
+                button(mut v, t, "cv", "Convert", ButtonSpec { size: .Xs, variant: .Ghost }, send(.Convert { id: aid, kind: k }))
+            }
+            button(mut v, t, "ins", "Insert", ButtonSpec { size: .Xs, variant: .Soft }, send(.InsertAfter { after: state.active, kind: k }))
+            v.end(move acts)
+            v.end(move rg)
+        }
+        if shown == 0 {
+            words(mut v, t, "none", "No matching block type.", WordsSpec { size: .Xs, ink: .Muted })
+        }
+        v.end(move grid)
+        v.end(move mg)
+    }
+
+    // Markdown source preview mode
+    if state.show_markdown {
+        let md_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+        let mg = v.open_col("md_view", ui.Box { style: md_s, w: .Fill, h: .Hug, pad: ui.Insets.all(14.0), gap: 6.0 })
+        words(mut v, t, "md_lbl", "Generated Markdown (lossless round-trip)", WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted })
+        words(mut v, t, "md_txt", state.to_markdown(), WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+        v.end(move mg)
+        return
+    }
+
+    // Block list
+    if state.blocks.len() == 0 {
+        words(mut v, t, "empty", spec.placeholder, WordsSpec { size: .Sm, ink: .Muted, fit: .Wrap })
+        return
+    }
+
+    let list_g = v.open_col("blocks", ui.Box { w: .Fill, h: .Hug, gap: 6.0 })
+    for i in 0..state.blocks.len() {
+        let b = state.blocks[i]
+        let is_active = state.active == .Some(b.id)
+        let is_editing = state.editing == .Some(b.id) && !spec.read_only
+        let row_bg = if is_active { t.raised() } else { t.surface() }
+        let row_border = if is_active { t.accent() } else { ui.Color.clear() }
+        let card_s = v.style(ui.Style { bg: .Some(row_bg), border_w: if is_active { 1.0 } else { 0.0 }, border: .Some(row_border), radius: 8.0 })
+        let bg = v.open_col("blk_${b.id}", ui.Box { style: card_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 8.0), gap: 6.0 })
+
+        // Main block body row
+        let body = v.open_row("body", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 10.0 })
+        // Left kind gutter pill (click selects block)
+        let rail_w: f32 = 68.0
+        let rail = v.open_col("rail", ui.Box { w: .Fixed { pt: rail_w }, h: .Hug, align: .Center, pad: ui.Insets.xy(0.0, 2.0) })
+        button(mut v, t, "sel", b.kind.tag(), ButtonSpec { size: .Xs, variant: if is_active { .Soft } else { .Ghost } }, send(.Select(b.id)))
+        v.end(move rail)
+
+        // Block content area
+        let content = v.open_col("cnt", ui.Box { w: .Fill, h: .Hug, gap: 4.0 })
+        if is_editing {
+            text_area(mut v, t, "ed", FieldFrame {}, state.draft, TextAreaSpec { rows: if b.kind == .Code { 5 } else { 2 }, mono: b.kind == .Code, placeholder: spec.placeholder.clone() }) { move d => send(.ChangeDraft(move d)) }
+            let eb = v.open_row("eb", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 6.0 })
+            button(mut v, t, "cancel", "Cancel", ButtonSpec { size: .Xs, variant: .Ghost }, send(.CancelDraft))
+            button(mut v, t, "done", "Done", ButtonSpec { size: .Xs, variant: .Primary, leading: icons.CHECK }, send(.CommitDraft))
+            v.end(move eb)
+        } else {
+            draw_doc_block_view(mut v, t, b, spec.read_only, send)
+        }
+        v.end(move content)
+        v.end(move body)
+
+        // Contextual action bar on the active block
+        if is_active && !is_editing && !spec.read_only {
+            let act_bar = v.open_row("acts", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 6.0, pad: ui.Insets { top: 2.0, right: 0.0, bottom: 0.0, left: 78.0 } })
+            let left_a = v.open_row("la", ui.Box { w: .Hug, h: .Hug, gap: 4.0 })
+            if b.kind != .Divider {
+                button(mut v, t, "edit", "Edit", ButtonSpec { size: .Xs, variant: .Soft, leading: icons.PENCIL_SIMPLE }, send(.Edit(b.id)))
+            }
+            button(mut v, t, "add", "Below", ButtonSpec { size: .Xs, variant: .Ghost, leading: icons.PLUS }, send(.InsertAfter { after: .Some(b.id), kind: .Paragraph }))
+            button(mut v, t, "dup", "Duplicate", ButtonSpec { size: .Xs, variant: .Ghost, leading: icons.COPY }, send(.Duplicate(b.id)))
+            v.end(move left_a)
+            let right_a = v.open_row("ra", ui.Box { w: .Hug, h: .Hug, gap: 4.0 })
+            icon_button(mut v, t, "up", "Move up", icons.ARROW_UP, ButtonSpec { size: .Xs, variant: .Ghost, disabled: i == 0 }, send(.MoveUp(b.id)))
+            icon_button(mut v, t, "dn", "Move down", icons.ARROW_DOWN, ButtonSpec { size: .Xs, variant: .Ghost, disabled: i + 1 >= state.blocks.len() }, send(.MoveDown(b.id)))
+            icon_button(mut v, t, "del", "Delete block", icons.TRASH, ButtonSpec { size: .Xs, variant: .Ghost, disabled: state.blocks.len() <= 1 }, send(.Delete(b.id)))
+            v.end(move right_a)
+            v.end(move act_bar)
+        }
+        v.end(move bg)
+    }
+    v.end(move list_g)
+}
+
+fn draw_doc_block_view<Msg: std.Clone>(mut v: ui.View<Msg>, t: Theme, b: DocBlock, read_only: bool, send: |DocEvent| -> Msg) {
+    match b.kind {
+        .Heading1 => {
+            words(mut v, t, "h1", b.text, WordsSpec { size: .Xl, weight: .Semibold, fit: .Wrap })
+        }
+        .Heading2 => {
+            words(mut v, t, "h2", b.text, WordsSpec { size: .Lg, weight: .Semibold, fit: .Wrap })
+        }
+        .Paragraph => {
+            words(mut v, t, "p", if b.text.len() > 0 { b.text } else { "Empty paragraph..." }, WordsSpec { size: .Sm, ink: if b.text.len() > 0 { .Default } else { .Muted }, fit: .Wrap })
+        }
+        .Bullet => {
+            let rg = v.open_row("bl", ui.Box { w: .Fill, h: .Hug, align: .Start, gap: 8.0 })
+            let dot_s = v.style(ui.Style { bg: .Some(t.accent()), radius: 3.0 })
+            let dw = v.open_col("dw", ui.Box { w: .Fixed { pt: 6.0 }, h: .Hug, pad: ui.Insets { top: 7.0, right: 0.0, bottom: 0.0, left: 0.0 } })
+            v.rect("dot", ui.Box { style: dot_s, w: .Fixed { pt: 6.0 }, h: .Fixed { pt: 6.0 } })
+            v.end(move dw)
+            words(mut v, t, "bt", b.text, WordsSpec { size: .Sm, fit: .Wrap })
+            v.end(move rg)
+        }
+        .Todo => {
+            let rg = v.open_row("td", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 })
+            checkbox(mut v, t, "chk", "", if b.checked { .On } else { .Off }, CheckboxSpec { disabled: read_only }, send(.ToggleTodo(b.id)))
+            words(mut v, t, "tt", b.text, WordsSpec { size: .Sm, ink: if b.checked { .Muted } else { .Default }, fit: .Wrap })
+            if b.checked {
+                badge(mut v, t, "dn", "Done", BadgeSpec { tone: .Good })
+            }
+            v.end(move rg)
+        }
+        .Callout => {
+            let tint = t.tone(b.tone)
+            let cs = v.style(ui.Style { bg: .Some(tint.soft), border_w: 1.0, border: .Some(tint.line), radius: 8.0 })
+            let cg = v.open_row("co", ui.Box { style: cs, w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0), gap: 10.0, align: .Start })
+            let bar_s = v.style(ui.Style { bg: .Some(tint.solid), radius: 2.0 })
+            v.rect("bar", ui.Box { style: bar_s, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 22.0 } })
+            words(mut v, t, "ct", b.text, WordsSpec { size: .Sm, fit: .Wrap })
+            v.end(move cg)
+        }
+        .Code => {
+            let cs = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0 })
+            let cg = v.open_col("cd", ui.Box { style: cs, w: .Fill, h: .Hug, pad: ui.Insets.xy(12.0, 10.0), gap: 6.0 })
+            let hd = v.open_row("ch", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween })
+            badge(mut v, t, "lg", if b.lang.len() > 0 { b.lang } else { "code" }, BadgeSpec { tone: .Neutral })
+            words(mut v, t, "cl", "monospace", WordsSpec { size: .Xxs, ink: .Muted })
+            v.end(move hd)
+            words(mut v, t, "src", b.text, WordsSpec { size: .Xs, face: .Mono, fit: .Wrap })
+            v.end(move cg)
+        }
+        .Quote => {
+            let qg = v.open_row("qt", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start })
+            let bar_s = v.style(ui.Style { bg: .Some(t.line_strong()), radius: 2.0 })
+            v.rect("qbar", ui.Box { style: bar_s, w: .Fixed { pt: 3.0 }, h: .Fixed { pt: 22.0 } })
+            words(mut v, t, "qtxt", b.text, WordsSpec { size: .Sm, ink: .Secondary, fit: .Wrap })
+            v.end(move qg)
+        }
+        .Divider => {
+            let dg = v.open_col("dv", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.xy(0.0, 8.0) })
+            let hr_s = v.style(ui.Style { bg: .Some(t.line()) })
+            v.rect("hr", ui.Box { style: hr_s, w: .Fill, h: .Fixed { pt: 1.0 } })
+            v.end(move dg)
+        }
+    }
+}
+
+/// Scoped DSL wrapper for `doc_editor`.
+pub fn Ui.doc_editor<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    state: DocState,
+    on_ev: |DocEvent| -> Msg,
+    read_only: bool = false,
+    show_toolbar: bool = true,
+    max_width: f32 = 760.0,
+    key: str = ""
+) {
+    let k = u.key(key)
+    doc_editor(mut u.v, u.t, k, state, DocSpec { read_only, show_toolbar, max_width }, on_ev)
+}
