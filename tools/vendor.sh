@@ -18,7 +18,7 @@ cp "$blood/LICENSE" "$here/pkg/LICENSE"
 (cd "$blood" && git describe --tags --always) > "$here/pkg/VERSION"
 # Its tests stay behind, and so do the manifest lines that name them and the package only they use.
 find "$here/pkg" -name package.blood | while read -r f; do
-    sed -i.bak -e '/test_deps: \[Dep { name: "verify" }\]/d' -e '/Batch { name: "tests"/d' -e 's/, exclude: \["[^]]*_tests\.blood"\]//' "$f"
+    sed -i.bak -e '/test_deps: \[Dep { name: "verify" }\]/d' -e '/Batch { name: "tests"/d' -e 's/, exclude: \["[^]]*_tests\.blood"\]//' -e 's/Dep { name: "\(color\|gpu\|motion\)" }/Dep { name: "\1", source: .Blood }/g' "$f"
     rm "$f.bak"
 done
 # What RaktUI changes in it, and why: pkg/PATCHES.md, which lives in the patch too.

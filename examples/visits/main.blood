@@ -103,21 +103,42 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
             return 0u8
         }
         let t = raktui.Theme.load("assets", "lumen", "blood", .Light)?
-        provide { http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-            raktui.live.run("Visits", 560.0, 520.0, move t, Day.new(), Msg.Open) { want => answer(want, api) }
+        provide { tls.Unaudited, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }), sql.sqlite.Open("visits.db", .{}) } {
+            let ask_db = std.sync.Channel.new<Want>(0)
+            let got_db = std.sync.Channel.new<Result<Vec<Visit>, str>>(0)
+            let gate = std.sync.Shared.new_mutex<u64>(0)
+            let out = 0u8
+            scope {
+                let db = fork {
+                    loop {
+                        let want = ask_db.recv() catch { _ => break }
+                        let _ = got_db.send(provide { Visits.Sql } { work(want) })
+                    }
+                }
+                out = raktui.live.run("Visits", 560.0, 520.0, move t, Day.new(), Msg.Open) { want => answer(want, api, ask_db, got_db, gate) }
+                ask_db.close()
+                db.join_ok()
+            }
+            ask_db.release()
+            got_db.release()
+            std.sync.Shared.release_mutex(move gate)
+            out
         }
     }
 }
 
 // Page: provide
-fn answer(want: Want, api: str) -> Result<Vec<Visit>, str>
-    needs { std.sys.Clock, std.sys.Fs, http.Client }
+fn answer(
+    want: Want, api: str,
+    ask_db: std.sync.Channel<Want>, got_db: std.sync.Channel<Result<Vec<Visit>, str>>, gate: std.sync.Shared<std.sync.Mutex<u64>>,
+) -> Result<Vec<Visit>, str>
+    needs { http.Client }
 {
     if api.len() > 0 {
         return provide { http.Call.FromClient, Visits.Http(api) } { work(want) }
     }
-    provide { sql.sqlite.Open("visits.db", .{}), Visits.Sql } {
-        work(want)
-    } catch { e => .Err(refused(e).why) }
+    std.sync.Shared.with_mutex(gate) { mut _ =>
+        if ask_db.send(want.clone()) is .Ok(_) { got_db.recv() catch { _ => .Err("The database closed.") } } else { .Err("The database closed.") }
+    }
 }
 // Page: end

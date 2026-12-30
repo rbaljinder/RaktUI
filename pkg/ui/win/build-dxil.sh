@@ -213,6 +213,10 @@ for spec in \
     stroke_fs:ps_6_0 \
     image_vs:vs_6_0 \
     image_fs:ps_6_0 \
+    dcomp_vs:vs_6_0 \
+    dcomp_fs:ps_6_0 \
+    glyph_ct_vs:vs_6_0 \
+    glyph_ct_fs:ps_6_0 \
     whole_vs:vs_6_0 \
     page_fs:ps_6_0 \
     blur_x_fs:ps_6_0 \

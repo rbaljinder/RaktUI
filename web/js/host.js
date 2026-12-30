@@ -9,7 +9,7 @@ import { reader, theirs } from './reader.js'
 import { touches } from './touch.js'
 
 const decoder = new TextDecoder(), encoder = new TextEncoder()
-const EV = { tick: 1, resize: 2, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, blur: 12, focus: 13, preedit: 15, commit: 16, action: 17, files: 20 }
+const EV = { tick: 1, resize: 2, move: 3, down: 4, up: 5, scroll: 6, key: 7, text: 8, blur: 12, focus: 13, preedit: 15, commit: 16, action: 17, files: 22 }
 const FILES = { over: 0, out: 1, dropped: 2, chosen: 3, pasted: 4 }
 const MOD = { primary: 1, shift: 2, alt: 4, control: 8, repeat: 16 }
 const KEYS = {

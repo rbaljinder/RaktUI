@@ -39,6 +39,8 @@ static NSAccessibilityRole ns_role_for(uint8_t role) {
         case UI_A11Y_ROLE_SWITCH:      return NSAccessibilityCheckBoxRole;
         case UI_A11Y_ROLE_DIALOG:      return NSAccessibilityGroupRole;
         case UI_A11Y_ROLE_EMBED:       return NSAccessibilityGroupRole;
+        case UI_A11Y_ROLE_RADIO_BUTTON: return NSAccessibilityRadioButtonRole;
+        case UI_A11Y_ROLE_IMAGE:       return NSAccessibilityImageRole;
         case UI_A11Y_ROLE_LINK:        return NSAccessibilityLinkRole;
         case UI_A11Y_ROLE_TAB:         return NSAccessibilityRadioButtonRole;
         case UI_A11Y_ROLE_TAB_LIST:    return NSAccessibilityTabGroupRole;

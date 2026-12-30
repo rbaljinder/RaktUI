@@ -60,6 +60,8 @@ static const char *atspi_role_name(uint8_t role) {
         case UI_A11Y_ROLE_SWITCH:      return "check box";
         case UI_A11Y_ROLE_DIALOG:      return "dialog";
         case UI_A11Y_ROLE_EMBED:       return "embedded";
+        case UI_A11Y_ROLE_RADIO_BUTTON: return "radio button";
+        case UI_A11Y_ROLE_IMAGE:       return "image";
         case UI_A11Y_ROLE_LINK:        return "link";
         case UI_A11Y_ROLE_TAB:         return "page tab";
         case UI_A11Y_ROLE_TAB_LIST:    return "page tab list";

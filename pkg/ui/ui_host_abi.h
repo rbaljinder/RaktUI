@@ -1,7 +1,7 @@
-// Single C SSOT for Blood's unified cross-platform WindowHost ABI (pkg/ui/host_abi.blood, 59
+// Single C SSOT for Blood's unified cross-platform WindowHost ABI (pkg/ui/host_abi.blood, 60
 // host functions), shared by macOS (pkg/ui/mac/), Linux (pkg/ui/linux/), and Windows (pkg/ui/win/).
 // GPU instance and event structs come from mac/ui_types.h (derived from pkg/ui/gpu_abi.blood).
-// UiDisplayMetrics, UiA11yNode, UiImeCursor, UiLiveEventFn, and all 59 blood_ui_* prototypes
+// UiDisplayMetrics, UiA11yNode, UiImeCursor, UiLiveEventFn, and all 60 blood_ui_* prototypes
 // come from ui_host_abi_gen.h (derived from pkg/ui/{display,a11y,host_abi}.blood via @derive(abi.C)).
 #pragma once
 #include "mac/ui_types.h"
@@ -78,9 +78,31 @@
 // macOS applicationShouldHandleReopen:hasVisibleWindows:; mods bit 0 and a are 1 when visible
 // windows exist, 0 otherwise. Matches ui.EV_REOPEN in pkg/ui/host/abi.blood.
 #define UI_EV_REOPEN      19u
+// Host or compositor unmapped a previously visible window without closing it (for example,
+// Wayland zwlr_layer_surface_v1.closed on output removal); mods and a are 0.
+// Matches ui.EV_HIDDEN in pkg/ui/host/abi.blood.
+#define UI_EV_HIDDEN      20u
+// Native window-attached alert sheet completion (from blood_ui_show_alert).
+// a is the non-zero token returned by blood_ui_show_alert (1..=INT32_MAX);
+// b is UI_ALERT_CONFIRM (1) or UI_ALERT_CANCEL (0); mods is 0.
+// Matches ui.EV_ALERT in pkg/ui/host/abi.blood.
+#define UI_EV_ALERT       21u
+#define UI_ALERT_CANCEL   0
+#define UI_ALERT_CONFIRM  1
+// blood_ui_show_alert flags: bits 0..=1 select style (3 is rejected), bit 2 marks the primary
+// button destructive, and bit 3 replaces an active host-owned alert sheet on the same window.
+#define UI_ALERT_STYLE_MASK          3uLL
+#define UI_ALERT_STYLE_WARNING       0uLL
+#define UI_ALERT_STYLE_INFORMATIONAL 1uLL
+#define UI_ALERT_STYLE_CRITICAL      2uLL
+#define UI_ALERT_DESTRUCTIVE         4uLL
+#define UI_ALERT_REPLACE             8uLL
+#define UI_ALERT_FLAGS_MASK          (UI_ALERT_STYLE_MASK | UI_ALERT_DESTRUCTIVE | UI_ALERT_REPLACE)
+#define UI_ALERT_MAX_TEXT_BYTES      4096uLL
+#define UI_ALERT_MAX_BUTTON_BYTES    256uLL
 // RaktUI: files held over the window, dropped on it or chosen in a dialog. `mods` says which, a and b where, in 1/16 pt;
 // blood_ui_files_take hands over the files. Matches ui.engine.EV_FILES in pkg/ui/files.blood.
-#define UI_EV_FILES       20u
+#define UI_EV_FILES       22u
 #define UI_FILES_OVER     0u
 #define UI_FILES_OUT      1u
 #define UI_FILES_DROPPED  2u
@@ -144,30 +166,32 @@
 #define UI_A11Y_ROLE_SWITCH       9u
 #define UI_A11Y_ROLE_DIALOG       10u
 #define UI_A11Y_ROLE_EMBED        11u
+#define UI_A11Y_ROLE_RADIO_BUTTON 12u
+#define UI_A11Y_ROLE_IMAGE        13u
 // RaktUI: named by View.stands_as and View.leads_to.
-#define UI_A11Y_ROLE_LINK         12u
-#define UI_A11Y_ROLE_TAB          13u
-#define UI_A11Y_ROLE_TAB_LIST     14u
-#define UI_A11Y_ROLE_MENU         15u
-#define UI_A11Y_ROLE_MENU_ITEM    16u
-#define UI_A11Y_ROLE_CHECKBOX     17u
-#define UI_A11Y_ROLE_RADIO        18u
-#define UI_A11Y_ROLE_RADIO_GROUP  19u
-#define UI_A11Y_ROLE_SLIDER       20u
-#define UI_A11Y_ROLE_COMBO_BOX    21u
-#define UI_A11Y_ROLE_LIST_BOX     22u
-#define UI_A11Y_ROLE_OPTION       23u
-#define UI_A11Y_ROLE_PROGRESS_BAR 24u
-#define UI_A11Y_ROLE_ALERT        25u
-#define UI_A11Y_ROLE_STATUS       26u
-#define UI_A11Y_ROLE_NAVIGATION   27u
-#define UI_A11Y_ROLE_MAIN         28u
-#define UI_A11Y_ROLE_TAB_PANEL    29u
-#define UI_A11Y_ROLE_TREE         30u
-#define UI_A11Y_ROLE_TREE_ITEM    31u
+#define UI_A11Y_ROLE_LINK         14u
+#define UI_A11Y_ROLE_TAB          15u
+#define UI_A11Y_ROLE_TAB_LIST     16u
+#define UI_A11Y_ROLE_MENU         17u
+#define UI_A11Y_ROLE_MENU_ITEM    18u
+#define UI_A11Y_ROLE_CHECKBOX     19u
+#define UI_A11Y_ROLE_RADIO        20u
+#define UI_A11Y_ROLE_RADIO_GROUP  21u
+#define UI_A11Y_ROLE_SLIDER       22u
+#define UI_A11Y_ROLE_COMBO_BOX    23u
+#define UI_A11Y_ROLE_LIST_BOX     24u
+#define UI_A11Y_ROLE_OPTION       25u
+#define UI_A11Y_ROLE_PROGRESS_BAR 26u
+#define UI_A11Y_ROLE_ALERT        27u
+#define UI_A11Y_ROLE_STATUS       28u
+#define UI_A11Y_ROLE_NAVIGATION   29u
+#define UI_A11Y_ROLE_MAIN         30u
+#define UI_A11Y_ROLE_TAB_PANEL    31u
+#define UI_A11Y_ROLE_TREE         32u
+#define UI_A11Y_ROLE_TREE_ITEM    33u
 #define UI_A11Y_PRESSED_AS_BUTTON(role) ((role) == UI_A11Y_ROLE_BUTTON || (role) == UI_A11Y_ROLE_LINK || (role) == UI_A11Y_ROLE_TAB || (role) == UI_A11Y_ROLE_MENU_ITEM || (role) == UI_A11Y_ROLE_COMBO_BOX || (role) == UI_A11Y_ROLE_OPTION || (role) == UI_A11Y_ROLE_TREE_ITEM)
-#define UI_A11Y_CHECKABLE(role) ((role) == UI_A11Y_ROLE_SWITCH || (role) == UI_A11Y_ROLE_CHECKBOX || (role) == UI_A11Y_ROLE_RADIO)
-// UiA11yNode.flags bits matching pkg/ui/a11y.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY.
+#define UI_A11Y_CHECKABLE(role) ((role) == UI_A11Y_ROLE_SWITCH || (role) == UI_A11Y_ROLE_RADIO_BUTTON || (role) == UI_A11Y_ROLE_CHECKBOX || (role) == UI_A11Y_ROLE_RADIO)
+// UiA11yNode.flags bits matching pkg/ui/sem.blood's CHECKED/EXPANDED/SELECTED/DISABLED/SELECTABLE/READ_ONLY.
 #define UI_A11Y_FLAG_CHECKED  1u
 #define UI_A11Y_FLAG_EXPANDED 2u
 #define UI_A11Y_FLAG_SELECTED 4u
@@ -175,15 +199,12 @@
 #define UI_A11Y_FLAG_SELECTABLE 16u
 #define UI_A11Y_FLAG_READ_ONLY 32u
 
-// Per-window UTF-8 IME preedit/commit staging buffer capacity in bytes (matches pkg/ui/ui_ime.h).
-#ifndef UI_IME_BUF_CAP
-#define UI_IME_BUF_CAP        1024u
-#endif
-
 // Modifier bits blood_ui_register_hotkey and HostEvent.mods share (bits 0..3).
+// EV_RESIZE (kind == 2) carries logical client width/height in 1/16 pt in a/b (width = a / 16.0,
+// height = b / 16.0).
 // EV_SCROLL (kind == 6) carries 1/16 pt content-motion deltas in a/b (+a content right / viewport
 // left, +b content down / viewport up, matching AppKit scrollingDelta{X,Y}) and also packs
-// UI_WHEEL_* in bits 16..22; bits 0..3 stay unchanged.
+// UI_WHEEL_* in bits 16..24; bits 0..3 stay unchanged.
 #define UI_MOD_CMD   1u
 #define UI_MOD_SHIFT 2u
 #define UI_MOD_OPT   4u
@@ -192,6 +213,16 @@
 // (kind == 16) events generated by OS key auto-repeat (never on UI_EV_MODS, UI_EV_KEY_UP,
 // EV_SCROLL (kind == 6), composed UI_EV_COMMIT, or blood_ui_register_hotkey).
 #define UI_MOD_REPEAT 16u
+// EV_DOWN / EV_UP pointer button encoding in HostEvent.mods (bits 16..17; matches
+// ui.engine.BUTTON_SHIFT / BUTTON_MASK in pkg/ui/window/core.blood). Bits 16..17 are disjoint
+// from UI_MOD_* bits 0..4; the host distinguishes them by HostEvent.kind from EV_SCROLL
+// (whose UI_WHEEL_PHASE_MASK reuses bits 16..18), EV_QUIT, EV_PREEDIT, EV_COMMIT, and
+// EV_A11Y_ACTION.
+#define UI_BUTTON_LEFT    0u
+#define UI_BUTTON_RIGHT   1u
+#define UI_BUTTON_MIDDLE  2u
+#define UI_BUTTON_SHIFT   16u
+#define UI_BUTTON_MASK    0x00030000u
 // Non-zero return code from `blood_ui_close` (`0` = closed, deferred, or already closed/unknown).
 // Enforced by macOS (windowed surfaces closed off the main thread) and Windows (windowed surfaces
 // closed off their owning UI thread; Windows also sets ERROR_ACCESS_DENIED): both return
@@ -200,7 +231,7 @@
 // serialized.
 #define UI_CLOSE_WRONG_THREAD 1uLL
 
-// EV_SCROLL (kind == 6) high-bit packing inside HostEvent.mods (bits 16..22; 0 leaves legacy
+// EV_SCROLL (kind == 6) high-bit packing inside HostEvent.mods (bits 16..24; 0 leaves legacy
 // discrete/unphased wheel events identical across all platforms). Matches ui.engine.WHEEL_* in
 // pkg/ui/shell_core.blood.
 #define UI_WHEEL_PHASE_NONE       0u
@@ -215,6 +246,8 @@
 #define UI_WHEEL_PHASE_MASK       (0x7u << UI_WHEEL_PHASE_SHIFT)
 #define UI_WHEEL_MOMENTUM_MASK    (0x7u << UI_WHEEL_MOMENTUM_SHIFT)
 #define UI_WHEEL_PRECISE          (1u << 22)
+#define UI_WHEEL_NOTCH            (1u << 23)
+#define UI_WHEEL_PAGE             (1u << 24)
 
 // IconRun.kind values (pkg/ui/gpu_abi.blood's ICON_*); bit 7 puts an icon on the overlay layer.
 #define UI_ICON_SYMBOL     0u
@@ -231,8 +264,10 @@
 
 // An ImageInst.image with UI_IMAGE_EXTERNAL set samples external texture slot
 // (image & ~UI_IMAGE_EXTERNAL), 1..UI_MAX_EXTERNAL, rather than an uploaded image.
+// Uploaded image ids are 1..UI_MAX_IMAGES; 0 names none.
 #define UI_IMAGE_EXTERNAL 0x80000000u
 #define UI_MAX_EXTERNAL   64u
+#define UI_MAX_IMAGES     1024u
 
 // UiDisplayMetrics.flags bits (pkg/ui/display.blood's DISPLAY_*).
 #define UI_DISPLAY_HAS_NOTCH       1u
@@ -257,11 +292,13 @@
 #define UI_CAP_HIDE_TO_APP       (1uLL << 12)
 #define UI_CAP_A11Y              (1uLL << 13)
 #define UI_CAP_IME               (1uLL << 14)
+// Bits 15..=17 are reserved in pkg/ui/window/caps.blood (do not advertise until promoted).
+#define UI_CAP_QUAD_FROST        (1uLL << 18)
 // RaktUI: system prefers reduced motion (bit 61, alongside bit 62 MAC_KEYS in web/js/host.js).
 #define UI_CAP_REDUCED_MOTION    (1uLL << 61)
 #endif
 
-// Prototype contracts for ui_host_abi_gen.h (59 WindowHost functions + Blood-side callback
+// Prototype contracts for ui_host_abi_gen.h (60 WindowHost functions + Blood-side callback
 // blood_ui_live_relayout_cb of type UiLiveEventFn; capability-gated fns return 0 cleanly when
 // their UI_CAP_* bit is unset):
 // - blood_ui_now_ns: returns monotonic host nanoseconds on the same clock domain as HostEvent.t_ns
@@ -274,6 +311,16 @@
 //   serialized.
 // - blood_ui_set_theme: sets native window chrome appearance (light: 0 = dark, 1 = light; rejects > 1
 //   or invalid host with 0; returns 1 when applied or headless, 0 when unsupported, e.g. Linux X11/Wayland).
+// - blood_ui_set_glass (UI_CAP_GLASS): sets the whole-window native backdrop (active when either
+//   glass_opacity or frost_opacity is > 0.002; turning both off restores the default backing and the
+//   window's own theme). Per-quad QUAD_FROST overlay blur is advertised separately by UI_CAP_QUAD_FROST.
+//   On Windows, blood_ui_capabilities() probes DWMWA_SYSTEMBACKDROP_TYPE once by creating and destroying
+//   a hidden 1x1 HWND (retried if CreateWindowExW fails). On Windows 11 22H2+, blood_ui_set_glass
+//   applies DWMSBT_TRANSIENTWINDOW (opaque when unfocused) on non-overlay DirectComposition windows;
+//   calling off a windowed surface's owning UI thread returns 0 and sets ERROR_ACCESS_DENIED. Returns 0
+//   on pre-22H2 and when activating glass on overlays (windowed or headless) or the opaque HWND
+//   fallback (turning glass off there is a no-op returning 1). Non-overlay headless shells record the
+//   state and return 1 when UI_CAP_GLASS is set, from any thread when externally serialized.
 // - blood_ui_present_frame: clips is FrameBuffers.clips (StrokeInst.meta[0] / TriInst.meta[0]
 //   index it; the host appends its own text and icon clips after it).
 // - blood_ui_font_metrics: out[0..4] = ascent, descent (positive), leading, cap height in points;
@@ -282,6 +329,15 @@
 // - blood_ui_watch_fd: registers a one-shot read-readiness watcher (macOS GCD dispatch source, Linux poll;
 //   returns 0 when unsupported, e.g. Windows, or on invalid host/fd/capacity).
 // - blood_ui_font_features: sets comma-separated OpenType features on face (0..255; empty clears); returns 1 on success, 0 on invalid syntax or when unsupported (Linux/Windows).
+// - blood_ui_show_alert: presents a non-blocking native alert sheet attached to host (macOS NSAlert
+//   beginSheetModalForWindow:). title and confirm must be non-empty valid UTF-8 with no embedded NUL
+//   (title/message <= UI_ALERT_MAX_TEXT_BYTES, confirm/cancel <= UI_ALERT_MAX_BUTTON_BYTES; empty
+//   cancel omits the cancel button). Returns a non-zero token in 1..=INT32_MAX delivered in
+//   UI_EV_ALERT (a = token, b = UI_ALERT_CONFIRM or UI_ALERT_CANCEL), or 0 when unsupported
+//   (Linux/Windows), headless, closed, hidden (not miniaturized), non-keyable, off the main thread,
+//   inside a live-poll callback, busy with an undrained latched completion or an active sheet
+//   (unless UI_ALERT_REPLACE is set and the sheet is host-owned; if a foreign sheet attaches during
+//   dismissal, UI_ALERT_CANCEL is delivered for the dismissed sheet), or given invalid args/flags.
 // - blood_ui_wait: waits up to wait_ms (capped at 2000 ms per call) for app-level wakeups when
 //   zero windows are open; returns immediately on wait_ms == 0, inside a live-poll callback, in
 //   stub builds, or on macOS when a scripted headless shell exists or any live shell inbox has
