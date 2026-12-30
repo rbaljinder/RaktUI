@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Tier 3 `.rakt` declarative screen DSL compiler -> Scoped Blood UI code or DrawnAnswer JSONL.
 
-Supports: screen, hero, heading, text, stats/metric, bars/bar, table/row, form/field,
-callout, progress, code, buttons.
+Supports: screen, hero, heading, text, stats/metric, bars/bar, lines/point, table/row,
+kanban/column/card, timeline/event, form/field, callout, progress, code, buttons.
 
 Usage:
     python3 tools/rakt_dsl.py input.rakt -o output.blood [--namespace my_app]
@@ -16,6 +16,20 @@ import json
 import shlex
 import sys
 from dataclasses import dataclass, field
+
+
+@dataclass
+class TimelineItem:
+    when: str
+    title: str
+    note: str = ""
+    tone: str = "info"
+
+
+@dataclass
+class KanbanColumn:
+    title: str
+    cards: list[tuple[str, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -35,6 +49,8 @@ class Block:
     items: list[tuple[str, str]] = field(default_factory=list)
     columns: list[str] = field(default_factory=list)
     rows: list[list[str]] = field(default_factory=list)
+    events: list[TimelineItem] = field(default_factory=list)
+    kanban_cols: list[KanbanColumn] = field(default_factory=list)
 
 
 @dataclass
@@ -67,12 +83,19 @@ def slug_id(label: str) -> str:
     return out or "field"
 
 
+def parse_num(raw: str, default: float = 0.0) -> float:
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
 def parse_rakt(src: str) -> ScreenDoc:
     doc = ScreenDoc()
     next_id = 1
     for line_no, raw in enumerate(src.splitlines(), start=1):
         line = raw.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or line.startswith("```"):
             continue
         try:
             tokens = shlex.split(line, comments=True)
@@ -133,6 +156,43 @@ def parse_rakt(src: str) -> ScreenDoc:
                 doc.blocks[-1].items.append((pos[1] if len(pos) >= 2 else "Item", pos[2] if len(pos) >= 3 else "10"))
             else:
                 doc.errors.append((line_no, "bar must appear inside a bars block"))
+        elif kw == "lines":
+            title = pos[1] if len(pos) >= 2 else "Trend"
+            doc.blocks.append(Block(id=f"blk_{next_id}", kind="lines", title=title))
+            next_id += 1
+        elif kw == "point":
+            if doc.blocks and doc.blocks[-1].kind == "lines":
+                doc.blocks[-1].items.append((pos[1] if len(pos) >= 2 else "Pt", pos[2] if len(pos) >= 3 else "0"))
+            else:
+                doc.errors.append((line_no, "point must appear inside a lines block"))
+        elif kw == "timeline":
+            title = pos[1] if len(pos) >= 2 else "Timeline"
+            doc.blocks.append(Block(id=f"blk_{next_id}", kind="timeline", title=title))
+            next_id += 1
+        elif kw == "event":
+            if doc.blocks and doc.blocks[-1].kind == "timeline":
+                when = pos[1] if len(pos) >= 2 else "Now"
+                etitle = pos[2] if len(pos) >= 3 else "Event"
+                tone = kvs.get("tone", "info").lower()
+                if tone not in TONES:
+                    tone = "info"
+                doc.blocks[-1].events.append(TimelineItem(when=when, title=etitle, note=kvs.get("note", ""), tone=tone))
+            else:
+                doc.errors.append((line_no, "event must appear inside a timeline block"))
+        elif kw == "kanban":
+            title = pos[1] if len(pos) >= 2 else "Board"
+            doc.blocks.append(Block(id=f"blk_{next_id}", kind="kanban", title=title))
+            next_id += 1
+        elif kw == "column":
+            if doc.blocks and doc.blocks[-1].kind == "kanban":
+                doc.blocks[-1].kanban_cols.append(KanbanColumn(title=pos[1] if len(pos) >= 2 else "Column"))
+            else:
+                doc.errors.append((line_no, "column must appear inside a kanban block"))
+        elif kw == "card":
+            if doc.blocks and doc.blocks[-1].kind == "kanban" and doc.blocks[-1].kanban_cols:
+                doc.blocks[-1].kanban_cols[-1].cards.append((pos[1] if len(pos) >= 2 else "Task", kvs.get("note", "")))
+            else:
+                doc.errors.append((line_no, "card must appear inside a kanban column"))
         elif kw == "table":
             title = pos[1] if len(pos) >= 2 else "Table"
             cols = [c.strip() for c in kvs.get("columns", "Name,Value").split(",") if c.strip()]
@@ -192,46 +252,99 @@ def parse_rakt(src: str) -> ScreenDoc:
     return doc
 
 
+def _jline(obj: dict[str, object]) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
 def emit_jsonl(doc: ScreenDoc) -> str:
     lines: list[str] = []
     for b in doc.blocks:
         if b.kind == "hero":
-            obj: dict[str, object] = {"id": b.id, "kind": "heading", "text": b.title, "note": b.note or b.preset}
+            lines.append(_jline({"id": b.id, "kind": "heading", "text": b.title, "note": b.note or b.preset}))
         elif b.kind == "heading":
-            obj = {"id": b.id, "kind": "heading", "text": b.title}
+            obj: dict[str, object] = {"id": b.id, "kind": "heading", "text": b.title}
             if b.note:
                 obj["note"] = b.note
+            lines.append(_jline(obj))
         elif b.kind == "text":
-            obj = {"id": b.id, "kind": "words", "text": b.body}
+            lines.append(_jline({"id": b.id, "kind": "words", "text": b.body}))
         elif b.kind == "stats":
-            obj = {"id": b.id, "kind": "stats", "items": [{"label": l, "value": v} for l, v in b.items]}
+            lines.append(_jline({"id": b.id, "kind": "stats", "items": [{"label": l, "value": v} for l, v in b.items]}))
         elif b.kind == "bars":
-            obj = {"id": b.id, "kind": "bars", "title": b.title, "labels": [l for l, _ in b.items], "values": [int(v) for _, v in b.items]}
+            lines.append(_jline({"id": b.id, "kind": "bars", "title": b.title, "labels": [l for l, _ in b.items], "values": [parse_num(v) for _, v in b.items]}))
+        elif b.kind == "lines":
+            if b.items:
+                lines.append(_jline({
+                    "id": b.id,
+                    "kind": "lines",
+                    "title": b.title,
+                    "labels": [l for l, _ in b.items],
+                    "series": [{"label": b.title, "values": [parse_num(v) for _, v in b.items]}],
+                }))
+        elif b.kind == "timeline":
+            if b.events:
+                items = []
+                for ev in b.events:
+                    entry: dict[str, object] = {"when": ev.when, "title": ev.title, "tone": ev.tone}
+                    if ev.note:
+                        entry["text"] = ev.note
+                    items.append(entry)
+                lines.append(_jline({"id": b.id, "kind": "timeline", "title": b.title, "items": items}))
+        elif b.kind == "kanban":
+            if b.kanban_cols:
+                lines.append(_jline({"id": f"{b.id}_hd", "kind": "heading", "text": b.title}))
+                lines.append(_jline({"id": f"{b.id}_cols", "kind": "columns"}))
+                for ci, col in enumerate(b.kanban_cols):
+                    cid = f"{b.id}_c{ci}"
+                    lines.append(_jline({"id": cid, "in": f"{b.id}_cols", "kind": "card", "title": col.title}))
+                    if col.cards:
+                        citems = []
+                        for ct, cn in col.cards:
+                            cobj: dict[str, object] = {"title": ct}
+                            if cn:
+                                cobj["note"] = cn
+                            citems.append(cobj)
+                        lines.append(_jline({"id": f"{cid}_list", "in": cid, "kind": "list", "items": citems}))
         elif b.kind == "table":
-            obj = {"id": b.id, "kind": "table", "title": b.title, "columns": b.columns, "rows": b.rows}
+            lines.append(_jline({"id": b.id, "kind": "table", "title": b.title, "columns": b.columns, "rows": b.rows}))
         elif b.kind == "form":
-            obj = {"id": b.id, "kind": "callout", "tone": "info", "title": b.title, "text": ", ".join(l for l, _ in b.items)}
+            lines.append(_jline({"id": b.id, "kind": "card", "title": b.title, "text": b.note}))
+            for fi, (lbl, raw_kind) in enumerate(b.items):
+                req = raw_kind.endswith("*")
+                kind = raw_kind.rstrip("*").lower()
+                fid = f"{b.id}_f{fi}"
+                if kind == "date":
+                    lines.append(_jline({"id": fid, "in": b.id, "kind": "date", "label": lbl, "required": req}))
+                else:
+                    lines.append(_jline({"id": fid, "in": b.id, "kind": "field", "label": lbl, "required": req}))
+            lines.append(_jline({"id": f"{b.id}_go", "in": b.id, "kind": "buttons", "items": [{"label": b.primary or "Save", "action": f"submit_{b.id}", "look": "primary"}]}))
         elif b.kind == "callout":
-            obj = {"id": b.id, "kind": "callout", "tone": b.tone, "title": b.title, "text": b.body}
+            lines.append(_jline({"id": b.id, "kind": "callout", "tone": b.tone, "title": b.title, "text": b.body}))
         elif b.kind == "progress":
-            obj = {"id": b.id, "kind": "progress", "label": b.title, "value": b.value, "max": b.max_val}
+            lines.append(_jline({"id": b.id, "kind": "progress", "label": b.title, "value": b.value, "max": b.max_val}))
         elif b.kind == "code":
-            obj = {"id": b.id, "kind": "code", "title": b.title, "language": b.language, "text": b.body}
+            lines.append(_jline({"id": b.id, "kind": "code", "title": b.title, "language": b.language, "text": b.body}))
         else:
             items = [{"label": b.primary, "action": f"primary_{b.id}", "look": "primary"}]
             if b.secondary:
                 items.append({"label": b.secondary, "action": f"secondary_{b.id}"})
-            obj = {"id": b.id, "kind": "buttons", "items": items}
-        lines.append(json.dumps(obj, ensure_ascii=False, separators=(",", ":")))
+            lines.append(_jline({"id": b.id, "kind": "buttons", "items": items}))
     return "\n".join(lines)
 
 
 def emit_blood(doc: ScreenDoc, ns: str = "generated_screen") -> str:
+    has_form = any(b.kind == "form" for b in doc.blocks)
+    params = (
+        "mut v: ui.View<Msg>, t: raktui.Theme, vals: raktui.FormValues, status: raktui.FormStatus, "
+        "on_edit: |move raktui.ValueEdit| -> Msg, on_action: |str| -> Msg"
+        if has_form
+        else "mut v: ui.View<Msg>, t: raktui.Theme, on_action: |str| -> Msg"
+    )
     out = [
         f"/// Generated by tools/rakt_dsl.py from `.rakt` screen \"{doc.title}\".",
         f"namespace {ns}",
         "",
-        "pub fn draw_screen<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, on_action: |str| -> Msg) {",
+        f"pub fn draw_screen<Msg: std.Clone + std.Storable>({params}) {{",
         "    raktui.screen(mut v, t, \"screen\") { u =>",
     ]
     for b in doc.blocks:
@@ -265,8 +378,27 @@ def emit_blood(doc: ScreenDoc, ns: str = "generated_screen") -> str:
                 out.append(f"            u.kpi({blood_str(lbl)}, {blood_str(val)})")
             out.append("        }")
         elif b.kind == "bars":
-            pairs = ", ".join(f"({blood_str(lbl)}, {float(val):.1f})" for lbl, val in b.items)
+            pairs = ", ".join(f"({blood_str(lbl)}, {parse_num(val):.1f})" for lbl, val in b.items)
             out.append(f"        u.bar_chart({blood_str(b.title)}, [{pairs}], {tone})")
+        elif b.kind == "lines":
+            vals = ", ".join(f"{parse_num(val):.1f}" for _, val in b.items)
+            out.append(f"        u.sparkline({blood_str(b.title)}, [{vals}], .Accent)")
+        elif b.kind == "timeline":
+            out.append("        u.panel { u =>")
+            out.append(f"            u.subheading({blood_str(b.title)})")
+            for ev in b.events:
+                out.append(f"            u.kv({blood_str(ev.when)}, {blood_str(ev.title)})")
+            out.append("        }")
+        elif b.kind == "kanban":
+            n = len(b.kanban_cols)
+            out.append(f"        u.subheading({blood_str(b.title)})")
+            out.append(f"        u.grid_auto({n}, 240.0, 12.0, {max(n, 1)}) {{ u, ci =>")
+            for ci, col in enumerate(b.kanban_cols):
+                out.append(f"            if ci == {ci} {{ u.card({blood_str(col.title)}, {blood_str(f'{len(col.cards)} cards')}) {{ u =>")
+                for ct, cn in col.cards:
+                    out.append(f"                u.kv({blood_str(ct)}, {blood_str(cn)})")
+                out.append("            } }")
+            out.append("        }")
         elif b.kind == "table":
             cols = ", ".join(blood_str(c) for c in b.columns)
             rows = ", ".join("[" + ", ".join(blood_str(cell) for cell in r) + "]" for r in b.rows)
@@ -274,24 +406,26 @@ def emit_blood(doc: ScreenDoc, ns: str = "generated_screen") -> str:
                 out.append(f"        u.subheading({blood_str(b.title)})")
             out.append(f"        u.table([{cols}], [{rows}])")
         elif b.kind == "form":
-            out.append(f"        u.form(raktui.FormSpec {{ title: {blood_str(b.title)}, submit_label: {blood_str(b.primary or 'Save')} }}, raktui.FormChecks {{}}, raktui.FormStatus {{}}, on_action({blood_str('submit_' + b.id)}), on_action({blood_str('reset_' + b.id)})) {{ f =>")
+            out.append(f"        u.form(raktui.FormSpec {{ title: {blood_str(b.title)}, submit_label: {blood_str(b.primary or 'Save')} }}, raktui.FormChecks {{}}, status, on_action({blood_str('submit_' + b.id)}), on_action({blood_str('reset_' + b.id)})) {{ f =>")
+            out.append("            f.values(vals, on_edit) { b =>")
             for lbl, raw_kind in b.items:
                 req = raw_kind.endswith("*")
                 kind = raw_kind.rstrip("*").lower()
                 fid = slug_id(lbl)
-                opts = "raktui.F { req: true }" if req else "raktui.F {}"
+                opts = ", raktui.F.req()" if req else ""
                 if kind == "email":
-                    out.append(f"            f.email({blood_str(fid)}, {blood_str(lbl)}, \"\", {opts}) {{ _ => on_action({blood_str('edit_' + fid)}) }}")
+                    out.append(f"                b.email({blood_str(fid)}, {blood_str(lbl)}{opts})")
                 elif kind == "phone":
-                    out.append(f"            f.masked({blood_str(fid)}, {blood_str(lbl)}, .Phone, \"\", {opts}) {{ _ => on_action({blood_str('edit_' + fid)}) }}")
+                    out.append(f"                b.phone({blood_str(fid)}, {blood_str(lbl)}{opts})")
                 elif kind == "date":
-                    out.append(f"            f.date({blood_str(fid)}, {blood_str(lbl)}, \"\", {opts}) {{ _ => on_action({blood_str('edit_' + fid)}) }}")
+                    out.append(f"                b.date({blood_str(fid)}, {blood_str(lbl)}{opts})")
                 elif kind == "money":
-                    out.append(f"            f.money({blood_str(fid)}, {blood_str(lbl)}, \"\", {opts}) {{ _ => on_action({blood_str('edit_' + fid)}) }}")
+                    out.append(f"                b.money({blood_str(fid)}, {blood_str(lbl)}{opts})")
                 elif kind == "number":
-                    out.append(f"            f.number({blood_str(fid)}, {blood_str(lbl)}, \"\", {opts}) {{ _ => on_action({blood_str('edit_' + fid)}) }}")
+                    out.append(f"                b.number({blood_str(fid)}, {blood_str(lbl)}{opts})")
                 else:
-                    out.append(f"            f.text({blood_str(fid)}, {blood_str(lbl)}, \"\", {opts}) {{ _ => on_action({blood_str('edit_' + fid)}) }}")
+                    out.append(f"                b.text({blood_str(fid)}, {blood_str(lbl)}{opts})")
+            out.append("            }")
             out.append("        }")
         elif b.kind == "code":
             out.append(f"        u.code({blood_str(b.title)}, {blood_str(b.language)}, {blood_str(b.body)})")
@@ -306,6 +440,18 @@ def self_test() -> int:
   stats
     metric "Services" "14 / 14"
     metric "P95" "18 ms"
+  lines "Hourly Throughput"
+    point "08:00" 18
+    point "10:00" 34
+    point "12:00" 46
+  kanban "Rollout Lanes"
+    column "Queued"
+      card "EU-Central" note="25% canary"
+    column "Live"
+      card "US-West" note="100% healthy"
+  timeline "Release Milestones"
+    event "08:00" "Checks green" note="All 7 repo checks" tone=good
+    event "10:30" "Canary promoted" tone=info
   table "Active Rollouts" columns="Region,Status,Traffic"
     row "US-West" "Healthy" "100%"
     row "EU-Central" "Canary" "25%"
@@ -319,16 +465,21 @@ def self_test() -> int:
 """
     doc = parse_rakt(sample)
     assert not doc.errors, f"unexpected errors: {doc.errors}"
-    assert doc.title == "Release Readiness" and len(doc.blocks) == 7
+    assert doc.title == "Release Readiness" and len(doc.blocks) == 10
     jl = emit_jsonl(doc)
-    assert len(jl.splitlines()) == 7
+    parsed_lines = [json.loads(ln) for ln in jl.splitlines()]
+    kinds = {obj["kind"] for obj in parsed_lines}
+    assert {"heading", "stats", "lines", "columns", "card", "list", "timeline", "table", "field", "callout", "progress", "buttons"} <= kinds
     bl = emit_blood(doc, "release_ui")
     assert "namespace release_ui" in bl
     assert "u.hero_textured(" in bl
-    assert "u.table(" in bl
-    assert "u.form(" in bl and "f.email(" in bl
+    assert "u.sparkline(\"Hourly Throughput\"" in bl
+    assert "u.grid_auto(2, 240.0, 12.0, 2)" in bl
+    assert "u.kv(\"08:00\", \"Checks green\")" in bl
+    assert "f.values(vals, on_edit) { b =>" in bl
+    assert "b.email(\"email\", \"Email\", raktui.F.req())" in bl
     assert "u.callout(.Good," in bl
-    print("rakt_dsl.py self-test: ok (7 blocks incl. hero/table/form -> JSONL & scoped Ui<Msg>/Form<Msg> Blood)")
+    print("rakt_dsl.py self-test: ok (10 blocks incl. lines/kanban/timeline/form -> JSONL & Scoped Blood)")
     return 0
 
 
