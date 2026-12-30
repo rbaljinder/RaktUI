@@ -1,0 +1,460 @@
+/// Interactive Side-by-Side & Unified Diff / Merge Viewer with native LCS line diffing,
+/// collapsible unchanged context runs, per-hunk Accept New / Keep Old merge resolution,
+/// and `MergeDiffState.resolved_text()`.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum MergeLineKind {
+    Context
+    Added
+    Removed
+}
+
+/// One line inside a computed merge diff.
+@derive(Eq, Show)
+pub struct MergeDiffLine {
+    pub kind: MergeLineKind
+    pub old_no: Option<u64> = .None
+    pub new_no: Option<u64> = .None
+    pub text: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum MergeDecision {
+    Undecided
+    AcceptNew
+    KeepOld
+}
+
+@derive(Copy, Eq, Show)
+pub enum MergeDiffMode {
+    Split
+    Unified
+}
+
+/// A contiguous group of either unchanged context lines or a single mergeable change hunk.
+pub struct MergeDiffHunk {
+    pub id: u64 = 0
+    pub is_change: bool = false
+    pub old_start: u64 = 1
+    pub new_start: u64 = 1
+    pub lines: Vec<MergeDiffLine> = []
+    pub decision: MergeDecision = .Undecided
+    pub expanded: bool = false
+}
+
+/// Events emitted by `merge_diff_viewer`.
+@derive(Show)
+pub enum MergeDiffEvent {
+    SetMode(MergeDiffMode)
+    Decide { hunk_id: u64, decision: MergeDecision }
+    AcceptAll
+    KeepAll
+    ToggleExpand(u64)
+}
+
+/// Configuration for `merge_diff_viewer`.
+pub struct MergeDiffSpec {
+    pub title: str = "Diff Review"
+    pub allow_merge: bool = true
+    pub show_toolbar: bool = true
+    pub show_line_numbers: bool = true
+}
+
+/// Owned interactive diff & merge review state.
+pub struct MergeDiffState {
+    pub old_label: str = "Original"
+    pub new_label: str = "Modified"
+    pub hunks: Vec<MergeDiffHunk> = []
+    pub mode: MergeDiffMode = .Split
+    pub added_count: u64 = 0
+    pub removed_count: u64 = 0
+}
+
+fn split_lines_nonempty(s: str) -> Vec<str> {
+    if s.len() == 0 { return [] }
+    s.split("\n")
+}
+
+/// Computes an exact line-by-line LCS diff between `old_text` and `new_text`.
+pub fn compute_merge_diff(old_text: str, new_text: str) -> Vec<MergeDiffLine> {
+    let a = split_lines_nonempty(old_text)
+    let b = split_lines_nonempty(new_text)
+    let m = a.len()
+    let n = b.len()
+    let cols = n + 1
+
+    // Bottom-up LCS length table dp[i * cols + j] = LCS(a[i..], b[j..]).
+    let dp: Vec<u32> = [0u32 for _ in 0..((m + 1) * cols)]
+    let ii = m
+    while ii > 0 {
+        ii -= 1
+        let jj = n
+        while jj > 0 {
+            jj -= 1
+            if a[ii] == b[jj] {
+                dp[ii * cols + jj] = dp[(ii + 1) * cols + (jj + 1)] + 1u32
+            } else {
+                let down = dp[(ii + 1) * cols + jj]
+                let right = dp[ii * cols + (jj + 1)]
+                dp[ii * cols + jj] = if down >= right { down } else { right }
+            }
+        }
+    }
+
+    let out: Vec<MergeDiffLine> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < m && j < n {
+        if a[i] == b[j] {
+            out.push(MergeDiffLine { kind: .Context, old_no: .Some(i + 1), new_no: .Some(j + 1), text: a[i].clone() })
+            i += 1
+            j += 1
+        } else if dp[(i + 1) * cols + j] >= dp[i * cols + (j + 1)] {
+            out.push(MergeDiffLine { kind: .Removed, old_no: .Some(i + 1), new_no: .None, text: a[i].clone() })
+            i += 1
+        } else {
+            out.push(MergeDiffLine { kind: .Added, old_no: .None, new_no: .Some(j + 1), text: b[j].clone() })
+            j += 1
+        }
+    }
+    while i < m {
+        out.push(MergeDiffLine { kind: .Removed, old_no: .Some(i + 1), new_no: .None, text: a[i].clone() })
+        i += 1
+    }
+    while j < n {
+        out.push(MergeDiffLine { kind: .Added, old_no: .None, new_no: .Some(j + 1), text: b[j].clone() })
+        j += 1
+    }
+    out
+}
+
+/// Groups raw `MergeDiffLine`s into alternating unchanged context hunks and mergeable change hunks.
+pub fn group_merge_hunks(lines: Vec<MergeDiffLine>) -> Vec<MergeDiffHunk> {
+    let hunks: Vec<MergeDiffHunk> = []
+    let i: u64 = 0
+    let next_id: u64 = 1
+    while i < lines.len() {
+        let is_chg = lines[i].kind != .Context
+        let old_s: Option<u64> = .None
+        let new_s: Option<u64> = .None
+        let group: Vec<MergeDiffLine> = []
+        while i < lines.len() && (lines[i].kind != .Context) == is_chg {
+            if old_s is .None && lines[i].old_no is .Some(n) { old_s = .Some(n) }
+            if new_s is .None && lines[i].new_no is .Some(n) { new_s = .Some(n) }
+            group.push(lines[i].clone())
+            i += 1
+        }
+        hunks.push(MergeDiffHunk {
+            id: next_id
+            is_change: is_chg
+            old_start: old_s ?? 1
+            new_start: new_s ?? 1
+            lines: move group
+            decision: .Undecided
+            expanded: false
+        })
+        next_id += 1
+    }
+    hunks
+}
+
+/// Builds a `MergeDiffState` comparing `old_text` and `new_text`.
+pub fn MergeDiffState.compare(old_label: str, new_label: str, old_text: str, new_text: str) -> MergeDiffState {
+    let raw = compute_merge_diff(old_text, new_text)
+    let added: u64 = 0
+    let removed: u64 = 0
+    for i in 0..raw.len() {
+        if raw[i].kind == .Added { added += 1 }
+        if raw[i].kind == .Removed { removed += 1 }
+    }
+    MergeDiffState {
+        old_label: old_label.clone()
+        new_label: new_label.clone()
+        hunks: group_merge_hunks(raw)
+        mode: .Split
+        added_count: added
+        removed_count: removed
+    }
+}
+
+/// Total number of mergeable change hunks.
+pub fn MergeDiffState.change_hunk_count(s: MergeDiffState) -> u64 {
+    let c: u64 = 0
+    for i in 0..s.hunks.len() { if s.hunks[i].is_change { c += 1 } }
+    c
+}
+
+/// Number of change hunks that have an explicit `AcceptNew` or `KeepOld` decision.
+pub fn MergeDiffState.resolved_hunk_count(s: MergeDiffState) -> u64 {
+    let c: u64 = 0
+    for i in 0..s.hunks.len() {
+        if s.hunks[i].is_change && s.hunks[i].decision != .Undecided { c += 1 }
+    }
+    c
+}
+
+/// Reconstructs the merged text according to per-hunk decisions (`KeepOld` restores removed lines;
+/// `AcceptNew` or `Undecided` applies added lines).
+pub fn MergeDiffState.resolved_text(s: MergeDiffState) -> str {
+    let out: Vec<str> = []
+    for hi in 0..s.hunks.len() {
+        let h = s.hunks[hi]
+        if !h.is_change {
+            for li in 0..h.lines.len() { out.push(h.lines[li].text.clone()) }
+        } else if h.decision == .KeepOld {
+            for li in 0..h.lines.len() {
+                if h.lines[li].kind == .Removed { out.push(h.lines[li].text.clone()) }
+            }
+        } else {
+            for li in 0..h.lines.len() {
+                if h.lines[li].kind == .Added { out.push(h.lines[li].text.clone()) }
+            }
+        }
+    }
+    let joined = ""
+    for i in 0..out.len() {
+        if i > 0 { joined = "${joined}\n${out[i]}" } else { joined = out[i].clone() }
+    }
+    joined
+}
+
+/// Applies a `MergeDiffEvent` to `s`. Returns `true` if state changed.
+pub fn MergeDiffState.take(mut s: MergeDiffState, ev: MergeDiffEvent) -> bool {
+    match ev {
+        .SetMode(m) => { s.mode = m; true }
+        .Decide { hunk_id, decision } => {
+            for i in 0..s.hunks.len() {
+                if s.hunks[i].id == hunk_id {
+                    s.hunks[i].decision = decision
+                    return true
+                }
+            }
+            false
+        }
+        .AcceptAll => {
+            for i in 0..s.hunks.len() {
+                if s.hunks[i].is_change { s.hunks[i].decision = .AcceptNew }
+            }
+            true
+        }
+        .KeepAll => {
+            for i in 0..s.hunks.len() {
+                if s.hunks[i].is_change { s.hunks[i].decision = .KeepOld }
+            }
+            true
+        }
+        .ToggleExpand(hunk_id) => {
+            for i in 0..s.hunks.len() {
+                if s.hunks[i].id == hunk_id {
+                    s.hunks[i].expanded = !s.hunks[i].expanded
+                    return true
+                }
+            }
+            false
+        }
+    }
+}
+
+fn fmt_merge_lno(n: Option<u64>) -> str {
+    match n { .Some(v) => "$v", .None => "" }
+}
+
+/// Renders an interactive Side-by-Side or Unified diff and merge review surface.
+pub fn merge_diff_viewer<Msg: std.Clone>(
+    mut v: ui.View<Msg>,
+    t: Theme,
+    key: str,
+    state: MergeDiffState,
+    spec: MergeDiffSpec,
+    send: |MergeDiffEvent| -> Msg
+) {
+    let card_s = v.style(ui.Style { bg: .Some(t.surface()), border_w: 1.0, border: .Some(t.line()), radius: 12.0 })
+    let outer = v.open_col(key, ui.Box { style: card_s, w: .Fill, h: .Hug, pad: ui.Insets.all(14.0), gap: 10.0 })
+    defer v.end(move outer)
+
+    // Header / toolbar
+    if spec.show_toolbar {
+        let tb = v.open_row("tb", ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 8.0 })
+        let left = v.open_row("tl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+        words(mut v, t, "title", spec.title, WordsSpec { size: .Sm, weight: .Semibold })
+        badge(mut v, t, "add_b", "+${state.added_count}", BadgeSpec { tone: .Good })
+        badge(mut v, t, "rem_b", "-${state.removed_count}", BadgeSpec { tone: .Critical })
+        let total_h = state.change_hunk_count()
+        let res_h = state.resolved_hunk_count()
+        if spec.allow_merge && total_h > 0 {
+            badge(mut v, t, "res_b", "$res_h/$total_h resolved", BadgeSpec { tone: if res_h == total_h { .Good } else { .Info } })
+        }
+        v.end(move left)
+
+        let right = v.open_row("tr", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 6.0 })
+        button(mut v, t, "split", "Split", ButtonSpec { size: .Xs, variant: if state.mode == .Split { .Primary } else { .Outline }, leading: icons.COLUMNS }, send(.SetMode(.Split)))
+        button(mut v, t, "uni", "Unified", ButtonSpec { size: .Xs, variant: if state.mode == .Unified { .Primary } else { .Outline }, leading: icons.LIST }, send(.SetMode(.Unified)))
+        if spec.allow_merge && total_h > 0 {
+            button(mut v, t, "acc_all", "Accept All", ButtonSpec { size: .Xs, variant: .Soft, leading: icons.CHECK }, send(.AcceptAll))
+            button(mut v, t, "keep_all", "Keep All", ButtonSpec { size: .Xs, variant: .Ghost }, send(.KeepAll))
+        }
+        v.end(move right)
+        v.end(move tb)
+    }
+
+    // Column headers in Split mode
+    let frame_s = v.style(ui.Style { bg: .Some(t.ground()), border_w: 1.0, border: .Some(t.line()), radius: 8.0, clip_children: true })
+    let body = v.open_col("body", ui.Box { style: frame_s, w: .Fill, h: .Hug, gap: 0.0 })
+    if state.mode == .Split {
+        let ch_s = v.style(ui.Style { bg: .Some(t.raised()), border_w: 1.0, border: .Some(t.line()) })
+        let ch = v.open_row("cols", ui.Box { style: ch_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 6.0), gap: 12.0 })
+        let lh = v.open_row("lh", ui.Box { w: .Fill, h: .Hug })
+        words(mut v, t, "ol", state.old_label, WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted, face: .Mono })
+        v.end(move lh)
+        let rh = v.open_row("rh", ui.Box { w: .Fill, h: .Hug })
+        words(mut v, t, "nl", state.new_label, WordsSpec { size: .Xs, weight: .Semibold, ink: .Muted, face: .Mono })
+        v.end(move rh)
+        v.end(move ch)
+    }
+
+    // Render each hunk
+    for hi in 0..state.hunks.len() {
+        let h = state.hunks[hi]
+        if !h.is_change {
+            let n = h.lines.len()
+            if !h.expanded && n > 6 {
+                for li in 0u64..2 {
+                    draw_merge_context_row(mut v, t, "c_${hi}_t_$li", h.lines[li], state.mode, spec.show_line_numbers)
+                }
+                let hidden = n - 4
+                let exp_s = v.style(ui.Style { bg: .Some(t.raised()) })
+                let eg = v.open_row("exp_$hi", ui.Box { style: exp_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 4.0), align: .Center, justify: .Center })
+                button(mut v, t, "eb", "Expand $hidden unchanged lines", ButtonSpec { size: .Xs, variant: .Ghost, leading: icons.PLUS }, send(.ToggleExpand(h.id)))
+                v.end(move eg)
+                for li in (n - 2)..n {
+                    draw_merge_context_row(mut v, t, "c_${hi}_b_$li", h.lines[li], state.mode, spec.show_line_numbers)
+                }
+            } else {
+                for li in 0..n {
+                    draw_merge_context_row(mut v, t, "c_${hi}_$li", h.lines[li], state.mode, spec.show_line_numbers)
+                }
+            }
+        } else {
+            // Change hunk header + merge controls
+            let hh_s = v.style(ui.Style { bg: .Some(t.raised()), border_w: 1.0, border: .Some(t.line()) })
+            let hh = v.open_row("hh_$hi", ui.Box { style: hh_s, w: .Fill, h: .Hug, pad: ui.Insets.xy(10.0, 5.0), align: .Center, justify: .SpaceBetween, gap: 8.0 })
+            let hl = v.open_row("hl", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: 8.0 })
+            words(mut v, t, "rng", "@@ -${h.old_start} +${h.new_start} @@", WordsSpec { size: .Xs, face: .Mono, ink: .Muted })
+            match h.decision {
+                .AcceptNew => badge(mut v, t, "st", "Accepted New", BadgeSpec { tone: .Good, dot: true })
+                .KeepOld => badge(mut v, t, "st", "Kept Original", BadgeSpec { tone: .Warning, dot: true })
+                .Undecided => badge(mut v, t, "st", "Pending", BadgeSpec { tone: .Neutral })
+            }
+            v.end(move hl)
+            if spec.allow_merge {
+                let hr = v.open_row("hr", ui.Box { w: .Hug, h: .Hug, gap: 4.0 })
+                button(mut v, t, "ko", "Keep Old", ButtonSpec { size: .Xs, variant: if h.decision == .KeepOld { .Primary } else { .Outline } }, send(.Decide { hunk_id: h.id, decision: .KeepOld }))
+                button(mut v, t, "an", "Accept New", ButtonSpec { size: .Xs, variant: if h.decision == .AcceptNew { .Primary } else { .Soft }, leading: icons.CHECK }, send(.Decide { hunk_id: h.id, decision: .AcceptNew }))
+                v.end(move hr)
+            }
+            v.end(move hh)
+
+            if state.mode == .Unified {
+                for li in 0..h.lines.len() {
+                    draw_merge_unified_row(mut v, t, "u_${hi}_$li", h.lines[li], h.decision, spec.show_line_numbers)
+                }
+            } else {
+                // Pair Removed lines (left) with Added lines (right) side-by-side
+                let rems: Vec<MergeDiffLine> = []
+                let adds: Vec<MergeDiffLine> = []
+                for li in 0..h.lines.len() {
+                    if h.lines[li].kind == .Removed { rems.push(h.lines[li].clone()) }
+                    if h.lines[li].kind == .Added { adds.push(h.lines[li].clone()) }
+                }
+                let rows = std.num.max(rems.len(), adds.len())
+                for ri in 0..rows {
+                    let left_l: Option<MergeDiffLine> = if ri < rems.len() { .Some(rems[ri].clone()) } else { .None }
+                    let right_l: Option<MergeDiffLine> = if ri < adds.len() { .Some(adds[ri].clone()) } else { .None }
+                    draw_merge_split_row(mut v, t, "sp_${hi}_$ri", left_l, right_l, h.decision, spec.show_line_numbers)
+                }
+            }
+        }
+    }
+    v.end(move body)
+}
+
+fn draw_merge_context_row<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, line: MergeDiffLine, mode: MergeDiffMode, show_lno: bool) {
+    if mode == .Split {
+        let rg = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
+        draw_merge_split_cell(mut v, t, "l", .Some(line.clone()), true, false, show_lno)
+        draw_merge_split_cell(mut v, t, "r", .Some(line.clone()), false, false, show_lno)
+        v.end(move rg)
+    } else {
+        draw_merge_unified_row(mut v, t, key, line, .Undecided, show_lno)
+    }
+}
+
+fn draw_merge_split_row<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, left: Option<MergeDiffLine>, right: Option<MergeDiffLine>, dec: MergeDecision, show_lno: bool) {
+    let rg = v.open_row(key, ui.Box { w: .Fill, h: .Hug, gap: 1.0 })
+    let dim_left = dec == .AcceptNew
+    let dim_right = dec == .KeepOld
+    draw_merge_split_cell(mut v, t, "l", left, true, dim_left, show_lno)
+    draw_merge_split_cell(mut v, t, "r", right, false, dim_right, show_lno)
+    v.end(move rg)
+}
+
+fn draw_merge_split_cell<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, opt: Option<MergeDiffLine>, is_left: bool, dimmed: bool, show_lno: bool) {
+    let (bg, marker, lno, text, ink) = match opt {
+        .None => (t.raised(), " ", "", "", Ink.Muted)
+        .Some(l) => match l.kind {
+            .Removed => (if dimmed { t.ground() } else { t.tone(.Critical).soft }, "-", fmt_merge_lno(l.old_no), l.text.clone(), if dimmed { Ink.Muted } else { Ink.Default })
+            .Added => (if dimmed { t.ground() } else { t.tone(.Good).soft }, "+", fmt_merge_lno(l.new_no), l.text.clone(), if dimmed { Ink.Muted } else { Ink.Default })
+            .Context => (t.ground(), " ", fmt_merge_lno(if is_left { l.old_no } else { l.new_no }), l.text.clone(), Ink.Secondary)
+        }
+    }
+    let cs = v.style(ui.Style { bg: .Some(bg) })
+    let cg = v.open_row(key, ui.Box { style: cs, w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 3.0), gap: 6.0, align: .Center })
+    if show_lno {
+        let ng = v.open_row("no", ui.Box { w: .Fixed { pt: 26.0 }, h: .Hug, justify: .End })
+        words(mut v, t, "n", lno, WordsSpec { size: .Xxs, face: .Tabular, ink: .Muted })
+        v.end(move ng)
+    }
+    let mg = v.open_row("mk", ui.Box { w: .Fixed { pt: 12.0 }, h: .Hug, justify: .Center })
+    words(mut v, t, "m", marker, WordsSpec { size: .Xs, face: .Mono, weight: .Semibold, ink })
+    v.end(move mg)
+    words(mut v, t, "tx", if text.len() > 0 { text } else { " " }, WordsSpec { size: .Xs, face: .Mono, ink, fit: .Wrap })
+    v.end(move cg)
+}
+
+fn draw_merge_unified_row<Msg>(mut v: ui.View<Msg>, t: Theme, key: str, l: MergeDiffLine, dec: MergeDecision, show_lno: bool) {
+    let dimmed = (l.kind == .Removed && dec == .AcceptNew) || (l.kind == .Added && dec == .KeepOld)
+    let (bg, marker, ink) = match l.kind {
+        .Removed => (if dimmed { t.ground() } else { t.tone(.Critical).soft }, "-", if dimmed { Ink.Muted } else { Ink.Default })
+        .Added => (if dimmed { t.ground() } else { t.tone(.Good).soft }, "+", if dimmed { Ink.Muted } else { Ink.Default })
+        .Context => (t.ground(), " ", Ink.Secondary)
+    }
+    let rs = v.style(ui.Style { bg: .Some(bg) })
+    let rg = v.open_row(key, ui.Box { style: rs, w: .Fill, h: .Hug, pad: ui.Insets.xy(8.0, 3.0), gap: 6.0, align: .Center })
+    if show_lno {
+        let g1 = v.open_row("o", ui.Box { w: .Fixed { pt: 26.0 }, h: .Hug, justify: .End })
+        words(mut v, t, "on", fmt_merge_lno(l.old_no), WordsSpec { size: .Xxs, face: .Tabular, ink: .Muted })
+        v.end(move g1)
+        let g2 = v.open_row("n", ui.Box { w: .Fixed { pt: 26.0 }, h: .Hug, justify: .End })
+        words(mut v, t, "nn", fmt_merge_lno(l.new_no), WordsSpec { size: .Xxs, face: .Tabular, ink: .Muted })
+        v.end(move g2)
+    }
+    let mg = v.open_row("mk", ui.Box { w: .Fixed { pt: 12.0 }, h: .Hug, justify: .Center })
+    words(mut v, t, "m", marker, WordsSpec { size: .Xs, face: .Mono, weight: .Semibold, ink })
+    v.end(move mg)
+    words(mut v, t, "tx", if l.text.len() > 0 { l.text } else { " " }, WordsSpec { size: .Xs, face: .Mono, ink, fit: .Wrap })
+    v.end(move rg)
+}
+
+/// Scoped DSL wrapper for `merge_diff_viewer`.
+pub fn Ui.merge_diff<Msg: std.Clone>(
+    mut u: Ui<Msg>,
+    state: MergeDiffState,
+    on_ev: |MergeDiffEvent| -> Msg,
+    title: str = "Diff Review",
+    allow_merge: bool = true,
+    key: str = ""
+) {
+    let k = u.key(key)
+    merge_diff_viewer(mut u.v, u.t, k, state, MergeDiffSpec { title: title.clone(), allow_merge }, on_ev)
+}
