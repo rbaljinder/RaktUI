@@ -11,9 +11,18 @@ pub struct State {
     grid: raktui.RangeGridState = raktui.RangeGridState {}
     past: raktui.History<u64> = three_nurses()
     clock: u64 = 0
+    diff: raktui.MergeDiffState = sample_diff()
 }
 
 fn three_nurses() -> raktui.History<u64> { raktui.History.new(3) }
+
+fn sample_diff() -> raktui.MergeDiffState {
+    let before = "namespace dispatch.sync\n\npub struct RelayConfig {\n    pub endpoint: str = \"http://localhost:8787\"\n    pub timeout_ms: u64 = 5000\n    pub retries: u64 = 2\n    pub batch_size: u64 = 16\n}\n\npub fn sync_status(cfg: RelayConfig) -> str {\n    \"polling\"\n}\n\npub fn validate(cfg: RelayConfig) -> bool {\n    cfg.timeout_ms > 0\n}"
+    let after = "namespace dispatch.sync\n\npub struct RelayConfig {\n    pub endpoint: str = \"https://relay.raktui.dev\"\n    pub timeout_ms: u64 = 2500\n    pub retries: u64 = 5\n    pub batch_size: u64 = 64\n    pub compression: bool = true\n}\n\npub fn sync_status(cfg: RelayConfig) -> str {\n    \"streaming\"\n}\n\npub fn validate(cfg: RelayConfig) -> bool {\n    cfg.timeout_ms > 0 && cfg.batch_size > 0\n}"
+    let st = raktui.MergeDiffState.compare("main: relay.blood", "feat/stream: relay.blood", before, after)
+    let _ = st.take(.Decide { hunk_id: 2, decision: .AcceptNew })
+    st
+}
 
 @derive(Show)
 pub enum Msg {
@@ -23,9 +32,10 @@ pub enum Msg {
     Grid(raktui.RangeEvent)
     Step { by: u64, up: bool }
     Undo(raktui.UndoEvent)
+    Diff(raktui.MergeDiffEvent)
 }
 
-pub fn stories() -> Vec<bloodpanel.Story> { [grid_story(), lines_story(), pairs_story(), code_story(), json_story(), undo_story()] }
+pub fn stories() -> Vec<bloodpanel.Story> { [grid_story(), diff_story(), lines_story(), pairs_story(), code_story(), json_story(), undo_story()] }
 
 const QUERY: str = "SELECT name, place, booked\nFROM drives\nWHERE stage = 'Open'\nORDER BY booked DESC;"
 const RULES: str = "{\n  \"van\": { \"chairs\": 4, \"driver\": true },\n  \"doors\": [\"front\", \"side\"],\n  \"open\": \"08:00\"\n}"
@@ -141,6 +151,7 @@ pub fn on(mut s: State, mut t: raktui.Theme, mut now: bloodpanel.Values, msg: Ms
             .Redo => s.past.redo()
             .Clear => s.past.clear()
         }
+        .Diff(ev) => { let _ = s.diff.take(ev.clone()) }
     }
 }
 
@@ -156,6 +167,14 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
                 s.grid.clone()
             }
             raktui.range_grid(mut v, t, "gifts", sheet(s, rich), st, grid_spec(now)) { move ev => .Grid(move ev) }
+        }
+        "editors/diff-viewer" => showcase.middle(mut v, 900.0) { v =>
+            let st = if now.on("unified") && s.diff.mode != .Unified {
+                raktui.MergeDiffState { mode: .Unified, ..s.diff.clone() }
+            } else {
+                s.diff.clone()
+            }
+            raktui.merge_diff_viewer(mut v, t, "diff", st, raktui.MergeDiffSpec { title: "relay.blood", allow_merge: now.on("merge"), show_line_numbers: now.on("line_numbers") }) { ev => .Diff(ev.clone()) }
         }
         "editors/line-items" => showcase.middle(mut v, 800.0) { v =>
             let extras: Vec<raktui.LineExtra> = if now.on("discount") { [raktui.LineExtra { label: "Charity rate", amount: 0.0 - 45.0 }] } else { [] }
@@ -326,3 +345,24 @@ fn undo_story() -> bloodpanel.Story {
         notes: "Change the number of nurses, then go back. Changes that follow each other quickly and say the same become one."
     }
 }
+
+fn diff_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "editors/diff-viewer"
+        title: "Diff and merge viewer"
+        about: "Side-by-side and unified LCS diff review with collapsible context and per-hunk merge resolution."
+        w: 940.0
+        h: 640.0
+        controls: [bloodpanel.toggle("unified", false), bloodpanel.toggle("merge", true), bloodpanel.toggle("line_numbers", true)]
+        source: """
+            let diff = raktui.MergeDiffState.compare("main: relay.blood", "feat/stream: relay.blood", before, after)
+            raktui.merge_diff_viewer(mut v, t, "diff", diff, raktui.MergeDiffSpec {
+                title: "relay.blood"
+                allow_merge: {merge}
+                show_line_numbers: {line_numbers}
+            }) { ev => .Diff(ev.clone()) }
+            """
+        notes: "Switch between Split and Unified views, expand collapsed context runs, and resolve each hunk independently with Keep Old or Accept New. Call `diff.resolved_text()` to obtain the final merged text."
+    }
+}
+

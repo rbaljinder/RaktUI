@@ -1,0 +1,57 @@
+/// Tests for the Interactive Side-by-Side & Unified Diff / Merge Viewer (`raktui/diff_viewer.blood`).
+namespace raktui.diff_viewer_tests
+
+const OLD_SRC: str = "fn connect(host: str) -> Config {\n    let timeout = 30\n    let retries = 2\n    let tls = false\n    Config { host, timeout, retries, tls }\n}"
+const NEW_SRC: str = "fn connect(host: str) -> Config {\n    let timeout = 15\n    let retries = 5\n    let tls = true\n    let keepalive = true\n    Config { host, timeout, retries, tls }\n}"
+
+test "compute_merge_diff produces exact LCS line diff and MergeDiffState resolves per-hunk merge decisions" {
+    let st = raktui.MergeDiffState.compare("before/config.blood", "after/config.blood", OLD_SRC, NEW_SRC)
+    assert st.added_count == 4
+    assert st.removed_count == 3
+    assert st.change_hunk_count() == 1
+    assert st.resolved_hunk_count() == 0
+
+    // Default / AcceptNew resolves to NEW_SRC
+    assert st.resolved_text() == NEW_SRC
+
+    // KeepOld restores OLD_SRC losslessly
+    assert st.take(.KeepAll)
+    assert st.resolved_hunk_count() == 1
+    assert st.resolved_text() == OLD_SRC
+
+    // AcceptAll switches back to NEW_SRC
+    assert st.take(.AcceptAll)
+    assert st.resolved_text() == NEW_SRC
+}
+
+test "MergeDiffState collapses and expands large unchanged context runs" {
+    let old_l = "a\nb\nc\nd\ne\nf\ng\nh\nold_end"
+    let new_l = "a\nb\nc\nd\ne\nf\ng\nh\nnew_end"
+    let st = raktui.MergeDiffState.compare("before", "after", old_l, new_l)
+    assert st.hunks.len() == 2
+    assert !st.hunks[0].is_change && st.hunks[0].lines.len() == 8 && !st.hunks[0].expanded
+    assert st.take(.ToggleExpand(st.hunks[0].id))
+    assert st.hunks[0].expanded
+}
+
+test "merge_diff_viewer renders headlessly in both Split and Unified modes" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let st = raktui.MergeDiffState.compare("before.blood", "after.blood", OLD_SRC, NEW_SRC)
+        let sc = ui.Scene.open<raktui.MergeDiffEvent>(512u64, 960.0, 640.0)
+        sc.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+
+        let _ = sc.step_with(st, mut sh, ui.OutlineText {}, { s, mut v =>
+            raktui.merge_diff_viewer(mut v, t, "diff", s, raktui.MergeDiffSpec { title: "config.blood" }) { ev => ev.clone() }
+        })
+        assert sc.node_count() > 50
+
+        let _ = st.take(.SetMode(.Unified))
+        sc.invalidate()
+        let _ = sc.step_with(st, mut sh, ui.OutlineText {}, { s, mut v =>
+            raktui.merge_diff_viewer(mut v, t, "diff", s, raktui.MergeDiffSpec { title: "config.blood" }) { ev => ev.clone() }
+        })
+        assert sc.node_count() > 40
+    }
+}
