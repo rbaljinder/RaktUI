@@ -1,0 +1,200 @@
+/// HTTP SSR response helpers, full-vs-partial fragment negotiation (`X-Rakt-Partial` / `HX-Request`),
+/// query & form decoding, and zero-server Static Site Generation (`StaticSite`).
+namespace raktui.ssr
+
+/// Returns `true` when the browser runtime (or HTMX) requested a partial HTML fragment swap
+/// instead of a full `<!DOCTYPE html>` document.
+pub fn is_partial(req: http.Request) -> bool {
+    if req.header("X-Rakt-Partial") is .Some(v) && v.len() > 0 { return true }
+    if req.header("HX-Request") is .Some(v) && v == "true" { return true }
+    false
+}
+
+/// Returns an HTML response (`text/html; charset=utf-8`) with `Vary: X-Rakt-Partial`.
+pub fn respond_html(status: u16, move body: html.Html, extra_headers: str = "") -> http.Response {
+    let hdrs = "Vary: X-Rakt-Partial\r\n"
+    if extra_headers.len() > 0 { hdrs.push(extra_headers) }
+    http.Response {
+        status,
+        content_type: "text/html; charset=utf-8",
+        headers: hdrs,
+        body: .Text(body.into_str()),
+    }
+}
+
+/// Returns a partial HTML fragment response (`200 OK`, `Cache-Control: no-store`).
+pub fn respond_fragment(move body: html.Html, status: u16 = 200, extra_headers: str = "") -> http.Response {
+    let hdrs = "Vary: X-Rakt-Partial\r\nCache-Control: no-store\r\n"
+    if extra_headers.len() > 0 { hdrs.push(extra_headers) }
+    http.Response {
+        status,
+        content_type: "text/html; charset=utf-8",
+        headers: hdrs,
+        body: .Text(body.into_str()),
+    }
+}
+
+/// Content-negotiated SSR response: returns `fragment` alone on partial requests,
+/// or wraps `fragment` inside `wrap_full` + `document(head, css, ...)` on full browser/crawler loads.
+pub fn respond_page(
+    req: http.Request,
+    head: PageHead,
+    inline_css: html.Css,
+    fragment: html.Html,
+    wrap_full: (html.Html) -> html.Html,
+    live: bool = true,
+) -> http.Response {
+    if is_partial(req) {
+        return respond_fragment(fragment.clone())
+    }
+    let full_body = wrap_full(fragment)
+    respond_html(200u16, document(head, inline_css, full_body, live))
+}
+
+/// Returns a CSS stylesheet response (`text/css; charset=utf-8`).
+pub fn respond_css(css: html.Css, max_age_s: u64 = 300) -> http.Response {
+    http.Response {
+        status: 200u16,
+        content_type: "text/css; charset=utf-8",
+        headers: "Cache-Control: public, max-age=$max_age_s\r\n",
+        body: .Text(css.as_str().to_owned()),
+    }
+}
+
+/// Returns an XML response (`application/xml; charset=utf-8`) for sitemaps and RSS feeds.
+pub fn respond_xml(status: u16, body: str) -> http.Response {
+    http.Response {
+        status,
+        content_type: "application/xml; charset=utf-8",
+        headers: "",
+        body: .Text(body.clone()),
+    }
+}
+
+/// Returns a plain-text response (`text/plain; charset=utf-8`), e.g. `robots.txt`.
+pub fn respond_text(status: u16, body: str) -> http.Response {
+    http.Response {
+        status,
+        content_type: "text/plain; charset=utf-8",
+        headers: "",
+        body: .Text(body.clone()),
+    }
+}
+
+/// Returns an HTTP redirect (`303 See Other` by default for POST-Redirect-GET).
+pub fn respond_redirect(location: str, status: u16 = 303u16) -> http.Response {
+    http.Response {
+        status,
+        content_type: "",
+        headers: "Location: $location\r\n",
+        body: .Empty,
+    }
+}
+
+fn bytes_to_str_lossy(raw: [u8]) -> str {
+    let out = ""
+    out.reserve(raw.len)
+    for i in 0..raw.len { out.push_byte(raw[i]) }
+    out
+}
+
+/// Decodes all `?key=value` query parameters on `req`.
+pub fn query_params(req: http.Request) -> Vec<(str, str)> {
+    let raw = bytes_to_str_lossy(req.query())
+    http.Form.parse(raw)
+}
+
+/// Returns the first decoded query parameter named `key`, or `None`.
+pub fn query_get(req: http.Request, key: str) -> Option<str> {
+    let pairs = query_params(req)
+    http.Form.get_cloned(pairs, key)
+}
+
+/// Decodes an `application/x-www-form-urlencoded` POST body on `req`.
+pub fn form_fields(req: http.Request) -> Vec<(str, str)> {
+    let raw = bytes_to_str_lossy(req.body_bytes())
+    http.Form.parse(raw)
+}
+
+/// Reads a single field value from decoded `form_fields`, returning `fallback` when absent.
+pub fn form_get(fields: Vec<(str, str)>, key: str, fallback: str = "") -> str {
+    match http.Form.get_cloned(fields, key) {
+        .Some(v) => v
+        .None => fallback.clone()
+    }
+}
+
+/// One generated file in a static site export (`path` relative to output directory).
+pub struct StaticFile {
+    pub path: str
+    pub content: str
+}
+
+/// Zero-server Static Site Generator (SSG) collector.
+/// Add pages (`"/"` -> `"index.html"`, `"/docs"` -> `"docs/index.html"`), stylesheets,
+/// `sitemap.xml`, `robots.txt`, and `rss.xml`, then call `write_to(out_dir)`.
+pub struct StaticSite {
+    pub base_url: str
+    pub files: Vec<StaticFile> = []
+    pub sitemap: Vec<SitemapEntry> = []
+}
+
+pub fn StaticSite.new(base_url: str) -> StaticSite {
+    StaticSite { base_url: base_url.clone() }
+}
+
+fn route_to_file_path(route: str) -> str {
+    let clean = route.trim()
+    if clean.len() == 0 || clean == "/" { return "index.html" }
+    let trimmed = if clean.starts_with("/") { clean[1..clean.len()].clone() } else { clean.clone() }
+    let no_trail = if trimmed.ends_with("/") { trimmed[0..trimmed.len() - 1].clone() } else { trimmed }
+    if no_trail.ends_with(".html") || no_trail.ends_with(".xml") || no_trail.ends_with(".txt") || no_trail.ends_with(".css") || no_trail.ends_with(".js") {
+        no_trail
+    } else {
+        "$no_trail/index.html"
+    }
+}
+
+/// Registers an SSR-rendered page at `route` and adds it to the site's `sitemap.xml`.
+pub fn StaticSite.add_page(mut site: StaticSite, route: str, doc: html.Html, priority: str = "0.8", changefreq: str = "weekly") {
+    let rel = route_to_file_path(route)
+    site.files.push(StaticFile { path: rel, content: doc.as_str().to_owned() })
+    let base = if site.base_url.ends_with("/") { site.base_url[0..site.base_url.len() - 1] } else { site.base_url }
+    let suffix = if route.starts_with("/") { route } else { "/$route" }
+    site.sitemap.push(SitemapEntry { loc: "$base$suffix", priority: priority.clone(), changefreq: changefreq.clone() })
+}
+
+/// Registers an arbitrary static text asset (e.g. `"styles.css"`, `"rss.xml"`).
+pub fn StaticSite.add_file(mut site: StaticSite, rel_path: str, content: str) {
+    site.files.push(StaticFile { path: rel_path.clone(), content: content.clone() })
+}
+
+fn parent_dir(path: str) -> Option<str> {
+    let last: i64 = -1
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { last = i.to_i64() }
+    }
+    if last > 0 { .Some(path[0..last.to_u64()].clone()) } else { .None }
+}
+
+/// Writes every registered page, asset, `sitemap.xml`, and `robots.txt` into `out_dir`.
+/// Returns the number of files written.
+pub fn StaticSite.write_to(site: StaticSite, out_dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(out_dir)?
+    let written: u64 = 0
+    for f in site.files {
+        let full = "$out_dir/${f.path}"
+        if parent_dir(full) is .Some(dir) {
+            std.sys.Fs.make_dir_all(dir)?
+        }
+        std.sys.write_text(full, f.content)?
+        written += 1
+    }
+    if !site.sitemap.is_empty() {
+        let base = if site.base_url.ends_with("/") { site.base_url[0..site.base_url.len() - 1] } else { site.base_url }
+        std.sys.write_text("$out_dir/sitemap.xml", sitemap_xml(site.sitemap))?
+        std.sys.write_text("$out_dir/robots.txt", robots_txt("$base/sitemap.xml"))?
+        written += 2
+    }
+    written
+}

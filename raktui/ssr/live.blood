@@ -1,0 +1,297 @@
+/// Progressive-enhancement hypermedia attributes, RaktUI WASM island mounting,
+/// and the ~3 KB zero-dependency browser runtime (`live_runtime_js`).
+///
+/// Pages remain 100% functional semantic HTML when JavaScript is disabled; when enabled,
+/// `[data-rkt-get]`, `[data-rkt-post]`, `[data-rkt-sse]`, `[data-rkt-dialog]`, and
+/// `[data-rkt-mode-toggle]` upgrade links, forms, live search, SSE patches, modals, and themes
+/// without a client-side framework bundle.
+namespace raktui.ssr
+
+/// How a returned HTML fragment replaces or updates the target element.
+@derive(Copy, Eq, Show)
+pub enum Swap {
+    Inner
+    Outer
+    BeforeEnd
+    AfterBegin
+    Delete
+}
+
+pub fn Swap.as_str(s: Swap) -> str {
+    match s {
+        .Inner => "inner"
+        .Outer => "outer"
+        .BeforeEnd => "beforeend"
+        .AfterBegin => "afterbegin"
+        .Delete => "delete"
+    }
+}
+
+/// When a RaktUI WASM island upgrades from its SEO-crawlable fallback HTML to a live canvas.
+@derive(Copy, Eq, Show)
+pub enum IslandLoad {
+    Visible
+    Click
+    Immediate
+}
+
+pub fn IslandLoad.as_str(m: IslandLoad) -> str {
+    match m {
+        .Visible => "visible"
+        .Click => "click"
+        .Immediate => "load"
+    }
+}
+
+/// Configuration for embedding a RaktUI GPU WASM widget inside a semantic SSR page.
+pub struct IslandSpec {
+    pub id: str
+    pub name: str
+    pub wasm_url: str
+    pub look: str = "lumen"
+    pub palette: str = "cobalt"
+    pub height_px: u64 = 360
+    pub load: IslandLoad = .Visible
+    pub caption: str = ""
+}
+
+/// Attaches a progressive GET partial-swap action to `attrs`.
+pub fn with_get(move attrs: html.Attrs, url: str, target: str, swap: Swap = .Inner, push_url: bool = false) -> html.Attrs {
+    let a = attrs.data("rkt-get", url).data("rkt-target", target).data("rkt-swap", swap.as_str())
+    if push_url { a.data("rkt-push-url", "true") } else { a }
+}
+
+/// Attaches a progressive POST partial-swap action to `attrs` (typically on `<form>` or `<button>`).
+pub fn with_post(move attrs: html.Attrs, url: str, target: str, swap: Swap = .Inner) -> html.Attrs {
+    attrs.data("rkt-post", url).data("rkt-target", target).data("rkt-swap", swap.as_str())
+}
+
+/// Attaches a debounced live-input GET query (`<input data-rkt-input-get="...">`) for instant search/filter.
+pub fn with_input_get(move attrs: html.Attrs, url: str, target: str, debounce_ms: u64 = 180) -> html.Attrs {
+    attrs.data("rkt-input-get", url).data("rkt-target", target).data("rkt-debounce", "$debounce_ms")
+}
+
+/// Attaches a Server-Sent Events stream (`http.sse_patch_elements` / `datastar-patch-elements` or `patch`).
+pub fn with_sse(move attrs: html.Attrs, url: str) -> html.Attrs {
+    attrs.data("rkt-sse", url)
+}
+
+/// Attaches a native `<dialog>` opener button trigger (`data-rkt-dialog="id"`).
+pub fn with_dialog_open(move attrs: html.Attrs, dialog_id: str) -> html.Attrs {
+    attrs.data("rkt-dialog", dialog_id)
+}
+
+/// Attaches an instant dark/light mode toggle trigger (`data-rkt-mode-toggle="1"`).
+pub fn with_mode_toggle(move attrs: html.Attrs) -> html.Attrs {
+    attrs.data("rkt-mode-toggle", "1")
+}
+
+/// Renders a semantic `<figure>` WASM island container with SEO-crawlable fallback markup inside.
+pub fn wasm_island(spec: IslandSpec, fallback: html.Html) -> html.Html {
+    let b = html.Buffer.new()
+    b.element_with("figure", { mut t =>
+        t.attr("id", spec.id)
+        t.attr("class", "rkt-island")
+        t.attr("data-rkt-island", spec.name)
+        t.attr("data-rkt-wasm", spec.wasm_url)
+        t.attr("data-rkt-look", spec.look)
+        t.attr("data-rkt-palette", spec.palette)
+        t.attr("data-rkt-load", spec.load.as_str())
+        t.attr("data-rkt-height", "${spec.height_px}")
+    }, { mut b =>
+        b.element_with("div", { mut t => t.attr("class", "rkt-island-head") }, { mut b =>
+            b.element("span", [("class", "rkt-badge rakt-island-badge rkt-tone-accent")], "WASM Island")
+            b.element("span", [], "${spec.name} · ${spec.look} · ${spec.load.as_str()}")
+            if spec.load is .Click {
+                b.element("button", [("type", "button"), ("class", "rkt-btn rkt-btn-sm"), ("data-rkt-boot-island", spec.id.clone())], "Launch Interactive Canvas")
+            }
+        })
+        b.element_with("div", { mut t => t.attr("class", "rkt-island-body") }, { mut b =>
+            b.html(fallback)
+        })
+        if spec.caption.len() > 0 {
+            b.element_with("figcaption", { mut t => t.attr("class", "rkt-subtle") }, { mut b =>
+                b.element("div", [("class", "rkt-island-head")], spec.caption)
+            })
+        }
+    })
+    b.finish()
+}
+
+/// Tiny zero-FOUC inline script placed in `<head>` to restore persisted dark/light mode before first paint.
+pub fn mode_init_js() -> html.Js {
+    html.Js.raw_trusted(r#"(function(){try{var m=localStorage.getItem('rkt-mode');if(m==='dark'||m==='light')document.documentElement.setAttribute('data-mode',m);}catch(e){}})();"#)
+}
+
+/// Tiny (~3 KB) zero-dependency progressive-enhancement runtime for partial HTML swaps,
+/// debounced live inputs, SSE fragment patching (`datastar-patch-elements` & `patch`),
+/// native `<dialog>` triggers, look stylesheet swaps, and dark/light mode toggling.
+pub fn live_runtime_js() -> html.Js {
+    html.Js.raw_trusted(LIVE_RUNTIME_JS.clone())
+}
+
+priv const LIVE_RUNTIME_JS: str = r#"(function(){
+  var timers = new WeakMap();
+  function applyHtml(targetSel, htmlText, swap) {
+    var tpl = document.createElement('template');
+    tpl.innerHTML = htmlText;
+    var oobs = tpl.content.querySelectorAll('[data-rkt-oob]');
+    oobs.forEach(function(node) {
+      var id = node.getAttribute('id');
+      var dest = id ? document.getElementById(id) : null;
+      node.removeAttribute('data-rkt-oob');
+      if (dest) dest.replaceWith(node);
+    });
+    if (!targetSel) return;
+    var el = document.querySelector(targetSel);
+    if (!el) return;
+    if (swap === 'outer') {
+      el.outerHTML = tpl.innerHTML;
+    } else if (swap === 'beforeend') {
+      el.insertAdjacentHTML('beforeend', tpl.innerHTML);
+    } else if (swap === 'afterbegin') {
+      el.insertAdjacentHTML('afterbegin', tpl.innerHTML);
+    } else if (swap === 'delete') {
+      el.remove();
+    } else {
+      el.innerHTML = tpl.innerHTML;
+    }
+  }
+  async function runSwap(url, opts, targetSel, swap, pushUrl, busyEl) {
+    if (busyEl) busyEl.classList.add('rkt-busy');
+    try {
+      var headers = Object.assign({ 'X-Rakt-Partial': '1' }, opts.headers || {});
+      var res = await fetch(url, Object.assign({}, opts, { headers: headers }));
+      var text = await res.text();
+      applyHtml(targetSel, text, swap || 'inner');
+      if (pushUrl && history && history.pushState) {
+        history.pushState({ rktTarget: targetSel, rktSwap: swap || 'inner' }, '', url);
+      }
+      var swapCss = res.headers.get('X-Rakt-Css');
+      if (swapCss) {
+        var link = document.getElementById('rkt-theme-link');
+        if (link) link.setAttribute('href', swapCss);
+      }
+    } catch (err) {
+      if (opts.method === 'GET' && pushUrl) window.location.assign(url);
+    } finally {
+      if (busyEl) busyEl.classList.remove('rkt-busy');
+    }
+  }
+  document.addEventListener('click', function(ev) {
+    var modeBtn = ev.target.closest('[data-rkt-mode-toggle]');
+    if (modeBtn) {
+      ev.preventDefault();
+      var root = document.documentElement;
+      var cur = root.getAttribute('data-mode');
+      if (!cur) cur = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      var next = cur === 'dark' ? 'light' : 'dark';
+      root.setAttribute('data-mode', next);
+      try { localStorage.setItem('rkt-mode', next); } catch (e) {}
+      modeBtn.setAttribute('aria-pressed', next === 'dark' ? 'true' : 'false');
+      return;
+    }
+    var dlgBtn = ev.target.closest('[data-rkt-dialog]');
+    if (dlgBtn) {
+      var dlg = document.getElementById(dlgBtn.getAttribute('data-rkt-dialog'));
+      if (dlg && typeof dlg.showModal === 'function') { ev.preventDefault(); dlg.showModal(); }
+      return;
+    }
+    var closeBtn = ev.target.closest('[data-rkt-close]');
+    if (closeBtn) {
+      var openDlg = closeBtn.closest('dialog');
+      if (openDlg && typeof openDlg.close === 'function') { ev.preventDefault(); openDlg.close(); }
+      return;
+    }
+    var getEl = ev.target.closest('[data-rkt-get]');
+    if (getEl && !ev.metaKey && !ev.ctrlKey && !ev.shiftKey && !ev.altKey) {
+      ev.preventDefault();
+      runSwap(
+        getEl.getAttribute('data-rkt-get'),
+        { method: 'GET' },
+        getEl.getAttribute('data-rkt-target'),
+        getEl.getAttribute('data-rkt-swap') || 'inner',
+        getEl.getAttribute('data-rkt-push-url') === 'true',
+        document.querySelector(getEl.getAttribute('data-rkt-target') || 'body')
+      );
+      return;
+    }
+    var postBtn = ev.target.closest('button[data-rkt-post]');
+    if (postBtn) {
+      ev.preventDefault();
+      runSwap(
+        postBtn.getAttribute('data-rkt-post'),
+        { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: '' },
+        postBtn.getAttribute('data-rkt-target'),
+        postBtn.getAttribute('data-rkt-swap') || 'inner',
+        false,
+        postBtn
+      );
+    }
+  });
+  document.addEventListener('submit', function(ev) {
+    var form = ev.target.closest('form[data-rkt-post], form[data-rkt-get]');
+    if (!form) return;
+    ev.preventDefault();
+    var isPost = form.hasAttribute('data-rkt-post');
+    var baseUrl = form.getAttribute(isPost ? 'data-rkt-post' : 'data-rkt-get') || form.getAttribute('action') || window.location.pathname;
+    var fd = new FormData(form);
+    var params = new URLSearchParams();
+    fd.forEach(function(v, k) { params.append(k, String(v)); });
+    var target = form.getAttribute('data-rkt-target');
+    var swap = form.getAttribute('data-rkt-swap') || 'inner';
+    if (isPost) {
+      runSwap(baseUrl, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: params.toString() }, target, swap, false, form);
+    } else {
+      var sep = baseUrl.indexOf('?') >= 0 ? '&' : '?';
+      runSwap(baseUrl + sep + params.toString(), { method: 'GET' }, target, swap, form.getAttribute('data-rkt-push-url') === 'true', form);
+    }
+  });
+  document.addEventListener('input', function(ev) {
+    var inp = ev.target.closest('[data-rkt-input-get]');
+    if (!inp) return;
+    var prev = timers.get(inp);
+    if (prev) clearTimeout(prev);
+    var delay = parseInt(inp.getAttribute('data-rkt-debounce') || '180', 10);
+    timers.set(inp, setTimeout(function() {
+      var form = inp.closest('form');
+      var params = new URLSearchParams();
+      if (form) {
+        new FormData(form).forEach(function(v, k) { params.append(k, String(v)); });
+      } else if (inp.name) {
+        params.append(inp.name, inp.value || '');
+      }
+      var base = inp.getAttribute('data-rkt-input-get');
+      var sep = base.indexOf('?') >= 0 ? '&' : '?';
+      runSwap(base + sep + params.toString(), { method: 'GET' }, inp.getAttribute('data-rkt-target'), 'inner', false, null);
+    }, isNaN(delay) ? 180 : delay));
+  });
+  window.addEventListener('popstate', function(ev) {
+    if (ev.state && ev.state.rktTarget) {
+      runSwap(window.location.href, { method: 'GET' }, ev.state.rktTarget, ev.state.rktSwap || 'inner', false, null);
+    } else {
+      window.location.reload();
+    }
+  });
+  document.querySelectorAll('[data-rkt-sse]').forEach(function(el) {
+    if (typeof EventSource !== 'function') return;
+    var src = new EventSource(el.getAttribute('data-rkt-sse'));
+    function patchFromData(raw) {
+      var lines = raw.split('\n');
+      var htmlLines = [];
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].indexOf('elements ') === 0) htmlLines.push(lines[i].slice(9));
+        else htmlLines.push(lines[i]);
+      }
+      var tpl = document.createElement('template');
+      tpl.innerHTML = htmlLines.join('\n');
+      Array.from(tpl.content.children).forEach(function(node) {
+        var id = node.getAttribute('id');
+        var dest = id ? document.getElementById(id) : null;
+        if (dest) dest.replaceWith(node);
+      });
+    }
+    src.addEventListener('datastar-patch-elements', function(ev) { patchFromData(ev.data || ''); });
+    src.addEventListener('patch', function(ev) { patchFromData(ev.data || ''); });
+  });
+})();"#

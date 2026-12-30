@@ -1,0 +1,184 @@
+/// Unit tests for `raktui.ssr`: XSS safety, RaktUI Theme -> CSS token bridge,
+/// semantic HTML component builder, `.rakt` -> HTML/SVG compilation, SEO/sitemap/RSS,
+/// HTTP partial negotiation via `http.call`, and StaticSite SSG export.
+namespace raktui.ssr
+
+test "color_hex converts linear sRGB ui.Color back to CSS hex accurately" {
+    let c = ui.Color.from_rgb(0x2d4fd6u32, 1.0)
+    assert color_hex(c) == "#2d4fd6"
+    assert color_hex(ui.Color.from_rgb(0xffffffu32, 1.0)) == "#ffffff"
+    assert color_hex(ui.Color.from_rgb(0x000000u32, 1.0)) == "#000000"
+}
+
+test "SsrTokens.from_theme extracts real RaktUI look tokens and emits valid CSS vars" {
+    provide { std.sys.Host } {
+        let (light, dark) = load_look_tokens("assets", "lumen", "cobalt")?
+        assert light.name == "lumen"
+        assert !light.dark
+        assert dark.dark
+        assert light.ground != dark.ground
+        assert light.accent.starts_with("#")
+        let css = theme_css(light, dark)
+        let text = css.as_str()
+        assert text.contains(":root {")
+        assert text.contains("--rkt-ground: ${light.ground};")
+        assert text.contains("--rkt-accent: ${light.accent};")
+        assert text.contains(":root[data-mode=\"dark\"]")
+        assert text.contains("--rkt-ground: ${dark.ground};")
+    }
+}
+
+test "build_html escapes untrusted text and blocks unsafe javascript URLs" {
+    let frag = build_html({ mut h =>
+        h.heading(1, "<script>alert(1)</script>")
+        h.link_button("Click", "javascript:alert(1)", .Primary)
+        h.callout("Notice", "a < b & c > d", .Warning)
+    })
+    let s = frag.as_str()
+    assert !s.contains("<script>alert(1)</script>")
+    assert s.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert !s.contains("javascript:alert(1)")
+    assert s.contains("a &lt; b &amp; c &gt; d")
+}
+
+test "document renders SEO tags, OpenGraph, JSON-LD, skip link, and live runtime" {
+    let light = SsrTokens.preset("lumen", .Light)
+    let dark = SsrTokens.preset("lumen", .Dark)
+    let body = build_html({ mut h =>
+        h.main({ mut h =>
+            h.hero("Blood SSR", "Semantic HTML at Native Speed", "Zero framework tax.", false, { mut h =>
+                h.link_button("Get Started", "/docs", .Primary)
+            })
+        })
+    })
+    let head = PageHead {
+        title: "RaktUI SSR"
+        description: "Semantic server-rendered HTML in Blood."
+        canonical: "https://example.com/"
+        og: OpenGraph { site_name: "RaktUI", image: "https://example.com/og.png" }
+        json_ld: .Some("WebSite")
+    }
+    let page = document(head, theme_css(light, dark), body, true)
+    let s = page.as_str()
+    assert s.starts_with("<!DOCTYPE html>")
+    assert s.contains("<title>RaktUI SSR</title>")
+    assert s.contains("rel=\"canonical\" href=\"https://example.com/\"")
+    assert s.contains("property=\"og:title\" content=\"RaktUI SSR\"")
+    assert s.contains("type=\"application/ld+json\"")
+    assert s.contains("Skip to main content")
+    assert s.contains("X-Rakt-Partial")
+}
+
+test "render_rakt_html compiles .rakt blocks including SVG line chart, kanban, and timeline" {
+    let src = """
+screen "Release Status"
+  hero "Q4 Ship" note="All platforms green" preset="cobalt-glass"
+  stats
+    metric "Tests" "987"
+    metric "Latency" "0.4ms"
+  bars info "Build Times"
+    bar "Linux" 42
+    bar "macOS" 68
+  lines "Throughput"
+    point "Mon" 120
+    point "Tue" 185
+    point "Wed" 240
+  timeline "Milestones"
+    event "Dec 26" "v0.0.1" note="Initial tag" tone=good
+    event "Dec 30" "v0.0.2" note="DSL & studio" tone=info
+  kanban "Board"
+    column "Done"
+      card "Blood 0.0.28" note="Upgraded workspace"
+"""
+    let parsed = raktui.screen_dsl_parse(src)
+    assert parsed.errors.is_empty()
+    let out = render_screen_doc_html(parsed)
+    let s = out.as_str()
+    assert s.contains("Q4 Ship")
+    assert s.contains("987")
+    assert s.contains("Build Times")
+    assert s.contains("<svg")
+    assert s.contains("<polyline")
+    assert s.contains("rkt-timeline")
+    assert s.contains("rkt-kanban")
+    assert s.contains("Blood 0.0.28")
+}
+
+test "sitemap_xml, robots_txt, and rss_xml produce valid crawler XML" {
+    let sm = sitemap_xml([SitemapEntry { loc: "https://raktui.dev/", priority: "1.0" }])
+    assert sm.contains("<urlset")
+    assert sm.contains("<loc>https://raktui.dev/</loc>")
+    let rb = robots_txt("https://raktui.dev/sitemap.xml")
+    assert rb.contains("Sitemap: https://raktui.dev/sitemap.xml")
+    let rss = rss_xml(RssFeed {
+        title: "RaktUI Updates"
+        link: "https://raktui.dev"
+        description: "Release notes"
+        items: [RssItem { title: "SSR Launch", link: "https://raktui.dev/ssr", description: "Semantic HTML in Blood" }]
+    })
+    assert rss.contains("<rss version=\"2.0\">")
+    assert rss.contains("<title>SSR Launch</title>")
+}
+
+layer TestSsrApp: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/hello", 0)?
+        b.add(.Post, "/echo", 1)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(ans) { return ans }
+        match req.route_id {
+            0 => {
+                let who = query_get(req, "name") ?? "world"
+                let frag = build_html({ mut h => h.el_text("p", html.Attrs.new().set("id", "greeting"), "Hello, $who!") })
+                respond_page(req, PageHead { title: "Hello" }, html.Css.empty(), frag, { inner => inner.clone() }, false)
+            }
+            1 => {
+                let fields = form_fields(req)
+                let email = form_get(fields, "email")
+                respond_fragment(build_html({ mut h => h.callout("Subscribed", email, .Good) }))
+            }
+            _ => http.Response.status(404u16)
+        }
+    }
+}
+
+test "HTTP partial negotiation returns fragment on X-Rakt-Partial and full HTML otherwise" {
+    provide { TestSsrApp } {
+        let full = http.call(.Get, "/hello?name=Ada")
+        assert full.status == 200u16
+        let full_text = match full.body { .Text(s) => s, _ => "" }
+        assert full_text.starts_with("<!DOCTYPE html>")
+        assert full_text.contains("Hello, Ada!")
+
+        let partial = http.call(.Get, "/hello?name=Grace", "X-Rakt-Partial: 1\r\n")
+        assert partial.status == 200u16
+        let ptext = match partial.body { .Text(s) => s, _ => "" }
+        assert !ptext.starts_with("<!DOCTYPE html>")
+        assert ptext.contains("Hello, Grace!")
+
+        let post = http.call(.Post, "/echo", "Content-Type: application/x-www-form-urlencoded\r\n", "email=dev%40blood.dev")
+        assert post.status == 200u16
+        let post_text = match post.body { .Text(s) => s, _ => "" }
+        assert post_text.contains("dev@blood.dev")
+    }
+}
+
+test "StaticSite writes clean nested routes, sitemap.xml, and robots.txt" {
+    provide { std.sys.Host } {
+        let dir = std.testing.TempDir.new()?
+        defer std.testing.TempDir.close_quiet(move dir)
+        let site = StaticSite.new("https://example.com")
+        site.add_page("/", document(PageHead { title: "Home" }, html.Css.empty(), build_html({ mut h => h.heading(1, "Home") }), false), "1.0")
+        site.add_page("/docs/ssr", document(PageHead { title: "SSR" }, html.Css.empty(), build_html({ mut h => h.heading(1, "SSR") }), false), "0.9")
+        site.add_file("styles.css", base_css().into_str())
+        let count = site.write_to(dir.path())?
+        assert count == 5
+        assert std.sys.Fs.exists("${dir.path()}/index.html")?
+        assert std.sys.Fs.exists("${dir.path()}/docs/ssr/index.html")?
+        assert std.sys.Fs.exists("${dir.path()}/styles.css")?
+        assert std.sys.Fs.exists("${dir.path()}/sitemap.xml")?
+        assert std.sys.Fs.exists("${dir.path()}/robots.txt")?
+    }
+}
