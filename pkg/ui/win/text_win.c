@@ -1584,6 +1584,7 @@ static bool read_units(UiText *t, const FaceSlot *slot, const WCHAR *wstr, uint3
         other = true;
     }
     return other;
+}
 
 static uint32_t pick_shape_chunk_len(const WCHAR *wstr, uint32_t start, uint32_t rem) {
     if (rem <= SHAPE_CHUNK_U16) return rem;
