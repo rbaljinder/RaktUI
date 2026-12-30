@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tier 3 `.rakt` declarative screen DSL compiler -> Scoped Blood UI code or DrawnAnswer JSONL.
+"""Tier 3 `.rakt` declarative screen DSL compiler -> Scoped Blood UI, DrawnAnswer JSONL, or semantic HTML5 + SVG.
 
 Supports: screen, hero, heading, text, stats/metric, bars/bar, lines/point, table/row,
 kanban/column/card, timeline/event, form/field, callout, progress, code, buttons.
@@ -7,11 +7,14 @@ kanban/column/card, timeline/event, form/field, callout, progress, code, buttons
 Usage:
     python3 tools/rakt_dsl.py input.rakt -o output.blood [--namespace my_app]
     python3 tools/rakt_dsl.py input.rakt --jsonl
+    python3 tools/rakt_dsl.py input.rakt --html
+    python3 tools/rakt_dsl.py input.rakt --page -o preview.html
     python3 tools/rakt_dsl.py --self-test
 """
 
 from __future__ import annotations
 import argparse
+import html as _html
 import json
 import shlex
 import sys
@@ -434,9 +437,270 @@ def emit_blood(doc: ScreenDoc, ns: str = "generated_screen") -> str:
     return "\n".join(out) + "\n"
 
 
+def _esc(s: str) -> str:
+    return _html.escape(s, quote=True)
+
+
+def _tone_cls(tone: str) -> str:
+    mapped = TONES.get(tone.lower(), "Info").lower()
+    return "" if mapped == "neutral" else f" rkt-tone-{mapped}"
+
+
+def emit_html(doc: ScreenDoc) -> str:
+    """Compiles a parsed `.rakt` screen into XSS-safe semantic HTML5 + inline SVG matching `raktui.ssr`."""
+    parts: list[str] = ['<div class="rkt-stack rkt-stack-lg">']
+    for b in doc.blocks:
+        tcls = _tone_cls(b.tone)
+        if b.kind == "hero":
+            parts.append(
+                f'<section class="rkt-card rkt-card-raised">'
+                f'<div class="rkt-stack rkt-stack-xs">'
+                f'<span class="rkt-badge rkt-tone-accent">{_esc(b.preset)}</span>'
+                f'<h2>{_esc(b.title)}</h2>'
+                + (f'<p class="rkt-muted">{_esc(b.note)}</p>' if b.note else "")
+                + '</div></section>'
+            )
+        elif b.kind == "heading":
+            parts.append(
+                f'<div class="rkt-stack rkt-stack-xs"><h2>{_esc(b.title)}</h2>'
+                + (f'<p class="rkt-muted">{_esc(b.note)}</p>' if b.note else "")
+                + '</div>'
+            )
+        elif b.kind == "text":
+            parts.append(f'<p>{_esc(b.body)}</p>')
+        elif b.kind == "callout":
+            parts.append(
+                f'<aside class="rkt-callout{tcls}" role="status">'
+                f'<strong>{_esc(b.title)}</strong>'
+                + (f'<span>{_esc(b.body)}</span>' if b.body else "")
+                + '</aside>'
+            )
+        elif b.kind == "progress":
+            pct = max(0, min(100, int(round(100.0 * b.value / max(b.max_val, 1)))))
+            parts.append(
+                f'<div class="rkt-stack rkt-stack-xs">'
+                f'<div class="rkt-row rkt-row-between"><span class="rkt-label">{_esc(b.title)}</span>'
+                f'<span class="rkt-subtle">{pct}%</span></div>'
+                f'<div class="rkt-progress" role="progressbar" aria-valuenow="{pct}" aria-valuemin="0" aria-valuemax="100">'
+                f'<div class="rkt-progress-bar" style="width:{pct}%"></div></div></div>'
+            )
+        elif b.kind == "stats":
+            cards = "".join(
+                f'<div class="rkt-card"><div class="rkt-stack rkt-stack-xs">'
+                f'<span class="rkt-subtle">{_esc(lbl)}</span>'
+                f'<div class="rkt-stat-value">{_esc(val)}</div></div></div>'
+                for lbl, val in b.items
+            )
+            parts.append(f'<div class="rkt-grid">{cards}</div>')
+        elif b.kind == "bars":
+            max_v = max((parse_num(v, 0.0) for _, v in b.items), default=1.0) or 1.0
+            rows = []
+            for lbl, val in b.items:
+                num = parse_num(val, 0.0)
+                pct = max(0, min(100, int(round(100.0 * num / max_v))))
+                rows.append(
+                    f'<div class="rkt-bar-row"><span>{_esc(lbl)}</span>'
+                    f'<div class="rkt-bar-track"><div class="rkt-bar-fill" style="width:{pct}%"></div></div>'
+                    f'<span class="rkt-bar-val">{_esc(val)}</span></div>'
+                )
+            parts.append(
+                f'<section class="rkt-card"><div class="rkt-stack rkt-stack-sm">'
+                + (f'<h3>{_esc(b.title)}</h3>' if b.title else "")
+                + "".join(rows)
+                + '</div></section>'
+            )
+        elif b.kind == "lines":
+            nums = [parse_num(v, 0.0) for _, v in b.items]
+            lo = min(nums, default=0.0)
+            hi = max(nums, default=1.0)
+            span = (hi - lo) if hi > lo else 1.0
+            w, h, pad = 420.0, 120.0, 16.0
+            pts: list[tuple[float, float]] = []
+            for idx, num in enumerate(nums):
+                x = pad + (idx / max(len(nums) - 1, 1)) * (w - 2 * pad)
+                y = (h - pad) - ((num - lo) / span) * (h - 2 * pad)
+                pts.append((x, y))
+            poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+            dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="4" fill="var(--rkt-accent)"></circle>' for x, y in pts)
+            labels = "".join(f'<span class="rkt-subtle">{_esc(lbl)}</span>' for lbl, _ in b.items)
+            parts.append(
+                f'<section class="rkt-card"><div class="rkt-stack rkt-stack-sm">'
+                + (f'<h3>{_esc(b.title)}</h3>' if b.title else "")
+                + f'<svg viewBox="0 0 {int(w)} {int(h)}" role="img" aria-label="{_esc(b.title or "Line chart")}" style="width:100%;height:auto;display:block">'
+                + f'<polyline fill="none" stroke="var(--rkt-accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="{poly}"></polyline>'
+                + dots
+                + '</svg>'
+                + f'<div class="rkt-row rkt-row-between">{labels}</div>'
+                + '</div></section>'
+            )
+        elif b.kind == "table":
+            ths = "".join(f'<th>{_esc(c)}</th>' for c in b.columns)
+            trs = "".join(
+                "<tr>" + "".join(f"<td>{_esc(cell)}</td>" for cell in row) + "</tr>"
+                for row in b.rows
+            )
+            cap = f"<caption>{_esc(b.title)}</caption>" if b.title else ""
+            parts.append(
+                f'<div class="rkt-table-wrap"><table class="rkt-table">{cap}'
+                f'<thead><tr>{ths}</tr></thead><tbody>{trs}</tbody></table></div>'
+            )
+        elif b.kind == "timeline":
+            lis = "".join(
+                f'<li><div class="rkt-row rkt-row-between"><div><strong>{_esc(ev.title)}</strong>'
+                + (f'<p class="rkt-muted">{_esc(ev.note)}</p>' if ev.note else "")
+                + f'</div><span class="rkt-badge{_tone_cls(ev.tone)}">{_esc(ev.when)}</span></div></li>'
+                for ev in b.events
+            )
+            parts.append(
+                f'<section class="rkt-card"><div class="rkt-stack rkt-stack-sm">'
+                + (f'<h3>{_esc(b.title)}</h3>' if b.title else "")
+                + f'<ol class="rkt-timeline">{lis}</ol></div></section>'
+            )
+        elif b.kind == "kanban":
+            cols_html = []
+            for col in b.kanban_cols:
+                cards_html = "".join(
+                    f'<div class="rkt-kanban-card"><strong>{_esc(ct)}</strong>'
+                    + (f'<p class="rkt-subtle">{_esc(cn)}</p>' if cn else "")
+                    + '</div>'
+                    for ct, cn in col.cards
+                )
+                cols_html.append(
+                    f'<div class="rkt-kanban-col"><div class="rkt-row rkt-row-between">'
+                    f'<strong>{_esc(col.title)}</strong><span class="rkt-badge">{len(col.cards)}</span>'
+                    f'</div>{cards_html}</div>'
+                )
+            parts.append(
+                f'<section class="rkt-stack rkt-stack-sm">'
+                + (f'<h3>{_esc(b.title)}</h3>' if b.title else "")
+                + f'<div class="rkt-kanban">{"".join(cols_html)}</div></section>'
+            )
+        elif b.kind == "form":
+            fields_html = []
+            for lbl, raw_kind in b.items:
+                req = raw_kind.endswith("*")
+                kind = raw_kind.rstrip("*").lower()
+                inp_type = kind if kind in ("email", "tel", "date", "number", "url") else ("tel" if kind == "phone" else "text")
+                fid = f"{b.id}-{slug_id(lbl)}"
+                req_attr = " required" if req else ""
+                fields_html.append(
+                    f'<div class="rkt-field"><label class="rkt-label" for="{_esc(fid)}">{_esc(lbl)}</label>'
+                    f'<input class="rkt-input" id="{_esc(fid)}" name="{_esc(slug_id(lbl))}" type="{inp_type}"{req_attr}></div>'
+                )
+            parts.append(
+                f'<section class="rkt-card"><form class="rkt-stack rkt-stack-sm" method="post">'
+                + (f'<h3>{_esc(b.title)}</h3>' if b.title else "")
+                + "".join(fields_html)
+                + f'<div><button class="rkt-btn rkt-btn-primary" type="submit">{_esc(b.primary or "Save")}</button></div>'
+                + '</form></section>'
+            )
+        elif b.kind == "code":
+            parts.append(
+                f'<div class="rkt-code"><div class="rkt-code-head"><span>{_esc(b.title)}</span>'
+                f'<span>{_esc(b.language)}</span></div><pre><code>{_esc(b.body)}</code></pre></div>'
+            )
+        elif b.kind == "buttons":
+            btns = []
+            if b.primary:
+                btns.append(f'<button class="rkt-btn rkt-btn-primary" type="button">{_esc(b.primary)}</button>')
+            if b.secondary:
+                btns.append(f'<button class="rkt-btn" type="button">{_esc(b.secondary)}</button>')
+            parts.append(f'<div class="rkt-row">{"".join(btns)}</div>')
+    parts.append("</div>")
+    return "\n".join(parts) + "\n"
+
+
+STANDALONE_CSS = """
+:root {
+  color-scheme: light dark;
+  --rkt-ground: #f8fafc; --rkt-surface: #ffffff; --rkt-raised: #f1f5f9;
+  --rkt-ink: #0f172a; --rkt-muted: #475569; --rkt-subtle: #64748b;
+  --rkt-line: #e2e8f0; --rkt-line-strong: #cbd5e1;
+  --rkt-accent: #2e5ce7; --rkt-accent-soft: #eef2ff; --rkt-accent-ink: #1d4ed8; --rkt-accent-on: #ffffff;
+  --rkt-good-soft: #ecfdf5; --rkt-good-ink: #047857;
+  --rkt-info-soft: #eff6ff; --rkt-info-ink: #1d4ed8;
+  --rkt-warning-soft: #fffbeb; --rkt-warning-ink: #b45309;
+  --rkt-critical-soft: #fef2f2; --rkt-critical-ink: #b91c1c;
+  --rkt-radius-card: 12px; --rkt-radius-control: 8px;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --rkt-ground: #0b0f19; --rkt-surface: #111827; --rkt-raised: #1e293b;
+    --rkt-ink: #f8fafc; --rkt-muted: #cbd5e1; --rkt-subtle: #94a3b8;
+    --rkt-line: #1f2937; --rkt-line-strong: #334155;
+    --rkt-accent: #60a5fa; --rkt-accent-soft: #172554; --rkt-accent-ink: #93c5fd; --rkt-accent-on: #0b0f19;
+    --rkt-good-soft: #064e3b; --rkt-good-ink: #6ee7b7;
+    --rkt-info-soft: #172554; --rkt-info-ink: #93c5fd;
+    --rkt-warning-soft: #451a03; --rkt-warning-ink: #fcd34d;
+    --rkt-critical-soft: #450a0a; --rkt-critical-ink: #fca5a5;
+  }
+}
+*, *::before, *::after { box-sizing: border-box; }
+body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--rkt-ground); color: var(--rkt-ink); line-height: 1.55; }
+main { max-width: 960px; margin: 0 auto; padding: 2.5rem 1.25rem; }
+h1, h2, h3 { margin: 0; letter-spacing: -0.02em; }
+p { margin: 0; }
+.rkt-muted { color: var(--rkt-muted); } .rkt-subtle { color: var(--rkt-subtle); font-size: 0.88rem; }
+.rkt-stack { display: flex; flex-direction: column; gap: 1rem; }
+.rkt-stack-xs { gap: 0.35rem; } .rkt-stack-sm { gap: 0.65rem; } .rkt-stack-lg { gap: 1.5rem; }
+.rkt-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
+.rkt-row-between { justify-content: space-between; }
+.rkt-grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); }
+.rkt-card { background: var(--rkt-surface); border: 1px solid var(--rkt-line); border-radius: var(--rkt-radius-card); padding: 1.15rem; }
+.rkt-card-raised { background: var(--rkt-raised); }
+.rkt-stat-value { font-size: 1.65rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.rkt-badge { display: inline-flex; align-self: flex-start; padding: 0.18rem 0.55rem; border-radius: 999px; font-size: 0.78rem; font-weight: 600; background: var(--rkt-raised); color: var(--rkt-muted); border: 1px solid var(--rkt-line); }
+.rkt-tone-accent { background: var(--rkt-accent-soft); color: var(--rkt-accent-ink); border-color: transparent; }
+.rkt-tone-good { background: var(--rkt-good-soft); color: var(--rkt-good-ink); border-color: transparent; }
+.rkt-tone-info { background: var(--rkt-info-soft); color: var(--rkt-info-ink); border-color: transparent; }
+.rkt-tone-warning { background: var(--rkt-warning-soft); color: var(--rkt-warning-ink); border-color: transparent; }
+.rkt-tone-critical { background: var(--rkt-critical-soft); color: var(--rkt-critical-ink); border-color: transparent; }
+.rkt-callout { display: flex; flex-direction: column; gap: 0.25rem; padding: 0.9rem 1.05rem; border-radius: var(--rkt-radius-card); border: 1px solid var(--rkt-line); }
+.rkt-progress { height: 10px; border-radius: 999px; background: var(--rkt-raised); overflow: hidden; }
+.rkt-progress-bar { height: 100%; border-radius: 999px; background: var(--rkt-accent); }
+.rkt-bar-row { display: grid; grid-template-columns: 120px minmax(0, 1fr) 64px; gap: 0.75rem; align-items: center; font-size: 0.9rem; }
+.rkt-bar-track { height: 10px; border-radius: 999px; background: var(--rkt-raised); overflow: hidden; }
+.rkt-bar-fill { height: 100%; border-radius: 999px; background: var(--rkt-accent); }
+.rkt-bar-val { text-align: right; color: var(--rkt-muted); font-variant-numeric: tabular-nums; }
+.rkt-table-wrap { overflow-x: auto; border: 1px solid var(--rkt-line); border-radius: var(--rkt-radius-card); background: var(--rkt-surface); }
+.rkt-table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+.rkt-table caption { padding: 0.75rem 1rem; text-align: left; font-weight: 600; border-bottom: 1px solid var(--rkt-line); }
+.rkt-table th, .rkt-table td { padding: 0.65rem 1rem; text-align: left; border-bottom: 1px solid var(--rkt-line); }
+.rkt-table th { background: var(--rkt-raised); color: var(--rkt-muted); font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.rkt-kanban { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+.rkt-kanban-col { background: var(--rkt-raised); border: 1px solid var(--rkt-line); border-radius: var(--rkt-radius-card); padding: 0.9rem; }
+.rkt-kanban-card { background: var(--rkt-surface); border: 1px solid var(--rkt-line); border-radius: var(--rkt-radius-control); padding: 0.75rem; margin-top: 0.6rem; }
+.rkt-timeline { list-style: none; margin: 0; padding: 0 0 0 1.25rem; border-left: 2px solid var(--rkt-line-strong); display: flex; flex-direction: column; gap: 0.9rem; }
+.rkt-field { display: flex; flex-direction: column; gap: 0.35rem; }
+.rkt-label { font-size: 0.88rem; font-weight: 600; }
+.rkt-input { padding: 0.55rem 0.75rem; border-radius: var(--rkt-radius-control); border: 1px solid var(--rkt-line-strong); background: var(--rkt-surface); color: var(--rkt-ink); font: inherit; }
+.rkt-btn { padding: 0.5rem 0.95rem; border-radius: var(--rkt-radius-control); border: 1px solid var(--rkt-line-strong); background: var(--rkt-surface); color: var(--rkt-ink); font: inherit; font-weight: 600; cursor: pointer; }
+.rkt-btn-primary { background: var(--rkt-accent); color: var(--rkt-accent-on); border-color: transparent; }
+.rkt-code { border: 1px solid var(--rkt-line); border-radius: var(--rkt-radius-card); overflow: hidden; background: var(--rkt-surface); }
+.rkt-code-head { display: flex; justify-content: space-between; padding: 0.5rem 0.9rem; background: var(--rkt-raised); border-bottom: 1px solid var(--rkt-line); font-size: 0.82rem; color: var(--rkt-muted); }
+.rkt-code pre { margin: 0; padding: 0.9rem; overflow-x: auto; }
+""".strip()
+
+
+def emit_page(doc: ScreenDoc) -> str:
+    """Wraps `emit_html(doc)` in a standalone light/dark RaktUI-styled HTML5 document."""
+    body = emit_html(doc)
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n<head>\n'
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"<title>{_esc(doc.title)}</title>\n"
+        f"<style>{STANDALONE_CSS}</style>\n"
+        "</head>\n<body>\n<main>\n"
+        f"{body}"
+        "</main>\n</body>\n</html>\n"
+    )
+
+
 def self_test() -> int:
     sample = """screen "Release Readiness"
-  hero cobalt-glass "Q4 Release" note="Updated 2m ago · live"
+  hero cobalt-glass "Q4 Release" note="Updated 2m ago · <script>alert(1)</script>"
   stats
     metric "Services" "14 / 14"
     metric "P95" "18 ms"
@@ -479,15 +743,25 @@ def self_test() -> int:
     assert "f.values(vals, on_edit) { b =>" in bl
     assert "b.email(\"email\", \"Email\", raktui.F.req())" in bl
     assert "u.callout(.Good," in bl
-    print("rakt_dsl.py self-test: ok (10 blocks incl. lines/kanban/timeline/form -> JSONL & Scoped Blood)")
+    frag = emit_html(doc)
+    assert "<script>alert(1)</script>" not in frag
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in frag
+    assert "<polyline" in frag and "<circle" in frag
+    assert "rkt-kanban" in frag and "rkt-timeline" in frag and "rkt-table" in frag
+    page = emit_page(doc)
+    assert page.startswith("<!DOCTYPE html>") and "<title>Release Readiness</title>" in page
+    print("rakt_dsl.py self-test: ok (10 blocks incl. lines/kanban/timeline/form -> JSONL, Scoped Blood, HTML5 + SVG)")
     return 0
 
 
 def main(argv: list[str]) -> int:
-    ap = argparse.ArgumentParser(description="Compile .rakt screen markup into scoped Blood or DrawnAnswer JSONL.")
+    ap = argparse.ArgumentParser(description="Compile .rakt screen markup into scoped Blood, DrawnAnswer JSONL, or semantic HTML5 + SVG.")
     ap.add_argument("input", nargs="?", help="Path to .rakt file")
     ap.add_argument("-o", "--output", help="Output file path (default: stdout)")
-    ap.add_argument("--jsonl", action="store_true", help="Emit DrawnAnswer JSONL instead of Blood code")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--jsonl", action="store_true", help="Emit DrawnAnswer JSONL instead of Blood code")
+    mode.add_argument("--html", action="store_true", help="Emit semantic HTML5 + SVG fragment matching raktui.ssr")
+    mode.add_argument("--page", action="store_true", help="Emit standalone light/dark RaktUI-styled HTML5 document")
     ap.add_argument("--namespace", default="generated_screen", help="Target Blood namespace")
     ap.add_argument("--self-test", action="store_true", help="Run built-in compiler self-test")
     args = ap.parse_args(argv)
@@ -501,7 +775,14 @@ def main(argv: list[str]) -> int:
         for ln, msg in doc.errors:
             print(f"{args.input}:{ln}: error: {msg}", file=sys.stderr)
         return 1
-    rendered = emit_jsonl(doc) if args.jsonl else emit_blood(doc, args.namespace)
+    if args.jsonl:
+        rendered = emit_jsonl(doc)
+    elif args.html:
+        rendered = emit_html(doc)
+    elif args.page:
+        rendered = emit_page(doc)
+    else:
+        rendered = emit_blood(doc, args.namespace)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(rendered)

@@ -207,11 +207,14 @@ screen "Regional Dispatch"
 In Blood:
 - `raktui.screen_dsl_parse(src)` parses `.rakt` into a `PageBuilderState` with line-numbered diagnostics.
 - `page.to_rakt()` / `PageBuilderState.from_rakt(src)` round-trips losslessly with the visual Page Builder.
-- `raktui.screen_dsl_to_jsonl(src)` and `raktui.screen_dsl_to_blood(src)` export schema-validated `DrawnAnswer` JSONL or runnable Blood code.
+- `raktui.screen_dsl_to_jsonl(src)`, `raktui.screen_dsl_to_blood(src)`, and `raktui.ssr.render_rakt_html(src)` export schema-validated `DrawnAnswer` JSONL, runnable Scoped Blood, or semantic HTML5 + SVG.
 
 From the command line:
 
 ```bash
 python3 tools/rakt_dsl.py screen.rakt -o screen.blood
 python3 tools/rakt_dsl.py screen.rakt --jsonl -o screen.jsonl
+python3 tools/rakt_dsl.py screen.rakt --html -o screen.frag.html
+python3 tools/rakt_dsl.py screen.rakt --page -o preview.html
 ```
+
