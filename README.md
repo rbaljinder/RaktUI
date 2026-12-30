@@ -1,6 +1,6 @@
 # RaktUI
 
-A UI library for [Blood](https://github.com/anomalyco/blood). Over 400 components, 25 looks and 15 palettes, light and
+A UI library for [Blood](https://github.com/anomalyco/blood). Over 420 components, 25 looks and 15 palettes, light and
 dark, drawn by the GPU: in a native window, or on a canvas in the browser from the same source.
 
 **In your browser, now:** [the site](https://raktui.dev) · [every component](https://raktui.dev/bloodpanel.html) ·
@@ -10,11 +10,9 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 
 *One app, four of the looks: Plain, Brimstone, Blood and Gumdrop. Nothing in the app differs but the look it asks for.*
 
-- **Components** for whole products and pro studio tools: tables that sort, group, edit, select cell ranges and hold a hundred thousand rows, charts, forms, pickers,
-  boards, a scheduler, code/JSON/rule editors, recursive dock layouts, node-graph editors, property inspectors, multi-column tree-tables, multi-track playhead timelines, live log streams, a visual page builder, menus, dialogs, an app's frame, and the parts of an assistant. Made for the keyboard as well as
-  the pointer.
-- **Scoped `Ui<Msg>`, `Form<Msg>`, and `.rakt` DSL**: write concise, zero-allocation Blood UI with hierarchical auto-keying, typed child composition (`u.map`), declarative validated forms, and indentation-based `.rakt` screen markup with CLI codegen (`tools/rakt_dsl.py`). See [`docs/dsl.md`](docs/dsl.md).
-- **Procedural GPU Surface Textures**: orthogonal `Color × Shape × Surface` gradients and 10 optical/tactile finishes (`RibbedGlass`, `Smoke`, `LiquidMetal`, `Halftone`, `Dither`, `Silk`, `Grain`, and more) drawn natively on the GPU with zero image assets. See [`docs/textures.md`](docs/textures.md).
+- **Components** for whole products and pro studio tools: tables that sort, group, edit, select cell ranges, export to CSV/TSV/JSON/Markdown, and hold a hundred thousand rows; static and streaming ring-buffer telemetry charts; forms, pickers, boards, a scheduler, code/JSON/rule/block-document/diff-merge editors, recursive dock layouts, node-graph editors, property inspectors, multi-column tree-tables, multi-track playhead timelines, live log streams, a visual page builder, menus, dialogs, an app's frame, and the parts of an assistant. Made for the keyboard as well as the pointer.
+- **Scoped `Ui<Msg>`, `Form<Msg>`, and `.rakt` DSL**: write concise, zero-allocation Blood UI with hierarchical auto-keying, two-way data binding (`f.values_of`, `f.bind`), responsive `u.grid_auto` / `b.columns`, declarative `u.command_bar` / `u.export_bar`, and indentation-based `.rakt` screen markup with CLI codegen (`tools/rakt_dsl.py`). See [`docs/dsl.md`](docs/dsl.md).
+- **Procedural GPU Surface Textures & `Dress` Presets**: orthogonal `Color × Shape × Surface` gradients, 10 optical/tactile finishes (`RibbedGlass`, `Smoke`, `LiquidMetal`, `Halftone`, `Dither`, `Silk`, `Grain`, and more), and composable `Dress` presets drawn natively on the GPU with zero image assets. See [`docs/textures.md`](docs/textures.md).
 - **Looks** that change more than colours: shape, type, spacing, borders and shadows. An app can change its look, palette, mode
   and density while it runs.
 - **Your own theme**: a small file with your colours, type and shapes, or just one brand colour. See `docs/theming.md`.
@@ -87,13 +85,14 @@ And `python3 tools/page.py ../my-app`, from this folder again, puts the same app
 | `--from list` | a list with undo, kept in a file, with tests that need no window |
 | `--from form` | a form worked by keyboard that says what is wrong with it |
 | `--from dispatch` | a multi-screen operations console built with the scoped `Ui<Msg>` and `Form<Msg>` DSL |
+| `--from studio` | a reactive 4-pane Pro-Studio workbench (`dock_layout`, `node_graph`, `property_grid`, `tree_table`, `track_timeline`, `log_stream`, `command_palette`) |
 | `--from figures` | a chart, a table and an answer as it comes from a model |
 | `--from window` | a chart, a table and an answer in a window the app opens itself, on [Blood's own toolkit](docs/toolkit.md) |
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
 | `--inside` | the look inside the program, which then runs from anywhere with nothing beside it: see [what an app ships](docs/theming.md#what-an-app-ships) |
 
 To add a look later: `python3 tools/pack.py ../my-app/assets lumen`. `package.blood` names a commit of RaktUI where it says `rev`,
-or a version with `tag: "v0.0.1"` in its place (`--at v0.0.1` starts an app that way). Put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
+or a version with `tag: "v0.0.2"` in its place (`--at v0.0.2` starts an app that way). Put a newer one there and run `blood pkg lock` to move on. [CHANGES.md](CHANGES.md) says what to look
 at in your app then, and what is new. `raktui` and `ui` both come from here,
 because `pkg/ui` is Blood's toolkit with changes RaktUI needs ([an app that has Blood's own](docs/toolkit.md) can keep it), and `allow_ffi` lets them run native code, which is how the toolkit
 opens a window.
