@@ -1,0 +1,74 @@
+/// Tests for the GPU Block Document Editor (`raktui/doc_editor.blood`).
+namespace raktui.doc_editor_tests
+
+const SAMPLE_MD: str = "# Release Runbook\n\n## Pre-Flight Checks\n\nVerify GPU layout budgets across all looks.\n\n- [x] Run repository integrity checks\n- [ ] Capture light and dark screenshots\n\n- Keep dependencies minimal\n\n> [!NOTE] Zero external JS frameworks required.\n\n```blood\nlet doc = raktui.DocState.from_markdown(md)\n```\n\n> Simplicity is prerequisite for reliability.\n\n---"
+
+test "DocState.from_markdown and to_markdown round-trip all 9 block kinds losslessly" {
+    let doc = raktui.DocState.from_markdown(SAMPLE_MD)
+    assert doc.title == "Release Runbook"
+    assert doc.blocks.len() == 10
+    assert doc.blocks[0].kind == .Heading1
+    assert doc.blocks[1].kind == .Heading2
+    assert doc.blocks[2].kind == .Paragraph
+    assert doc.blocks[3].kind == .Todo && doc.blocks[3].checked
+    assert doc.blocks[4].kind == .Todo && !doc.blocks[4].checked
+    assert doc.blocks[5].kind == .Bullet
+    assert doc.blocks[6].kind == .Callout && doc.blocks[6].tone == .Info
+    assert doc.blocks[7].kind == .Code && doc.blocks[7].lang == "blood"
+    assert doc.blocks[8].kind == .Quote
+    assert doc.blocks[9].kind == .Divider
+
+    let md = doc.to_markdown()
+    let again = raktui.DocState.from_markdown(md)
+    assert again.blocks.len() == doc.blocks.len()
+    for i in 0..doc.blocks.len() {
+        assert again.blocks[i].kind == doc.blocks[i].kind
+        assert again.blocks[i].text == doc.blocks[i].text
+        assert again.blocks[i].checked == doc.blocks[i].checked
+    }
+}
+
+test "DocState.take handles slash menu, convert, todo toggle, reorder, duplicate, and delete" {
+    let doc = raktui.DocState.from_markdown("# Title\n\n- [ ] Ship editor\n\nFirst paragraph")
+    let todo_id = doc.blocks[1].id
+    let p_id = doc.blocks[2].id
+
+    assert doc.take(.ToggleTodo(todo_id))
+    assert doc.blocks[1].checked
+
+    // Typing "/" while editing opens slash menu with filter query
+    assert doc.take(.Edit(p_id))
+    assert doc.take(.ChangeDraft(raktui.Draft.of("/code")))
+    assert doc.slash_open && doc.slash_query == "code"
+
+    // Converting clears slash command text and switches block kind
+    assert doc.take(.Convert { id: p_id, kind: .Code })
+    assert doc.blocks[2].kind == .Code && !doc.slash_open
+
+    // Move up swaps blocks cleanly
+    assert doc.take(.MoveUp(p_id))
+    assert doc.blocks[1].id == p_id
+
+    // Duplicate + Delete preserves invariants
+    let before = doc.blocks.len()
+    assert doc.take(.Duplicate(p_id))
+    assert doc.blocks.len() == before + 1
+    let dup_id = doc.blocks[2].id
+    assert doc.take(.Delete(dup_id))
+    assert doc.blocks.len() == before
+}
+
+test "doc_editor renders headlessly in both blocks and slash-menu states" {
+    provide { std.sys.Host } {
+        let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let doc = raktui.DocState.from_markdown(SAMPLE_MD)
+        doc.slash_open = true
+        let sc = ui.Scene.open<raktui.DocEvent>(512u64, 960.0, 820.0)
+        sc.prefer(.Instant)
+        let sh = ui.Window.headless(.Light)
+        let _ = sc.step_with(doc, mut sh, ui.OutlineText {}, { s, mut v =>
+            raktui.doc_editor(mut v, t, "doc", s, raktui.DocSpec {}) { ev => ev.clone() }
+        })
+        assert sc.node_count() > 60
+    }
+}
