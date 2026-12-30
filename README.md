@@ -12,6 +12,7 @@ dark, drawn by the GPU: in a native window, or on a canvas in the browser from t
 
 - **Components** for whole products and studio workbenches: tables that sort, group, edit, select cell ranges, export to CSV/TSV/JSON/Markdown, and hold a hundred thousand rows; static and streaming ring-buffer telemetry charts; forms, pickers, boards, a scheduler, code/JSON/rule/block-document/diff-merge editors, recursive dock layouts, node-graph editors, property inspectors, multi-column tree-tables, multi-track playhead timelines, live log streams, a visual page builder, menus, dialogs, an app's frame, and the parts of an assistant. Made for the keyboard as well as the pointer.
 - **Scoped `Ui<Msg>`, `Form<Msg>`, and `.rakt` DSL**: write concise, zero-allocation Blood UI with hierarchical auto-keying, two-way data binding (`f.values_of`, `f.bind`), responsive `u.grid_auto` / `b.columns`, declarative `u.command_bar` / `u.export_bar`, and indentation-based `.rakt` screen markup with CLI codegen (`tools/rakt_dsl.py`). See [`docs/dsl.md`](docs/dsl.md).
+- **Server-Rendered HTML, Static Sites & GPU WASM Islands (`raktui.ssr`)**: build SEO-first public sites, docs, and SaaS pages in Blood sharing RaktUI's 24 looks as CSS custom properties, Markdown + 13-language syntax highlighting, progressive partial swaps, SSE patches, signed BLAKE3 cookie sessions, zero-server SSG (`--build ./dist`), and a zero-JS bidirectional HTML ↔ RaktUI GPU WASM island bridge. See [`docs/ssr.md`](docs/ssr.md).
 - **Procedural GPU Surface Textures & `Dress` Presets**: orthogonal `Color × Shape × Surface` gradients, 10 optical/tactile finishes (`RibbedGlass`, `Smoke`, `LiquidMetal`, `Halftone`, `Dither`, `Silk`, `Grain`, and more), and composable `Dress` presets drawn natively on the GPU with zero image assets. See [`docs/textures.md`](docs/textures.md).
 - **Looks** that change more than colours: shape, type, spacing, borders and shadows. An app can change its look, palette, mode
   and density while it runs.
@@ -86,6 +87,7 @@ And `python3 tools/page.py ../my-app`, from this folder again, puts the same app
 | `--from form` | a form worked by keyboard that says what is wrong with it |
 | `--from dispatch` | a multi-screen operations console built with the scoped `Ui<Msg>` and `Form<Msg>` DSL |
 | `--from studio` | a reactive 4-pane studio workbench (`dock_layout`, `node_graph`, `property_grid`, `tree_table`, `track_timeline`, `log_stream`, `command_palette`) |
+| `--from site` | a server-rendered HTML5 + Static Site Generator (SSG) public site built with `raktui.ssr` and RaktUI design tokens |
 | `--from figures` | a chart, a table and an answer as it comes from a model |
 | `--from window` | a chart, a table and an answer in a window the app opens itself, on [Blood's own toolkit](docs/toolkit.md) |
 | `--look ichor --dark` | another look; `--palette` takes one of its palettes or a colour such as `'#2d4fd6'` |
@@ -144,8 +146,9 @@ Bloodpanel shows the code for whatever you have set up in it. `raktui.picture` d
 | | |
 | --- | --- |
 | `raktui/` | the library: `core` (theme, drawing, window loop), one file a component, `parts` (generated) |
+| `raktui/ssr/` | opt-in server-rendered HTML5, CSS design tokens, Markdown + syntax highlighting, SSE, signed sessions/CSRF, StaticSite SSG, and bidirectional HTML ↔ GPU WASM island bridge (`docs/ssr.md`) |
 | `raktui/behaviors/` | dragging, resizing, arrows, editing in place, without a look: [building your own component](docs/building-blocks.md) |
-| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `dispatch`, a multi-screen operations console built with the scoped `Ui<Msg>` and `Form<Msg>` DSL; `alike`, an app's own button and a look in which RaktUI's is the same; `figures`, a chart, a table and an answer from a model; `deck`, slides to present and to print; `centre`, a blood donation centre and its drives, one short file a page; `records`, one long table kept in SQLite, behind an API or in memory, which works on without a connection; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key, with a clinic for developers beside it (`--talk transfusion`); `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
+| `examples/` | `counter`, the smallest app; `list`, a shopping list with undo, kept in a file; `form`, one worked by keyboard that says what is wrong with it; `dispatch`, a multi-screen operations console built with the scoped `Ui<Msg>` and `Form<Msg>` DSL; `studio`, a 4-pane reactive studio workbench; `board`, a live multiplayer whiteboard; `ssr_site`, a multi-page SSR + SSG + live GPU WASM island demo site; `alike`, an app's own button and a look in which RaktUI's is the same; `figures`, a chart, a table and an answer from a model; `deck`, slides to present and to print; `centre`, a blood donation centre and its drives, one short file a page; `records`, one long table kept in SQLite, behind an API or in memory, which works on without a connection; `layouts`, five whole pages; `blocks`, two components of an app's own; `agent`, a window of a coding assistant, in a look of ours; `ask`, an assistant whose answers are charts, tables and forms, written beforehand or by Claude with your own key, with a clinic for developers beside it (`--talk transfusion`); `taken`, such an answer as code; `nightwatch`, one screen in the terminal look |
 | `web/` | the build for the browser |
 | `gallery/` | every component on show, and the headless renderer the comparison uses |
 | `bloodpanel/` | a showcase window for any library built on Blood's `ui`; knows nothing of RaktUI |
@@ -153,9 +156,10 @@ Bloodpanel shows the code for whatever you have set up in it. `raktui.picture` d
 | `looks/` | looks written in Blood, `vein` to `delta`: [theming](docs/theming.md), [Vein](docs/vein.md) |
 | `assets/` | theme tables, fonts and icons, all generated. The font files a look wants are made in `assets/fonts` the first time it is worn, out of the letters in `assets/fonts/outlines` |
 | `reference/` | the same specimens made with mistri's own components, for the browser |
-| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `cuts` (the font files, out of the letters they share), `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `page` (that app in a browser), `pack` (an app's assets), `rakt_dsl` (compiles `.rakt` screen files to Blood or JSONL), `vendor` |
+| `tools/` | `components` (writes `docs/components.json`), `extract` (tables), `fonts`, `cuts` (the font files, out of the letters they share), `icons`, `inspect`, `compare`, `references`, `build`, `start` (an app of your own), `page` (that app in a browser), `pack` (an app's assets), `rakt_dsl` (compiles `.rakt` screen files to Scoped Blood, JSONL, or HTML5 + SVG), `vendor` |
 | `pkg/` | Blood's UI toolkit, with the few changes in `pkg/PATCHES.md` |
 | `docs/dsl.md` | scoped `Ui<Msg>` builder, typed `Form<Msg>` builder, and declarative `.rakt` screen markup |
+| `docs/ssr.md` | server-rendered HTML5, RaktUI design tokens as CSS custom properties, SSG, and bidirectional HTML ↔ GPU WASM islands |
 | `docs/textures.md` | procedural GPU surface textures (`Color × Shape × Surface`), presets, and Texture Studio |
 | `docs/layouts.md` | which layout for what, and five whole pages made of them |
 | `docs/writing-and-drawing.md` | Markdown, Mermaid diagrams and a whiteboard |
