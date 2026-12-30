@@ -37,3 +37,43 @@ test "board demo seeds peers, reconciles remote wire updates, and toggles Mermai
         assert sc.node_count() > 80
     }
 }
+
+test "two board tabs sync presence and Mermaid edits end-to-end via Theme.post" {
+    provide { std.sys.Host } {
+        let ta = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let tb = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+        let tab_a = board.App {}
+        let tab_b = board.App {}
+        let ca = ui.Cmds.new<board.Msg>()
+        let cb = ui.Cmds.new<board.Msg>()
+
+        // Each tab gets its own peer identity (just as web/index.html sends whiteboard_peer)
+        tab_a.on(mut ta, board.Msg.SetPeer("tab-alpha"), mut ca)
+        tab_b.on(mut tb, board.Msg.SetPeer("tab-beta"), mut cb)
+
+        let a_posts = ta.posted()
+        assert a_posts.len() == 1 && a_posts[0].0 == "whiteboard_sync"
+        // Feed Tab A's presence into Tab B
+        tab_b.on(mut tb, board.Msg.RemoteWire(a_posts[0].1.clone()), mut cb)
+        assert tab_b.room.peers.len() == 1 && tab_b.room.peers[0].id == "tab-alpha"
+
+        // Tab A imports new shapes via Mermaid Bridge -> posts SheetSync frame
+        let start_count = tab_a.board.easel.sheet.shapes.len()
+        tab_a.on(mut ta, board.Msg.EditMermaid(raktui.Draft.of("flowchart LR\n  Cache[Redis Cache] --> Worker[Sync Worker]\n")), mut ca)
+        tab_a.on(mut ta, board.Msg.ApplyMermaid, mut ca)
+        assert tab_a.board.easel.sheet.shapes.len() > start_count
+
+        let sync_posts = ta.posted()
+        assert sync_posts.len() >= 1 && sync_posts[0].0 == "whiteboard_sync"
+
+        // Deliver every outbound post from Tab A into Tab B
+        for post in sync_posts {
+            if post.0 == "whiteboard_sync" {
+                tab_b.on(mut tb, board.Msg.RemoteWire(post.1.clone()), mut cb)
+            }
+        }
+        assert tab_b.board.easel.sheet.shapes.len() == tab_a.board.easel.sheet.shapes.len()
+        assert tab_b.room.rev == tab_a.room.rev
+    }
+}
+

@@ -38,7 +38,7 @@ import { placed, where as from } from './where.js'
 const DENSITIES = ['compact', 'comfortable', 'spacious']
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 
-export async function open(canvas, { wasm, assets, look, palette, dark = false, density = 'comfortable', embedded = false, keys = '', link = null, work = null, hands: own = null, onfetch = null, where = null, onlook = () => {}, onground = null, onlink = () => {}, onfail = e => { throw e } }) {
+export async function open(canvas, { wasm, assets, look, palette, dark = false, density = 'comfortable', embedded = false, keys = '', link = null, work = null, hands: own = null, onfetch = null, where = null, onlook = () => {}, onground = null, onlink = () => {}, onpost = null, onfail = e => { throw e } }) {
   const lack = lacks()
   if (lack) throw Error(lack)
   if (where) placed(where)
@@ -107,6 +107,19 @@ export async function open(canvas, { wasm, assets, look, palette, dark = false, 
     return words
   }
 
+  // Pops one arbitrary-length outbound message from `page_post` (`topic\npayload`), or null if empty.
+  const takePost = () => {
+    if (!e.page_post) return null
+    const need = e.page_post(page, 0, 0) >>> 0
+    if (!need) return null
+    const at = e.blood_alloc(need, 16) >>> 0
+    const n = e.page_post(page, at, need) >>> 0
+    const raw = n ? decoder.decode(new Uint8Array(e.memory.buffer, at, n)) : ''
+    e.blood_free(at, need)
+    const nl = raw.indexOf('\n')
+    return nl < 0 ? [raw, ''] : [raw.slice(0, nl), raw.slice(nl + 1)]
+  }
+
   function turn() {
     cancelAnimationFrame(frame)
     frame = 0
@@ -125,6 +138,9 @@ export async function open(canvas, { wasm, assets, look, palette, dark = false, 
         due = 0
       }
       view.mirror()
+      if (e.page_post) {
+        for (let post = takePost(); post; post = takePost()) onpost?.(post[0], post[1])
+      }
       if (!dressed) {
         const want = said('page_asks')
         if (want) {
