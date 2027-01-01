@@ -146,7 +146,9 @@ fn sql_statement(text: str, bits: Vec<SqlBit>, caret: u64) -> (u64, u64) {
 const SQL_KEPT: str = " all analyse analyze and any array as asc asymmetric authorization binary both case cast check collate collation column concurrently constraint create cross current_catalog current_date current_role current_schema current_time current_timestamp current_user default deferrable desc distinct do else end except false fetch for foreign freeze from full grant group having ilike in initially inner intersect into is isnull join lateral leading left like limit localtime localtimestamp natural not notnull null offset on only or order outer overlaps placing primary references returning right select session_user similar some symmetric system_user table tablesample then to trailing true union unique user using variadic verbose when where window with "
 
 /// Words that go on after a table or an expression though they could be names.
-const SQL_GOES_ON: str = " set values by update insert delete merge begin matched nothing conflict over partition rows range groups filter within if exists explain truncate alter drop add rename between escape recursive materialized nulls first last insert cascade restrict "
+const SQL_GOES_ON: str = " set values by update insert delete merge begin matched nothing conflict over partition rows range groups filter within if exists explain truncate alter drop add rename between escape recursive materialized nulls first last cascade restrict "
+
+fn sql_reserved(word: str) -> bool { SQL_KEPT.contains(" $word ") }
 
 fn sql_kept(word: str) -> bool { SQL_KEPT.contains(" $word ") || SQL_GOES_ON.contains(" $word ") }
 
@@ -170,6 +172,10 @@ fn SqlPlace.word(p: SqlPlace, at: u64) -> view str { if at < p.words.len() { p.w
 
 /// The word `back` before the caret, from 1.
 fn SqlPlace.before(p: SqlPlace, back: u64) -> view str { if back <= p.upto { p.words[p.upto - back] } else { "" } }
+
+fn SqlPlace.table_name(p: SqlPlace, at: u64) -> bool {
+    at < p.bits.len() && (p.bits[at].sort == .Quoted || (p.bits[at].sort == .Word && !sql_reserved(p.words[at])))
+}
 
 fn SqlPlace.names(p: SqlPlace, at: u64) -> bool {
     at < p.bits.len() && (p.bits[at].sort == .Quoted || (p.bits[at].sort == .Word && !sql_kept(p.words[at])))
@@ -217,23 +223,24 @@ fn SqlPlace.wants_table(p: SqlPlace, at: u64) -> bool {
 fn SqlPlace.tables(p: SqlPlace) -> Vec<SqlNamed> {
     let out: Vec<SqlNamed> = []
     for i in 0..p.bits.len() {
-        if !p.wants_table(i) { continue }
+        if !p.wants_table(i) || p.words[i] == "only" { continue }
         let (from, to): (u64, u64) = match p.bracket(i) { .Some(open) => (p.bits[open].to, p.closing(open)), .None => (0, 18446744073709551615) }
         let at = i + 1
         loop {
             if p.word(at) == "only" || p.word(at) == "lateral" { at += 1 }
-            if !p.names(at) { break }
+            if !p.table_name(at) { break }
             let name = p.words[at].clone()
             let schema = ""
             at += 1
-            while p.word(at) == "." && p.names(at + 1) {
+            while p.word(at) == "." && p.table_name(at + 1) {
                 schema = move name
                 name = p.words[at + 1].clone()
                 at += 2
             }
             if p.word(at) == "*" { at += 1 }
-            if p.word(at) == "as" { at += 1 }
-            let alias = if p.names(at) { at += 1; p.words[at - 1].clone() } else { name.clone() }
+            let explicit_as = p.word(at) == "as"
+            if explicit_as { at += 1 }
+            let alias = if (explicit_as && p.table_name(at)) || p.names(at) { at += 1; p.words[at - 1].clone() } else { name.clone() }
             out.push(SqlNamed { alias: move alias, name: move name, schema: move schema, from, to })
             // A list of tables goes on after a comma; only FROM and USING have one.
             if p.word(at) != "," { break }
@@ -422,7 +429,7 @@ fn sql_table(tables: Vec<SqlTable>, name: str, schema: str) -> Option<u64> {
 fn SqlPlace.owned(p: SqlPlace, tables: Vec<SqlTable>, mut out: Vec<CodeProposal>) {
     if p.upto < 2 || (p.bits[p.upto - 2].sort != .Word && p.bits[p.upto - 2].sort != .Quoted) { return }
     let owner = p.words[p.upto - 2]
-    let schema = if p.upto > 3 && p.words[p.upto - 3] == "." { p.words[p.upto - 4].clone() } else { "" }
+    let schema = if p.upto > 3 && p.bits[p.upto - 3].sort == .Sign && p.words[p.upto - 3] == "." { p.words[p.upto - 4].clone() } else { "" }
     // The last that is seen from here: what is in brackets comes after what is round them, and its names go first.
     let found: Option<u64> = .None
     if schema.len() == 0 {
@@ -437,7 +444,9 @@ fn SqlPlace.owned(p: SqlPlace, tables: Vec<SqlTable>, mut out: Vec<CodeProposal>
         for c in tables[ix].columns { out.push(sql_column(c, "")) }
         return
     }
-    for t in tables { if t.schema == owner || (t.schema.len() == 0 && owner == "public") { out.push(CodeProposal { label: t.name.clone(), icon: raktui.icons.TABLE, insert: sql_name(t.name) }) } }
+    if schema.len() == 0 {
+        for t in tables { if t.schema == owner || (t.schema.len() == 0 && owner == "public") { out.push(CodeProposal { label: t.name.clone(), icon: raktui.icons.TABLE, insert: sql_name(t.name) }) } }
+    }
 }
 
 /// Whether the name and dot before the caret stand where a table is wanted, so that the name is a schema's.
@@ -447,7 +456,13 @@ fn SqlPlace.tabled(p: SqlPlace) -> bool { p.upto > 2 && (p.wants_table(p.upto - 
 /// with its table's.
 fn SqlPlace.columns(p: SqlPlace, tables: Vec<SqlTable>, named: Vec<SqlNamed>, mut out: Vec<CodeProposal>) {
     let seen: Vec<(u64, str)> = []
-    for n in named { if p.caret >= n.from && p.caret <= n.to && sql_table(tables, n.name, n.schema) is .Some(ix) { seen.push((ix, n.alias.clone())) } }
+    for n in named {
+        if p.caret >= n.from && p.caret <= n.to && sql_table(tables, n.name, n.schema) is .Some(ix) {
+            let dup = false
+            for prev in seen { if prev.0 == ix && prev.1 == n.alias { dup = true; break } }
+            if !dup { seen.push((ix, n.alias.clone())) }
+        }
+    }
     let times = Map.new<str, u64>()
     for s in seen { for c in tables[s.0].columns { times.insert(c.name.clone(), (times.get(c.name) ?? 0) + 1) } }
     for s in seen {
@@ -468,13 +483,16 @@ fn SqlPlace.columns(p: SqlPlace, tables: Vec<SqlTable>, named: Vec<SqlNamed>, mu
 /// The mark for an error of PostgreSQL's, which says where as a letter of the statement sent, counted from 1. It is under the whole
 /// word or string that begins there. `start` is the byte of `text` where that statement begins.
 pub fn sql_mark(text: str, position: u64, said: str, start: u64 = 0) -> CodeMark {
-    let at = letter_edge(text, start)
+    let begin = letter_edge(text, start)
+    let at = begin
     let left = position
     while left > 1 && at < text.len() {
         at += match_letter_len(text.byte(at))
         left -= 1
     }
     let to = at
-    for b in sql_read(text, at).bits { if b.from <= at && at < b.to { to = b.to } }
+    let tail = text[begin..text.len()].clone()
+    let rel = at - begin
+    for b in sql_read(tail, rel).bits { if b.from <= rel && rel < b.to { to = begin + b.to } }
     CodeMark { from: at, to, said: said.clone() }
 }
