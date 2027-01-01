@@ -1,5 +1,5 @@
 // Draws a frame with WebGL 2: pkg/ui/linux/shaders.wgsl.inc in GLSL, instance for instance, for the quads, triangles,
-// pictures and strokes raktui declares, and the strips of text js/text.js rasterises. Glass, vibrancy and glow, which raktui
+// glows, pictures and strokes raktui declares, and the strips of text js/text.js rasterises. Glass and vibrancy, which raktui
 // draws nowhere, are left out. Colours are linear and premultiplied, and blend in an sRGB target as they do natively.
 
 const COMMON = `#version 300 es
@@ -126,6 +126,16 @@ void main() {
         float rim = 0.0;
         if (border.x > 0.01 && shadow.y > 0.001) rim = clamp(shadow.y * clamp(fill_cov - clamp(0.5 - (d + border.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0), 0.0, 1.0);
         vec4 c = (vec4(rim) + grad * max(fill_cov - rim, 0.0)) * clip_cov;
+        if (c.a <= 0.0005) discard;
+        colour = vec4(dithered(gl_FragCoord.xy, c), c.a);
+        return;
+    }
+    if (info.x == 4u) {
+        vec2 away = p / max(half_size, vec2(1e-4));
+        float d2 = dot(away, away), sigma = shadow.x > 0.01 ? shadow.x : 0.45;
+        if (d2 >= 1.0) discard;
+        float k = 0.5 / (sigma * sigma), edge = exp(-k);
+        vec4 c = fill * clamp((exp(-k * d2) - edge) / max(1.0 - edge, 1e-5), 0.0, 1.0) * (1.0 - d2) * clip_cov;
         if (c.a <= 0.0005) discard;
         colour = vec4(dithered(gl_FragCoord.xy, c), c.a);
         return;

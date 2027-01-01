@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,117 @@
+@@ -0,0 +1,119 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -115,6 +115,8 @@
 +- **Desktop OS reduced-motion preference** (`WindowHost.reduced_motion` / `ui_host_reduced_motion`): reads `NSWorkspace.accessibilityDisplayShouldReduceMotion`
 +  on macOS, GTK `gtk-enable-animations` / portal settings on Linux, and `SPI_GETCLIENTAREAANIMATION` on Windows (and `prefers-reduced-motion` on the web).
 +- **Late sibling-over focus-ring pass** (`Style.over_siblings`, `Decl.has_over_siblings`, `projection.blood`): schedules focus-ring nodes in a later paint pass above adjacent siblings in the same layer while preserving ancestor scroll and box clips.
++- **An app can paint a glow** (`View.glow`, `PaintRect.glow`): light about a point that falls off to nothing at its edge, in order with the
++  other marks of its box. The shaders of all three hosts had it, and nothing an app could call.
 +
 +The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 +again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.
@@ -583,6 +585,23 @@
  /// One native icon (an SF Symbol, a file or bundle icon, a color emoji, or an atlas prewarm) the
  /// Mac shell rasterizes into its 2048x2048 BGRA8 icon atlas: 48 bytes, 16-aligned, no padding.
  @repr(C, nopad) @derive(abi.C, abi.Metal, Copy)
+@@ -626,6 +634,16 @@
+     ui.engine.quad(ui.Rect.new(cx - rx, cy - ry, rx * 2.0, ry * 2.0), clip, ui.engine.QUAD_GLOW, flags, 0.0, 0.0, fill, ui.Color.clear(), sigma, 0.0, 0.0, alpha_mul)
+ }
+ 
++/// RaktUI: how much of its colour a glow has `(nx, ny)` of its reach away from its middle: as the shaders count it.
++@budget(max_heap_allocs: 0)
++pub fn glow_at(nx: f32, ny: f32, sigma: f32) -> f32 {
++    let away = nx * nx + ny * ny
++    if !(away < 1.0) { return 0.0 }
++    let k = 0.5 / (sigma * sigma)
++    let edge = std.f32.exp(0.0 - k)
++    ui.clamp01((std.f32.exp(0.0 - k * away) - edge) / std.f32.max(1.0 - edge, 0.00001)) * (1.0 - away)
++}
++
+ /// `q` over a frosted backdrop of opacity `frost` (0..1): `QUAD_FROST`, with the opacity in `border.w`.
+ @budget(max_heap_allocs: 0)
+ pub fn frosted(q: ui.engine.QuadInst, frost: f32) -> ui.engine.QuadInst {
 --- a/pkg/ui/gpu/encode.blood
 +++ b/pkg/ui/gpu/encode.blood
 @@ -576,6 +576,15 @@
@@ -768,16 +787,27 @@
  /// Scale-aware multiline field-slide `(ml_top, run_h)` matching `Shown.scale_y_at` (where `0.0` is
 --- a/pkg/ui/gpu/paint_rect.blood
 +++ b/pkg/ui/gpu/paint_rect.blood
-@@ -22,6 +22,8 @@
+@@ -22,6 +22,10 @@
      border_w: f32 = 0.0
      border_color: Color = Color.clear()
      material: u32 = 0u32
 +    /// RaktUI: corners as `Style.squircle` has them.
 +    squircle: bool = false
++    /// RaktUI: how far out a glow is strong, against its reach: `View.glow`. Nought is a box.
++    glow: f32 = 0.0
  }
  
  @budget(max_heap_allocs: 0)
-@@ -94,6 +96,8 @@
+@@ -61,7 +65,7 @@
+ @budget(max_heap_allocs: 0)
+ fn PaintRect.valid(p: PaintRect) -> bool {
+     p.material <= ui.engine.MAX_MATERIALS && p.radius >= 0.0 && p.radius <= PAINT_HALF_MAX
+-        && paint_bounds_ok(p.at) && paint_color_ok(p.fill, 1.0) && paint_color_ok(p.border_color, 1.0)
++        && p.glow >= 0.0 && p.glow <= PAINT_HALF_MAX && paint_bounds_ok(p.at) && paint_color_ok(p.fill, 1.0) && paint_color_ok(p.border_color, 1.0)
+ }
+ 
+ namespace ui.engine
+@@ -94,6 +98,8 @@
      if !ui.paint_bounds_ok(box) || !ui.paint_bounds_ok(s.clip[i]) { return }
      let scale = s.scale_at(i)
      let rect = ui.resolve_paint_rect(p, box, scale, s.scale_y_at(i))
@@ -786,14 +816,38 @@
      let base_r = s.clip_radii_at(i)
      let (clip, clip_r) = if own_clip {
          ui.engine.clip_rounded_to(s.clip[i], base_r, box, resolve_corner_radii(s.style[i], box))
-@@ -110,6 +114,7 @@
+@@ -110,8 +116,13 @@
      // with the field's own glyphs.
      let flags = quad_band_flags(mut bands, s.style[i].overlay, rect, clip, true)
          | (if own_clip { ui.engine.QUAD_FIELD_MARK } else { 0u32 })
+-    let kind = if p.material > 0u32 { QUAD_MATERIAL_BASE + p.material } else { QUAD_RECT }
+-    let q = quad(rect, clip, kind, flags, p.radius * scale, border_w * scale, p.fill, border_col, 0.0, 0.0, 0.0, alpha)
 +        | (if p.squircle { ui.engine.QUAD_SQUIRCLE } else { 0u32 })
-     let kind = if p.material > 0u32 { QUAD_MATERIAL_BASE + p.material } else { QUAD_RECT }
-     let q = quad(rect, clip, kind, flags, p.radius * scale, border_w * scale, p.fill, border_col, 0.0, 0.0, 0.0, alpha)
++    let q = if p.glow > 0.0 {
++        glow_quad(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w / 2.0, rect.h / 2.0, clip, flags, p.fill, p.glow, alpha)
++    } else {
++        let kind = if p.material > 0u32 { QUAD_MATERIAL_BASE + p.material } else { QUAD_RECT }
++        quad(rect, clip, kind, flags, p.radius * scale, border_w * scale, p.fill, border_col, 0.0, 0.0, 0.0, alpha)
++    }
      fb.quads.push(apply_quad_clip(q, clip, clip_r, mut fb))
+ }
+ 
+@@ -144,6 +155,15 @@
+     true
+ }
+ 
++/// RaktUI: light about a point of the open row, column or stack, in its own points: `color` at `(x, y)`, falling off to nothing at
++/// `rx` beside it and `ry` above and below. `sigma` says how soon, as the width of the bell against that reach: 0.2 is a small
++/// bright core, 0.45 a lamp, 1 nearly even. Painted in order with `paint_rect`, and under the same rules.
++pub fn View.glow<Msg>(mut v: View<Msg>, x: f32, y: f32, rx: f32, ry: f32, color: Color, sigma: f32 = 0.45) -> bool {
++    // The shaders take less than a hundredth for no answer.
++    if !(rx >= 0.0 && ry >= 0.0 && sigma > 0.0) { return false }
++    v.paint_rect(ui.PaintRect { at: Rect.new(x - rx, y - ry, rx * 2.0, ry * 2.0), fill: color, glow: std.f32.max(sigma, 0.011) })
++}
++
+ /// Reserve the declaration and the draft used for input-driven updates.
+ /// `count` is the maximum number of local marks on a single frame.
+ pub fn Scene.reserve_paint<Msg>(mut w: Scene<Msg>, count: u64) {
 --- a/pkg/ui/gpu/paint_text.blood
 +++ b/pkg/ui/gpu/paint_text.blood
 @@ -92,21 +92,26 @@
@@ -1000,6 +1054,18 @@
                  let ell_len = (stop - r_lo) + 3u64
                  let fits_one = ell_len <= MAX_TEXT_PROBE_BYTES && kept_w + dot_w <= max_run_dp
                  if !fits_one
+--- a/pkg/ui/inspect/layout_lint.blood
++++ b/pkg/ui/inspect/layout_lint.blood
+@@ -1399,6 +1399,9 @@
+     if pt.material > 0u32 && pt.material <= ui.engine.MAX_MATERIALS {
+         return alpha
+     }
++    if pt.glow > 0.0 {
++        return ui.clamp01(pt.fill.a * alpha) * ui.engine.glow_at((cx - prect.x) / prect.w * 2.0 - 1.0, (cy - prect.y) / prect.h * 2.0 - 1.0, pt.glow)
++    }
+     let fa = ui.clamp01(pt.fill.a * alpha)
+     let ba = ui.clamp01(pbc.a * alpha)
+     if in_border { ui.clamp01(ba + fa * (1.0 - ba)) } else { fa }
 --- a/pkg/ui/ios/BloodViewController.m
 +++ b/pkg/ui/ios/BloodViewController.m
 @@ -63,9 +63,9 @@

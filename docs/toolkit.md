@@ -88,3 +88,17 @@ With several windows, give each a `raktui.Theme` of its own, because a theme rem
 for the shortest of the answers.
 
 An app that changes its look calls `t.change()` in the loop, before the next turn, as `raktui.run` does.
+
+## What an app of your own draws
+
+This is in RaktUI's copy of the toolkit, and not in Blood's.
+
+**A glow** is light about a point, for a lamp, a spark or what is hot. Right after a row, column or stack is opened, and before anything is in it:
+
+```blood
+let _ = v.glow(120.0, 80.0, 60.0, 60.0, ui.Color { r: 1.0, g: 0.3, b: 0.05, a: 1.0 })
+```
+
+The middle, how far it reaches beside it and above it, and its colour, in light as all of the toolkit's. A last number says how soon it falls
+off: 0.2 is a small bright core, 0.45 a lamp, and 1 is nearly even. It is painted in order with `v.paint_rect`, and answers `false` where
+`paint_rect` would.

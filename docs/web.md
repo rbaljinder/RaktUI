@@ -93,7 +93,7 @@ In the middle of another page, one finger scrolls that page until the app has be
 
 ## What it leaves out
 
-- Glass, vibrancy and glow, which no component of RaktUI uses, and pointers of one's own.
+- Glass and vibrancy, which no component of RaktUI uses, and pointers of one's own.
 - The shortcuts a browser keeps to itself: Ctrl or Command with R, T, N, W and L, the F keys, and Alt with an arrow to go
   back. Find in page, print and zooming (0, plus and minus) are the browser's too, unless the app asks for them:
   `open(canvas, { keys: 'fp0+-=', … })`.
