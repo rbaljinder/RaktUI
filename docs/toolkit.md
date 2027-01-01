@@ -48,7 +48,7 @@ different:
 
 `raktui.live`, `raktui.news` and `raktui.sql` are for RaktUI's own toolkit for now.
 
-**On Linux**, Blood 0.0.28 compiles its own `ui` directly as a fetched package too; if you ever need to hack on the toolkit itself, copy `pkg/abi` and `pkg/ui` from Blood's repository and `plain/raktui` from here into your workspace, and leave `source` out of what names them.
+**On Linux**, Blood 0.0.30 compiles its own `ui` directly as a fetched package too; if you ever need to hack on the toolkit itself, copy `pkg/abi` and `pkg/ui` from Blood's repository and `plain/raktui` from here into your workspace, and leave `source` out of what names them.
 
 ## A window of your own
 
