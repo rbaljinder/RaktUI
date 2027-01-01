@@ -156,6 +156,14 @@ fn Draft.off_marked(d: Draft, at: u64) -> u64 {
     if d.marked.len() == 0 || at <= from { at } else if at <= from + d.marked.len() { from } else { at - d.marked.len() + d.to() - from }
 }
 
+/// Where a byte of the text itself is in the text shown while composing.
+fn Draft.on_marked(d: Draft, at: u64) -> u64 {
+    let from = d.from()
+    if d.marked.len() == 0 || at <= from { at }
+    else if at < d.to() { from }
+    else { at.saturating_sub(d.to() - from).saturating_add(d.marked.len()) }
+}
+
 /// The text as shown while an input method composes: its words stand where the selection was.
 fn Draft.composed(d: Draft) -> Draft {
     let from = d.from()
@@ -489,14 +497,24 @@ pub fn area<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, l
 /// How an area is dressed: its box, its text, its placeholder, whether its corner is as faint as a disabled one, and the least it
 /// is high. With `most` over 0 it is as high as its lines are, between the box's own height and that, and has no corner to drag.
 /// `bare` draws no box at all and is that wide.
-struct AreaSkin { box: raktui.PartId, words: raktui.Part, ghost: raktui.Part, faint: bool = false, least: f32 = 0.0, most: f32 = 0.0, bare: f32 = 0.0, inked: bool = false }
+/// `under` are underlined, and found again in what the area gives back.
+struct AreaSkin { box: raktui.PartId, words: raktui.Part, ghost: raktui.Part, faint: bool = false, least: f32 = 0.0, most: f32 = 0.0, bare: f32 = 0.0, inked: bool = false, under: Vec<AreaUnder> = [] }
 
-/// The area dressed as `skin`. `first` sees each event before it, for a control whose list has some of the keys. Gives back
-/// the first line it shows.
+/// Bytes of the text to underline and what is said of them there. Without an ink only their place is asked for.
+struct AreaUnder { from: u64, to: u64, ink: Option<ui.Color> = .None, said: str = "" }
+
+/// A piece of the area's `under[ix]` on one row, from the corner of the area.
+@derive(Copy)
+struct AreaPlace { ix: u64, row: u64, at: ui.Rect }
+
+/// What an area shows: which line begins on each of its rows, as `area_begins` says it, and where what it underlines is.
+struct AreaShown { begins: Vec<u64>, places: Vec<AreaPlace> }
+
+/// The area dressed as `skin`. `first` sees each event before it, for a control whose list has some of the keys.
 fn area_worn<Msg: std.Storable>(
     mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, value: Draft, dress: AreaSkin, spec: TextAreaSpec, send: |move Draft| -> Msg,
     first: |ui.InputEvent| -> Option<Msg>,
-) -> Vec<u64> {
+) -> AreaShown {
     if value.marked.len() > 0 { area_drawn(mut v, t, key, label, value, value.composed(), dress, spec, send, first) } else { area_drawn(mut v, t, key, label, value, value, dress, spec, send, first) }
 }
 
@@ -504,7 +522,7 @@ fn area_worn<Msg: std.Storable>(
 fn area_drawn<Msg: std.Storable>(
     mut v: ui.View<Msg>, t: raktui.Theme, key: str, label: str, kept: Draft, value: Draft, dress: AreaSkin, spec: TextAreaSpec, send: |move Draft| -> Msg,
     first: |ui.InputEvent| -> Option<Msg>,
-) -> Vec<u64> {
+) -> AreaShown {
     let skin = dress.box
     let words = dress.words
     let id = v.scope_id().child(key)
@@ -529,7 +547,7 @@ fn area_drawn<Msg: std.Storable>(
     let stops: Vec<Stop> = []
     let owned = std.bytes.of_str(value.text)
     let bytes = owned.view_of()
-    if !spec.disabled {
+    if !spec.disabled || dress.under.len() > 0 {
         for n in 0..lines.len() {
             let near = n + 1 >= caret && n <= caret + 1
             if !(n + 1 >= top && n <= end) && !(focused && near) { continue }
@@ -577,6 +595,26 @@ fn area_drawn<Msg: std.Storable>(
         }
     }
 
+    // The line after the last whole one shows as much of itself as there is room for, over the padding too.
+    let cut = end < lines.len() && pad.top + lead * (end - top).to_f32() < tall
+    let shown_to = if cut { end + 1 } else { end }
+    let places: Vec<AreaPlace> = []
+    for i in 0..dress.under.len() {
+        let u = dress.under[i]
+        let (a, b) = letters_of(value.text, kept.on_marked(u.from), kept.on_marked(u.to))
+        let last = raktui.line_at(lines, if b > a { b - 1 } else { a })
+        for n in raktui.line_at(lines, a)..last + 1 {
+            if n < top || n >= shown_to { continue }
+            let x = area_edge(stops, n, if a > lines[n].from { a } else { lines[n].from }, false)
+            let to = area_edge(stops, n, if b < lines[n].to { b } else { lines[n].to }, true)
+            let (x, to) = if to < x { (to, x) } else { (x, to) }
+            let wide = to - x
+            // A line of it with nothing on it has nothing to underline; all of it is to be seen and to be pointed at.
+            if wide == 0.0 && lines[n].from == lines[n].to && b > a + 1 { continue }
+            places.push(AreaPlace { ix: i, row: n, at: ui.Rect.new(pad.left + x, pad.top + lead * (n - top).to_f32(), if wide > UNDER_LEAST { wide } else { UNDER_LEAST }, lead) })
+        }
+    }
+
     let d = raktui.open(mut v, t, key, p, .Stack, ui.Box { w: .Fill, h: .Fixed { pt: tall }, pad: ui.Insets.zero() }, raktui.Wear { clip: true })
     let from = value.from()
     let to = value.to()
@@ -587,9 +625,7 @@ fn area_drawn<Msg: std.Storable>(
             raktui.prose(mut v, "ghost", dress.ghost, spec.placeholder)
             v.decorative()
         }
-        // The line after the last whole one shows as much of itself as there is room for, over the padding too.
-        let cut = end < lines.len() && pad.top + lead * (end - top).to_f32() < tall
-        for n in top..(if cut { end + 1 } else { end }) {
+        for n in top..shown_to {
             let y = lead * (n - top).to_f32()
             let line = lines[n]
             v.stack_ix(n, ui.Box { w: .Fill, h: .Fixed { pt: y + lead }, pad: ui.Insets { left: 0.0, top: y, right: 0.0, bottom: 0.0 } }) { v =>
@@ -625,6 +661,13 @@ fn area_drawn<Msg: std.Storable>(
                         }
                     }
                 } else { raktui.text_in(mut v, "words", words, value.text[line.from..drawn], .Fixed { pt: room }, words.fg) }
+                for k in 0..places.len() {
+                    let u = dress.under[places[k].ix]
+                    if places[k].row != n || u.ink is .None { continue }
+                    area_wave(mut v, "under$k", places[k].at.x - pad.left, places[k].at.w, u.ink ?? words.fg)
+                    // What it says is heard once, where it begins.
+                    if k == 0 || places[k - 1].ix != places[k].ix { v.describe(0u8, u.said) } else { v.decorative() }
+                }
                 if kept.marked.len() > 0 && kept.from() < line.to && kept.from() + kept.marked.len() > line.from {
                     let a = area_where(stops, n, if kept.from() > line.from { kept.from() } else { line.from })
                     let until = kept.from() + kept.marked.len()
@@ -707,7 +750,56 @@ fn area_drawn<Msg: std.Storable>(
         area_drag(mut v, t, kept, p, tall, off, spec.disabled, dress.faint, send)
     }
     raktui.close(mut v, move d, p, raktui.Wear { clip: true })
-    area_begins(value.text, lines, top, if end < lines.len() { end + 1 } else { end })
+    AreaShown { begins: area_begins(value.text, lines, top, if end < lines.len() { end + 1 } else { end }), places: move places }
+}
+
+/// The bytes `from..to` of `text` in whole letters, however far off they are. With none between them it is the letter after
+/// them, if their line goes on.
+fn letters_of(text: str, from: u64, to: u64) -> (u64, u64) {
+    let n = text.len()
+    let a = std.num.min<u64>(std.num.min<u64>(from, to), n)
+    let b = std.num.min<u64>(std.num.max<u64>(from, to), n)
+    while !text.is_char_boundary(a) { a -= 1 }
+    while !text.is_char_boundary(b) { b += 1 }
+    if a == b && a < n && text.byte(a) != '\n' { b = text.next_grapheme(a) }
+    (a, b)
+}
+
+/// How far along `line` the byte `at` is: where its letter begins, or ends with `after`.
+fn area_edge(stops: Vec<Stop>, line: u64, at: u64, after: bool) -> f32 {
+    let x: f32 = 0.0
+    for s in stops {
+        if s.line != line { continue }
+        if after || s.at <= at { x = s.x }
+        if s.at >= at { break }
+    }
+    x
+}
+
+/// The least an underline is wide.
+const UNDER_LEAST: f32 = 6.0
+/// Half a wave is this long, and a canvas holds no more than so many of them.
+const WAVE: f32 = 2.5
+const WAVES: u64 = 240
+
+/// A wave under the letters from `x`, at the foot of their line.
+fn area_wave<Msg: std.Storable>(mut v: ui.View<Msg>, key: str, x: f32, w: f32, ink: ui.Color) {
+    v.row(key, ui.Box { w: .Fill, h: .Fill, align: .End, pad: ui.Insets { left: x, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+        let left = std.num.max<u64>((w / WAVE).floor().to_u64(), 2)
+        let st = ui.canvas.StrokeStyle { width: 1.25, ink }
+        let nth: u64 = 0
+        while left > 0 {
+            let n = std.num.min<u64>(left, WAVES)
+            v.canvas("wave$nth", ui.Size { w: WAVE * n.to_f32(), h: 4.0 }) { c, _ =>
+                for i in 0..n {
+                    let at = WAVE * i.to_f32()
+                    c.quad_bezier(ui.canvas.Pt.new(at, 2.0), ui.canvas.Pt.new(at + WAVE / 2.0, if i % 2 == 0 { -0.5 } else { 4.5 }), ui.canvas.Pt.new(at + WAVE, 2.0), st)
+                }
+            }
+            left -= n
+            nth += 1
+        }
+    }
 }
 
 /// For each of the rows `from..to` which line of the text begins on it, counted from 1; 0 where a line only goes on.

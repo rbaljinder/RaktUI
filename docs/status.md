@@ -245,7 +245,7 @@ and as far as the door of the real one, not with an account yet: how well a mode
 
 ## Missing or partial
 
-**editors**: `NumberSpec.spin_on_hover` reveals compact spin arrows on hover or focus; `code_editor` includes inline `Ctrl+F`/`Cmd+F` Find & Replace, active-line tint, matching bracket highlights, and an optional minimap (`CodeSpec.minimap`); what is pasted into the field of a key that is there already is
+**editors**: `NumberSpec.spin_on_hover` reveals compact spin arrows on hover or focus; `code_editor` includes inline `Ctrl+F`/`Cmd+F` Find & Replace, active-line tint, matching bracket highlights, and an optional minimap (`CodeSpec.minimap`); what it proposes at the caret comes from the app (`CodeSpec.proposals`) and the list has a hundred at the most; `raktui.sql_proposals` reads SQL's words and not its grammar, so the columns of a query in brackets are not known by its alias; what is pasted into the field of a key that is there already is
 taken as lines of `NAME=` only. Lines break at spaces and hyphens. A text of 5,000 lines in an editor without a height of its own takes
 145 ms a key; with one, 2.5 ms.
 

@@ -13,6 +13,15 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 **New**
 
+- `raktui.code_editor` proposes what can come next. The app gives `CodeSpec.proposals`, a `CodeProposal` each with a label, a detail, an icon and
+  what it puts there, and best only while `CodeState.asks()`. The list opens at the caret as a word is typed, after a name's dot and for Control and
+  Space, best match first; the arrows, Enter, Tab, Escape and the pointer are its own while it is open. `CodeState.word()` says the word before
+  the caret and what it stands after. An editor without proposals is as it was.
+- `CodeSpec.marks`: a wavy line under what is wrong, from one byte to another. What a `CodeMark` says is beside the pointer on it, in the bar below
+  while the caret is in it, and heard.
+- `raktui.sql_proposals` says what can come next in PostgreSQL's SQL, of the app's `SqlTable`s: tables after FROM, a table's columns after
+  its name or alias and a dot, functions and words. `raktui.statement_at` says which of several statements the caret is in, `raktui.sql_mark` makes
+  a mark of the place that PostgreSQL gives with an error, and `raktui.sql_name` puts a name in quotes where it needs them.
 - `raktui.live.picture`: `raktui.picture` for an app of `raktui.live`, with what it asks for worked on and answered before the first step and after each. A tool with a loop
   of its own has `Opened.unseen`, `Opened.step` and `Opened.keep`.
 - `Theme.face(family, weight)`: the face for words an app draws itself, such as a large figure, by its family and weight; `Theme.weight_of(face)`.
