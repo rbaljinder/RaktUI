@@ -28,6 +28,7 @@ what it draws with. In `web/` in the app's folder two files are yours, `app.bloo
 ```blood
 const TITLE: str = "Counter"
 
+/// With `mut t` it can give the theme what `main` gives it: pictures, and shaders of the app's own.
 fn opened(_t: raktui.Theme) -> my_app.Counter { my_app.Counter { count: 0 } }
 
 /// Optional, for an app of many places: where it stands, for the page's address, and the message that goes where an address says.

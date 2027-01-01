@@ -212,6 +212,11 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       return 1n
     },
     warn(_, at, n) { console.warn(said(at, n)); return 1n },
+    material(_, slot, at, n, out, cap) {
+      const wrong = paint.material(Number(slot), said(at, n))
+      if (wrong) bytes(out, cap).set(encoder.encode(wrong).subarray(0, Number(cap) - 1))
+      return wrong ? 0n : 1n
+    },
     open_address(_, at, n) { globalThis.open(said(at, n), '_blank', 'noopener'); return 1n },
     set_ime_cursor(handle, at, n) {
       const d = new DataView(memory.buffer, at >>> 0, 32), win = of(handle), f = o => d.getFloat32(o, true) * win.ui

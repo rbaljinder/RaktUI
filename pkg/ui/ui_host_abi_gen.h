@@ -167,6 +167,7 @@ extern uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y);
 extern uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid);
 extern int32_t blood_ui_launch_prev_pid(uint64_t host);
 extern uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_ptr, uint64_t msl_len);
+extern uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source_ptr, uint64_t source_len, uint8_t *said_ptr, uint64_t said_len);
 extern uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out_ptr, uint64_t msg_out_len);
 extern uint64_t blood_ui_a11y_update(uint64_t host, const A11yNode *nodes_ptr, uint64_t nodes_len, const uint64_t *removed_ptr, uint64_t removed_len, const uint8_t *text_bytes_ptr, uint64_t text_bytes_len, uint64_t focus_id, uint64_t focus_changed);
 extern uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text_ptr, uint64_t text_len, uint64_t polite);

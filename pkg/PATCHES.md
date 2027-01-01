@@ -121,6 +121,10 @@ upstream.
 - **What a frame has no room for is said** (`pkg/ui/window/left_out.blood`, `Window.left_out`): a canvas that got more strokes or triangles than
   it holds, and on Windows a window of more boxes or strokes than the host draws. Each is a line in the log the first time, through a
   call of the host's (`WindowHost.warn`): the standard error, or a page's console.
+- **Shaders of an app's own** (`Window.material`, `PaintRect.numbers`, `pkg/ui/window/material.blood`, `material.*.inc` beside each host's
+  shaders): Blood's toolkit has `PaintRect.material`, and a function in C for a Mac that nothing calls. Here an app gives a slot one function
+  in WGSL, GLSL, HLSL or MSL, the host compiles it at run time with the toolkit's own shaders, and corners, border, clip and opacity are put
+  to what it answers. A host that has none, or a wrong one, draws a plain box, which Windows left out before, and the compiler's words come back.
 
 The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.

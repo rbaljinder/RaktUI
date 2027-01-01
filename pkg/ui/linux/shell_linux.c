@@ -2651,6 +2651,13 @@ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
 }
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
 int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
+// RaktUI.
+uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || !s->gpu || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
+    said[0] = 0;
+    return ui_gpu_material(s->gpu, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
+}
 uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
     (void)host; (void)msl_src; (void)msl_len; return 0u;
 }
@@ -3071,6 +3078,9 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
 uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) { (void)host; (void)x; (void)y; return 0u; }
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
 int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
+uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
+    (void)host; (void)slot; (void)source; (void)source_len; (void)said; (void)said_cap; return 0uLL;
+}
 uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
     (void)host; (void)msl_src; (void)msl_len; return 0u;
 }

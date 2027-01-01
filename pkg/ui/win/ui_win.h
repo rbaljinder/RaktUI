@@ -257,6 +257,8 @@ bool     ui_gpu_save_png(UiGpu *g, const char *path);
 void     ui_gpu_set_shader_ready_cb(UiGpu *g, void (*cb)(void *), void *ctx);
 bool     ui_gpu_reload_shaders_async(UiGpu *g, const uint8_t *hlsl_src, uint64_t len);
 uint64_t ui_gpu_shader_reload_status(UiGpu *g, uint8_t *msg_out, uint64_t msg_cap);
+// RaktUI: boxes of material `slot` are drawn with the HLSL in `src`, compiled here, or as plain boxes where there is none or it is wrong.
+bool     ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap);
 // DirectComposition hook: returns IDXGISwapChain3* (opaque void*) and monotonic generation.
 void    *ui_gpu_swapchain(UiGpu *g);
 uint64_t ui_gpu_swapchain_gen(const UiGpu *g);

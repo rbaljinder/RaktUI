@@ -5075,6 +5075,14 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
     return ok ? 1u : 0u;
 }
 
+// RaktUI.
+uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->metal || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
+    said[0] = 0;
+    return ui_metal_material(s->metal, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
+}
+
 uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
     BORROW_SHELL(s, host);
     if (!s || !s->metal) return 0u;

@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,130 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -124,6 +124,10 @@
 +- **What a frame has no room for is said** (`pkg/ui/window/left_out.blood`, `Window.left_out`): a canvas that got more strokes or triangles than
 +  it holds, and on Windows a window of more boxes or strokes than the host draws. Each is a line in the log the first time, through a
 +  call of the host's (`WindowHost.warn`): the standard error, or a page's console.
++- **Shaders of an app's own** (`Window.material`, `PaintRect.numbers`, `pkg/ui/window/material.blood`, `material.*.inc` beside each host's
++  shaders): Blood's toolkit has `PaintRect.material`, and a function in C for a Mac that nothing calls. Here an app gives a slot one function
++  in WGSL, GLSL, HLSL or MSL, the host compiles it at run time with the toolkit's own shaders, and corners, border, clip and opacity are put
++  to what it answers. A host that has none, or a wrong one, draws a plain box, which Windows left out before, and the compiler's words come back.
 +
 +The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 +again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.
@@ -983,10 +987,20 @@
  /// Scale-aware multiline field-slide `(ml_top, run_h)` matching `Shown.scale_y_at` (where `0.0` is
 --- a/pkg/ui/gpu/paint_rect.blood
 +++ b/pkg/ui/gpu/paint_rect.blood
-@@ -22,6 +22,10 @@
+@@ -12,6 +12,7 @@
+ /// emits a plain `QUAD_RECT`, and values above `MAX_MATERIALS` are rejected. Unregistered
+ /// slots (and backends without custom material pipelines) fall back to the default plain-rect
+ /// shader (invisible when `fill` is transparent and no visible border is set).
++/// RaktUI: `Window.material` gives a slot its shader.
+ @derive(Copy)
+ pub struct PaintRect {
+     at: Rect
+@@ -22,6 +23,12 @@
      border_w: f32 = 0.0
      border_color: Color = Color.clear()
      material: u32 = 0u32
++    /// RaktUI: four numbers for the material's shader, of half precision: how far on it is, how strong, whatever it takes.
++    numbers: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 +    /// RaktUI: corners as `Style.squircle` has them.
 +    squircle: bool = false
 +    /// RaktUI: how far out a glow is strong, against its reach: `View.glow`. Nought is a box.
@@ -994,16 +1008,17 @@
  }
  
  @budget(max_heap_allocs: 0)
-@@ -61,7 +65,7 @@
+@@ -61,7 +68,8 @@
  @budget(max_heap_allocs: 0)
  fn PaintRect.valid(p: PaintRect) -> bool {
      p.material <= ui.engine.MAX_MATERIALS && p.radius >= 0.0 && p.radius <= PAINT_HALF_MAX
 -        && paint_bounds_ok(p.at) && paint_color_ok(p.fill, 1.0) && paint_color_ok(p.border_color, 1.0)
++        && p.numbers.all { n => n.abs() <= PAINT_HALF_MAX }
 +        && p.glow >= 0.0 && p.glow <= PAINT_HALF_MAX && paint_bounds_ok(p.at) && paint_color_ok(p.fill, 1.0) && paint_color_ok(p.border_color, 1.0)
  }
  
  namespace ui.engine
-@@ -94,6 +98,8 @@
+@@ -94,6 +102,8 @@
      if !ui.paint_bounds_ok(box) || !ui.paint_bounds_ok(s.clip[i]) { return }
      let scale = s.scale_at(i)
      let rect = ui.resolve_paint_rect(p, box, scale, s.scale_y_at(i))
@@ -1012,7 +1027,7 @@
      let base_r = s.clip_radii_at(i)
      let (clip, clip_r) = if own_clip {
          ui.engine.clip_rounded_to(s.clip[i], base_r, box, resolve_corner_radii(s.style[i], box))
-@@ -110,8 +116,13 @@
+@@ -110,8 +120,18 @@
      // with the field's own glyphs.
      let flags = quad_band_flags(mut bands, s.style[i].overlay, rect, clip, true)
          | (if own_clip { ui.engine.QUAD_FIELD_MARK } else { 0u32 })
@@ -1023,12 +1038,17 @@
 +        glow_quad(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0, rect.w / 2.0, rect.h / 2.0, clip, flags, p.fill, p.glow, alpha)
 +    } else {
 +        let kind = if p.material > 0u32 { QUAD_MATERIAL_BASE + p.material } else { QUAD_RECT }
-+        quad(rect, clip, kind, flags, p.radius * scale, border_w * scale, p.fill, border_col, 0.0, 0.0, 0.0, alpha)
++        let plain = quad(rect, clip, kind, flags, p.radius * scale, border_w * scale, p.fill, border_col, 0.0, 0.0, 0.0, alpha)
++        // RaktUI: a material has its numbers, and how far it is faded in, where a plain box has nothing or reads nothing of them.
++        if p.material == 0u32 { plain } else {
++            let n = p.numbers
++            QuadInst { border: half4(half_border_w(border_w * scale), n[0], n[1], n[2]), shadow: half4(0.0, alpha, n[3], 0.0), ..plain }
++        }
 +    }
      fb.quads.push(apply_quad_clip(q, clip, clip_r, mut fb))
  }
  
-@@ -144,6 +155,15 @@
+@@ -144,6 +164,15 @@
      true
  }
  
@@ -1199,6 +1219,16 @@
      fn measure_text(host: u64, text: [u8], size_pt: f32, weight: u64, family: [u8]) -> f32 = "blood_ui_measure_text"
      /// Fills `out` with `ui.FONT_METRICS_LEN` points (ascent, descent, leading, cap height) of
      /// slot `face` at `size_pt`; returns how many it wrote, zero when the host has no metrics.
+@@ -593,6 +644,9 @@
+     fn hide_to_app(host: u64, target_pid: i32) -> u64 = "blood_ui_hide_to_app"
+     fn launch_prev_pid(host: u64) -> i32 = "blood_ui_launch_prev_pid"
+     fn reload_shaders(host: u64, msl: [u8]) -> u64 = "blood_ui_reload_shaders"
++    /// RaktUI: fills the boxes of material `slot` with what `source` draws, in the host's own shading language, or plainly where it is empty. 1
++    /// where that is so; else they are plain boxes, and `said` has why, up to a zero byte.
++    fn material(host: u64, slot: u64, source: [u8], mut said: [u8]) -> u64 = "blood_ui_material"
+     fn shader_reload_status(host: u64, mut msg_out: [u8]) -> u64 = "blood_ui_shader_reload_status"
+     /// `focus_changed != 0` signals a focus transition (including `focus_id == 0` for blur); `0` preserves prior focus.
+     fn a11y_update(host: u64, nodes: [ui.engine.A11yNode], removed: [u64], text_bytes: [u8], focus_id: u64, focus_changed: u64) -> u64 = "blood_ui_a11y_update"
 --- a/pkg/ui/host/text.blood
 +++ b/pkg/ui/host/text.blood
 @@ -609,6 +609,7 @@
@@ -1665,6 +1695,52 @@
 +    if (s->kind == UI_SURFACE_XCB) x11_files_answer(s);
 +    return 1uLL;
 +}
+--- a/pkg/ui/linux/material.wgsl.inc
++++ b/pkg/ui/linux/material.wgsl.inc
+@@ -0,0 +1,43 @@
++
++// What an app's own shader for boxes is joined to (RaktUI), with shaders.wgsl.inc. The app has `fn material(m: Material) -> vec4<f32>`
++// and gives the light of a point, linear and premultiplied; corners, border, clip and how far the box is faded in are put to it here.
++// `mac/material.metal.inc`, `win/material.hlsl.inc` and `web/js/draw.js` have the same.
++struct Material {
++    at: vec2<f32>,
++    size: vec2<f32>,
++    fill: vec4<f32>,
++    numbers: vec4<f32>,
++    scale: f32,
++}
++
++@fragment
++fn material_fs(in: QuadVOut) -> @location(0) vec4<f32> {
++    let q = quads[in.iid];
++    let pt = frag_pt(in.pos.xy);
++    let aa = 0.5 / max(u.scale, 1.0);
++    let border = f16x4(q.border);
++    let rest = f16x4(q.shadow);
++    // Asked before anything is thrown away: a shader may look at how fast its values change from pixel to pixel.
++    let own = material(Material(pt - q.rect.xy, q.rect.zw, f16x4(q.fill) / max(rest.y, 1e-4), vec4<f32>(border.yzw, rest.z), u.scale)) * rest.y;
++    var clip_cov = 1.0;
++    if ((q.flags & 32u) != 0u) {
++        let cslot = q.flags >> 16u;
++        if (cslot >= arrayLength(&clips)) { discard; }
++        clip_cov = clip_coverage(clips[cslot], pt, aa);
++    } else if (clipped(q.clip, pt)) {
++        discard;
++    }
++    let half_sz = q.rect.zw * 0.5;
++    let p = pt - (q.rect.xy + half_sz);
++    let r4 = f16x4(q.radii);
++    let d = sdf_rrect(p, half_sz, quad_corner_radius(p, r4), (q.flags & 1u) != 0u);
++    var fill_cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
++    if (max(max(r4.x, r4.y), max(r4.z, r4.w)) <= 0.01) { fill_cov = sharp_fill_cov(q.rect, pt); }
++    var line = vec4<f32>(0.0);
++    let ink = f16x4(q.second_ink);
++    if (border.x > 0.01 && ink.w > 0.001) {
++        line = ink * clamp(fill_cov - clamp(0.5 - (d + border.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
++    }
++    let c = (line + own * max(fill_cov - line.a, 0.0)) * clip_cov;
++    return vec4<f32>(ign_dither_srgb(in.pos.xy, c), c.a);
++}
 --- a/pkg/ui/linux/parts_linux.h
 +++ b/pkg/ui/linux/parts_linux.h
 @@ -0,0 +1,401 @@
@@ -2069,6 +2145,18 @@
 +    hb_buffer_guess_segment_properties(buf);
 +    hb_shape(font, buf, NULL, 0);
 +}
+--- a/pkg/ui/linux/shaders_wgsl.h
++++ b/pkg/ui/linux/shaders_wgsl.h
+@@ -5,3 +5,9 @@
+ #embed "shaders.wgsl.inc" suffix(,)
+     0
+ };
++
++// RaktUI.
++static const char ui_material_wgsl[] = {
++#embed "material.wgsl.inc" suffix(,)
++    0
++};
 --- a/pkg/ui/linux/shaders.wgsl.inc
 +++ b/pkg/ui/linux/shaders.wgsl.inc
 @@ -383,6 +383,8 @@
@@ -2220,7 +2308,21 @@
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0u;
      if (s->kind == UI_SURFACE_WAYLAND) return wayland_set_cursor(s, kind);
-@@ -2772,6 +2807,33 @@
+@@ -2616,6 +2651,13 @@
+ }
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+ int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
++// RaktUI.
++uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead || !s->gpu || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
++    said[0] = 0;
++    return ui_gpu_material(s->gpu, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
++}
+ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
+     (void)host; (void)msl_src; (void)msl_len; return 0u;
+ }
+@@ -2772,6 +2814,33 @@
      return 0uLL;
  }
  
@@ -2254,7 +2356,17 @@
  
  #else
  #include <errno.h>
-@@ -3078,6 +3140,31 @@
+@@ -3009,6 +3078,9 @@
+ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) { (void)host; (void)x; (void)y; return 0u; }
+ uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
+ int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
++uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
++    (void)host; (void)slot; (void)source; (void)source_len; (void)said; (void)said_cap; return 0uLL;
++}
+ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
+     (void)host; (void)msl_src; (void)msl_len; return 0u;
+ }
+@@ -3078,6 +3150,31 @@
      errno = ENOSYS;
      return 0uLL;
  }
@@ -2843,6 +2955,15 @@
  #  define UI_LINUX_DEP_CAT_(a, b) a##b
  #  define UI_LINUX_DEP_CAT(a, b) UI_LINUX_DEP_CAT_(a, b)
  #  define UI_LINUX_DEP_LIB(lib) \
+@@ -262,6 +266,8 @@
+ // IconRuns: caller runs still shape first for MAX_GLYPHS priority, while the icon glyphs draw
+ // before caller glyphs within each layer and draw band. Consumed even on early return.
+ void     ui_gpu_set_icon_run_prefix(UiGpu *g, uint32_t count);
++// RaktUI.
++bool     ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap);
+ bool     ui_gpu_register_face(UiGpu *g, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight);
+ uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h);
+ void     ui_gpu_release_image(UiGpu *g, uint32_t image);
 --- a/pkg/ui/linux/wayland_linux.c
 +++ b/pkg/ui/linux/wayland_linux.c
 @@ -72,6 +72,7 @@
@@ -2999,41 +3120,70 @@
      if (s->ti) { zwp_text_input_v3_destroy(s->ti); s->ti = NULL; }
 --- a/pkg/ui/linux/wgpu_linux.c
 +++ b/pkg/ui/linux/wgpu_linux.c
-@@ -120,6 +120,10 @@
+@@ -87,6 +87,10 @@
+     if (dl) atomic_store_explicit(&dl->lost, true, memory_order_release);
+ }
+ 
++// RaktUI: `QUAD_MATERIAL_BASE` and `MAX_MATERIALS` in gpu/abi.blood. A box of kind base + n has material n, from 1.
++#define QUAD_MATERIAL_BASE 64u
++#define MAX_MATERIALS      8u
++
+ struct UiGpu {
+     UiLinuxPostPass     post_next;
+     void               *post_ctx;
+@@ -120,6 +124,12 @@
      WGPUSampler         nearest;
      WGPUSampler         linear;
      WGPUBindGroup       frame_bg;
 +    // Frosted backdrops (QUAD_FROST): the page beside the window, and its blur at half the size, across and then down.
 +    WGPURenderPipeline  page_pso, blur_pso[2], frost_pso;
++    // RaktUI: what an app gave the boxes of each material, or none.
++    WGPURenderPipeline  material_pso[MAX_MATERIALS];
 +    Image               under[3];
 +    uint32_t            under_w, under_h;
      Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
      // Headless: the offscreen target every frame draws into and save_png reads.
      WGPUTexture         target_tex;
-@@ -275,9 +279,9 @@
+@@ -275,19 +285,19 @@
      map_wait_release(w);
  }
  
 -static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend) {
-+static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend, WGPUTextureFormat into) {
++static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUShaderModule shader, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend, WGPUTextureFormat into) {
      WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
 -    target.format = g->view_fmt;
 +    target.format = into;
      target.blend = &blend;
      target.writeMask = WGPUColorWriteMask_All;
      WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
-@@ -298,12 +302,16 @@
+-    frag.module = g->shader;
++    frag.module = shader;
+     frag.entryPoint = sv(fs);
+     frag.targetCount = 1;
+     frag.targets = &target;
+     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+     desc.layout = pl;
+-    desc.vertex.module = g->shader;
++    desc.vertex.module = shader;
+     desc.vertex.entryPoint = sv(vs);
+     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
+     desc.primitive.cullMode = WGPUCullMode_None;
+@@ -298,12 +308,20 @@
  }
  
  // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
 -static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
-+static WGPURenderPipeline make_pso_into(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat into) {
++static WGPURenderPipeline make_pso_from(UiGpu *g, WGPUShaderModule shader, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat into) {
      WGPUBlendState blend = {
          .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
          .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
      };
 -    return make_pso_with_blend(g, pl, vs, fs, blend);
-+    return make_pso_with_blend(g, pl, vs, fs, blend, into);
++    return make_pso_with_blend(g, shader, pl, vs, fs, blend, into);
++}
++
++static WGPURenderPipeline make_pso_into(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat into) {
++    return make_pso_from(g, g->shader, pl, vs, fs, into);
 +}
 +
 +static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
@@ -3041,16 +3191,94 @@
  }
  
  static WGPUBuffer make_buffer(UiGpu *g, WGPUBufferUsage usage, uint64_t size) {
-@@ -535,7 +543,7 @@
+@@ -415,6 +433,77 @@
+     if (is_device_lost(g)) *failed = true;
+ }
+ 
++// RaktUI: what wgpu says of an app's shader, for the app.
++typedef struct {
++    UiGpu *g;
++    char  *said;
++    size_t cap;
++    bool   failed;
++} ShaderSays;
++
++static void on_shader_scope(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPUStringView msg, void *u1, void *u2) {
++    ShaderSays *w = (ShaderSays *)u1;
++    bool failed = w->failed;
++    on_scope(st, type, msg, &w->failed, u2);
++    if (failed || !w->failed) return;
++    size_t n = msg.data ? (msg.length == WGPU_STRLEN ? strlen(msg.data) : msg.length) : 0u;
++    if (n == 0u) { msg.data = "wgpu does not say why"; n = strlen(msg.data); }
++    if (w->cap > 0u) {
++        // A letter is not cut in two.
++        if (n >= w->cap) for (n = w->cap - 1u; n > 0u && ((unsigned char)msg.data[n] & 0xC0u) == 0x80u; n--) { }
++        memcpy(w->said, msg.data, n);
++        w->said[n] = '\0';
++    }
++}
++
++// Boxes of material `slot` are drawn with the WGSL in `src` from the next frame on, or as plain boxes where there is none or it is wrong,
++// and then `said` says how.
++bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap) {
++    if (!g || !g->device || is_device_lost(g) || slot == 0u || slot > MAX_MATERIALS) {
++        if (cap > 0u) snprintf(said, cap, "%s", "there is no such material, or nothing to draw it with");
++        return false;
++    }
++    WGPURenderPipeline *pso = &g->material_pso[slot - 1u];
++    if (*pso) wgpuRenderPipelineRelease(*pso);
++    *pso = NULL;
++    if (len == 0u) return true;
++    // The app's text is first, so that the lines in what is said are its own.
++    size_t base = sizeof(ui_shaders_wgsl) - 1, rest = sizeof(ui_material_wgsl) - 1;
++    char *all = malloc(len + 1u + base + rest);
++    if (!all) {
++        if (cap > 0u) snprintf(said, cap, "%s", "out of memory");
++        return false;
++    }
++    memcpy(all, src, len);
++    all[len] = '\n';
++    memcpy(all + len + 1u, ui_shaders_wgsl, base);
++    memcpy(all + len + 1u + base, ui_material_wgsl, rest);
++    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
++    wgsl.code = (WGPUStringView){ .data = all, .length = len + 1u + base + rest };
++    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
++    smd.nextInChain = &wgsl.chain;
++    ShaderSays says = { .g = g, .said = said, .cap = cap };
++    WGPUPopErrorScopeCallbackInfo pop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
++    pop.mode = WGPUCallbackMode_AllowSpontaneous;
++    pop.callback = on_shader_scope;
++    pop.userdata1 = &says;
++    pop.userdata2 = g;
++    push_scopes(g);
++    WGPUShaderModule shader = wgpuDeviceCreateShaderModule(g->device, &smd);
++    wgpuDevicePopErrorScope(g->device, pop);
++    wgpuDevicePopErrorScope(g->device, pop);
++    free(all);
++    if (shader && !says.failed) {
++        push_scopes(g);
++        *pso = make_pso_from(g, shader, g->frame_pl, "quad_vs", "material_fs", g->view_fmt);
++        wgpuDevicePopErrorScope(g->device, pop);
++        wgpuDevicePopErrorScope(g->device, pop);
++        if (says.failed && *pso) { wgpuRenderPipelineRelease(*pso); *pso = NULL; }
++    }
++    if (shader) wgpuShaderModuleRelease(shader);
++    return *pso != NULL;
++}
++
+ // wgpu returns a non-null invalid encoder handle on OOM or device loss; check its error scopes
+ // before recording or finishing so invalid encoders are never passed to wgpuCommandEncoderFinish.
+ static WGPUCommandEncoder create_encoder_checked(UiGpu *g) {
+@@ -535,7 +624,7 @@
          .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
      };
      g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
 -    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend);
-+    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend, g->view_fmt);
++    g->vibrancy_pso = make_pso_with_blend(g, g->shader, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend, g->view_fmt);
      g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
      g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
      g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
-@@ -993,6 +1001,21 @@
+@@ -993,6 +1082,21 @@
      return ok;
  }
  
@@ -3072,7 +3300,7 @@
  uint32_t ui_gpu_upload_image(UiGpu *g, uint32_t image, const uint8_t *rgba, uint64_t len, uint32_t w, uint32_t h) {
      if (!g || !g->device || is_device_lost(g) || !rgba || w == 0 || h == 0 || w > g->max_dim || h > g->max_dim) return 0;
      if ((uint64_t)w * (uint64_t)h * 4u > len) return 0;
-@@ -1015,14 +1038,7 @@
+@@ -1015,14 +1119,7 @@
      bool failed = false;
      push_scopes(g);
      Image im = { .tex = wgpuDeviceCreateTexture(g->device, &td) };
@@ -3088,7 +3316,37 @@
      pop_scopes(g, &failed);
      if (failed || !im.group || !fill_texture(g, im.tex, rgba, w, h)) { drop_image(&im); return 0; }
      drop_image(&g->images[slot]);
-@@ -1222,6 +1238,66 @@
+@@ -1061,16 +1158,25 @@
+     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
+ }
+ 
+-// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
++// RaktUI: what a box is drawn with. A material nobody gave a shader for is a plain box.
++static WGPURenderPipeline quad_pso_of(const UiGpu *g, uint32_t kind) {
++    if (kind == 1u) return g->vibrancy_pso;
++    if (kind > QUAD_MATERIAL_BASE && kind <= QUAD_MATERIAL_BASE + MAX_MATERIALS && g->material_pso[kind - QUAD_MATERIAL_BASE - 1u]) {
++        return g->material_pso[kind - QUAD_MATERIAL_BASE - 1u];
++    }
++    return g->quad_pso;
++}
++
++// Coalesces contiguous runs of quads with one pipeline (regular, QUAD_VIBRANCY hole punches, each material) while
+ // preserving exact painter's order.
+ static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
+     if (count == 0) return;
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+-        bool is_vib = g->quads[i].kind == 1u;
++        WGPURenderPipeline pso = quad_pso_of(g, g->quads[i].kind);
+         uint32_t j = i + 1;
+-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
+-        wgpuRenderPassEncoderSetPipeline(rp, is_vib ? g->vibrancy_pso : g->quad_pso);
++        while (j < end && quad_pso_of(g, g->quads[j].kind) == pso) j++;
++        wgpuRenderPassEncoderSetPipeline(rp, pso);
+         wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
+         i = j;
+     }
+@@ -1222,6 +1328,66 @@
      if (frame_tex && !probe_device_lost(g)) wgpuTextureRelease(frame_tex);
  }
  
@@ -3155,7 +3413,7 @@
  // The view this frame draws into: the offscreen target, or the swapchain's next texture. Retries
  // once after reconfiguring when the swapchain reports Outdated or Lost.
  static WGPUTextureView acquire(UiGpu *g, WGPUTexture *frame_tex) {
-@@ -1513,39 +1589,52 @@
+@@ -1513,39 +1679,52 @@
  
      bool transparent = g->alpha_mode == WGPUCompositeAlphaMode_Premultiplied ||
                         g->alpha_mode == WGPUCompositeAlphaMode_Inherit;
@@ -3220,7 +3478,7 @@
      if (g->post_next && !is_device_lost(g)) {
          UiLinuxPostPass fn = g->post_next;
          void *ctx = g->post_ctx;
-@@ -1924,11 +2013,12 @@
+@@ -1924,11 +2103,12 @@
  }
  
  uint64_t ui_gpu_read_pixels(UiGpu *g, uint8_t *dst, uint64_t dst_cap) {
@@ -3235,17 +3493,30 @@
      uint64_t tight_bpr = (uint64_t)g->px_w * 4uLL;
      if ((uint64_t)g->px_h > UINT64_MAX / tight_bpr) return 0uLL;
      uint64_t tight_total = tight_bpr * (uint64_t)g->px_h;
-@@ -1997,6 +2087,9 @@
+@@ -1997,6 +2177,10 @@
      ui_measure_forget_text(g->text);
  #endif
      ui_text_destroy(g->text);
 +    for (uint32_t i = 0; i < 3u; i++) drop_image(&g->under[i]);
 +    WGPURenderPipeline frosts[4] = { g->page_pso, g->blur_pso[0], g->blur_pso[1], g->frost_pso };
 +    for (int i = 0; i < 4; i++) if (frosts[i]) wgpuRenderPipelineRelease(frosts[i]);
++    for (uint32_t i = 0; i < MAX_MATERIALS; i++) if (g->material_pso[i]) wgpuRenderPipelineRelease(g->material_pso[i]);
      free(g->tris);
      if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
      if (g->target_px_buf) wgpuBufferRelease(g->target_px_buf);
-@@ -2135,8 +2228,9 @@
+@@ -2045,6 +2229,11 @@
+ 
+ void ui_gpu_enable_transparency(UiGpu *g) { (void)g; }
+ 
++bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap) {
++    (void)g; (void)slot; (void)src; (void)len; (void)said; (void)cap;
++    return false;
++}
++
+ void ui_gpu_set_theme(UiGpu *g, bool light) { (void)g; (void)light; }
+ 
+ void ui_gpu_resize(UiGpu *g, uint32_t width_pt, uint32_t height_pt, float scale) {
+@@ -2135,8 +2324,9 @@
  static uint32_t ui_linux_px_q4(uint16_t size_milli, float sc) {
      float pt = (float)size_milli / 64.0f;
      if (pt < 6.0f) pt = 6.0f;
@@ -3257,7 +3528,7 @@
  }
  
  static uint64_t ui_measure_fnv1a(const uint8_t *bytes, size_t len) {
-@@ -2243,6 +2337,7 @@
+@@ -2243,6 +2433,7 @@
  #include FT_FREETYPE_H
  #include <hb.h>
  #include <hb-ft.h>
@@ -3265,7 +3536,7 @@
  #include "hb_linux.h"
  
  #define MEASURE_PATH_CAP  1024u
-@@ -2287,6 +2382,7 @@
+@@ -2287,6 +2478,7 @@
      uint64_t          clock;
      uint64_t          next_reg_id;
      MeasureWidthEntry widths[MEASURE_WIDTH_CAP];
@@ -3273,7 +3544,7 @@
  } UiMeasureCtx;
  
  static pthread_mutex_t g_measure_mu = PTHREAD_MUTEX_INITIALIZER;
-@@ -2387,11 +2483,11 @@
+@@ -2387,11 +2579,11 @@
      }
      FT_Face ft_face = NULL;
      if (FT_New_Face(g_measure.ft, ff->path, ff->face_ix, &ft_face) != 0) return NULL;
@@ -3287,7 +3558,7 @@
              double best_diff = fabs((double)ft_face->available_sizes[0].height - want_px);
              for (int si = 1; si < ft_face->num_fixed_sizes; si++) {
                  double d = fabs((double)ft_face->available_sizes[si].height - want_px);
-@@ -2574,11 +2670,34 @@
+@@ -2574,11 +2766,34 @@
      }
      if (fb == f) fb = NULL;
  
@@ -3323,7 +3594,7 @@
      for (unsigned int i = 0; i < count; i++) {
          uint32_t cl = info[i].cluster;
          uint8_t ch = cl < text_len ? text[cl] : 0u;
-@@ -2596,13 +2715,14 @@
+@@ -2596,13 +2811,14 @@
          }
          if (info[i].codepoint == 0u && fb && fb->used) {
              FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
@@ -3620,6 +3891,64 @@
                          if (!title_changed_els) title_changed_els = [NSMutableArray array];
                          [title_changed_els addObject:el];
                      }
+--- a/pkg/ui/mac/material.metal.inc
++++ b/pkg/ui/mac/material.metal.inc
+@@ -0,0 +1,55 @@
++
++// What an app's own shader for boxes is joined to (RaktUI): `linux/material.wgsl.inc` says what it is. The app's text comes after this.
++struct Material {
++    float2 at;
++    float2 size;
++    float4 fill;
++    float4 numbers;
++    float scale;
++};
++
++float4 material(Material m);
++
++fragment QuadFOut material_fs(
++    QuadVOut in                    [[stage_in]],
++    device const QuadInst *quads   [[buffer(0)]],
++    constant FrameUniforms &u      [[buffer(1)]],
++    device const ClipRect *clips   [[buffer(2)]],
++    constant float2 &target_px     [[buffer(4)]]
++) {
++    device const QuadInst &q = quads[in.iid];
++    float2 pt = frag_pt(in.pos, u.viewport_pt, target_px, u.scale);
++    float aa = 0.5f / max(u.scale, 1.0f);
++    float shown = float(q.shadow.y);
++    Material m;
++    m.at = pt - q.rect.xy;
++    m.size = q.rect.zw;
++    m.fill = float4(q.fill) / max(shown, 1e-4f);
++    m.numbers = float4(float3(q.border.yzw), float(q.shadow.z));
++    m.scale = u.scale;
++    float4 own = material(m) * shown;
++    float clip_cov = 1.0f;
++    if ((q.flags & 32u) != 0u) {
++        uint cslot = q.flags >> 16u;
++        if (cslot >= 16384u) discard_fragment();
++        clip_cov = clip_coverage(clips[cslot], pt, aa);
++    } else if (clip_reject(q.clip, pt)) {
++        discard_fragment();
++    }
++    float2 half_sz = q.rect.zw * 0.5f;
++    float2 p = pt - (q.rect.xy + half_sz);
++    float max_rad = max(max(float(q.radii.x), float(q.radii.y)), max(float(q.radii.z), float(q.radii.w)));
++    float d = sdf_rrect(p, half_sz, quad_corner_radius(p, q.radii), (q.flags & 1u) != 0u);
++    float fill_cov = clamp(0.5f - d / (2.0f * aa), 0.0f, 1.0f);
++    if (max_rad <= 0.01f) {
++        fill_cov = (pt.x >= q.rect.x && pt.x < q.rect.x + q.rect.z && pt.y >= q.rect.y && pt.y < q.rect.y + q.rect.w) ? 1.0f : 0.0f;
++    }
++    float4 line = float4(0.0f);
++    float bw = float(q.border.x);
++    if (bw > 0.01f && float(q.second_ink.w) > 0.001f) {
++        line = float4(q.second_ink) * clamp(fill_cov - clamp(0.5f - (d + bw) / (2.0f * aa), 0.0f, 1.0f), 0.0f, 1.0f);
++    }
++    float4 c = (line + own * max(fill_cov - line.a, 0.0f)) * clip_cov;
++    c.rgb = ign_dither_srgb(in.pos.xy, c);
++    return quad_over(c);
++}
 --- a/pkg/ui/mac/metal_mac.m
 +++ b/pkg/ui/mac/metal_mac.m
 @@ -30,6 +30,7 @@
@@ -3754,7 +4083,34 @@
                  CFDictionaryRef attrs = pstyle
                      ? create_font_attrs(font, pstyle, cur_disable_kern) : NULL;
                  CFAttributedStringRef astr = attrs ? CFAttributedStringCreate(NULL, str, attrs) : NULL;
-@@ -6480,7 +6564,15 @@
+@@ -5911,6 +5995,26 @@
+     }
+ }
+ 
++// RaktUI: the MSL in `src` has only the app's own part, `float4 material(Material m)`.
++bool ui_metal_material(UiMetal *m, uint32_t slot, const char *src, size_t len, char *err_buf, size_t err_cap) {
++    if (len == 0) return ui_metal_register_material(m, slot, NULL, 0, NULL, 0, err_buf, err_cap);
++    static const char mark[] = "\n#line 1 \"material\"\n", entry[] = "material_fs";
++    size_t base = sizeof(ui_material_msl) - 1, between = sizeof(mark) - 1;
++    char *all = src && len <= (4u << 20) ? malloc(base + between + len) : NULL;
++    if (!all) {
++        copy_shader_diag("too long a shader, or no memory for it", err_buf, err_cap);
++        return false;
++    }
++    memcpy(all, ui_material_msl, base);
++    memcpy(all + base, mark, between);
++    memcpy(all + base + between, src, len);
++    bool ok = ui_metal_register_material(m, slot, all, base + between + len, entry, sizeof(entry) - 1, err_buf, err_cap);
++    free(all);
++    // What was there before is not left for what was meant to take its place.
++    if (!ok) (void)ui_metal_register_material(m, slot, NULL, 0, NULL, 0, NULL, 0);
++    return ok;
++}
++
+ static inline uint32_t quad_material_slot(uint32_t kind) {
+     if (kind > UI_QUAD_MATERIAL_BASE && kind <= UI_QUAD_MATERIAL_BASE + UI_MAX_MATERIALS) {
+         return kind - UI_QUAD_MATERIAL_BASE;
+@@ -6480,7 +6584,15 @@
          enc = nil;
          float sx = 1.0f / (float)m->blur_w;
          float sy = 1.0f / (float)m->blur_h;
@@ -3771,7 +4127,7 @@
              && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_a, m->blur_tex_b, 0.0f, 1.5f * sy)
              && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_b, m->blur_tex_a, 3.2f * sx, 0.0f)
              && encode_blur_pass(psos.state[PIPE_BLUR], cb, m->blur_tex_a, m->blur_tex_b, 0.0f, 3.2f * sy)
-@@ -7052,7 +7144,8 @@
+@@ -7052,7 +7164,8 @@
                  .alpha = fminf(fa, 1.0f),
                  .scale = m->scale,
                  .squircle = q->flags & 1u,
@@ -3817,6 +4173,18 @@
      float edge = exp(-max(-d, 0.0f) / 5.0f);
      float2 across = p / max(half_sz, float2(1.0f));
      float2 bent = pt - across * (edge * 3.0f);
+--- a/pkg/ui/mac/shaders_msl.h
++++ b/pkg/ui/mac/shaders_msl.h
+@@ -6,3 +6,9 @@
+ #embed "shaders.metal.inc" suffix(,)
+     0
+ };
++
++// RaktUI.
++[[maybe_unused]] static const char ui_material_msl[] = {
++#embed "material.metal.inc" suffix(,)
++    0
++};
 --- a/pkg/ui/mac/shell_mac.m
 +++ b/pkg/ui/mac/shell_mac.m
 @@ -45,6 +45,8 @@
@@ -4035,7 +4403,22 @@
      bool has_win = false;
      {
          BORROW_SHELL(s, host);
-@@ -5717,6 +5849,7 @@
+@@ -4943,6 +5075,14 @@
+     return ok ? 1u : 0u;
+ }
+ 
++// RaktUI.
++uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->metal || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
++    said[0] = 0;
++    return ui_metal_material(s->metal, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
++}
++
+ uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
+     BORROW_SHELL(s, host);
+     if (!s || !s->metal) return 0u;
+@@ -5717,6 +5857,7 @@
          return UI_CLOSE_WRONG_THREAD;
      }
      (void)ui_host_table_close(&g_shells, host, wake_shell_for_close, finish_close_shell_cb);
@@ -4043,7 +4426,7 @@
      return 0uLL;
  }
  
-@@ -7305,5 +7438,11 @@
+@@ -7305,5 +7446,11 @@
  }
  #endif
  
@@ -4056,6 +4439,17 @@
 +    return caps;
 +}
  uint64_t blood_ui_now_ns(void) { return any_scripted_headless() ? 0uLL : mac_mono_ns(); }
+--- a/pkg/ui/mac/ui_abi.h
++++ b/pkg/ui/mac/ui_abi.h
+@@ -120,6 +120,8 @@
+ void     ui_metal_set_post_pass(UiMetal *m, UiMetalPostPassFn fn, void *ctx);
+ void     ui_metal_set_overlay_layer(UiMetal *m, void *ca_metal_layer_or_null);
+ bool     ui_metal_register_material(UiMetal *m, uint32_t slot, const char *msl_src, size_t msl_len, const char *fn_name, size_t fn_len, char *err_buf, size_t err_cap);
++// RaktUI.
++bool     ui_metal_material(UiMetal *m, uint32_t slot, const char *src, size_t len, char *err_buf, size_t err_cap);
+ bool     ui_metal_reload_shaders_from_source(UiMetal *m, const char *msl_src, size_t len, char *err_buf, size_t err_cap);
+ bool     ui_metal_reload_shaders_async(UiMetal *m, const uint8_t *msl_src, uint64_t len);
+ uint64_t ui_metal_shader_reload_status(UiMetal *m, uint8_t *msg_out, uint64_t msg_cap);
 --- a/pkg/ui/motion/look.blood
 +++ b/pkg/ui/motion/look.blood
 @@ -0,0 +1,142 @@
@@ -6123,6 +6517,14 @@
  extern float blood_ui_measure_text(uint64_t host, const uint8_t *text_ptr, uint64_t text_len, float size_pt, uint64_t weight, const uint8_t *family_ptr, uint64_t family_len);
  extern uint64_t blood_ui_font_metrics(uint64_t host, float size_pt, uint64_t face, float *out_ptr, uint64_t out_len);
  extern uint64_t blood_ui_image(uint64_t host, uint64_t id, const uint8_t *rgba_ptr, uint64_t rgba_len, uint64_t w, uint64_t h);
+@@ -161,6 +167,7 @@
+ extern uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid);
+ extern int32_t blood_ui_launch_prev_pid(uint64_t host);
+ extern uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_ptr, uint64_t msl_len);
++extern uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source_ptr, uint64_t source_len, uint8_t *said_ptr, uint64_t said_len);
+ extern uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out_ptr, uint64_t msg_out_len);
+ extern uint64_t blood_ui_a11y_update(uint64_t host, const A11yNode *nodes_ptr, uint64_t nodes_len, const uint64_t *removed_ptr, uint64_t removed_len, const uint8_t *text_bytes_ptr, uint64_t text_bytes_len, uint64_t focus_id, uint64_t focus_changed);
+ extern uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text_ptr, uint64_t text_len, uint64_t polite);
 --- a/pkg/ui/ui_host_abi.h
 +++ b/pkg/ui/ui_host_abi.h
 @@ -38,11 +38,22 @@
@@ -6637,11 +7039,31 @@
      profile=${spec##*:}
 --- a/pkg/ui/win/d3d12_win.c
 +++ b/pkg/ui/win/d3d12_win.c
-@@ -50,11 +50,12 @@
+@@ -31,6 +31,16 @@
+ #include "../ui_clips.h"
+ #include "shaders_dxil.inc"
+ 
++// RaktUI: an app's own shaders are compiled with the toolkit's at run time. An edit of shaders.hlsl edits shaders_dxil.inc too, which
++// has Blood build this again. A clang before 19 cannot hold them, and then there are no materials.
++static const char ui_shaders_hlsl[] = {
++#ifdef __has_embed
++#embed "shaders.hlsl" suffix(,)
++#embed "material.hlsl.inc" suffix(,)
++#endif
++    0
++};
++
+ #include <windows.h>
+ #include <d3d12.h>
+ #include <dxgi1_6.h>
+@@ -50,11 +60,15 @@
  #define SWAPCHAIN_MAX_LATENCY 1u
  #define FRAME_LATENCY_WAIT_MS  100u
  #define FENCE_WAIT_TIMEOUT_MS  5000u
 -#define MAX_QUADS          4096u
++// RaktUI: `QUAD_MATERIAL_BASE` and `MAX_MATERIALS` in gpu/abi.blood. A box of kind base + n has material n, from 1.
++#define QUAD_MATERIAL_BASE 64u
++#define MAX_MATERIALS      8u
 +// `WINDOWS_MOST` in window/left_out.blood says how many of these and of strokes there are (RaktUI).
 +#define MAX_QUADS          16384u
  #define MAX_GLYPHS         32768u
@@ -6652,7 +7074,7 @@
  // Initial triangle/image capacities; each grows per ring slot up to its byte ceiling.
  #define INITIAL_TRIS           4096u
  #define MAX_TRI_INST_BYTES     (2048uLL * 1024uLL * 1024uLL)
-@@ -85,10 +86,14 @@
+@@ -85,10 +99,14 @@
  #define SRV_TEX_POOL_CAP   ((MAX_IMAGES + UI_MAX_EXTERNAL) * (RING_COUNT + 1u))
  #define SRV_SLOT_TARGET    (SRV_SLOT_TEX_POOL + SRV_TEX_POOL_CAP)
  #define SRV_SLOT_ATLAS_CT  (SRV_SLOT_TARGET + 1u)
@@ -6668,7 +7090,7 @@
  
  _Static_assert((MAX_GLYPHS % 32u) == 0u, "MAX_GLYPHS must be a multiple of 32 for glyph_ct_bits");
  
-@@ -200,6 +205,7 @@
+@@ -200,6 +218,7 @@
      ID3D12PipelineState *stroke_pso;
      ID3D12PipelineState *image_pso;
      ID3D12PipelineState *dcomp_pso;
@@ -6676,7 +7098,7 @@
      bool                 is_warp;
      uint32_t             ref_count;  // Live UiGpu / worker owners; guarded by g_dev_lock
      uint64_t             generation; // Monotonic generation ID (> 0)
-@@ -316,6 +322,10 @@
+@@ -316,6 +335,10 @@
  
  static void shared_destroy(UiWinShared *s) {
      if (!s) return;
@@ -6687,7 +7109,7 @@
      COM_RELEASE(s->dcomp_pso);
      COM_RELEASE(s->image_pso);
      COM_RELEASE(s->stroke_pso);
-@@ -528,6 +538,11 @@
+@@ -528,6 +551,11 @@
          ui_dxil_dcomp_fs, sizeof(ui_dxil_dcomp_fs),
          DXGI_FORMAT_B8G8R8A8_UNORM, UI_BLEND_NONE, true, NULL
      );
@@ -6699,7 +7121,7 @@
      return s->quad_pso && s->vibrancy_pso && s->tri_pso && s->glyph_pso && s->glyph_ct_pso &&
             s->stroke_pso && s->image_pso && s->dcomp_pso;
  }
-@@ -838,6 +853,7 @@
+@@ -838,6 +866,7 @@
      ID3D12Resource             *atlas_ct_upload;
      uint8_t                    *atlas_ct_upload_ptr;
      ID3D12Resource             *dummy_tex;
@@ -6707,7 +7129,47 @@
  
      // Uploaded & external image slots.
      TexSlot                     images[MAX_IMAGES];
-@@ -1250,6 +1266,7 @@
+@@ -926,6 +955,11 @@
+     char                        shader_reload_msg[512];
+     ID3D12PipelineState        *override_psos[UI_PSO_COUNT];
+     UiShaderBlobs               override_blobs;
++    // RaktUI: what an app gave the boxes of each material, and what it is made of again after the device was lost. The window's own
++    // thread makes, draws with and drops them.
++    ID3D12PipelineState        *material_pso[MAX_MATERIALS];
++    ID3DBlob                   *material_vs[MAX_MATERIALS];
++    ID3DBlob                   *material_fs[MAX_MATERIALS];
+     void                      (*shader_ready_cb)(void *);
+     void                       *shader_ready_ctx;
+ 
+@@ -1095,6 +1129,27 @@
+     return false;
+ }
+ 
++static void material_blobs_release(UiGpu *g) {
++    for (uint32_t i = 0u; i < MAX_MATERIALS; i++) {
++        COM_RELEASE(g->material_vs[i]);
++        COM_RELEASE(g->material_fs[i]);
++    }
++}
++
++static ID3D12PipelineState *make_material_pso(UiGpu *g, ID3DBlob *vs, ID3DBlob *fs, HRESULT *hr) {
++    return make_pso_ex(
++        g->shared->device, g->shared->root_sig,
++        (const uint8_t *)ID3D10Blob_GetBufferPointer(vs), (size_t)ID3D10Blob_GetBufferSize(vs),
++        (const uint8_t *)ID3D10Blob_GetBufferPointer(fs), (size_t)ID3D10Blob_GetBufferSize(fs),
++        DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, UI_BLEND_PREMUL, false, hr
++    );
++}
++
++static ID3D12PipelineState *material_of(const UiGpu *g, uint32_t kind) {
++    if (kind <= QUAD_MATERIAL_BASE || kind > QUAD_MATERIAL_BASE + MAX_MATERIALS) return NULL;
++    return g->material_pso[kind - QUAD_MATERIAL_BASE - 1u];
++}
++
+ static void acquire_frame_psos(UiGpu *g, UiPsoSet *out, uint64_t *out_gen) {
+     ID3D12PipelineState *base[UI_PSO_COUNT] = {
+         g->shared->quad_pso,
+@@ -1250,6 +1305,7 @@
          ID3D12Device_GetDeviceRemovedReason(g->shared->device) == S_OK) {
          write_tex_srv(g->shared->device, g->dummy_tex, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, srv_cpu(g, SRV_SLOT_TARGET));
      }
@@ -6715,7 +7177,111 @@
      COM_RELEASE(g->target_tex);
      g->target_state = D3D12_RESOURCE_STATE_COMMON;
      g->target_fresh = false;
-@@ -3258,15 +3275,67 @@
+@@ -1894,6 +1950,8 @@
+     ReleaseSRWLockExclusive(&g->pso_mu);
+     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) COM_RELEASE(old_ov[i]);
+     shader_blobs_release(&old_blobs);
++    for (uint32_t i = 0u; i < MAX_MATERIALS; i++) COM_RELEASE(g->material_pso[i]);
++    if (!keep_retained) material_blobs_release(g);
+ 
+     g->upload_batch_id = 0uLL;
+     // Drop upload command list and allocators before releasing queued/unsubmitted resources.
+@@ -2288,6 +2346,7 @@
+         // D3D12 COM references (and the shared queue) alive rather than risking GPU UAF.
+         for (uint32_t i = 0u; i < MAX_IMAGES; i++) free(g->images[i].shadow);
+         shader_blobs_release(&g->override_blobs);
++        material_blobs_release(g);
+         free(g->retired_res);
+         if (g->frame_waitable) CloseHandle(g->frame_waitable);
+     }
+@@ -2490,6 +2549,12 @@
+         }
+     }
+ 
++    for (uint32_t i = 0u; i < MAX_MATERIALS; i++) {
++        if (!g->material_vs[i] || !g->material_fs[i]) continue;
++        HRESULT hr = S_OK;
++        g->material_pso[i] = make_material_pso(g, g->material_vs[i], g->material_fs[i], &hr);
++    }
++
+     // Keep recover_backoff_us armed until RECOVER_HEALTHY_PRESENTS consecutive frames present
+     // and signal cleanly so persistent immediate device removal backs off instead of spinning.
+     g->device_lost = false;
+@@ -2936,6 +3001,60 @@
+     }
+ }
+ 
++bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap) {
++    if (!g || slot == 0u || slot > MAX_MATERIALS || (len > 0u && !src) || len > MAX_SHADER_SRC_BYTES) {
++        copy_shader_diag("there is no such material, or too much of it", said, cap);
++        return false;
++    }
++    ID3D12PipelineState *pso = NULL;
++    ID3DBlob *vs = NULL;
++    ID3DBlob *fs = NULL;
++    bool ok = len == 0u;
++    if (len > 0u) {
++        // Lines in what the compiler says are the app's own.
++        static const char mark[] = "\n#line 1 \"material\"\n";
++        size_t base = sizeof(ui_shaders_hlsl) - 1u, between = sizeof(mark) - 1u;
++        UiPfnD3DCompile compile_fn = load_d3dcompile();
++        char *all = compile_fn ? malloc(base + between + len) : NULL;
++        if (base == 0u) {
++            copy_shader_diag("built with a clang before 19, which leaves materials out", said, cap);
++        } else if (!compile_fn) {
++            copy_shader_diag("d3dcompiler_47.dll unavailable", said, cap);
++        } else if (!all) {
++            copy_shader_diag("out of memory", said, cap);
++        } else if (!g->shared || !g->shared->device || !g->shared->root_sig) {
++            copy_shader_diag("renderer device unavailable", said, cap);
++        } else {
++            memcpy(all, ui_shaders_hlsl, base);
++            memcpy(all + base, mark, between);
++            memcpy(all + base + between, src, len);
++            HRESULT hr = S_OK;
++            ok = compile_hlsl_entry(compile_fn, all, base + between + len, "quad_vs", "vs_5_1", &vs, said, cap) == UI_COMPILE_OK
++                && compile_hlsl_entry(compile_fn, all, base + between + len, "material_fs", "ps_5_1", &fs, said, cap) == UI_COMPILE_OK;
++            if (ok) {
++                pso = make_material_pso(g, vs, fs, &hr);
++                ok = pso != NULL;
++                if (!ok && said && cap > 0u) snprintf(said, cap, "CreateGraphicsPipelineState failed (0x%08lx)", (unsigned long)hr);
++            }
++        }
++        free(all);
++    }
++    if (!ok) {
++        COM_RELEASE(vs);
++        COM_RELEASE(fs);
++    }
++    // A frame on its way may still draw with what was there. Where waiting for it fails the device is gone, and then it is never let go.
++    uint32_t i = slot - 1u;
++    if (g->material_pso[i] && !wait_gpu_idle(g)) g->material_pso[i] = NULL;
++    COM_RELEASE(g->material_pso[i]);
++    COM_RELEASE(g->material_vs[i]);
++    COM_RELEASE(g->material_fs[i]);
++    g->material_pso[i] = pso;
++    g->material_vs[i] = vs;
++    g->material_fs[i] = fs;
++    return ok;
++}
++
+ void ui_gpu_set_shader_ready_cb(UiGpu *g, void (*cb)(void *), void *ctx) {
+     if (!g) return;
+     AcquireSRWLockExclusive(&g->pso_mu);
+@@ -3024,9 +3143,10 @@
+     uint32_t i = first, end = first + count;
+     while (i < end) {
+         bool is_vib = (g->quads[i].kind == 1u);
++        ID3D12PipelineState *own = material_of(g, g->quads[i].kind);
+         uint32_t j = i + 1u;
+-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
+-        ID3D12GraphicsCommandList_SetPipelineState(cmd, is_vib ? psos->pso[UI_PSO_VIBRANCY] : psos->pso[UI_PSO_QUAD]);
++        while (j < end && (g->quads[j].kind == 1u) == is_vib && material_of(g, g->quads[j].kind) == own) j++;
++        ID3D12GraphicsCommandList_SetPipelineState(cmd, own ? own : is_vib ? psos->pso[UI_PSO_VIBRANCY] : psos->pso[UI_PSO_QUAD]);
+         set_draw_cb(cmd, i, clip_cnt, 0u, 0u);
+         ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, j - i, 0u, i);
+         i = j;
+@@ -3258,15 +3378,67 @@
      }
  }
  
@@ -6785,7 +7351,7 @@
  
      D3D12_VIEWPORT vp = { 0.0f, 0.0f, (float)g->px_w, (float)g->px_h, 0.0f, 1.0f };
      D3D12_RECT scissor = { 0, 0, (LONG)g->px_w, (LONG)g->px_h };
-@@ -3301,6 +3370,24 @@
+@@ -3301,6 +3473,24 @@
          0u, f->base_g, f->base_g_bands, f->base_g_band_n, f->clip_cnt,
          use_ct, f->ct_params, f->bg_opaque, f->gray_params
      );
@@ -6810,6 +7376,18 @@
      draw_layer(
          g, cmd, psos, f->ov_max_band, f->ov_mask,
          f->base_q, f->ov_q, f->base_t, f->ov_t, f->base_i, f->ov_i,
+@@ -3859,6 +4049,11 @@
+     if (qn > 0u) ui_band_mask_set(base_mask, 0u);
+     uint32_t base_q = qn + part_base_q;
+     qn = base_q + ov_q;
++    // RaktUI: a material nobody gave a shader for is a plain box. The shader for those leaves out every kind that it does not know.
++    for (uint32_t i = 0u; i < qn; i++) {
++        uint32_t kind = g->quads[i].kind;
++        if (kind > QUAD_MATERIAL_BASE && kind <= QUAD_MATERIAL_BASE + MAX_MATERIALS && !material_of(g, kind)) g->quads[i].kind = 0u;
++    }
+ 
+     // 2. Partition images (base then overlay, band-sorted).
+     UiInstSpec img_spec = image_inst_spec(g);
 --- a/pkg/ui/win/dwrite_c.h
 +++ b/pkg/ui/win/dwrite_c.h
 @@ -435,7 +435,7 @@
@@ -7153,6 +7731,57 @@
 +    if (!s) return 0uLL;
 +    s->files_welcome = yes != 0uLL;
 +    return 1uLL;
++}
+--- a/pkg/ui/win/material.hlsl.inc
++++ b/pkg/ui/win/material.hlsl.inc
+@@ -0,0 +1,48 @@
++
++// What an app's own shader for boxes is joined to (RaktUI): `linux/material.wgsl.inc` says what it is. The app's text comes after this.
++struct Material {
++    float2 at;
++    float2 size;
++    float4 fill;
++    float4 numbers;
++    float  scale;
++};
++
++float4 material(Material m);
++
++float4 material_fs(QuadVOut inp) : SV_Target0 {
++    QuadInst q = quads[inp.iid];
++    float aa = 0.5 / max(scale, 1.0);
++    float4 border = unpack_f16x4(q.border);
++    float4 rest = unpack_f16x4(q.shadow);
++    Material m;
++    m.at = inp.pt - q.rect.xy;
++    m.size = q.rect.zw;
++    m.fill = unpack_f16x4(q.fill) / max(rest.y, 1e-4);
++    m.numbers = float4(border.yzw, rest.z);
++    m.scale = scale;
++    float4 own = material(m) * rest.y;
++    float clip_cov = 1.0;
++    if ((q.flags & 32u) != 0u) {
++        uint cslot = q.flags >> 16u;
++        if (cslot >= clip_count) { discard; }
++        clip_cov = clip_coverage(clips[cslot], inp.pt, aa);
++    } else if (clipped(q.clip, inp.pt)) {
++        discard;
++    }
++    float2 half_sz = q.rect.zw * 0.5;
++    float2 p = inp.pt - (q.rect.xy + half_sz);
++    float4 r4 = unpack_f16x4(q.radii);
++    float d = sdf_rrect(p, half_sz, quad_corner_radius(p, r4), (q.flags & 1u) != 0u);
++    float fill_cov = saturate(0.5 - d / (2.0 * aa));
++    if (max(max(r4.x, r4.y), max(r4.z, r4.w)) <= 0.01) {
++        fill_cov = (abs(p.x) <= half_sz.x && abs(p.y) <= half_sz.y) ? 1.0 : 0.0;
++    }
++    float4 edge = float4(0.0, 0.0, 0.0, 0.0);
++    float4 ink = unpack_f16x4(q.second_ink);
++    if (border.x > 0.01 && ink.w > 0.001) {
++        edge = ink * saturate(fill_cov - saturate(0.5 - (d + border.x) / (2.0 * aa)));
++    }
++    float4 c = (edge + own * max(fill_cov - edge.a, 0.0)) * clip_cov;
++    return float4(ign_dither_srgb(inp.pos.xy, c), c.a);
 +}
 --- a/pkg/ui/win/shaders_dxil.inc
 +++ b/pkg/ui/win/shaders_dxil.inc
@@ -17357,7 +17986,22 @@
      }
      return ui_win_set_cursor(host, win_kind);
  }
-@@ -6193,3 +6217,26 @@
+@@ -6014,6 +6038,14 @@
+     return ui_gpu_reload_shaders_async(s->gpu, msl_src, msl_len) ? 1uLL : 0uLL;
+ }
+ 
++// RaktUI.
++uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->gpu || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
++    said[0] = 0;
++    return ui_gpu_material(s->gpu, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
++}
++
+ // 38. blood_ui_shader_reload_status
+ uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
+     BORROW_SHELL(s, host);
+@@ -6193,3 +6225,26 @@
  uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
      return ui_win_clipboard_set_utf8(host, text, len) ? 1 : 0;
  }
@@ -17998,7 +18642,16 @@
  // UiWinA11yActionFn / WindowHost carry only (action, node_id) with no text payload, so
 --- a/pkg/ui/win/ui_win.h
 +++ b/pkg/ui/win/ui_win.h
-@@ -302,7 +302,10 @@
+@@ -257,6 +257,8 @@
+ void     ui_gpu_set_shader_ready_cb(UiGpu *g, void (*cb)(void *), void *ctx);
+ bool     ui_gpu_reload_shaders_async(UiGpu *g, const uint8_t *hlsl_src, uint64_t len);
+ uint64_t ui_gpu_shader_reload_status(UiGpu *g, uint8_t *msg_out, uint64_t msg_cap);
++// RaktUI: boxes of material `slot` are drawn with the HLSL in `src`, compiled here, or as plain boxes where there is none or it is wrong.
++bool     ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap);
+ // DirectComposition hook: returns IDXGISwapChain3* (opaque void*) and monotonic generation.
+ void    *ui_gpu_swapchain(UiGpu *g);
+ uint64_t ui_gpu_swapchain_gen(const UiGpu *g);
+@@ -302,7 +304,10 @@
      UI_WIN_CURSOR_SIZE_NS     = 4,
      UI_WIN_CURSOR_WAIT        = 5,
      UI_WIN_CURSOR_CROSS       = 6,
@@ -18190,6 +18843,58 @@
 +        let _ = ui.WindowHost.warn(c.handle, std.bytes.of_str(line).view_of())
 +        c.left_out_said += 1
 +    }
++}
+--- a/pkg/ui/window/material.blood
++++ b/pkg/ui/window/material.blood
+@@ -0,0 +1,49 @@
++/// Materials of an app's own (RaktUI): what boxes painted with `PaintRect.material` are filled with. Each host compiles its own language,
++/// so an app that wants one everywhere writes it four times, and a host that it has none for, or a wrong one, draws a plain box.
++namespace ui
++
++/// One function in the languages of the hosts: Metal, WebGPU (Linux), Direct3D (Windows) and WebGL 2 (browsers). Empty is a plain box there.
++///
++///     fn material(m: Material) -> vec4<f32>     in WGSL
++///     float4 material(Material m)               in MSL and HLSL
++///     vec4 material(Material m)                 in GLSL ES 3
++///
++/// It answers the light at a point, linear and multiplied by its alpha. `m` has `at`, the point from the box's top left, and `size`, both
++/// in points; `fill`, the box's own colour, as the answer is; `numbers`, the four of `PaintRect.numbers`; and `scale`, the pixels in a
++/// point. Corners, border, clip and opacity are put to it after that. The toolkit's own shaders are in the same text, so a second function
++/// of the app's is best named after the app.
++pub struct MaterialSource {
++    pub msl: str = ""
++    pub wgsl: str = ""
++    pub hlsl: str = ""
++    pub glsl: str = ""
++}
++
++pub enum MaterialState {
++    /// Boxes of it are drawn with the shader from the next frame on.
++    Ready
++    /// There is no source for this host: they are plain boxes.
++    Plain
++    /// It is not a shader, and `why` is what the compiler said. They are plain boxes.
++    Wrong { why: str }
++}
++
++fn MaterialSource.here(m: MaterialSource) -> str {
++    match std.os.target() { .MacOs => m.msl.clone(), .Windows => m.hlsl.clone(), .Wasm => m.glsl.clone(), .Linux => m.wgsl.clone() }
++}
++
++/// Fills boxes whose `PaintRect.material` is `slot`, 1 to `ui.engine.MAX_MATERIALS`, with what `source` draws, in place of what it had. It
++/// is compiled here and now, which takes some milliseconds: once after opening the window is the time for it. What is on the screen is not
++/// drawn anew by this.
++pub fn Window.material(mut sh: ui.Window, slot: u32, source: MaterialSource) -> MaterialState needs { ui.WindowHost } {
++    if slot == 0u32 || slot > ui.engine.MAX_MATERIALS { return .Wrong { why: "a material is one of 1 to ${ui.engine.MAX_MATERIALS}, and not $slot" } }
++    let host = sh.core.host_handle()
++    let text = source.here()
++    if host == 0u64 { return .Plain }
++    let said = std.Vec.filled(2048, 0u8)
++    let ok = ui.WindowHost.material(host, slot.to_u64(), std.bytes.of_str(text).view_of(), mut said[..]) == 1u64
++    if text == "" { return .Plain }
++    if ok { return .Ready }
++    let n = said.index_of(0u8) ?? said.len()
++    .Wrong { why: if n == 0 { "this host draws no materials" } else { std.text.from_utf8_lossy(said[0..n]).trim() } }
 +}
 --- a/pkg/ui/window/reserve.blood
 +++ b/pkg/ui/window/reserve.blood

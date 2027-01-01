@@ -140,7 +140,7 @@ void main() {
         colour = vec4(dithered(gl_FragCoord.xy, c), c.a);
         return;
     }
-    if (info.x != 0u) discard;
+    if (info.x != 0u && info.x <= 64u) discard;
     vec4 behind = vec4(0.0);
     bool has_shadow = shadow.x > 0.01 && shadow.w > 0.001;
     if (has_shadow) {
@@ -160,6 +160,32 @@ void main() {
     if (has_shadow && box.a < 1.0) c.rgb = dithered(gl_FragCoord.xy, c);
     colour = c;
 }`
+
+// An app's own shader for boxes, as pkg/ui/linux/material.wgsl.inc has it: its text comes after this.
+const MATERIAL_FS = COMMON + CLIPS + SDF + `
+in vec2 pt;
+flat in vec4 rect, clip, radii, border, fill, ink, shadow;
+flat in uvec2 info;
+out vec4 colour;
+struct Material { vec2 at; vec2 size; vec4 fill; vec4 numbers; float scale; };
+vec4 material(Material m);
+void main() {
+    float aa = 0.5 / max(scale, 1.0), clip_cov = 1.0;
+    vec4 own = material(Material(pt - rect.xy, rect.zw, fill / max(shadow.y, 1e-4), vec4(border.yzw, shadow.z), scale)) * shadow.y;
+    if ((info.y & 32u) != 0u) clip_cov = clip_coverage(int(info.y >> 16), pt, aa);
+    else if (clipped(clip, pt)) discard;
+    vec2 half_size = rect.zw * 0.5, p = pt - (rect.xy + half_size);
+    vec2 side = p.x > 0.0 ? radii.yz : radii.xw;
+    float d = sdf(p, half_size, max(p.y > 0.0 ? side.y : side.x, 0.0), (info.y & 1u) != 0u);
+    float fill_cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
+    if (max(max(radii.x, radii.y), max(radii.z, radii.w)) <= 0.01) fill_cov = abs(p.x) <= half_size.x && abs(p.y) <= half_size.y ? 1.0 : 0.0;
+    vec4 line = vec4(0.0);
+    if (border.x > 0.01 && ink.a > 0.001) line = ink * clamp(fill_cov - clamp(0.5 - (d + border.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
+    vec4 c = (line + own * max(fill_cov - line.a, 0.0)) * clip_cov;
+    colour = vec4(dithered(gl_FragCoord.xy, c), c.a);
+}
+#line 1
+`
 
 const TRI_VS = COMMON + `
 layout(location = 0) in vec4 a_ab;
@@ -546,7 +572,7 @@ export function painter(canvas) {
     const p = gl.createProgram(), parts = [shader(gl.VERTEX_SHADER, vs), shader(gl.FRAGMENT_SHADER, fs)]
     for (const s of parts) gl.attachShader(p, s)
     gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(p) + parts.map(s => gl.getShaderInfoLog(s)).join('\n'))
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(parts.map(s => gl.getShaderInfoLog(s)).join('') || gl.getProgramInfoLog(p) || 'no reason given')
     const at = {}
     for (let i = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) {
       const { name } = gl.getActiveUniform(p, i)
@@ -563,7 +589,7 @@ export function painter(canvas) {
     for (const [k, v] of [[gl.TEXTURE_WRAP_S, wrap], [gl.TEXTURE_WRAP_T, wrap], [gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter]]) gl.texParameteri(gl.TEXTURE_2D, k, v)
     return t
   }
-  const pictures = new Map()
+  const pictures = new Map(), materials = new Map()
   let kinds, show, blur, clipTex, clipRows, atlas, atlasW, atlasH, targets = new Map()
 
   function begin() {
@@ -658,8 +684,8 @@ export function painter(canvas) {
   }
 
   // WebGL 2 has no first instance to name, so a span is drawn by pointing the attributes at it.
-  function draw(kind, first, count) {
-    gl.useProgram(kind.p)
+  function draw(kind, first, count, p = kind.p) {
+    gl.useProgram(p)
     gl.bindVertexArray(kind.vao)
     gl.bindBuffer(gl.ARRAY_BUFFER, kind.buffer)
     for (const [loc, n, type, offset] of kind.layout) {
@@ -668,6 +694,17 @@ export function painter(canvas) {
       else gl.vertexAttribPointer(loc, n, gl[type], false, kind.stride, from)
     }
     gl.drawArraysInstanced(gl.TRIANGLES, 0, kind.verts, count)
+  }
+
+  const own = (words, i) => materials.get(words[i * 20 + 8] - 64)?.made
+
+  // Boxes of one material after another. One that nobody gave a shader for is a plain box.
+  function drawQuads(words, first, count) {
+    for (let i = first, end = first + count, j; i < end; i = j) {
+      const made = own(words, i)
+      for (j = i + 1; j < end && own(words, j) === made; j++);
+      draw(kinds.quad, i, j - i, made?.p)
+    }
   }
 
   function upload(p) {
@@ -690,7 +727,22 @@ export function painter(canvas) {
   return {
     gl,
     // A context that comes back has lost everything; the pictures are put in it again.
-    restore() { begin(); for (const [id, p] of pictures) p.rgba ? upload(p) : pictures.delete(id) },
+    restore() {
+      begin()
+      for (const [id, p] of pictures) p.rgba ? upload(p) : pictures.delete(id)
+      const had = [...materials]
+      materials.clear()
+      for (const [slot, { text }] of had) this.material(slot, text)
+    },
+    // Fills the boxes of material `slot` with what the GLSL in `text` draws, in every window, and plainly where it is empty or wrong: then it
+    // says what is.
+    material(slot, text) {
+      gl.deleteProgram(materials.get(slot)?.made.p ?? null)
+      materials.delete(slot)
+      if (!text) return ''
+      try { materials.set(slot, { text, made: program(QUAD_VS, MATERIAL_FS + text) }) } catch (e) { return e.message }
+      return ''
+    },
     picture(id, rgba, pw, ph) {
       const p = { rgba: rgba.slice(), w: pw, h: ph, tex: null }
       gl.deleteTexture(pictures.get(id)?.tex ?? null)
@@ -797,13 +849,14 @@ export function painter(canvas) {
         if (k.at.picture) gl.uniform1i(k.at.picture, 2)
       }
       for (const k of Object.values(kinds)) uniforms(k)
+      for (const { made } of materials.values()) uniforms(made)
       gl.activeTexture(gl.TEXTURE1)
       gl.bindTexture(gl.TEXTURE_2D, atlas)
       let under = frosted(f.quads)
       for (const key of [...bands].sort((a, b) => a - b)) {
         if (under && key > 255) { lay(t, under, scale, uniforms); under = null }
         const span = name => sorted[name].spans.get(key)
-        if (span('quad')) draw(kinds.quad, ...span('quad'))
+        if (span('quad')) drawQuads(sorted.quad.words, ...span('quad'))
         if (span('tri')) draw(kinds.tri, ...span('tri'))
         if (span('image')) drawImages(sorted.image.words, ...span('image'))
         if (span('stroke')) draw(kinds.stroke, ...span('stroke'))

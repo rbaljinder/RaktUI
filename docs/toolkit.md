@@ -128,3 +128,48 @@ boxes and as many strokes of one window, and there a window says the same of its
 let _ = scene.step(app, mut window, ui.OutlineText {})
 assert window.left_out().len() == 0
 ```
+
+**A shader of your own** fills the boxes that you paint with its number, from 1 to 8. Give it to the theme before the window opens, once for
+each of the systems that your app runs on:
+
+```blood
+t.keep_material(1, raktui.Material {
+    wgsl: RINGS_WGSL    // Linux
+    glsl: RINGS_GLSL    // browsers
+    hlsl: RINGS_HLSL    // Windows
+    msl: RINGS_MSL      // a Mac
+})
+```
+
+and paint with it in `draw`:
+
+```blood
+let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 160.0, 160.0), fill: blue, radius: 12.0, material: 1, numbers: [9.0, s.phase, 0.0, 0.0] })
+```
+
+What you write is one function. It is asked for each pixel, and answers its light: linear, and multiplied by its alpha.
+
+```wgsl
+fn material(m: Material) -> vec4<f32> {
+    let p = m.at / m.size - 0.5;
+    return m.fill * (0.5 + 0.5 * cos(length(p) * 6.2832 * m.numbers.x + m.numbers.y));
+}
+```
+
+In GLSL ES 3 it starts with `vec4 material(Material m)`, and in HLSL and MSL with `float4 material(Material m)`. `m` has:
+
+| | |
+|---|---|
+| `at`, `size` | where in the box the pixel is, from its top left, and how large the box is, in points |
+| `fill` | the colour of the `PaintRect`, in the form of the answer |
+| `numbers` | its four numbers, of half precision: a time does well between 0 and 1, and badly in milliseconds |
+| `scale` | how many pixels a point has |
+
+Corners, border, clip and fading in and out are put to the answer, so the function need not know of them. The toolkit's shaders are in the
+same text: give further functions and constants of yours names that start with your app's.
+
+The box is a plain one of its `fill` where a system has no shader, where it does not compile, and in an SVG. `t.material_fault(1)` has what
+the compiler said from the first frame on, and so has the log, with the lines counted as in your text. In a browser the theme is given it in
+`web/app.blood`, where `opened` takes `mut t`, and all windows of the page share their eight. An app with a window of its own calls
+`window.material(1, ui.MaterialSource { … })`, which answers `.Ready`, `.Plain` or `.Wrong { why }`. On Windows an app has to be built with
+clang 19 or newer for it. Blood's own toolkit always draws the plain box.

@@ -1,0 +1,128 @@
+/// An app's own shader for a box, drawn by the host of the machine: its light, what is put to it, and a plain box where it is wrong.
+namespace raktui.material_tests
+
+const GROUND: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+const GREEN: ui.Color = ui.Color { r: 0.0, g: 1.0, b: 0.0, a: 1.0 }
+
+/// Blue at its left end and as red as the first number says at its right, as much of it as the last says.
+fn ramp() -> raktui.Material {
+    raktui.Material {
+        wgsl: "fn material(m: Material) -> vec4<f32> {\n    let x = m.at.x / m.size.x;\n    return vec4<f32>(m.numbers.x * x, 0.0, 1.0 - x, 1.0) * m.numbers.w;\n}\n"
+        glsl: "vec4 material(Material m) {\n    float x = m.at.x / m.size.x;\n    return vec4(m.numbers.x * x, 0.0, 1.0 - x, 1.0) * m.numbers.w;\n}\n"
+        hlsl: "float4 material(Material m) {\n    float x = m.at.x / m.size.x;\n    return float4(m.numbers.x * x, 0.0, 1.0 - x, 1.0) * m.numbers.w;\n}\n"
+        msl: "float4 material(Material m) {\n    float x = m.at.x / m.size.x;\n    return float4(m.numbers.x * x, 0.0f, 1.0f - x, 1.0f) * m.numbers.w;\n}\n"
+    }
+}
+
+/// The box's own colour, turned from green to red.
+fn turned() -> raktui.Material {
+    raktui.Material {
+        wgsl: "fn material(m: Material) -> vec4<f32> { return m.fill.yxzw; }", glsl: "vec4 material(Material m) { return m.fill.yxzw; }"
+        hlsl: "float4 material(Material m) { return m.fill.yxzw; }", msl: "float4 material(Material m) { return m.fill.yxzw; }"
+    }
+}
+
+/// Names something that nobody has.
+fn wrong() -> raktui.Material {
+    raktui.Material {
+        wgsl: "fn material(m: Material) -> vec4<f32> {\n    return nobody;\n}\n", glsl: "vec4 material(Material m) {\n    return nobody;\n}\n"
+        hlsl: "float4 material(Material m) {\n    return nobody;\n}\n", msl: "float4 material(Material m) {\n    return nobody;\n}\n"
+    }
+}
+
+struct Boxes {}
+
+/// Boxes of 100 by 100, side by side: square with a border of 10, round with half its light, one whose shader is wrong, one in its own
+/// colour and one that nobody gave a shader for.
+impl raktui.App<u64> for Boxes {
+    fn draw(_s: Boxes, t: raktui.Theme, mut v: ui.View<u64>) {
+        v.stack("page", ui.Box { style: v.style(ui.Style { bg: .Some(GROUND) }), w: .Fill, h: .Fill }) { v =>
+            let box = ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 100.0, 100.0), fill: GREEN, numbers: [1.0, 0.0, 0.0, 1.0] }
+            assert v.paint_rect(ui.PaintRect { material: 1, border_w: 10.0, border_color: GREEN, ..box })
+            assert v.paint_rect(ui.PaintRect { at: ui.Rect.new(100.0, 0.0, 100.0, 100.0), material: 1, radius: 50.0, numbers: [0.0, 0.0, 0.0, 0.5], ..box })
+            assert v.paint_rect(ui.PaintRect { at: ui.Rect.new(200.0, 0.0, 100.0, 100.0), material: 2, ..box })
+            assert v.paint_rect(ui.PaintRect { at: ui.Rect.new(300.0, 0.0, 100.0, 100.0), material: 3, ..box })
+            assert v.paint_rect(ui.PaintRect { at: ui.Rect.new(400.0, 0.0, 100.0, 100.0), material: 8, ..box })
+            assert t.material_fault(1) is .None && t.material_fault(3) is .None && t.material_fault(8) is .None
+            assert (t.material_fault(2) ?? "").contains("nobody")
+        }
+    }
+    fn on(mut _s: Boxes, mut _t: raktui.Theme, _m: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+test "a box is filled with an app's own shader, and plainly where there is none that works" {
+    provide { std.sys.Host, ui.WindowHost } {
+        std.test.with_temp_dir("raktui-material") { folder =>
+            let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+            t.density = .Compact
+            t.keep_material(1, ramp())
+            t.keep_material(2, wrong())
+            t.keep_material(3, turned())
+            let file = "$folder/boxes.png"
+            assert raktui.picture(file, 500.0, 100.0, move t, Boxes {}, [], raktui.PictureSpec { twice: false }) is .Drawn
+            let p = raktui.Pixels.read(std.sys.Fs.read(file)?)?
+            // The border is the box's own, and the shader's light lies within it.
+            assert near(p, 5, 50, 0, 255, 0) && near(p, 50, 5, 0, 255, 0)
+            assert near(p, 50, 50, 188, 0, 188) && near(p, 88, 50, 241, 0, 95) && near(p, 12, 50, 99, 0, 240)
+            // Nothing of it is left at its corners, and half of it is there in its middle.
+            assert near(p, 103, 3, 0, 0, 0) && near(p, 150, 50, 0, 0, 137)
+            assert near(p, 250, 50, 0, 255, 0) && near(p, 350, 50, 255, 0, 0) && near(p, 450, 50, 0, 255, 0)
+        }?
+    }
+}
+
+/// Within two of it: hosts round their light in their own ways.
+fn near(p: raktui.Pixels, x: u64, y: u64, r: i64, g: i64, b: i64) -> bool {
+    let at = (y * p.w + x) * 4
+    let want = [r, g, b]
+    for i in 0..3 { if (p.rgba[at + i].to_i64() - want[i]).abs() > 2 { return false } }
+    true
+}
+
+test "a material takes four numbers, and refuses what its shader could not be given" {
+    let v = ui.View.new<u64>(8, 100.0, 100.0)
+    let box = ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 10.0, 10.0), fill: GREEN, material: 1 }
+    v.stack("group", ui.Box {}) { v =>
+        assert v.paint_rect(ui.PaintRect { numbers: [-1.0, 0.5, 2000.0, 0.0], ..box })
+        assert !v.paint_rect(ui.PaintRect { numbers: [0.0, 100000.0, 0.0, 0.0], ..box })
+        assert !v.paint_rect(ui.PaintRect { material: 9, ..box })
+    }
+    assert v.decl.paints.len() == 1
+}
+
+fn draw_one(_s: Boxes, mut v: ui.View<u64>) {
+    v.stack("page", ui.Box { style: v.style(ui.Style { bg: .Some(GROUND) }), w: .Fill, h: .Fill }) { v =>
+        v.stack("box", ui.Box { w: .Fixed { pt: 50.0 }, h: .Fixed { pt: 50.0 } }) { v =>
+            assert v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 0.0, 50.0, 50.0), fill: GREEN, material: 1, numbers: [1.0, 0.0, 0.0, 1.0] })
+        }
+    }
+}
+
+test "a window takes a shader, says what became of it, and fades it with its box" {
+    provide { std.sys.Host, ui.WindowHost } {
+        std.test.with_temp_dir("raktui-material") { folder =>
+            let sh = ui.Window.open(100.0, 50.0, "material", .Dark, .Headless { scale: .Scale1x })
+            assert sh.is_open()
+            defer sh.close()
+            let w = ui.Scene.new<u64>(100.0, 50.0)
+            let m = turned()
+            let given = ui.MaterialSource { msl: m.msl.clone(), wgsl: m.wgsl.clone(), hlsl: m.hlsl.clone(), glsl: m.glsl.clone() }
+            assert sh.material(1, given) is .Ready
+            assert sh.material(2, ui.MaterialSource {}) is .Plain
+            assert sh.material(9, given) is .Wrong { .. } && sh.material(0, given) is .Wrong { .. }
+            let file = "$folder/box.png"
+            let _ = w.step_with(Boxes {}, mut sh, ui.OutlineText {}, draw_one)
+            w.slab.shown.alpha[1] = 0.5
+            sh.core.encode(w.slab.v.decl, w.slab.shown, .Paint)
+            let _ = sh.present_offscreen(mut w, .Paint, false)
+            assert sh.screenshot(file)
+            let p = raktui.Pixels.read(std.sys.Fs.read(file)?)?
+            assert near(p, 25, 25, 188, 0, 0) && near(p, 75, 25, 0, 0, 0)
+            // Taken away again, it is the plain box.
+            assert sh.material(1, ui.MaterialSource {}) is .Plain
+            let _ = sh.present_offscreen(mut w, .Paint, false)
+            assert sh.screenshot(file)
+            assert near(raktui.Pixels.read(std.sys.Fs.read(file)?)?, 25, 25, 0, 188, 0)
+        }?
+    }
+}
