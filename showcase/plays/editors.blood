@@ -40,6 +40,23 @@ pub enum Msg {
 pub fn stories() -> Vec<bloodpanel.Story> { [grid_story(), doc_story(), diff_story(), lines_story(), pairs_story(), code_story(), json_story(), undo_story()] }
 
 const QUERY: str = "SELECT name, place, booked\nFROM drives\nWHERE stage = 'Open'\nORDER BY booked DESC;"
+fn word_at(text: str, word: str) -> u64 { std.text.find_from(text, word, 0) catch { std.NotFound { .. } => 0 } }
+
+/// What the query is asked of.
+fn query_tables() -> Vec<raktui.SqlTable> {
+    [
+        raktui.SqlTable {
+            name: "drives"
+            columns: [
+                raktui.SqlColumn { name: "id", kind: "bigint" }, raktui.SqlColumn { name: "name", kind: "text" }, raktui.SqlColumn { name: "place", kind: "text" }, raktui.SqlColumn { name: "status", kind: "text" }
+                raktui.SqlColumn { name: "starts_at", kind: "timestamptz" }, raktui.SqlColumn { name: "booked", kind: "integer" }
+            ]
+        }
+        raktui.SqlTable { name: "donors", columns: [raktui.SqlColumn { name: "id", kind: "bigint" }, raktui.SqlColumn { name: "name", kind: "text" }, raktui.SqlColumn { name: "blood_group", kind: "text" }] }
+        raktui.SqlTable { name: "gifts", columns: [raktui.SqlColumn { name: "donor_id", kind: "bigint" }, raktui.SqlColumn { name: "drive_id", kind: "bigint" }, raktui.SqlColumn { name: "ml", kind: "integer" }] }
+    ]
+}
+
 const RULES: str = "{\n  \"van\": { \"chairs\": 4, \"driver\": true },\n  \"doors\": [\"front\", \"side\"],\n  \"open\": \"08:00\"\n}"
 const DOC_SAMPLE: str = "# Q4 Cold-Chain Field Spec\n\n## Core Objectives\n\nEvery mobile clinic syncs inventory and donor telemetry directly over the GPU-rendered workspace.\n\n- [x] Verify offline queue durability across reconnects\n- [ ] Roll out live multiplayer whiteboard sync to regional leads\n\n- Sub-millisecond frame budgets across all 25 looks\n\n> [!NOTE] Click any block tag to select, reorder, duplicate, or open the / slash-command menu.\n\n```blood\nlet doc = raktui.DocState.from_markdown(source)\nui.doc_editor(doc, { ev => .Doc(ev) })\n```\n\n> Good tooling disappears so the team can focus on the mission.\n\n---"
 
@@ -51,6 +68,11 @@ pub fn open(mut s: State, _t: raktui.Theme, now: bloodpanel.Values, anew: bool) 
     s = State {}
     s.doc = raktui.DocState.from_markdown(DOC_SAMPLE)
     s.code = raktui.CodeState.of(if now.story == "editors/json-editor" { RULES } else { QUERY })
+    if now.story == "editors/code-editor" {
+        // In the word that is no column, which is where there is something to propose and to say.
+        let at = word_at(QUERY, "stage") + 2
+        s.code.draft = raktui.Draft { anchor: at, caret: at, ..s.code.draft.clone() }
+    }
     s.pairs = [
         raktui.PairItem { id: "a", key: "CENTRE_NAME", value: showcase.CENTRE }, raktui.PairItem { id: "b", key: "FRIDGE_ROOM", value: "Behind reception" }, raktui.PairItem { id: "c", key: "FRIDGE_TOKEN", value: "only-a-sample", secret: true }
     ]
@@ -198,15 +220,21 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
             raktui.key_value_editor(mut v, t, "settings", raktui.FieldFrame { label: "Settings of the fridge clock" }, s.pairs, s.shown, raktui.PairsSpec { rules: pair_rules(now), read_only: now.on("read_only"), disabled: now.on("disabled") }) { move ev => .Pair(move ev) }
         }
         "editors/code-editor" => showcase.middle(mut v, 680.0) { v =>
+            let st = if now.on("find") && !s.code.find_open {
+                raktui.CodeState { find_open: true, find_query: "drives", replace_text: "sessions", ..s.code.clone() }
+            } else if now.on("listed") && !s.code.asks() {
+                raktui.CodeState { list: raktui.ListState { open: true }, ..s.code.clone() }
+            } else {
+                s.code.clone()
+            }
+            let d = st.draft
+            // As a database says it: the letter of the statement where it stopped, counted from 1.
+            let wrong: Vec<raktui.CodeMark> = if now.on("mark") && d.text.contains("stage") { [raktui.sql_mark(d.text, word_at(d.text, "stage") + 1, "There is no column named stage.")] } else { [] }
             let spec = raktui.CodeSpec {
                 language: "sql", filename: now.text("filename"), line_numbers: now.on("line_numbers")
                 error_line: if now.on("error") { .Some(3) } else { .None }, read_only: now.on("read_only"), status: now.text("status")
-                minimap: now.on("minimap")
-            }
-            let st = if now.on("find") && !s.code.find_open {
-                raktui.CodeState { find_open: true, find_query: "drives", replace_text: "sessions", ..s.code.clone() }
-            } else {
-                s.code.clone()
+                minimap: now.on("minimap"), marks: move wrong
+                proposals: if !now.on("proposals") { .None } else if st.asks() { .Some(raktui.sql_proposals(d.text, d.caret, query_tables())) } else { .Some([]) }
             }
             raktui.code_editor(mut v, t, "query", raktui.FieldFrame { problem: if now.on("error") { "There is no column named stage." } else { "" } }, st, spec, { move edit => .Code(move edit) }) { _ => }
         }
@@ -305,6 +333,7 @@ fn code_story() -> bloodpanel.Story {
         h: 360.0
         controls: [
             bloodpanel.text("filename", "busy-drives.sql"), bloodpanel.toggle("line_numbers", true), bloodpanel.toggle("find", false), bloodpanel.toggle("minimap", false), bloodpanel.toggle("error", false), bloodpanel.text("status", ""), bloodpanel.toggle("read_only", false)
+            bloodpanel.toggle("proposals", true), bloodpanel.toggle("listed", false), bloodpanel.toggle("mark", false)
         ]
         source: """
             raktui.code_editor(mut v, t, "query", raktui.FieldFrame {}, s.code, raktui.CodeSpec {
@@ -313,9 +342,13 @@ fn code_story() -> bloodpanel.Story {
                 line_numbers: {line_numbers}
                 status: "{status}"
                 read_only: {read_only}
+                // What can come next, asked for while there is a list to show. `tables` is what the app knows of its database.
+                proposals: .Some(if s.code.asks() { raktui.sql_proposals(s.code.draft.text, s.code.draft.caret, tables) } else { [] })
+                // Where the database stopped, as it said itself: the letter of the statement, counted from 1.
+                marks: [raktui.sql_mark(s.code.draft.text, problem.position, problem.said)]
             }, { move edit => .Code(move edit) }) { v => run_button(mut v, t) }
             """
-        notes: "For a query or a script of a page or so, not for a whole program.\n\nTab makes an indent. To leave with the keyboard, press Escape and then Tab."
+        notes: "For a query or a script of a page or so, not for a whole program.\n\nTab makes an indent. To leave with the keyboard, press Escape and then Tab.\n\nWith proposals a list opens at the caret as you write, or for Control and Space. The arrows go through it, Enter and Tab take what is lit, and Escape closes it. Take `stage` away after WHERE and write `st`: it knows the columns of drives. Write FROM for the tables, and a table's name with a dot for its columns.\n\nA mark is a line under what is wrong. What it says is beside the pointer on it, and in the bar below while the caret is in it."
     }
 }
 

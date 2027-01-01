@@ -4,6 +4,20 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. The first tag is `v0.0.1`; a section from before it is named
 by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
+## Not tagged yet, after `v0.0.3`
+
+**New**
+
+- `raktui.code_editor` proposes what can come next. The app gives `CodeSpec.proposals`, a `CodeProposal` each with a label, a detail, an icon and
+  what it puts there, and best only while `CodeState.asks()`. The list opens at the caret as a word is typed, after a name's dot and for Control and
+  Space, best match first; the arrows, Enter, Tab, Escape and the pointer are its own while it is open. `CodeState.word()` says the word before
+  the caret and what it stands after. An editor without proposals is as it was.
+- `CodeSpec.marks`: a wavy line under what is wrong, from one byte to another. What a `CodeMark` says is beside the pointer on it, in the bar below
+  while the caret is in it, and heard.
+- `raktui.sql_proposals` says what can come next in PostgreSQL's SQL, of the app's `SqlTable`s: tables after FROM, a table's columns after
+  its name or alias and a dot, functions and words. `raktui.statement_at` says which of several statements the caret is in, `raktui.sql_mark` makes
+  a mark of the place that PostgreSQL gives with an error, and `raktui.sql_name` puts a name in quotes where it needs them.
+
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 
 Upgrades the workspace to **Blood 0.0.28** and introduces **`raktui.ssr`** — an opt-in server-rendered HTML5, Static Site Generation (SSG), and bidirectional **HTML ↔ RaktUI GPU WASM island** package sharing RaktUI's 24 looks and `.rakt` screen markup. `package.blood` can pin `tag: "v0.0.3"`.

@@ -2,6 +2,8 @@
 /// key indents in it, so Escape gives the next Tab back to the page.
 ///
 /// With `inked` on and a language other than `plaintext`, lines are coloured with `code_ink`.
+///
+/// What it proposes while somebody types is in code_proposals.blood, what it marks as wrong in code_marks.blood.
 namespace raktui
 
 /// What the app keeps of an editor. Start with `CodeState.of(text)`; `draft.text` is the value.
@@ -16,6 +18,14 @@ pub struct CodeState {
     pub replace_text: str = ""
     pub find_case: bool = false
     pub find_match: u64 = 0
+    /// The list of proposals: see `asks`.
+    pub list: raktui.ListState = raktui.ListState {}
+    /// Where the word begins whose list was sent away with Escape; it stays away until the caret leaves that word.
+    pub away: Option<u64> = .None
+    /// The keyboard has left while the list was open. A press on the list takes it too, so the list stays while the pointer is on it.
+    pub left: bool = false
+    /// The mark the pointer is on.
+    pub over: Option<u64> = .None
 }
 
 /// `text` with the caret before it.
@@ -65,6 +75,12 @@ pub struct CodeSpec {
     pub searchable: bool = true
     /// Show a compact right-hand code minimap strip.
     pub minimap: bool = false
+    /// What can come next, in a list at the caret while somebody types or after Ctrl+Space. It holds those that go with the word
+    /// before the caret, so give all there are in that place; `CodeState.asks` says when it wants them, and nothing is proposed
+    /// with none.
+    pub proposals: Option<Vec<raktui.CodeProposal>> = .None
+    /// What is wrong, and where: see `CodeMark`. They do not make the editor wrong; `wrong` does.
+    pub marks: Vec<raktui.CodeMark> = []
 }
 
 fn fold_ascii(b: u8) -> u8 {
@@ -270,12 +286,21 @@ fn code_lead(line: str, most: u64) -> u64 {
 }
 
 /// The editor's answer to an event before the text has it; none when it is the text's, or the page's.
-fn CodeState.first(s: CodeState, spec: CodeSpec, e: ui.InputEvent) -> Option<CodeState> {
+fn CodeState.first(s: CodeState, spec: CodeSpec, offers: CodeOffers, e: ui.InputEvent) -> Option<CodeState> {
+    if s.picks(spec, offers, e) is .Some(next) { return .Some(next) }
     let kept = CodeState { leaving: true, ..s.clone() }
     match e.kind {
-        .Blur => if s.leaving { .Some(CodeState { leaving: false, ..s.clone() }) } else { .None }
+        .Blur => if s.leaving || s.list.open {
+            // What an input method was at and a press that is held are let go here too, as the text would.
+            let d = if s.draft.marked.len() > 0 || s.draft.held { Draft { held: false, ..s.draft.go(s.draft.caret, true) } } else { s.draft.clone() }
+            .Some(CodeState { draft: move d, leaving: false, left: s.list.open, ..s.clone() })
+        } else { .None }
+        .Focus if s.left => .Some(CodeState { left: false, list: if offers.ixs.len() > 0 { s.list.clone() } else { s.list.shut() }, ..s.clone() })
         .Key { key: .Char { ch }, .. } if spec.searchable && (e.mods.ctrl || e.mods.cmd) && (ch == 'f' || ch == 'F') => {
-            .Some(CodeState { find_open: true, leaving: false, ..s.clone() })
+            .Some(CodeState { find_open: true, leaving: false, list: s.list.shut(), ..s.clone() })
+        }
+        .Key { key: .Space, .. } if spec.proposals is .Some(_) && e.mods.ctrl && !spec.read_only => {
+            .Some(CodeState { list: if s.list.open { s.list.clone() } else { s.list.lighting(.None) }, away: .None, leaving: false, ..s.clone() })
         }
         // Escape closes an open Find bar first, then releases Tab to the page.
         .Key { key: .Escape, .. } => {
@@ -285,7 +310,7 @@ fn CodeState.first(s: CodeState, spec: CodeSpec, e: ui.InputEvent) -> Option<Cod
         }
         .Key { key: .Tab, .. } => {
             if s.leaving || spec.read_only || e.mods.ctrl || e.mods.cmd || e.mods.opt { return .None }
-            .Some(CodeState { draft: code_indent(s.draft, spec.tab, e.mods.shift), leaving: false, ..s.clone() })
+            .Some(CodeState { leaving: false, ..s.after(code_indent(s.draft, spec.tab, e.mods.shift), spec.proposals is .Some(_)) })
         }
         _ => .None
     }
@@ -382,7 +407,7 @@ fn code_close<Msg>(
     let (line, column) = code_place(state.draft)
     let at = CodeSpot { line, column, count: code_lines(state.draft.text) }
     code_body(mut v, t, frame, state, spec, at, matches, send)
-    code_foot(mut v, t, at, spec, problem)
+    code_foot(mut v, t, at, spec, problem, state.in_mark(spec))
     raktui.close(mut v, move whole, t.part_in(spec.skin(frame), live), raktui.Wear { clip: true })
     if move framed is .Some(f) { raktui.field_close(mut v, t, move f, editor_frame(frame)) }
     if move outer is .Some(o) { v.end(move o) }
@@ -490,11 +515,22 @@ fn code_body<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, frame: raktui.FieldFrame
     let map_w = if spec.minimap { CODE_MINIMAP_W } else { 0.0 }
     let shut = v.style(raktui.sides_kept(ui.Style { bg: .Some(ui.Color.clear()), clip_children: true }))
     v.stack("body", ui.Box { style: shut, w: .Fill, h: .Fixed { pt: tall } }) { v =>
+        let list = v.scope_id().child("offers").child("proposals").child("list")
+        let offers = if state.left && !v.hover_within(list) { CodeOffers {} } else { state.offers(spec) }
         // The text comes first: it says which line begins on which row.
         let beside = v.open_row("side", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: wide, top: 0.0, right: map_w, bottom: 0.0 } })
-        let begins = Vec.new<u64>()
-        v.scope("edit", { move edit: CodeEdit => send(move edit) }) { v => begins = code_text(mut v, t, frame, state, spec, least) }
+        let shown = AreaShown { begins: [], places: [] }
+        let hole = v.scope_id().child("edit").child("text")
+        v.scope("edit", { move edit: CodeEdit => send(move edit) }) { v => shown = code_text(mut v, t, frame, state, spec, offers, least) }
+        let AreaShown { begins, places } = move shown
         v.end(move beside)
+        if spec.marks.len() > 0 && !spec.disabled {
+            v.on_input { move e =>
+                let over: Option<u64> = match e.kind { .Move if !state.draft.held => mark_under(places, spec.marks.len(), e.x - wide, e.y), .Leave => .None, _ => return .Pass }
+                if over == state.over { .Pass } else { .Send(send(.State(CodeState { over, ..state.clone() }))) }
+            }
+            raktui.tab_skip(mut v)
+        }
         if spec.highlight_line && !spec.disabled {
             code_overlays(mut v, t, frame, state, spec, at, wide, map_w, tall, begins, matches)
         }
@@ -504,6 +540,16 @@ fn code_body<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, frame: raktui.FieldFrame
                 v.scope("minimap", { move edit: CodeEdit => send(move edit) }) { v => code_minimap(mut v, t, state, spec, at, map_w, tall, matches) }
             }
         }
+        let corner = t.place_of(hole) ?? ui.Rect.zero()
+        // The word that the list is for comes after the marks. Of a mark on several rows it is the first, of a word the last.
+        let (word, mark): (Option<ui.Rect>, Option<ui.Rect>) = (.None, .None)
+        for p in places {
+            let r = ui.Rect.new(corner.x + p.at.x, corner.y + p.at.y, p.at.w, p.at.h)
+            if p.ix == spec.marks.len() { word = .Some(r) } else if state.over == .Some(p.ix) && mark is .None { mark = .Some(r) }
+        }
+        if word is .Some(r) {
+            v.scope("offers", { move next: CodeState => send(.State(move next)) }) { v => code_offers(mut v, t, state, spec, offers, r, hole, t.part(raktui.parts.editors.CODE_TEXT)) }
+        } else if mark is .Some(r) && state.over is .Some(ix) { mark_tip(mut v, t, ix, r, spec.marks[ix].said) }
     }
 }
 
@@ -641,8 +687,8 @@ fn code_minimap(mut v: ui.View<CodeEdit>, t: raktui.Theme, state: CodeState, spe
     }
 }
 
-/// The text, and which line of it begins on each row shown: `area_begins`.
-fn code_text(mut v: ui.View<CodeEdit>, t: raktui.Theme, frame: raktui.FieldFrame, state: CodeState, spec: CodeSpec, least: f32) -> Vec<u64> {
+/// The text with its marks. Behind them in what it gives back is the word that `offers` are for, while there are any.
+fn code_text(mut v: ui.View<CodeEdit>, t: raktui.Theme, frame: raktui.FieldFrame, state: CodeState, spec: CodeSpec, offers: CodeOffers, least: f32) -> AreaShown {
     // In a field mistri's stylesheet takes it for any other text area: another face, and a box of its own.
     let framed = editor_framed(frame)
     let skin = if !framed { if spec.disabled { raktui.parts.editors.CODE_OFF_TEXT } else if spec.read_only { raktui.parts.editors.CODE_READ_TEXT } else { raktui.parts.editors.CODE_TEXT } }
@@ -656,10 +702,12 @@ fn code_text(mut v: ui.View<CodeEdit>, t: raktui.Theme, frame: raktui.FieldFrame
     let name = if spec.name.len() > 0 { spec.name.clone() } else if frame.label.len() > 0 { frame.label.clone() }
         else if spec.filename.len() > 0 { spec.filename.clone() }
         else { t.say_of("{language} code editor", [("language", "${spec.language}")]) }
-    let dress = AreaSkin { box: skin, words: t.part(skin).to_owned(), ghost: t.part(ghost).to_owned(), faint: spec.disabled, least, inked: spec.inked && !spec.disabled && spec.language != "plaintext" }
+    let under = code_under(t, state, spec)
+    if offers.ixs.len() > 0 { under.push(AreaUnder { from: offers.from, to: state.draft.caret }) }
+    let dress = AreaSkin { under: move under, box: skin, words: t.part(skin).to_owned(), ghost: t.part(ghost).to_owned(), faint: spec.disabled, least, inked: spec.inked && !spec.disabled && spec.language != "plaintext" }
     let area = raktui.TextAreaSpec { placeholder: spec.placeholder.clone(), rows: 1, disabled: spec.disabled, read_only: spec.read_only }
-    area_worn(mut v, t, "text", name, state.draft, dress, area, { move d => CodeEdit.State(CodeState { draft: move d, ..state.clone() }) }) { e =>
-        match state.first(spec, e) { .Some(next) => .Some(.State(move next)), .None => .None }
+    area_worn(mut v, t, "text", name, state.draft, dress, area, { move d => CodeEdit.State(state.after(move d, spec.proposals is .Some(_))) }) { e =>
+        match state.first(spec, offers, e) { .Some(next) => .Some(.State(move next)), .None => .None }
     }
 }
 
@@ -683,11 +731,16 @@ fn code_gutter<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: CodeSpot, spec: Co
     v.decorative()
 }
 
-/// The bar under the text: what the app or the problem says, and where the caret is.
-fn code_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: CodeSpot, spec: CodeSpec, problem: str) {
-    let p = spec.part(t, if problem.len() > 0 { raktui.parts.editors.CODE_FOOT_NOTE } else { raktui.parts.editors.CODE_FOOT })
+/// The bar under the text: what the app, the problem or the mark `marked` under the caret says, and where the caret is.
+fn code_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: CodeSpot, spec: CodeSpec, problem: str, marked: Option<u64>) {
+    let p = spec.part(t, if problem.len() > 0 && marked is .None { raktui.parts.editors.CODE_FOOT_NOTE } else { raktui.parts.editors.CODE_FOOT })
     raktui.box(mut v, t, "foot", p, .Row, ui.Box { w: .Fill, h: .Fixed { pt: p.h }, align: .Center }) { v =>
-        if problem.len() > 0 { code_note(mut v, spec.part(t, raktui.parts.editors.CODE_MESSAGE), problem) } else {
+        if marked is .Some(ix) {
+            let m = spec.marks[ix]
+            code_note(mut v, raktui.Part { fg: t.tone(m.tone).ink, ..spec.part(t, raktui.parts.editors.CODE_MESSAGE).to_owned() }, m.said, if m.tone == .Critical || m.tone == .Warning { raktui.icons.WARNING } else { raktui.icons.INFO })
+            // It comes and goes with the caret, and is said as it comes.
+            raktui.stands_as(mut v, .Status)
+        } else if problem.len() > 0 { code_note(mut v, spec.part(t, raktui.parts.editors.CODE_MESSAGE), problem, raktui.icons.WARNING) } else {
             raktui.text_in(mut v, "status", spec.part(t, raktui.parts.editors.CODE_STATUS), spec.status, .Fill, spec.part(t, raktui.parts.editors.CODE_STATUS).fg)
         }
         let c = spec.part(t, raktui.parts.editors.CODE_CURSOR)
@@ -701,12 +754,12 @@ fn code_foot<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, at: CodeSpot, spec: Code
 }
 
 /// A problem in the bar, cut off where the caret's place begins: it is one piece, so it gets no ellipsis.
-fn code_note<Msg>(mut v: ui.View<Msg>, p: raktui.Part, problem: str) {
+fn code_note<Msg>(mut v: ui.View<Msg>, p: raktui.Part, problem: str, glyph: str) {
     let shut = v.style(ui.Style { bg: .Some(ui.Color.clear()), clip_children: true })
     v.stack("status", ui.Box { style: shut, w: .Fill, h: .Fill }) { v =>
         let long = v.measure_text(problem, p.font()).ceil() + 1.0
         v.row("problem", ui.Box { w: .Fixed { pt: CODE_ICON + p.gap + long }, h: .Fixed { pt: p.h }, gap: p.gap, align: .Center }) { v =>
-            raktui.icon(mut v, "glyph", raktui.icons.WARNING, CODE_ICON, p.fg, .Bold)
+            raktui.icon(mut v, "glyph", glyph, CODE_ICON, p.fg, .Bold)
             raktui.text_in(mut v, "words", p, problem, .Fixed { pt: long }, p.fg)
         }
     }
