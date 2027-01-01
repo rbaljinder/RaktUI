@@ -52,6 +52,32 @@ raktui.select(mut v, t, "stage", "Stage", all, s.stages[i], s.kept.list(stage(i)
 `take` puts the new state back and hands on what was chosen. There are `list`, `date`, `moment`, `time`, `color` and `tree`; what was never
 touched starts empty. `s.kept.left(from)` in `App.left` forgets those that are shut once the keyboard has gone.
 
+## A query being written
+
+The code editor's list of what can come next and the lines under what is wrong are the app's to say, from what it knows. The state says whether a
+list is wanted, so nothing is looked for in between:
+
+```blood
+let d = s.query.draft
+raktui.code_editor(mut v, t, "query", raktui.FieldFrame {}, s.query, raktui.CodeSpec {
+    language: "sql"
+    proposals: .Some(if s.query.asks() { raktui.sql_proposals(d.text, d.caret, s.tables) } else { [] })
+    marks: s.wrong.clone()
+}, { move e => .Query(move e) }) { _ => }
+```
+
+`s.tables` are `raktui.SqlTable`s as the database has them, and what is chosen from them is written with the quotes it needs. To run the one statement
+the caret is in, and to mark what the database refuses in it:
+
+```blood
+let (from, to) = raktui.statement_at(d.text, d.caret)
+// The answer says "column \"stage\" does not exist" and the position 48, a letter of what was sent.
+s.wrong = [raktui.sql_mark(d.text, position, said, from)]
+```
+
+Take the marks away once the text changes: they are places in the text that was sent. For another language an app makes its own `CodeProposal`s
+of `s.query.word()`, which says the word before the caret, the name and dot before it, and the line so far.
+
 ## Forms
 
 A field says what is wrong with it through its frame, `raktui.Checks` when: not while an answer is typed for the first time, but once its field is left, and
@@ -474,6 +500,13 @@ let got = raktui.picture("orders.png", 1360.0, 880.0, move t, move app, [
     .Key { key: .Enter }
 ])
 if got.why() is .Some(why) { std.sys.Stdio.eprintln(why) }
+```
+
+`raktui.live.picture` does the same for an app that keeps its records elsewhere. It takes the first message and the `work` too, as `raktui.live.run` does, and has all
+that the app asks for answered before the first step and after each (up to 1,000 answers per step; held-back reads skip waiting, while `cmds.after` timers still need `Did.Wait`). So a step can press what the one before it had fetched:
+
+```blood
+let got = raktui.live.picture("order.png", 1360.0, 880.0, move t, List.new(), Msg.Start, [.Press { on: "Milk" }]) { want => work(want) }
 ```
 
 `Press` finds a button, a switch or a field by the name a screen reader says, so a step goes on working in another look; where nothing

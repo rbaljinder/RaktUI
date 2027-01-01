@@ -140,3 +140,21 @@ without a place are put where there is room, by what points at what. `hear` take
 `Sheet.ink` says which strokes a shape is made of.
 
 What it does not do yet: several people at one board at the same time.
+
+## A scene of your own
+
+For things at places of a plane, such as machines in a hall or tables and what links them, that are none of the above:
+
+```blood
+let spec = raktui.SceneSpec { world: ui.Rect.new(0.0, 0.0, 1600.0, 900.0) }
+raktui.scene(mut v, t, "hall", s.scene, spec, { move e => .Scene(move e) }) { v, move now =>
+    raktui.placed(mut v, "press", now.view.rect(ui.Rect.new(200.0, 120.0, 180.0, 90.0))) { v => machine(mut v, t) }
+}
+```
+
+`s.scene` is a `raktui.SceneState`, and in `on`: `.Scene(e) => s.scene.take(e)`. It moves with a drag beside what stands on it, two fingers and the
+arrows, and goes nearer with the wheel of a mouse, a pinch, a double press and plus; 0 shows all of it again. `s.scene.look(part)` slides to a part, for
+a search beside it. `now.seen` is what can be seen, so that the app leaves out the rest. `marks` gives it an overview in the corner.
+
+Words and controls keep their size when the reader goes nearer; an app that wants them larger takes `now.view.zoom`. For bands from one thing to another
+`raktui.band` adds to a mesh for `View.tris`, and `raktui.hatch` fills an area between two lines with dots, dashes, slants, bricks or waves.
