@@ -69,7 +69,7 @@ def page(home, title, about, path, css, body, mark, icon, script=''):
 {fonts}<style>{base}{CSS}{css}</style>
 </head>
 <body>
-<div class="bar"><header><a href="/" aria-label="RaktUI, the start page">{mark}</a><a href="/components">Components</a><a href="/looks">Looks</a><a class="more" href="/bloodpanel">Bloodpanel</a><a class="more" href="/#start">Get started</a><a class="more" href="https://github.com/rbaljinder/RaktUI">GitHub</a></header></div>
+<div class="bar"><header><a href="/" aria-label="RaktUI, the start page">{mark}</a><a href="/docs/building-blocks">Docs</a><a href="/components">Components</a><a href="/looks">Looks</a><a class="more" href="/examples">Examples</a><a class="more" href="/bloodpanel">Bloodpanel</a><a class="more" href="https://github.com/rbaljinder/RaktUI">GitHub</a></header></div>
 <main>
 {body}
 </main>
@@ -145,7 +145,12 @@ document.getElementById('find').addEventListener('input',e=>find(e.target.value)
         to = out / f"components/{s['id']}.html"
         to.parent.mkdir(parents=True, exist_ok=True)
         to.write_text(page(home, f"{s['title']} · RaktUI", s['about'] or f"{s['title']}, a component of RaktUI for the Blood language.", f"/components/{s['id']}", ONE, '\n'.join(parts), mark, icon))
-    paths = ['/', '/looks', '/components'] + [f"/components/{s['id']}" for s in stories]
-    (out / 'sitemap.xml').write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + ''.join(f'<url><loc>{HOME}{p}</loc></url>\n' for p in paths) + '</urlset>\n')
-    (out / 'robots.txt').write_text(f'User-agent: *\nAllow: /\nSitemap: {HOME}/sitemap.xml\n')
+    comp_urls = ''.join(f'<url><loc>{HOME}{p}</loc></url>\n' for p in ['/components'] + [f"/components/{s['id']}" for s in stories])
+    sm_path = out / 'sitemap.xml'
+    if sm_path.exists() and '</urlset>' in sm_path.read_text():
+        sm_path.write_text(sm_path.read_text().replace('</urlset>', comp_urls + '</urlset>', 1))
+    else:
+        paths = ['/', '/looks', '/components'] + [f"/components/{s['id']}" for s in stories]
+        sm_path.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' + ''.join(f'<url><loc>{HOME}{p}</loc></url>\n' for p in paths) + '</urlset>\n')
+        (out / 'robots.txt').write_text(f'User-agent: *\nAllow: /\nSitemap: {HOME}/sitemap.xml\n')
     return len(stories)
