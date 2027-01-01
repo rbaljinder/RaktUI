@@ -6,6 +6,11 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 ## Next, after `v0.0.3`
 
+**Something else to write**
+
+- Nothing. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
+  showed `mod+k`. Any other text, such as `⌘K` or `/`, stays as it is.
+
 **New**
 
 - `flow_chart` (a Sankey diagram) and `chord_chart`: what goes from many to many, from the same `LinkNode`s and `NodeLink`s.
@@ -13,6 +18,20 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `raktui.band` and `raktui.ring_band` make bands that bend, for `View.tris`; `BandPath` is the curve they follow.
 - `scene`: a plane that the reader pulls about and zooms, with what the app puts on it. `placed` puts a box at a place of the box around it, also one that
   stands out at its left or its top.
+- `raktui.code_editor` proposes what can come next. The app gives `CodeSpec.proposals`, a `CodeProposal` each with a label, a detail, an icon and
+  what it puts there, and best only while `CodeState.asks()`. The list opens at the caret as a word is typed, after a name's dot and for Control and
+  Space, best match first; the arrows, Enter, Tab, Escape and the pointer are its own while it is open. `CodeState.word()` says the word before
+  the caret and what it stands after. An editor without proposals is as it was.
+- `CodeSpec.marks`: a wavy line under what is wrong, from one byte to another. What a `CodeMark` says is beside the pointer on it, in the bar below
+  while the caret is in it, and heard.
+- `raktui.sql_proposals` says what can come next in PostgreSQL's SQL, of the app's `SqlTable`s: tables after FROM, a table's columns after
+  its name or alias and a dot, functions and words. `raktui.statement_at` says which of several statements the caret is in, `raktui.sql_mark` makes
+  a mark of the place that PostgreSQL gives with an error, and `raktui.sql_name` puts a name in quotes where it needs them.
+- `raktui.live.picture`: `raktui.picture` for an app of `raktui.live`, with what it asks for worked on and answered before the first step and after each. A tool with a loop
+  of its own has `Opened.unseen`, `Opened.step` and `Opened.keep`.
+- `Theme.face(family, weight)`: the face for words an app draws itself, such as a large figure, by its family and weight; `Theme.weight_of(face)`.
+- Icons: `GIT_BRANCH`, `GRAPH`, `VECTOR_THREE`, `QUEUE`, `BROADCAST`, `HARD_DRIVES`, `PLAY` and `PAUSE`.
+- A `data_table` whose state was never arranged says that, and no longer "No matching records".
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 

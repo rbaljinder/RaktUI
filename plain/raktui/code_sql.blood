@@ -1,0 +1,498 @@
+/// What can come next in PostgreSQL's SQL, for the proposals of `code_editor`, and which of several statements the caret is in.
+///
+/// It reads the statement as far as words, strings and brackets go and does not parse it: what stands before the caret says what is
+/// wanted there, so half a statement gets an answer too. Names are looked up in what the app knows of its database.
+namespace raktui
+
+/// A table or a view, by its name as the database has it.
+pub struct SqlTable {
+    pub name: str = ""
+    pub columns: Vec<SqlColumn> = []
+    /// Where it is, unless it is found without saying so: its name is proposed after this one and a dot.
+    pub schema: str = ""
+}
+
+pub struct SqlColumn {
+    pub name: str = ""
+    /// Its type, shown beside it.
+    pub kind: str = ""
+}
+
+@derive(Copy, Eq)
+enum SqlSort { Word, Quoted, Text, Figure, Sign }
+
+/// A word, a string or a sign, by its bytes in the text. Remarks are left out.
+@derive(Copy)
+struct SqlBit { sort: SqlSort, from: u64, to: u64, open: bool = false }
+
+/// What a text is made of, and whether the caret is in a remark.
+struct SqlRead { bits: Vec<SqlBit>, noted: bool = false }
+
+fn sql_byte(text: str, at: u64) -> u8 { if at < text.len() { text.byte(at) } else { 0u8 } }
+
+/// The byte after the `$tag$` that begins at `at`; none where there is no such quote.
+fn sql_tag(text: str, at: u64) -> Option<u64> {
+    let to = at + 1
+    while code_part(sql_byte(text, to)) { to += 1 }
+    if sql_byte(text, to) != '$' || code_digit(sql_byte(text, at + 1)) { .None } else { .Some(to + 1) }
+}
+
+fn sql_read(text: str, caret: u64) -> SqlRead {
+    let n = text.len()
+    let out = SqlRead { bits: [] }
+    let at: u64 = 0
+    while at < n {
+        let b = text.byte(at)
+        let next = sql_byte(text, at + 1)
+        let from = at
+        if b <= ' ' { at += 1; continue }
+        if b == '-' && next == '-' {
+            while at < n && text.byte(at) != '\n' { at += 1 }
+            // Right before the break is still in it.
+            if caret > from + 1 && caret <= at { out.noted = true }
+            continue
+        }
+        if b == '/' && next == '*' {
+            // PostgreSQL has them in one another.
+            let deep: u64 = 1
+            at += 2
+            while at < n && deep > 0 {
+                if text.byte(at) == '*' && sql_byte(text, at + 1) == '/' { deep -= 1; at += 2 }
+                else if text.byte(at) == '/' && sql_byte(text, at + 1) == '*' { deep += 1; at += 2 }
+                else { at += 1 }
+            }
+            if at > n { at = n }
+            if caret > from + 1 && (caret < at || deep > 0) { out.noted = true }
+            continue
+        }
+        if b == '\'' || b == '"' {
+            // A backslash keeps a quote in a string with an `E` before it alone.
+            let last = out.bits.len().saturating_sub(1)
+            let slashes = b == '\'' && out.bits.len() > 0 && out.bits[last].to == from && text[out.bits[last].from..from].lower() == "e"
+            if slashes { out.bits.truncate(last) }
+            let open = true
+            at += 1
+            while at < n && open {
+                let c = text.byte(at)
+                if (c == b && sql_byte(text, at + 1) == b) || (c == '\\' && slashes) { at += 2 } else { open = c != b; at += 1 }
+            }
+            if at > n { at = n }
+            out.bits.push(SqlBit { sort: if b == '"' { .Quoted } else { .Text }, from: if slashes { from - 1 } else { from }, to: at, open })
+            continue
+        }
+        if b == '$' && sql_tag(text, at) is .Some(start) {
+            let tag = text[at..start]
+            at = match_index(text, tag, start) ?? n
+            let open = at == n
+            at = std.num.min<u64>(at + tag.len(), n)
+            out.bits.push(SqlBit { sort: .Text, from, to: at, open })
+            continue
+        }
+        let sort = SqlSort.Sign
+        if code_digit(b) || (b == '.' && code_digit(next)) || (b == '$' && code_digit(next)) {
+            sort = .Figure
+            at += 1
+            while at < n && (code_part(text.byte(at)) || (text.byte(at) == '.' && code_digit(sql_byte(text, at + 1)))) { at += 1 }
+        } else if code_letter(b) {
+            sort = .Word
+            while at < n && (code_part(text.byte(at)) || text.byte(at) == '$') { at += 1 }
+        } else { at += 1 }
+        out.bits.push(SqlBit { sort, from, to: at })
+    }
+    out
+}
+
+/// What one bit says: a word in small letters, as PostgreSQL takes it, a quoted name without its quotes, a sign as it is.
+fn SqlBit.said(b: SqlBit, text: str) -> str {
+    match b.sort {
+        .Word => text[b.from..b.to].lower()
+        .Quoted => text[b.from + 1..if b.open { b.to } else { b.to - 1 }].clone().replace("\"\"", "\"")
+        .Text | .Figure => ""
+        .Sign => text[b.from..b.to].clone()
+    }
+}
+
+/// The bytes of the statement the caret is in, up to its `;` and without it: for an app that runs one of several. Right after a
+/// `;` is still the statement before it. What is in a string, a quoted name, a remark or the body of a function ends none. Where there is only
+/// blank space, both are the caret's own place.
+pub fn statement_at(text: str, caret: u64) -> (u64, u64) {
+    let at = letter_edge(text, caret)
+    let bits = sql_read(text, at).bits
+    let (from, to) = sql_statement(text, bits, at)
+    if from == to { (at, at) } else { (bits[from].from, bits[to - 1].to) }
+}
+
+/// Which of the `bits` are the statement the caret is in.
+fn sql_statement(text: str, bits: Vec<SqlBit>, caret: u64) -> (u64, u64) {
+    let from: u64 = 0
+    let deep: u64 = 0
+    for i in 0..bits.len() {
+        let b = bits[i]
+        if b.sort == .Word {
+            // The body of a function between BEGIN ATOMIC and END has statements of its own, and a CASE in it an END.
+            let word = b.said(text)
+            if (word == "atomic" && i > from && bits[i - 1].said(text) == "begin") || (word == "case" && deep > 0) { deep += 1 }
+            else if word == "end" && deep > 0 { deep -= 1 }
+        }
+        if b.sort == .Sign && text.byte(b.from) == ';' && deep == 0 {
+            if caret <= b.to { return (from, i) }
+            from = i + 1
+        }
+    }
+    (from, bits.len())
+}
+
+/// The words that are no name without quotes. They say as well that a name after a table is none of its own.
+const SQL_KEPT: str = " all analyse analyze and any array as asc asymmetric authorization binary both case cast check collate collation column concurrently constraint create cross current_catalog current_date current_role current_schema current_time current_timestamp current_user default deferrable desc distinct do else end except false fetch for foreign freeze from full grant group having ilike in initially inner intersect into is isnull join lateral leading left like limit localtime localtimestamp natural not notnull null offset on only or order outer overlaps placing primary references returning right select session_user similar some symmetric system_user table tablesample then to trailing true union unique user using variadic verbose when where window with "
+
+/// Words that go on after a table or an expression though they could be names.
+const SQL_GOES_ON: str = " set values by update insert delete merge begin matched nothing conflict over partition rows range groups filter within if exists explain truncate alter drop add rename between escape recursive materialized nulls first last cascade restrict "
+
+fn sql_reserved(word: str) -> bool { SQL_KEPT.contains(" $word ") }
+
+fn sql_kept(word: str) -> bool { SQL_KEPT.contains(" $word ") || SQL_GOES_ON.contains(" $word ") }
+
+/// `name` as it is written in a statement: in quotes where it has other than small letters, digits and `_`, or is a word of SQL.
+pub fn sql_name(name: str) -> str {
+    let plain = name.len() > 0 && !code_digit(name.byte(0)) && !SQL_KEPT.contains(" $name ")
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !(b >= 'a' && b <= 'z') && !code_digit(b) && b != '_' { plain = false }
+    }
+    if plain { name.clone() } else { "\"${name.replace("\"", "\"\"")}\"" }
+}
+
+/// A table that a statement names, by what it goes by there, and the brackets it is seen in.
+struct SqlNamed { alias: str, name: str, schema: str, from: u64, to: u64 }
+
+/// The statement round the caret, cut off before the word that is being typed.
+struct SqlPlace { bits: Vec<SqlBit>, words: Vec<str>, upto: u64, caret: u64 }
+
+fn SqlPlace.word(p: SqlPlace, at: u64) -> view str { if at < p.words.len() { p.words[at] } else { "" } }
+
+/// The word `back` before the caret, from 1.
+fn SqlPlace.before(p: SqlPlace, back: u64) -> view str { if back <= p.upto { p.words[p.upto - back] } else { "" } }
+
+fn SqlPlace.table_name(p: SqlPlace, at: u64) -> bool {
+    at < p.bits.len() && (p.bits[at].sort == .Quoted || (p.bits[at].sort == .Word && !sql_reserved(p.words[at])))
+}
+
+fn SqlPlace.names(p: SqlPlace, at: u64) -> bool {
+    at < p.bits.len() && (p.bits[at].sort == .Quoted || (p.bits[at].sort == .Word && !sql_kept(p.words[at])))
+}
+
+/// The bracket that is open before bit `at`, if one is.
+fn SqlPlace.bracket(p: SqlPlace, at: u64) -> Option<u64> {
+    let deep: u64 = 0
+    let i = at
+    while i > 0 {
+        i -= 1
+        if p.bits[i].sort != .Sign { continue }
+        if p.words[i] == ")" { deep += 1 }
+        else if p.words[i] == "(" { if deep == 0 { return .Some(i) }; deep -= 1 }
+    }
+    .None
+}
+
+/// Whether the FROM at `at` is a clause: `is distinct from` and `extract(year from` are none.
+fn SqlPlace.from_clause(p: SqlPlace, at: u64) -> bool {
+    if at > 0 && p.words[at - 1] == "distinct" && at > 1 && (p.words[at - 2] == "is" || p.words[at - 2] == "not") { return false }
+    match p.bracket(at) { .Some(open) if open > 0 => !" extract substring trim overlay position ".contains(" ${p.words[open - 1]} ") || p.words[open - 1].len() == 0, _ => true }
+}
+
+/// Whether the word at `at` has a table after it.
+fn SqlPlace.wants_table(p: SqlPlace, at: u64) -> bool {
+    if p.bits[at].sort != .Word { return false }
+    let was = if at > 0 { p.words[at - 1].clone() } else { "" }
+    match p.words[at] {
+        "from" => p.from_clause(at)
+        "join" | "into" | "references" | "truncate" | "copy" => true
+        // `for update` and `do update` name none, and `on update` says what becomes of a key.
+        "update" => was != "for" && was != "do" && was != "on" && was != "key"
+        "table" => was != "create" && was != "temporary" && was != "temp" && was != "unlogged" && was != "returns"
+        "only" => at > 0 && p.wants_table(at - 1)
+        "exists" => at > 1 && was == "if" && p.wants_table(at - 2)
+        "using" => p.word(0) == "delete" || p.word(0) == "merge"
+        "analyze" | "vacuum" => at == 0
+        "on" => p.word(0) == "create" && (p.word(1) == "index" || p.word(2) == "index")
+        _ => false
+    }
+}
+
+/// The tables the statement names, in the order they stand.
+fn SqlPlace.tables(p: SqlPlace) -> Vec<SqlNamed> {
+    let out: Vec<SqlNamed> = []
+    for i in 0..p.bits.len() {
+        if !p.wants_table(i) || p.words[i] == "only" { continue }
+        let (from, to): (u64, u64) = match p.bracket(i) { .Some(open) => (p.bits[open].to, p.closing(open)), .None => (0, 18446744073709551615) }
+        let at = i + 1
+        loop {
+            if p.word(at) == "only" || p.word(at) == "lateral" { at += 1 }
+            if !p.table_name(at) { break }
+            let name = p.words[at].clone()
+            let schema = ""
+            at += 1
+            while p.word(at) == "." && p.table_name(at + 1) {
+                schema = move name
+                name = p.words[at + 1].clone()
+                at += 2
+            }
+            if p.word(at) == "*" { at += 1 }
+            let explicit_as = p.word(at) == "as"
+            if explicit_as { at += 1 }
+            let alias = if (explicit_as && p.table_name(at)) || p.names(at) { at += 1; p.words[at - 1].clone() } else { name.clone() }
+            out.push(SqlNamed { alias: move alias, name: move name, schema: move schema, from, to })
+            // A list of tables goes on after a comma; only FROM and USING have one.
+            if p.word(at) != "," { break }
+            at += 1
+        }
+    }
+    out
+}
+
+/// The byte where the bracket `open` is shut, or the end.
+fn SqlPlace.closing(p: SqlPlace, open: u64) -> u64 {
+    let deep: u64 = 0
+    for i in open..p.bits.len() {
+        if p.bits[i].sort != .Sign { continue }
+        if p.words[i] == "(" { deep += 1 } else if p.words[i] == ")" { deep -= 1; if deep == 0 { return p.bits[i].from } }
+    }
+    18446744073709551615
+}
+
+/// What is wanted at the caret.
+@derive(Copy)
+enum SqlWant { Start, Table, Column, Value, Kind, Word, Nothing }
+
+fn SqlPlace.wants(p: SqlPlace) -> SqlWant {
+    if p.upto == 0 { return .Start }
+    let at = p.upto - 1
+    let last = p.bits[at]
+    let was = p.before(1)
+    if last.sort == .Word && p.wants_table(at) { return .Table }
+    // `a::` is followed by a type, and so is `cast(a as`.
+    if was == ":" && p.before(2) == ":" { return .Kind }
+    let open = p.bracket(p.upto)
+    if was == "as" {
+        if open is .Some(o) && o > 0 && p.word(o - 1) == "cast" { return .Kind }
+        // A name of somebody's own.
+        return .Nothing
+    }
+    if was == "," || was == "(" {
+        if p.in_tables(at) { return .Table }
+        // The columns to fill: `insert into drives (`.
+        if open is .Some(o) && p.lists_columns(o) { return .Column }
+    }
+    if (was == "set" && p.word(0) != "set") || (was == "column" && p.word(0) == "alter" && p.before(2) != "add") { return .Column }
+    if last.sort == .Text || last.sort == .Figure || was == ")" || was == "*" && p.starred(at) || p.names(at) || " null true false default end current_date current_timestamp ".contains(" $was ") && last.sort == .Word { return .Word }
+    if last.sort == .Word && " by not and or select where having on when then else distinct all case in like ilike between returning limit offset using any some set values is ".contains(" $was ") { return .Value }
+    if last.sort == .Sign { .Value } else { .Word }
+}
+
+/// Whether the comma at `at` goes on with the tables of a FROM.
+fn SqlPlace.in_tables(p: SqlPlace, at: u64) -> bool {
+    if p.words[at] != "," { return false }
+    let deep: u64 = 0
+    let i = at
+    while i > 0 {
+        i -= 1
+        if p.bits[i].sort == .Sign {
+            if p.words[i] == ")" { deep += 1 } else if p.words[i] == "(" { if deep == 0 { return false }; deep -= 1 }
+            continue
+        }
+        if deep > 0 || p.bits[i].sort != .Word { continue }
+        if p.words[i] == "from" { return p.from_clause(i) }
+        if " select where group order having set on values returning limit offset window using ".contains(" ${p.words[i]} ") { return p.words[i] == "using" && p.wants_table(i) }
+    }
+    false
+}
+
+/// Whether the bracket at `open` holds names of columns alone: those to fill, of a key or of an index.
+fn SqlPlace.lists_columns(p: SqlPlace, open: u64) -> bool {
+    if open == 0 { return false }
+    if " conflict using key ".contains(" ${p.words[open - 1]} ") { return p.bits[open - 1].sort == .Word }
+    let at = open
+    while at > 2 && p.names(at - 1) && p.word(at - 2) == "." { at -= 2 }
+    at > 1 && p.names(at - 1) && p.bits[at - 2].sort == .Word && (p.words[at - 2] == "into" || p.words[at - 2] == "references" || p.words[at - 2] == "copy" || (p.words[at - 2] == "on" && p.word(0) == "create"))
+}
+
+/// Whether the `*` at `at` is all columns, and not a product.
+fn SqlPlace.starred(p: SqlPlace, at: u64) -> bool { at == 0 || p.words[at - 1] == "." || p.words[at - 1] == "select" || p.words[at - 1] == "," || p.words[at - 1] == "(" || p.words[at - 1] == "distinct" || p.words[at - 1] == "returning" }
+
+/// What can stand at the start of a statement, and everywhere else a word of SQL can.
+const SQL_STARTS: [str; 27] = ["SELECT", "INSERT INTO", "UPDATE", "DELETE FROM", "WITH", "MERGE INTO", "VALUES", "TABLE", "EXPLAIN", "EXPLAIN ANALYZE", "CREATE TABLE", "CREATE INDEX", "CREATE UNIQUE INDEX", "CREATE VIEW", "CREATE MATERIALIZED VIEW", "CREATE FUNCTION", "CREATE SCHEMA", "ALTER TABLE", "DROP TABLE", "TRUNCATE", "BEGIN", "COMMIT", "ROLLBACK", "ANALYZE", "VACUUM", "COPY", "SHOW"]
+const SQL_WORDS: [str; 93] = ["FROM", "INTO", "BY", "WHERE", "AND", "OR", "AS", "ON", "JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN", "INNER JOIN", "CROSS JOIN", "LEFT JOIN LATERAL", "USING", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET", "FETCH FIRST", "ASC", "DESC", "NULLS FIRST", "NULLS LAST", "IS NULL", "IS NOT NULL", "IS DISTINCT FROM", "IS NOT DISTINCT FROM", "IN", "NOT IN", "LIKE", "NOT LIKE", "ILIKE", "BETWEEN", "SIMILAR TO", "UNION", "UNION ALL", "INTERSECT", "EXCEPT", "OVER", "PARTITION BY", "ROWS BETWEEN", "WINDOW", "FILTER", "WITHIN GROUP", "SET", "VALUES", "DEFAULT VALUES", "RETURNING", "ON CONFLICT", "DO NOTHING", "DO UPDATE SET", "WHEN", "WHEN MATCHED THEN", "WHEN NOT MATCHED THEN", "THEN", "ELSE", "END", "FOR UPDATE", "FOR SHARE", "SKIP LOCKED", "COLLATE", "AT TIME ZONE", "ADD COLUMN", "DROP COLUMN", "ALTER COLUMN", "RENAME TO", "RENAME COLUMN", "ADD CONSTRAINT", "PRIMARY KEY", "FOREIGN KEY", "REFERENCES", "UNIQUE", "CHECK", "NOT NULL", "DEFAULT", "GENERATED ALWAYS AS IDENTITY", "GENERATED BY DEFAULT AS IDENTITY", "ON DELETE CASCADE", "ON UPDATE CASCADE", "IF EXISTS", "IF NOT EXISTS", "CASCADE", "TABLE", "INDEX", "VIEW", "COLUMN", "CONCURRENTLY", "TO", "GROUPING SETS", "WITH ORDINALITY"]
+const SQL_VALUES: [str; 21] = ["DISTINCT", "DISTINCT ON", "CASE", "CAST", "NOT", "EXISTS", "NULL", "TRUE", "FALSE", "DEFAULT", "SELECT", "ALL", "ANY", "ARRAY", "INTERVAL", "ROW", "LATERAL", "CURRENT_DATE", "CURRENT_TIMESTAMP", "CURRENT_TIME", "CURRENT_USER"]
+const SQL_KINDS: [str; 32] = ["text", "integer", "bigint", "smallint", "boolean", "numeric", "real", "double precision", "date", "timestamptz", "timestamp", "time", "interval", "uuid", "jsonb", "json", "bytea", "varchar", "char", "inet", "cidr", "tsvector", "tsquery", "point", "int4range", "int8range", "numrange", "daterange", "tstzrange", "text[]", "integer[]", "regclass"]
+
+/// Functions and what they give. Those that take nothing have both their brackets.
+const SQL_CALLS: [(str, str); 96] = [("count(", "bigint"), ("sum(", "numeric"), ("avg(", "numeric"), ("min(", "as given"), ("max(", "as given"), ("any_value(", "as given"), ("bool_and(", "boolean"), ("bool_or(", "boolean"), ("array_agg(", "array"), ("string_agg(", "text"), ("jsonb_agg(", "jsonb"), ("jsonb_object_agg(", "jsonb"), ("percentile_cont(", "double precision"), ("percentile_disc(", "as given"), ("stddev(", "numeric"), ("variance(", "numeric"), ("corr(", "double precision"), ("row_number()", "bigint"), ("rank()", "bigint"), ("dense_rank()", "bigint"), ("percent_rank()", "double precision"), ("cume_dist()", "double precision"), ("ntile(", "integer"), ("lag(", "as given"), ("lead(", "as given"), ("first_value(", "as given"), ("last_value(", "as given"), ("nth_value(", "as given"), ("coalesce(", "as given"), ("nullif(", "as given"), ("greatest(", "as given"), ("least(", "as given"), ("now()", "timestamptz"), ("clock_timestamp()", "timestamptz"), ("date_trunc(", "timestamp"), ("date_bin(", "timestamp"), ("extract(", "numeric"), ("age(", "interval"), ("make_date(", "date"), ("make_interval(", "interval"), ("to_char(", "text"), ("to_date(", "date"), ("to_timestamp(", "timestamptz"), ("to_number(", "numeric"), ("lower(", "text"), ("upper(", "text"), ("initcap(", "text"), ("length(", "integer"), ("octet_length(", "integer"), ("trim(", "text"), ("substring(", "text"), ("replace(", "text"), ("split_part(", "text"), ("string_to_array(", "text[]"), ("string_to_table(", "rows"), ("array_to_string(", "text"), ("concat(", "text"), ("concat_ws(", "text"), ("format(", "text"), ("position(", "integer"), ("starts_with(", "boolean"), ("regexp_replace(", "text"), ("regexp_matches(", "rows"), ("regexp_like(", "boolean"), ("regexp_substr(", "text"), ("abs(", "as given"), ("round(", "numeric"), ("floor(", "numeric"), ("ceil(", "numeric"), ("trunc(", "numeric"), ("mod(", "as given"), ("power(", "numeric"), ("sqrt(", "numeric"), ("random()", "double precision"), ("array_length(", "integer"), ("cardinality(", "integer"), ("unnest(", "rows"), ("generate_series(", "rows"), ("jsonb_build_object(", "jsonb"), ("jsonb_build_array(", "jsonb"), ("jsonb_array_elements(", "rows"), ("jsonb_each(", "rows"), ("jsonb_path_query(", "rows"), ("jsonb_path_exists(", "boolean"), ("jsonb_set(", "jsonb"), ("jsonb_typeof(", "text"), ("to_jsonb(", "jsonb"), ("to_tsvector(", "tsvector"), ("websearch_to_tsquery(", "tsquery"), ("ts_rank(", "real"), ("gen_random_uuid()", "uuid"), ("encode(", "text"), ("decode(", "bytea"), ("sha256(", "bytea"), ("pg_size_pretty(", "text"), ("pg_total_relation_size(", "bigint")]
+/// Those of them that can stand where a table does.
+const SQL_ROWS: str = " unnest( generate_series( jsonb_array_elements( jsonb_each( jsonb_path_query( regexp_matches( string_to_table( "
+
+/// What can come at the caret of `text`, by the statement it is in alone: tables after FROM and its like, the columns of one after
+/// its name or alias and a dot, a type after `::`, and elsewhere the columns of the tables named there, functions and SQL's own words.
+/// Nothing in a string, a remark or a number. For `CodeSpec.proposals`, while `CodeState.asks`.
+pub fn sql_proposals(text: str, caret: u64, tables: Vec<SqlTable>) -> Vec<CodeProposal> {
+    let at = letter_edge(text, caret)
+    let read = sql_read(text, at)
+    if read.noted { return [] }
+    let (from, to) = sql_statement(text, read.bits, at)
+    let bits = read.bits[from..to].to_vec()
+    // The word at the caret is what is asked about; what stands before it says what is wanted.
+    let upto: u64 = 0
+    while upto < bits.len() && bits[upto].to < at { upto += 1 }
+    let typed = ""
+    let quote: Option<u64> = .None
+    if upto < bits.len() && bits[upto].from < at {
+        let b = bits[upto]
+        match b.sort {
+            .Word => { typed = text[b.from..at].clone() }
+            .Quoted if b.open || at < b.to => { quote = .Some(b.from) }
+            .Text if b.open || at < b.to => return []
+            .Figure => return []
+            _ => { upto += 1 }
+        }
+    }
+    let p = SqlPlace { words: [b.said(text) for b in bits], bits: move bits, upto, caret: at }
+    let out: Vec<CodeProposal> = []
+    if p.before(1) == "." && p.bits[upto - 1].sort == .Sign { p.owned(tables, mut out) } else {
+        let named = p.tables()
+        let want = p.wants()
+        match want {
+            .Start => sql_say(mut out, SQL_STARTS, typed)
+            .Table => {
+                p.with_names(mut out)
+                for t in tables { out.push(CodeProposal { label: if t.schema.len() > 0 { "${t.schema}.${t.name}" } else { t.name.clone() }, icon: raktui.icons.TABLE, insert: if t.schema.len() > 0 { "${sql_name(t.schema)}.${sql_name(t.name)}" } else { sql_name(t.name) } }) }
+                for c in SQL_CALLS { if SQL_ROWS.contains(" ${c.0} ") { out.push(sql_call(c)) } }
+                sql_say(mut out, ["LATERAL", "ONLY"], typed)
+            }
+            .Column => p.columns(tables, named, mut out)
+            .Value => {
+                p.columns(tables, named, mut out)
+                for c in SQL_CALLS { out.push(sql_call(c)) }
+                sql_say(mut out, SQL_VALUES, typed)
+                sql_say(mut out, SQL_WORDS, typed)
+            }
+            .Kind => for k in SQL_KINDS { out.push(CodeProposal { label: k.clone(), icon: raktui.icons.TAG }) }
+            // One letter after a name is most often the short name of a table.
+            .Word => if typed.len() != 1 { sql_say(mut out, SQL_WORDS, typed) }
+            .Nothing => ()
+        }
+    }
+    if quote is .Some(from) {
+        // In quotes there are only names, and they are in quotes whatever they are.
+        let names: Vec<CodeProposal> = []
+        for o in out {
+            if o.icon != raktui.icons.TABLE && o.icon != raktui.icons.COLUMNS { continue }
+            let words = if o.insert.len() > 0 { o.insert.clone() } else { o.label.clone() }
+            if !words.starts_with("\"") { if words.contains(".") || words.contains("\"") { continue }; words = "\"$words\"" }
+            names.push(CodeProposal { insert: move words, from: .Some(from), label: o.label.clone(), detail: o.detail.clone(), icon: o.icon.clone() })
+        }
+        return names
+    }
+    out
+}
+
+/// SQL's words, in small letters for who writes them so.
+fn sql_say(mut out: Vec<CodeProposal>, words: [str], typed: str) {
+    let small = typed.len() > 0 && typed.lower() == typed
+    for w in words { out.push(CodeProposal { label: if small { w.lower() } else { w.clone() }, icon: raktui.icons.TEXT_T }) }
+}
+
+fn sql_call(c: (str, str)) -> CodeProposal {
+    let end = match_index(c.0, "(", 0) ?? c.0.len()
+    CodeProposal { label: c.0[0..end].clone(), detail: c.1.clone(), icon: raktui.icons.BRACKETS_CURLY, insert: c.0.clone() }
+}
+
+fn sql_column(c: SqlColumn, of: str) -> CodeProposal {
+    let detail = if of.len() == 0 { c.kind.clone() } else if c.kind.len() == 0 { of.clone() } else { "${c.kind} · $of" }
+    CodeProposal { label: c.name.clone(), detail: move detail, icon: raktui.icons.COLUMNS, insert: sql_name(c.name) }
+}
+
+/// The names that WITH gives in this statement.
+fn SqlPlace.with_names(p: SqlPlace, mut out: Vec<CodeProposal>) {
+    if p.word(0) != "with" { return }
+    for i in 1..p.bits.len() {
+        if !p.names(i) || p.bracket(i) is .Some(_) { continue }
+        let was = p.word(i - 1)
+        if was == "with" || was == "recursive" || was == "," { if p.word(i + 1) == "as" || p.word(i + 1) == "(" { out.push(CodeProposal { label: p.words[i].clone(), detail: "with", icon: raktui.icons.TABLE, insert: sql_name(p.words[i]) }) } }
+    }
+}
+
+fn sql_table(tables: Vec<SqlTable>, name: str, schema: str) -> Option<u64> {
+    for i in 0..tables.len() { if tables[i].name == name && (schema.len() == 0 || tables[i].schema == schema || (tables[i].schema.len() == 0 && schema == "public")) { return .Some(i) } }
+    .None
+}
+
+/// What comes after a dot: the columns of the table whose name or alias stands before it, or the tables of a schema.
+fn SqlPlace.owned(p: SqlPlace, tables: Vec<SqlTable>, mut out: Vec<CodeProposal>) {
+    if p.upto < 2 || (p.bits[p.upto - 2].sort != .Word && p.bits[p.upto - 2].sort != .Quoted) { return }
+    let owner = p.words[p.upto - 2]
+    let schema = if p.upto > 3 && p.bits[p.upto - 3].sort == .Sign && p.words[p.upto - 3] == "." { p.words[p.upto - 4].clone() } else { "" }
+    // The last that is seen from here: what is in brackets comes after what is round them, and its names go first.
+    let found: Option<u64> = .None
+    if schema.len() == 0 {
+        for n in p.tables() {
+            if n.alias != owner || p.caret < n.from || p.caret > n.to { continue }
+            // A name that is the word at the caret itself says nothing.
+            if sql_table(tables, n.name, n.schema) is .Some(ix) { found = .Some(ix) }
+        }
+    }
+    if found is .None && !p.tabled() { found = sql_table(tables, owner, schema) }
+    if found is .Some(ix) {
+        for c in tables[ix].columns { out.push(sql_column(c, "")) }
+        return
+    }
+    if schema.len() == 0 {
+        for t in tables { if t.schema == owner || (t.schema.len() == 0 && owner == "public") { out.push(CodeProposal { label: t.name.clone(), icon: raktui.icons.TABLE, insert: sql_name(t.name) }) } }
+    }
+}
+
+/// Whether the name and dot before the caret stand where a table is wanted, so that the name is a schema's.
+fn SqlPlace.tabled(p: SqlPlace) -> bool { p.upto > 2 && (p.wants_table(p.upto - 3) || p.in_tables(p.upto - 3)) }
+
+/// The columns of the tables that are seen from the caret, and the short names they go by. A name that two of them have is written
+/// with its table's.
+fn SqlPlace.columns(p: SqlPlace, tables: Vec<SqlTable>, named: Vec<SqlNamed>, mut out: Vec<CodeProposal>) {
+    let seen: Vec<(u64, str)> = []
+    for n in named {
+        if p.caret >= n.from && p.caret <= n.to && sql_table(tables, n.name, n.schema) is .Some(ix) {
+            let dup = false
+            for prev in seen { if prev.0 == ix && prev.1 == n.alias { dup = true; break } }
+            if !dup { seen.push((ix, n.alias.clone())) }
+        }
+    }
+    let times = Map.new<str, u64>()
+    for s in seen { for c in tables[s.0].columns { times.insert(c.name.clone(), (times.get(c.name) ?? 0) + 1) } }
+    for s in seen {
+        for c in tables[s.0].columns {
+            let one = sql_column(c, if seen.len() > 1 { tables[s.0].name } else { "" })
+            if (times.get(c.name) ?? 0) > 1 {
+                one.label = "${s.1}.${c.name}"
+                one.insert = "${sql_name(s.1)}.${sql_name(c.name)}"
+                one.detail = c.kind.clone()
+            }
+            out.push(move one)
+        }
+    }
+    if p.wants() is .Column { return }
+    for s in seen { out.push(CodeProposal { label: s.1.clone(), detail: if s.1 == tables[s.0].name { "" } else { tables[s.0].name.clone() }, icon: raktui.icons.TABLE, insert: sql_name(s.1) }) }
+}
+
+/// The mark for an error of PostgreSQL's, which says where as a letter of the statement sent, counted from 1. It is under the whole
+/// word or string that begins there. `start` is the byte of `text` where that statement begins.
+pub fn sql_mark(text: str, position: u64, said: str, start: u64 = 0) -> CodeMark {
+    let begin = letter_edge(text, start)
+    let at = begin
+    let left = position
+    while left > 1 && at < text.len() {
+        at += match_letter_len(text.byte(at))
+        left -= 1
+    }
+    let to = at
+    let tail = text[begin..text.len()].clone()
+    let rel = at - begin
+    for b in sql_read(tail, rel).bits { if b.from <= rel && rel < b.to { to = begin + b.to } }
+    CodeMark { from: at, to, said: said.clone() }
+}

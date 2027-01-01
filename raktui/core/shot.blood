@@ -87,42 +87,61 @@ pub fn Pictured.why(p: Pictured) -> Option<str> {
 /// Draws `app` in the look `t`, `width` by `height` points, to `file`, a PNG, or an SVG where its name ends in `.svg`, after the steps in `did`, whose points are the picture's. Everything goes the way it does
 /// in `raktui.run`: messages, looks changed by a press, the keyboard's place.
 pub fn picture<S: raktui.App<Msg>, Msg: std.Clone>(file: str, width: f32, height: f32, move t: raktui.Theme, move app: S, did: Vec<Did> = [], spec: PictureSpec = PictureSpec {}) -> Pictured needs { ui.WindowHost, std.sys.Fs } {
-    if spec.still { t.motion = .Still }
-    let o: Opened<S, Msg> = Opened.new("picture", width, height, move t, move app, .Headless { scale: if spec.twice { .Retina2x } else { .Scale1x } })
+    let o: Opened<S, Msg> = Opened.unseen(width, height, move t, move app, spec)
     if !o.sh.is_open() { return .Failed }
     defer o.sh.close()
+    for i in 0..did.len() { if o.step(did[i], width, height) is .Some((name, there)) { return .Lost { step: i, name, there } } }
+    if o.keep(file, width, height) { .Drawn } else { .Failed }
+}
+
+/// Opens `app` where nobody sees it, for a loop that does `step`s and then `keep`s the picture, as `picture` and `raktui.live.picture` have.
+/// Check `o.sh.is_open()` before stepping or keeping, and call `o.sh.close()` (for instance with `defer o.sh.close()`) when done.
+pub fn Opened.unseen<S: raktui.App<Msg>, Msg: std.Clone>(width: f32, height: f32, move t: raktui.Theme, move app: S, spec: PictureSpec = PictureSpec {}) -> Opened<S, Msg> needs { ui.WindowHost, std.sys.Fs } {
+    if spec.still { t.motion = .Still }
+    Opened.new("picture", width, height, move t, move app, .Headless { scale: if spec.twice { .Retina2x } else { .Scale1x } })
+}
+
+/// Does one step in what is `width` by `height` points large. Gives the name that nothing has, and the names there are.
+pub fn Opened.step<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, did: Did, width: f32, height: f32) -> Option<(str, Vec<str>)> needs { ui.WindowHost, std.sys.Fs } {
     let _ = o.quiet(width, height)
-    for i in 0..did.len() {
-        // Where a look is roomier, a point of the picture is less than one of the page's.
-        let z = o.density.milli().to_f32() / 1000.0
-        match did[i] {
-            .Press { on } => {
-                let .Some(id) = named(o.scene, on) else { return .Lost { step: i, name: on.clone(), there: names(o.scene) } }
-                if raktui.bring(mut o.scene, id) { let _ = o.quiet(width, height) }
-                let r = o.scene.rect_of(id) ?? ui.Rect.zero()
-                o.click(r.x + r.w / 2.0, r.y + r.h / 2.0, width, height)
-            }
-            .Click { x, y } => o.click(x / z, y / z, width, height)
-            .Show { key } => o.app.theme.show(key)
-            .Move { x, y } => o.scene.input(mut o.app, .Move { x: x / z, y: y / z })
-            .Down { x, y } => o.scene.input(mut o.app, .Down { x: x / z, y: y / z })
-            .Up { x, y } => o.scene.input(mut o.app, .Up { x: x / z, y: y / z })
-            .Type { text } => o.scene.input(mut o.app, .Commit { text: text.clone() })
-            .Key { key, mods } => o.scene.input(mut o.app, .Key { key: key.clone(), mods })
-            .Scroll { x, y, by } => o.scene.input(mut o.app, .Wheel { x: x / z, y: y / z, dy: by / z })
-            .Wait { ms } => o.scene.input(mut o.app, .Tick { now_ns: o.scene.now_ns + ms * 1_000_000 })
+    // Where a look is roomier, a point of the picture is less than one of the page's.
+    let z = o.density.milli().to_f32() / 1000.0
+    match did {
+        .Press { on } => {
+            let .Some(id) = named(o.scene, on) else { return .Some((on.clone(), names(o.scene))) }
+            if raktui.bring(mut o.scene, id) { let _ = o.quiet(width, height) }
+            let r = o.scene.rect_of(id) ?? ui.Rect.zero()
+            o.click(r.x + r.w / 2.0, r.y + r.h / 2.0, width, height)
         }
-        let _ = o.quiet(width, height)
+        .Click { x, y } => o.click(x / z, y / z, width, height)
+        .Show { key } => o.app.theme.show(key)
+        .Move { x, y } => o.scene.input(mut o.app, .Move { x: x / z, y: y / z })
+        .Down { x, y } => o.scene.input(mut o.app, .Down { x: x / z, y: y / z })
+        .Up { x, y } => o.scene.input(mut o.app, .Up { x: x / z, y: y / z })
+        .Type { text } => o.scene.input(mut o.app, .Commit { text: text.clone() })
+        .Key { key, mods } => o.scene.input(mut o.app, .Key { key: key.clone(), mods })
+        .Scroll { x, y, by } => o.scene.input(mut o.app, .Wheel { x: x / z, y: y / z, dy: by / z })
+        .Wait { ms } => {
+            let now_ns = o.scene.now_ns + ms * 1_000_000
+            o.scene.input(mut o.app, .Tick { now_ns })
+        }
     }
+    let _ = o.quiet(width, height)
+    .None
+}
+
+/// Writes the picture as it is now to `file`, at `width` by `height` picture points matching `unseen` and `step`.
+pub fn Opened.keep<S: raktui.App<Msg>, Msg: std.Clone>(mut o: Opened<S, Msg>, file: str, width: f32, height: f32) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if !o.sh.is_open() { return false }
     let kind = o.quiet(width, height)
     if file.ends_with(".svg") {
         o.app.theme.cut_icons() ?? ()
         let said = raktui.svg(o.app.theme, o.scene, o.sh, ui.Rect.new(0.0, 0.0, o.scene.vp().w, o.scene.vp().h), o.density.milli().to_f32() / 1000.0)
-        std.sys.Fs.write(file, std.bytes.of_str(said)) catch { _ => return .Failed }
-        return .Drawn
+        std.sys.Fs.write(file, std.bytes.of_str(said)) catch { _ => return false }
+        return true
     }
     let _ = o.sh.present_offscreen(mut o.scene, kind, false)
-    if o.sh.screenshot(file) { .Drawn } else { .Failed }
+    o.sh.screenshot(file)
 }
 
 /// The pointer comes, presses and lets go, and the app sees each of them.
