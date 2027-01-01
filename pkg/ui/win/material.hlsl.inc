@@ -38,6 +38,7 @@ float4 material_fs(QuadVOut inp) : SV_Target0 {
     if (max(max(r4.x, r4.y), max(r4.z, r4.w)) <= 0.01) {
         fill_cov = (abs(p.x) <= half_sz.x && abs(p.y) <= half_sz.y) ? 1.0 : 0.0;
     }
+    if (clip_cov <= 0.0005 || fill_cov <= 0.0005) { discard; }
     float4 edge = float4(0.0, 0.0, 0.0, 0.0);
     float4 ink = unpack_f16x4(q.second_ink);
     if (border.x > 0.01 && ink.w > 0.001) {

@@ -33,6 +33,7 @@ fn material_fs(in: QuadVOut) -> @location(0) vec4<f32> {
     let d = sdf_rrect(p, half_sz, quad_corner_radius(p, r4), (q.flags & 1u) != 0u);
     var fill_cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
     if (max(max(r4.x, r4.y), max(r4.z, r4.w)) <= 0.01) { fill_cov = sharp_fill_cov(q.rect, pt); }
+    if (clip_cov <= 0.0005 || fill_cov <= 0.0005) { discard; }
     var line = vec4<f32>(0.0);
     let ink = f16x4(q.second_ink);
     if (border.x > 0.01 && ink.w > 0.001) {

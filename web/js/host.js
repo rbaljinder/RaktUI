@@ -214,7 +214,11 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     warn(_, at, n) { console.warn(said(at, n)); return 1n },
     material(_, slot, at, n, out, cap) {
       const wrong = paint.material(Number(slot), said(at, n))
-      if (wrong) bytes(out, cap).set(encoder.encode(wrong).subarray(0, Number(cap) - 1))
+      if (wrong && cap > 1n) {
+        const b = encoder.encode(wrong).subarray(0, Number(cap) - 1), dst = bytes(out, cap)
+        dst.set(b)
+        dst[b.length] = 0
+      }
       return wrong ? 0n : 1n
     },
     open_address(_, at, n) { globalThis.open(said(at, n), '_blank', 'noopener'); return 1n },
