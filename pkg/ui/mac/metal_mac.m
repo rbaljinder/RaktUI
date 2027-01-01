@@ -5995,6 +5995,26 @@ bool ui_metal_register_material(
     }
 }
 
+// RaktUI: the MSL in `src` has only the app's own part, `float4 material(Material m)`.
+bool ui_metal_material(UiMetal *m, uint32_t slot, const char *src, size_t len, char *err_buf, size_t err_cap) {
+    if (len == 0) return ui_metal_register_material(m, slot, NULL, 0, NULL, 0, err_buf, err_cap);
+    static const char mark[] = "\n#line 1 \"material\"\n", entry[] = "material_fs";
+    size_t base = sizeof(ui_material_msl) - 1, between = sizeof(mark) - 1;
+    char *all = src && len <= (4u << 20) ? malloc(base + between + len) : NULL;
+    if (!all) {
+        copy_shader_diag("too long a shader, or no memory for it", err_buf, err_cap);
+        return false;
+    }
+    memcpy(all, ui_material_msl, base);
+    memcpy(all + base, mark, between);
+    memcpy(all + base + between, src, len);
+    bool ok = ui_metal_register_material(m, slot, all, base + between + len, entry, sizeof(entry) - 1, err_buf, err_cap);
+    free(all);
+    // What was there before is not left for what was meant to take its place.
+    if (!ok) (void)ui_metal_register_material(m, slot, NULL, 0, NULL, 0, NULL, 0);
+    return ok;
+}
+
 static inline uint32_t quad_material_slot(uint32_t kind) {
     if (kind > UI_QUAD_MATERIAL_BASE && kind <= UI_QUAD_MATERIAL_BASE + UI_MAX_MATERIALS) {
         return kind - UI_QUAD_MATERIAL_BASE;

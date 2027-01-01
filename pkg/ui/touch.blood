@@ -89,43 +89,60 @@ fn presses(d: ui.engine.Decl, i: u64) -> bool {
     false
 }
 
+/// The place on a control of a shape of its own nearest to `(x, y)`, out of a few all over its box, and how far it is.
+fn nearest_on(t: ui.authority.RouteTable, r: ui.authority.Region, x: f32, y: f32) -> Option<(f32, f32, f32)> {
+    let best: Option<(f32, f32, f32)> = .None
+    for i in 0..64 {
+        let (px, py) = (r.x + r.w * ((i % 8).to_f32() + 0.5) / 8.0, r.y + r.h * ((i / 8).to_f32() + 0.5) / 8.0)
+        if !ui.authority.outline_holds(r, t.shaped, t.corners, px, py) { continue }
+        let far = ((px - x) * (px - x) + (py - y) * (py - y)).sqrt()
+        if best is .Some(b) && b.2 <= far { continue }
+        best = .Some((px, py, far))
+    }
+    best
+}
+
 /// What a finger at `x`, `y` is on. A control smaller than `FINGER` is taken for that large, but not over another one, unless it
-/// stands in that.
+/// stands in that. One of a shape of its own is taken for larger all round that shape.
 pub fn Scene.finger<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Finger {
     let d = w.slab.v.decl
-    let near: Option<(u64, ui.Rect)> = .None
+    let near: Option<(u64, f32, f32)> = .None
     let least: f32 = FINGER
     let hit: Option<u64> = .None
-    let rows = w.latch.routes().rows
+    let routes = w.latch.routes()
+    let rows = routes.rows
     let k = rows.len()
     while k > 0 {
         k -= 1
         let r = rows[k]
         if r.lane != .Control { continue }
         let (dx, dy) = (ui.engine.beside(x, r.x, r.w), ui.engine.beside(y, r.y, r.h))
-        let on_it = dx == 0.0 && dy == 0.0
+        let in_box = dx == 0.0 && dy == 0.0
+        let on_it = in_box && ui.authority.outline_holds(r, routes.shaped, routes.corners, x, y)
         let .Some(target) = r.target else { if on_it { break } else { continue } }
         if !on_it && (dx > ui.nonneg_f32(FINGER - r.w) / 2.0 || dy > ui.nonneg_f32(FINGER - r.h) / 2.0) { continue }
+        if in_box && !on_it && r.w >= FINGER && r.h >= FINGER { continue }
         let .Some(node) = d.find(ui.Id { bits: target.owner.key }) else { continue }
         let i = node.to_u64()
         if on_it {
             hit = .Some(i)
             break
         }
-        let far = (dx * dx + dy * dy).sqrt()
+        let (px, py, far) = if r.shape == 0u32 { (ui.engine.within(x, r.x, r.w), ui.engine.within(y, r.y, r.h), (dx * dx + dy * dy).sqrt()) }
+            else { nearest_on(routes, r, x, y) ?? (x, y, FINGER) }
         if far < least && presses(d, i) {
             least = far
-            near = .Some((i, ui.Rect.new(r.x, r.y, r.w, r.h)))
+            near = .Some((i, px, py))
         }
     }
     let f = Finger { x, y, taken: w.eph.drag is .Some(_) || w.eph.input_grip is .Some(_) }
     let at = hit
-    if near is .Some((i, r)) {
+    if near is .Some((i, px, py)) {
         let free = match hit { .Some(h) => !presses(d, h) || (i > h && i < d.end[h].to_u64()), .None => true }
         if free {
             at = .Some(i)
-            f.x = ui.engine.within(x, r.x, r.w)
-            f.y = ui.engine.within(y, r.y, r.h)
+            f.x = px
+            f.y = py
         }
     }
     let .Some(from) = at else { return f }

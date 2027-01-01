@@ -30,10 +30,20 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `raktui.sql_proposals` says what can come next in PostgreSQL's SQL, of the app's `SqlTable`s: tables after FROM, a table's columns after
   its name or alias and a dot, functions and words. `raktui.statement_at` says which of several statements the caret is in, `raktui.sql_mark` makes
   a mark of the place that PostgreSQL gives with an error, and `raktui.sql_name` puts a name in quotes where it needs them.
-**New**
-
 - `raktui.live.picture`: `raktui.picture` for an app of `raktui.live`, with what it asks for worked on and answered before the first step and after each. A tool with a loop
   of its own has `Opened.unseen`, `Opened.step` and `Opened.keep`.
+- `v.glow(x, y, rx, ry, color, sigma)` paints light about a point of the box just opened, on the desktop, in a browser and in an SVG
+  (`docs/toolkit.md`).
+- `v.shape(…)` and `v.shape_within(corners)` say that a control is an ellipse, part of a ring or what lies within corners, and the pointer,
+  the right button and the finger go by that and not by its box (`docs/toolkit.md`).
+- A canvas that is given more than its 256 strokes and 128 triangles says so once on the standard error, or in a browser's console, with its key
+  and how many were not drawn. So does a window with more than the 16384 boxes or strokes that Windows draws. `window.left_out()` has them for
+  a test.
+- `t.keep_material(1, raktui.Material { wgsl: …, glsl: …, hlsl: …, msl: … })` gives an app shaders of its own for the boxes it paints with
+  `ui.PaintRect { material: 1 }`, and `numbers: [a, b, c, d]` beside it are for the shader to read. Where a system has none, or it does not
+  compile, the box is a plain one, `t.material_fault(1)` has what the compiler said, and so has the log. `window.material` is the same for
+  a window without `raktui.run` (`docs/toolkit.md`).
+- In `web/app.blood`, `fn opened(mut t: raktui.Theme)` may change the theme, such as to give it pictures and materials. Run `tools/page.py` after that.
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 

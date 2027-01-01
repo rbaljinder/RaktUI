@@ -6038,6 +6038,14 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
     return ui_gpu_reload_shaders_async(s->gpu, msl_src, msl_len) ? 1uLL : 0uLL;
 }
 
+// RaktUI.
+uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->gpu || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
+    said[0] = 0;
+    return ui_gpu_material(s->gpu, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
+}
+
 // 38. blood_ui_shader_reload_status
 uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
     BORROW_SHELL(s, host);
@@ -6216,6 +6224,14 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
 }
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
     return ui_win_clipboard_set_utf8(host, text, len) ? 1 : 0;
+}
+
+// RaktUI.
+uint64_t blood_ui_warn(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host;
+    if (!text || len == 0uLL || len > 4096uLL) return 0uLL;
+    fprintf(stderr, "%.*s\n", (int)len, (const char *)text);
+    return 1uLL;
 }
 
 // RaktUI: shell32 is loaded when it is first asked for, as nothing else here needs it.
