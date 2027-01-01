@@ -102,3 +102,20 @@ let _ = v.glow(120.0, 80.0, 60.0, 60.0, ui.Color { r: 1.0, g: 0.3, b: 0.05, a: 1
 The middle, how far it reaches beside it and above it, and its colour, in light as all of the toolkit's. A last number says how soon it falls
 off: 0.2 is a small bright core, 0.45 a lamp, and 1 is nearly even. It is painted in order with `v.paint_rect`, and answers `false` where
 `paint_rect` would.
+
+**A control of another shape than its box**, such as a slice of a round menu, says so after `on_click`:
+
+```blood
+for n in 0..8 {
+    v.stack("slice$n", ui.Box { w: .Fixed { pt: 240.0 }, h: .Fixed { pt: 240.0 } }) { v =>
+        v.on_click(.Chose { n })
+        v.shape(.Ring { at: ui.canvas.Pt.new(120.0, 120.0), inner: 50.0, outer: 120.0, from: n.to_f32() * EIGHTH, to: (n + 1).to_f32() * EIGHTH })
+    }
+}
+```
+
+`.Ellipse` fills the box, and `v.shape_within([…])` takes three corners or more, which go round it one after another. Points are the control's
+own, from its corner at the top left, and the angles are those of a canvas's `arc`: in radians, nought to the right and clockwise. Hover, a
+press and letting go of it, a drag, the right button and a finger go by the shape; beside it they are on what lies under the box, so the
+slices can share one. Layout, a screen reader and the keyboard have the box. In a browser a link with a shape is opened by it, but the
+browser's own menu and a new tab are for all of its box.

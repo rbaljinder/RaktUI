@@ -114,6 +114,10 @@ upstream.
 - **Late sibling-over focus-ring pass** (`Style.over_siblings`, `Decl.has_over_siblings`, `projection.blood`): schedules focus-ring nodes in a later paint pass above adjacent siblings in the same layer while preserving ancestor scroll and box clips.
 - **An app can paint a glow** (`View.glow`, `PaintRect.glow`): light about a point that falls off to nothing at its edge, in order with the
   other marks of its box. The shaders of all three hosts had it, and nothing an app could call.
+- **A control can have a shape within its box** (`View.shape`, `View.shape_within`, `pkg/ui/shape.blood`): an ellipse, part of a ring, or what
+  lies within corners. Its route carries the shape (`ui.authority.Outline`), and every pick asks it after the box: hover, press, release,
+  drag, the right button and `Scene.finger`. A route without one is a comparison slower. The box is still what is laid out, painted and told
+  to a screen reader.
 
 The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.

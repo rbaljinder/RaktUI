@@ -1,6 +1,6 @@
 --- a/pkg/PATCHES.md
 +++ b/pkg/PATCHES.md
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,123 @@
 +# What RaktUI changes in Blood's toolkit
 +
 +`pkg/ui` is Blood's own toolkit at the version in `VERSION`, with these changes, each marked `RaktUI` where it is more
@@ -117,6 +117,10 @@
 +- **Late sibling-over focus-ring pass** (`Style.over_siblings`, `Decl.has_over_siblings`, `projection.blood`): schedules focus-ring nodes in a later paint pass above adjacent siblings in the same layer while preserving ancestor scroll and box clips.
 +- **An app can paint a glow** (`View.glow`, `PaintRect.glow`): light about a point that falls off to nothing at its edge, in order with the
 +  other marks of its box. The shaders of all three hosts had it, and nothing an app could call.
++- **A control can have a shape within its box** (`View.shape`, `View.shape_within`, `pkg/ui/shape.blood`): an ellipse, part of a ring, or what
++  lies within corners. Its route carries the shape (`ui.authority.Outline`), and every pick asks it after the box: hover, press, release,
++  drag, the right button and `Scene.finger`. A route without one is a comparison slower. The box is still what is laid out, painted and told
++  to a screen reader.
 +
 +The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 +again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.
@@ -326,6 +330,185 @@
      }
  }
  
+--- a/pkg/ui/authority/authority.blood
++++ b/pkg/ui/authority/authority.blood
+@@ -371,6 +371,8 @@
+     f.rows.clear()
+     f.fields.clear()
+     f.stops.clear()
++    f.shaped.clear()
++    f.corners.clear()
+     f.stamp = Stamp { window, rev: 0u64 }
+ }
+ 
+--- a/pkg/ui/authority/contract.blood
++++ b/pkg/ui/authority/contract.blood
+@@ -105,6 +105,8 @@
+     r_tr: f32 = 0.0
+     r_br: f32 = 0.0
+     r_bl: f32 = 0.0
++    /// RaktUI: one more than its place in `RouteTable.shaped`, where the control is not all of its box.
++    shape: u32 = 0u32
+ }
+ 
+ @derive(Copy, Eq)
+@@ -129,6 +131,9 @@
+     rows: Vec<Region> = []
+     fields: Vec<FieldRoute> = []
+     stops: Vec<GlyphStop> = []
++    /// RaktUI: the controls that are not all of their box, and the corners of those with corners.
++    shaped: Vec<Shaped> = []
++    corners: Vec<Corner> = []
+ }
+ 
+ @derive(Copy, Eq)
+@@ -172,12 +177,12 @@
+ 
+ /// Picking uses half-open geometry only. A rejected front hit never falls through.
+ pub fn pick(routes: RouteTable, lane: Lane, x: f32, y: f32) -> Option<Pick> {
+-    pick_region(routes.stamp, routes.rows, lane, x, y)
++    pick_region(routes.stamp, routes.rows, lane, x, y, routes.shaped, routes.corners)
+ }
+ 
+ /// Continues a front-to-back pick strictly below `before`, returning the hit and its row index.
+ pub fn pick_below(routes: RouteTable, lane: Lane, x: f32, y: f32, before: u64) -> Option<(Pick, u64)> {
+-    pick_region_below(routes.stamp, routes.rows, lane, x, y, before)
++    pick_region_below(routes.stamp, routes.rows, lane, x, y, before, routes.shaped, routes.corners)
+ }
+ 
+ /// Direct focus, keyboard, and accessibility actions share one displayed projection per `lane`.
+--- a/pkg/ui/authority/outline.blood
++++ b/pkg/ui/authority/outline.blood
+@@ -0,0 +1,72 @@
++/// What a control covers of its box, where that is not all of it (RaktUI): `View.shape`. The rows of a route table without one pay a
++/// comparison for it, and only when the pointer is in their box.
++namespace ui.authority
++
++/// A whole turn, in radians.
++const TURN: f32 = 6.2831853
++
++/// In the control's own points, from its corner at the top left.
++@derive(Copy)
++pub enum Outline {
++    /// The ellipse that fills the box.
++    Ellipse
++    /// From `inner` to `outer` about `(x, y)`, and from the angle `from` as far as `sweep` goes on clockwise. Nought is to the right.
++    Ring { x: f32, y: f32, inner: f32, outer: f32, from: f32, sweep: f32 }
++    /// What lies within `len` corners of `RouteTable.corners` from `at`.
++    Within { at: u32, len: u32 }
++}
++
++@derive(Copy)
++pub struct Corner { x: f32, y: f32 }
++
++/// An outline, and where the frame has the control: its whole box, cut off by nothing, how large a point of its own is there, and whether
++/// it is drawn the other way round.
++@derive(Copy)
++pub struct Shaped { outline: Outline, x: f32, y: f32, w: f32, h: f32, scale_x: f32, scale_y: f32, turned: bool }
++
++/// Where `(px, py)` was before the card that `r` stands on was turned.
++fn unturned(r: Region, px: f32, py: f32) -> (f32, f32) {
++    if r.degrees == 0.0 { return (px, py) }
++    let rad = r.degrees * 0.01745329252
++    let c = std.f32.cos(rad)
++    let s = std.f32.sin(rad)
++    (r.pivot_x + c * (px - r.pivot_x) + s * (py - r.pivot_y), r.pivot_y - s * (px - r.pivot_x) + c * (py - r.pivot_y))
++}
++
++/// Whether a point that is in `r`'s box is on the control itself.
++fn outline_holds(r: Region, shaped: [Shaped], corners: [Corner], px: f32, py: f32) -> bool {
++    if r.shape == 0u32 { return true }
++    let i = r.shape.to_u64() - 1
++    if i >= shaped.len() { return true }
++    let s = shaped[i]
++    if !(s.scale_x > 0.0 && s.scale_y > 0.0) { return false }
++    let (ax, ay) = unturned(r, px, py)
++    let (x, y) = ((if s.turned { s.x + s.w - ax } else { ax - s.x }) / s.scale_x, (ay - s.y) / s.scale_y)
++    match s.outline {
++        .Ellipse => {
++            let (nx, ny) = (x * s.scale_x / s.w * 2.0 - 1.0, y * s.scale_y / s.h * 2.0 - 1.0)
++            nx * nx + ny * ny < 1.0
++        }
++        .Ring { x: mx, y: my, inner, outer, from, sweep } => {
++            let (dx, dy) = (x - mx, y - my)
++            let away = dx * dx + dy * dy
++            if !(away >= inner * inner && away < outer * outer) { return false }
++            if sweep >= TURN { return true }
++            let on = (std.f32.atan2(dy, dx) - from) / TURN
++            (on - std.f32.floor(on)) * TURN < sweep
++        }
++        .Within { at, len } => {
++            let (from, n) = (at.to_u64(), len.to_u64())
++            if from > corners.len() || n > corners.len() - from { return false }
++            // Every edge that the line to the left of the point crosses turns outside into inside, and back.
++            let inside = false
++            let was = if n > 0 { corners[from + n - 1] } else { Corner { x: 0.0, y: 0.0 } }
++            for k in from..from + n {
++                let c = corners[k]
++                if (c.y > y) != (was.y > y) && x < (was.x - c.x) * (y - c.y) / (was.y - c.y) + c.x { inside = !inside }
++                was = c
++            }
++            inside
++        }
++    }
++}
+--- a/pkg/ui/authority/picking.blood
++++ b/pkg/ui/authority/picking.blood
+@@ -13,15 +13,7 @@
+ /// Mirrors `clip_coverage` in Metal/WGSL/HLSL: radii are never shrunk to `(cw, ch)` so
+ /// inherited arcs stay tight on small children and have zero midline discontinuity.
+ fn rect_holds(r: Region, px: f32, py: f32) -> bool {
+-    let x = px
+-    let y = py
+-    if r.degrees != 0.0 {
+-        let rad = r.degrees * 0.01745329252
+-        let c = std.f32.cos(rad)
+-        let s = std.f32.sin(rad)
+-        x = r.pivot_x + c * (px - r.pivot_x) + s * (py - r.pivot_y)
+-        y = r.pivot_y - s * (px - r.pivot_x) + c * (py - r.pivot_y)
+-    }
++    let (x, y) = unturned(r, px, py)
+     if !(x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) { return false }
+     let tl = corner_radius(r.r_tl)
+     let tr = corner_radius(r.r_tr)
+@@ -61,7 +53,7 @@
+ 
+ /// Front to back starting strictly below `before`. Returns the hit and its row index so callers
+ /// can walk enclosing regions (e.g. scroll-chaining); a blocker in any lane stops the search.
+-pub fn pick_region_below(stamp: Stamp, rows: [Region], lane: Lane, x: f32, y: f32, before: u64) -> Option<(Pick, u64)> {
++pub fn pick_region_below(stamp: Stamp, rows: [Region], lane: Lane, x: f32, y: f32, before: u64, shaped: [Shaped] = [], corners: [Corner] = []) -> Option<(Pick, u64)> {
+     if !std.f32.is_finite(x) || !std.f32.is_finite(y) { return .None }
+     let i: u64 = if before < rows.len() { before } else { rows.len() }
+     while i > 0u64 {
+@@ -69,6 +61,7 @@
+         let row = rows[i]
+         if !rect_ok(row) { continue }
+         if !rect_holds(row, x, y) { continue }
++        if !outline_holds(row, shaped, corners, x, y) { continue }
+         let .Some(target) = row.target else { return .None }
+         if row.lane != lane { continue }
+         return .Some((Pick { stamp, target }, i))
+@@ -77,8 +70,8 @@
+ }
+ 
+ /// Front to back. A blocker in any lane stops the search; other lanes are skipped.
+-pub fn pick_region(stamp: Stamp, rows: [Region], lane: Lane, x: f32, y: f32) -> Option<Pick> {
+-    let .Some((p, _)) = pick_region_below(stamp, rows, lane, x, y, rows.len()) else { return .None }
++pub fn pick_region(stamp: Stamp, rows: [Region], lane: Lane, x: f32, y: f32, shaped: [Shaped] = [], corners: [Corner] = []) -> Option<Pick> {
++    let .Some((p, _)) = pick_region_below(stamp, rows, lane, x, y, rows.len(), shaped, corners) else { return .None }
+     .Some(p)
+ }
+ 
+--- a/pkg/ui/authority/README.md
++++ b/pkg/ui/authority/README.md
+@@ -8,6 +8,7 @@
+ - `contract.blood` — public contract types (`ControlRegistry`, `DisplayedLatch`, `Owner`, `Target`, `Right`, `Ticket`, `RouteTable`)
+ - `authority.blood` — `Registry` and `Pipeline` state backing owner lifetimes and request tickets
+ - `picking.blood` — region picking (`pick_region`, `pick_region_below`), control/field lookup, and `check_right`
++- `outline.blood` — what a control covers of its box where that is not all of it (RaktUI)
+ - `authority_tests.blood` — unit tests
+ 
+ ## Check & test
 --- a/pkg/ui/canvas.blood
 +++ b/pkg/ui/canvas.blood
 @@ -65,6 +65,8 @@
@@ -1056,7 +1239,17 @@
                  if !fits_one
 --- a/pkg/ui/inspect/layout_lint.blood
 +++ b/pkg/ui/inspect/layout_lint.blood
-@@ -1399,6 +1399,9 @@
+@@ -725,7 +725,8 @@
+         let dis = (marks[i] & LL_DISABLED) != 0u8
+         let deco = (marks[i] & LL_DECORATIVE) != 0u8
+         let p = d.parent[i]
+-        let interactive = (d.kind[i] is ui.engine.Kind.Button) && !dis && !deco && vis_r.w > 0.0 && vis_r.h > 0.0
++        // RaktUI: controls of a shape of their own may have one box between them.
++        let interactive = (d.kind[i] is ui.engine.Kind.Button) && d.outline_of(i) is .None && !dis && !deco && vis_r.w > 0.0 && vis_r.h > 0.0
+         items.push(ui.AuditItem { ref_id: "n:${i}", parent_ref: if p == ui.NO_NODE { "" } else { "n:${p}" }, rect: vis_r, layer: if s.style[i].overlay { 1u8 } else { 0u8 }, interactive })
+     }
+     let audit_warns: Vec<ui.AuditWarning> = []
+@@ -1399,6 +1400,9 @@
      if pt.material > 0u32 && pt.material <= ui.engine.MAX_MATERIALS {
          return alpha
      }
@@ -4381,7 +4574,26 @@
      }
 --- a/pkg/ui/routing/routes.blood
 +++ b/pkg/ui/routing/routes.blood
-@@ -408,7 +408,7 @@
+@@ -274,6 +274,8 @@
+     copy_vec(mut r.pointer_routes.rows, src.rows)
+     copy_vec(mut r.pointer_routes.fields, src.fields)
+     copy_vec(mut r.pointer_routes.stops, src.stops)
++    copy_vec(mut r.pointer_routes.shaped, src.shaped)
++    copy_vec(mut r.pointer_routes.corners, src.corners)
+     r.pointer_frame.block = r.displayed.block
+     copy_vec(mut r.pointer_frame.scrolls, r.displayed.scrolls)
+     copy_vec(mut r.pointer_frame.fields, r.displayed.fields)
+@@ -378,7 +380,8 @@
+     let .Some(target) = m.projected(h) else { return }
+     if target.window != r.window { return }
+     let lane: ui.authority.Lane = if h.kind is .Scroll { .Scroll } else { .Control }
+-    add_region(mut r, h.overlay, ui.authority.Region { lane, target: .Some(target), ..area })
++    let on = if lane is .Control { shaped_region(mut r.scratch, decl, shown, node_ix, area) } else { area }
++    add_region(mut r, h.overlay, ui.authority.Region { lane, target: .Some(target), ..on })
+     if h.kind is .Button && target.action != Action.Secondary.to_u32() { r.staged.tabs.push(target) }
+     if h.kind is .Scroll {
+         r.staged.scrolls.push(laid_scroll_range(decl, laid, h.node.to_u64(), h.id))
+@@ -408,7 +411,7 @@
  }
  
  @budget(max_heap_allocs: 0)
@@ -4390,7 +4602,7 @@
      if !has_any_disabled(d) { return false }
      for mk in d.marks {
          let start = mk.node.to_u64()
-@@ -484,7 +484,7 @@
+@@ -484,7 +487,7 @@
      for m in 0..n {
          let .Some(cover) = modal_backdrop_cover(d, s, m) else { continue }
          out.push(m.to_u32())
@@ -4399,6 +4611,15 @@
      }
      top
  }
+@@ -632,6 +635,8 @@
+         r.scratch.rows.clear()
+         r.scratch.fields.clear()
+         r.scratch.stops.clear()
++        r.scratch.shaped.clear()
++        r.scratch.corners.clear()
+         r.staged.clear()
+         r.prepared = .None
+         return .None
 --- a/pkg/ui/routing/sides.blood
 +++ b/pkg/ui/routing/sides.blood
 @@ -0,0 +1,172 @@
@@ -4574,6 +4795,88 @@
 +    }
 +    .Some(ui.Input.Key { key: other, mods })
 +}
+--- a/pkg/ui/shape.blood
++++ b/pkg/ui/shape.blood
+@@ -0,0 +1,79 @@
++/// A control of another shape than its box (RaktUI): a slice of a round menu, a pin on a map, a button of a game's pad.
++///
++/// The box stays what is laid out, painted and told to a screen reader, and what the keyboard goes to. The pointer and the finger go by the
++/// shape: hover, a press and letting go of it, the right button, a drag and what `View.on_input` hears. Beside the shape they are on
++/// whatever lies under the box, so that slices of one ring can have one box between them.
++namespace ui
++
++/// In the control's own points, from its corner at the top left, as `View.paint_rect` and a canvas in the box have them.
++@derive(Copy)
++pub enum Shape {
++    /// The ellipse that fills the box.
++    Ellipse
++    /// The part of a ring about `at` from `inner` to `outer`, between two angles as `Ctx.arc` has them: in radians, nought to the right and
++    /// clockwise from there. With an `inner` of nought it is a slice, and a whole turn or more is all of the ring.
++    Ring { at: ui.canvas.Pt, inner: f32, outer: f32, from: f32 = 0.0, to: f32 = 6.2831855 }
++}
++
++/// Says what shape the control has that `View.on_click` or the like was said of: the box just opened, or else the one just closed. One
++/// said twice counts as the last said it.
++pub fn View.shape<Msg>(mut v: ui.View<Msg>, shape: Shape) {
++    let outline: ui.authority.Outline = match shape {
++        .Ellipse => .Ellipse
++        .Ring { at, inner, outer, from, to } => .Ring { x: at.x, y: at.y, inner: ui.nonneg_f32(inner), outer, from: std.f32.min(from, to), sweep: (to - from).abs() }
++    }
++    ui.engine.outline_last(mut v, outline)
++}
++
++/// The same for what lies within these corners, which go round it one after another. Where its edges cross, every other part is outside.
++/// Fewer than three corners are no shape, and the control stays its box.
++pub fn View.shape_within<Msg>(mut v: ui.View<Msg>, corners: [ui.canvas.Pt]) {
++    if corners.len < 3 || last_scoped_node(v) is .None { return }
++    let at = v.decl.corners.len().to_u32()
++    for c in corners { v.decl.corners.push(ui.authority.Corner { x: c.x, y: c.y }) }
++    ui.engine.outline_last(mut v, .Within { at, len: corners.len.to_u32() })
++}
++
++namespace ui.engine
++
++@derive(Copy)
++pub struct OutlineAt { node: u32, outline: ui.authority.Outline }
++
++fn outline_last<Msg>(mut v: ui.View<Msg>, outline: ui.authority.Outline) {
++    let .Some(node) = ui.last_scoped_node(v) else { return }
++    v.memo_edit(node.to_u64())
++    let said = OutlineAt { node, outline }
++    v.decl.outlines.push(said)
++    // They stand in the order of their nodes, and what is in a box that was closed may have one already.
++    let k = v.decl.outlines.len() - 1
++    while k > 0 && v.decl.outlines[k - 1].node > node {
++        v.decl.outlines[k] = v.decl.outlines[k - 1]
++        k -= 1
++    }
++    v.decl.outlines[k] = said
++    v.edit_gen = v.edit_gen.wrapping_add(1u64)
++}
++
++/// The shape of node `i`, if it has one.
++@budget(max_heap_allocs: 0)
++fn Decl.outline_of(d: Decl, i: u64) -> Option<ui.authority.Outline> {
++    let (lo, hi) = (0u64, d.outlines.len())
++    while lo < hi {
++        let mid = lo + (hi - lo) / 2
++        if d.outlines[mid].node.to_u64() <= i { lo = mid + 1 } else { hi = mid }
++    }
++    if lo > 0 && d.outlines[lo - 1].node.to_u64() == i { .Some(d.outlines[lo - 1].outline) } else { .None }
++}
++
++/// `area` with the shape of node `i`, where that has one.
++fn shaped_region(mut f: ui.authority.RouteTable, d: Decl, shown: Shown, i: u64, area: ui.authority.Region) -> ui.authority.Region {
++    if d.outlines.len() == 0 || i >= shown.presented.len() { return area }
++    let .Some(outline) = d.outline_of(i) else { return area }
++    if outline is .Within { .. } && f.corners.len() == 0 { f.corners.append_copy(d.corners) }
++    let box = shown.presented[i]
++    f.shaped.push(ui.authority.Shaped {
++        outline, x: box.x, y: box.y, w: box.w, h: box.h
++        scale_x: shown.scale_at(i), scale_y: shown.scale_y_at(i), turned: shown.turns_at(i)
++    })
++    ui.authority.Region { shape: f.shaped.len().to_u32(), ..area }
++}
 --- a/pkg/ui/slab/field.blood
 +++ b/pkg/ui/slab/field.blood
 @@ -121,7 +121,10 @@
@@ -4702,6 +5005,56 @@
      let next = ui.edit_step(bytes, span.0.to_u64(), avail.to_u64(), caret.to_u64(), go_right, unit).to_u32()
      if shift {
          let anchor: u32 = match w.eph.selection {
+--- a/pkg/ui/slab/memo.blood
++++ b/pkg/ui/slab/memo.blood
+@@ -54,6 +54,8 @@
+     live_boxes: u64 = 0
+     paints: u64 = 0
+     paint_texts: u64 = 0
++    outlines: u64 = 0
++    corners: u64 = 0
+     images: u64 = 0
+     icons: u64 = 0
+     surfaces: u64 = 0
+@@ -114,6 +116,7 @@
+         slides: v.decl.slides.len(), live_boxes: v.decl.live_boxes.len()
+         paints: v.decl.paints.len()
+         paint_texts: v.decl.paint_texts.len()
++        outlines: v.decl.outlines.len(), corners: v.decl.corners.len()
+         marks: v.decl.marks.len(), images: v.decl.images.len(), icons: v.decl.icons.len()
+         surfaces: v.decl.surfaces.len(), tris: v.decl.tris.len()
+         keys: v.decl.keys.len(), sprung: v.decl.sprung.len()
+@@ -366,6 +369,7 @@
+         || src.live_boxes.len() > a.live_boxes
+         || src.paints.len() > a.paints
+         || src.paint_texts.len() > a.paint_texts
++        || src.outlines.len() > a.outlines
+         || src.marks.len() > a.marks
+         || src.shares.len() > a.shares
+         || src.images.len() > a.images
+@@ -405,6 +409,14 @@
+             ..item
+         })
+     }
++    let corners = dst.corners.len()
++    append_tail(src.corners, a.corners, mut dst.corners)
++    reserve_tail(src.outlines.len(), a.outlines, mut dst.outlines)
++    for i in a.outlines..src.outlines.len() {
++        let item = src.outlines[i]
++        let outline = if item.outline is .Within { at, len } { ui.authority.Outline.Within { at: shifted_index(at, a.corners, corners), len } } else { item.outline }
++        dst.outlines.push(OutlineAt { node: shifted_index(item.node, a.nodes, base), outline })
++    }
+     reserve_tail(src.marks.len(), a.marks, mut dst.marks)
+     for i in a.marks..src.marks.len() {
+         let m = src.marks[i]
+@@ -499,6 +511,7 @@
+     if v.decl.live_boxes.len() > a.live_boxes && v.decl.live_boxes[a.live_boxes].node.to_u64() < a.nodes { return false }
+     if v.decl.paints.len() > a.paints && v.decl.paints[a.paints].node.to_u64() < a.nodes { return false }
+     if v.decl.paint_texts.len() > a.paint_texts && v.decl.paint_texts[a.paint_texts].node.to_u64() < a.nodes { return false }
++    if v.decl.outlines.len() > a.outlines && v.decl.outlines[a.outlines].node.to_u64() < a.nodes { return false }
+     if v.decl.marks.len() > a.marks && v.decl.marks[a.marks].node.to_u64() < a.nodes { return false }
+     if v.decl.shares.len() > a.shares && v.decl.shares[a.shares].node.to_u64() < a.nodes { return false }
+     if v.decl.sprung.len() > a.sprung && v.decl.sprung[a.sprung].to_u64() < a.nodes { return false }
 --- a/pkg/ui/slab/motion.blood
 +++ b/pkg/ui/slab/motion.blood
 @@ -18,7 +18,7 @@
@@ -4878,7 +5231,17 @@
      d.palette.buckets[b] = StyleBucket { gen: d.palette.gen, slot }
      d.palette.tail_node = node
      d.palette.tail_bucket = b
-@@ -261,9 +262,13 @@
+@@ -242,6 +243,9 @@
+     live_boxes: Vec<ui.engine.LiveAt> = []
+     paints: Vec<ui.engine.PaintAt> = []
+     paint_texts: Vec<ui.engine.PaintTextAt> = []
++    /// RaktUI: the controls that are not all of their box, in the order of their nodes, and the corners of those with corners.
++    outlines: Vec<ui.engine.OutlineAt> = []
++    corners: Vec<ui.authority.Corner> = []
+     styles: Vec<ui.Style>
+     /// Style deduplication index owned by `ui.engine`; private so external callers cannot swap it
+     /// out from under `styles` or construct a `Decl` literal outside `ui.engine`.
+@@ -261,9 +265,13 @@
      tris: Vec<ui.engine.TriAt> = []
      keys: Vec<ui.engine.KeyBind>
      has_routes: bool = false
@@ -4892,7 +5255,7 @@
      /// Duration scale for the Android keyboard-focus state-layer fade (`<= 0` snaps).
      pub focus_fade_scale: f32 = 1.0
      /// Nodes whose fixed axes participate in placement springs, in declaration order.
-@@ -398,6 +403,13 @@
+@@ -398,6 +406,13 @@
      d.styles[d.style[i].to_u64()].overlay
  }
  
@@ -4906,7 +5269,16 @@
  @budget(max_heap_allocs: 0)
  pub fn Decl.len(d: ui.engine.Decl) -> u64 { d.id.len() }
  
-@@ -451,7 +463,9 @@
+@@ -439,6 +454,8 @@
+     d.live_boxes.clear()
+     d.paints.clear()
+     d.paint_texts.clear()
++    d.outlines.clear()
++    d.corners.clear()
+     d.styles.clear()
+     d.palette.reset()
+     d.canvases.clear()
+@@ -451,7 +468,9 @@
      d.tris.clear()
      d.keys.clear()
      d.has_routes = false
@@ -4916,7 +5288,7 @@
      d.focus_fade_scale = 1.0
      d.sprung.clear()
      d.owner_gen.clear()
-@@ -730,6 +744,14 @@
+@@ -730,6 +749,14 @@
      ghost_icons_from: u32 = 0u32
      priv ghost_images_from: u32 = 0
      ghost_bytes_from: u32 = 0u32
@@ -4931,7 +5303,7 @@
      fade_texts_cap: u64 = 0u64
      fade_icons_cap: u64 = 0u64
      priv fade_images_cap: u64 = 0
-@@ -762,6 +784,24 @@
+@@ -762,6 +789,24 @@
      ghost_cap: u64
  }
  
@@ -4956,7 +5328,7 @@
  pub fn Shown.new(cap: u64) -> ui.engine.Shown {
      let rows_cap: u64 = cap * 2u64
      let base = ui.engine.SidecarCaps.for_cap(cap)
-@@ -777,6 +817,8 @@
+@@ -777,6 +822,8 @@
          alpha: Vec.with_capacity<f32>(rows_cap)
          state: Vec.with_capacity<u8>(rows_cap)
          style: Vec.with_capacity<ui.Style>(rows_cap)
@@ -4965,7 +5337,7 @@
          exit_transition: Vec.with_capacity<ui.Transition>(rows_cap)
          tags: Vec.with_capacity<ui.engine.Share>(base.tags)
          clips: Vec.with_capacity<ui.Rect>(base.clips)
-@@ -914,6 +956,10 @@
+@@ -914,6 +961,10 @@
      s.fade_images.clear()
      s.fade_bytes.clear()
      s.ghost_payload.clear()
@@ -5025,6 +5397,15 @@
      w.draft.disarm_simple_fields()
      let reply = reset_probe_draft(mut w)
      w.slab.v.clear_simple_field_rollback()
+@@ -1429,7 +1437,7 @@
+     h = mix_decl(h, d.strokes.len() ^ (d.surfaces.len() << 32u64))
+     h = mix_decl(h, d.tris.len() ^ (d.slides.len() << 32u64))
+     h = mix_decl(h, d.live_boxes.len() ^ (d.paints.len() << 32u64))
+-    h = mix_decl(h, d.paint_texts.len())
++    h = mix_decl(h, d.paint_texts.len() ^ (d.outlines.len() << 32u64))
+     h = mix_decl(h, d.images.len() ^ (d.icons.len() << 32u64))
+     if d.style.len() != n || d.justify.len() != n || d.snap.len() != n || d.pad.len() != n
+         || d.min_w.len() != n || d.max_w.len() != n || d.min_h.len() != n || d.max_h.len() != n {
 @@ -1555,6 +1563,7 @@
      }
      w.surfaces_dirty = false
@@ -5353,7 +5734,7 @@
      /// On an `overlay` box on the Mac, the opacity (0..1) of a blur of what lies under it, laid
 --- a/pkg/ui/touch.blood
 +++ b/pkg/ui/touch.blood
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,186 @@
 +/// What a finger needs to know of a frame that a mouse does not (RaktUI): what may be dragged at once and what only after a
 +/// moment, how near a small control counts as on it, and which keyboard its text wants.
 +namespace ui
@@ -5445,43 +5826,60 @@
 +    false
 +}
 +
++/// The place on a control of a shape of its own nearest to `(x, y)`, out of a few all over its box, and how far it is.
++fn nearest_on(t: ui.authority.RouteTable, r: ui.authority.Region, x: f32, y: f32) -> Option<(f32, f32, f32)> {
++    let best: Option<(f32, f32, f32)> = .None
++    for i in 0..64 {
++        let (px, py) = (r.x + r.w * ((i % 8).to_f32() + 0.5) / 8.0, r.y + r.h * ((i / 8).to_f32() + 0.5) / 8.0)
++        if !ui.authority.outline_holds(r, t.shaped, t.corners, px, py) { continue }
++        let far = ((px - x) * (px - x) + (py - y) * (py - y)).sqrt()
++        if best is .Some(b) && b.2 <= far { continue }
++        best = .Some((px, py, far))
++    }
++    best
++}
++
 +/// What a finger at `x`, `y` is on. A control smaller than `FINGER` is taken for that large, but not over another one, unless it
-+/// stands in that.
++/// stands in that. One of a shape of its own is taken for larger all round that shape.
 +pub fn Scene.finger<Msg>(w: ui.Scene<Msg>, x: f32, y: f32) -> Finger {
 +    let d = w.slab.v.decl
-+    let near: Option<(u64, ui.Rect)> = .None
++    let near: Option<(u64, f32, f32)> = .None
 +    let least: f32 = FINGER
 +    let hit: Option<u64> = .None
-+    let rows = w.latch.routes().rows
++    let routes = w.latch.routes()
++    let rows = routes.rows
 +    let k = rows.len()
 +    while k > 0 {
 +        k -= 1
 +        let r = rows[k]
 +        if r.lane != .Control { continue }
 +        let (dx, dy) = (ui.engine.beside(x, r.x, r.w), ui.engine.beside(y, r.y, r.h))
-+        let on_it = dx == 0.0 && dy == 0.0
++        let in_box = dx == 0.0 && dy == 0.0
++        let on_it = in_box && ui.authority.outline_holds(r, routes.shaped, routes.corners, x, y)
 +        let .Some(target) = r.target else { if on_it { break } else { continue } }
 +        if !on_it && (dx > ui.nonneg_f32(FINGER - r.w) / 2.0 || dy > ui.nonneg_f32(FINGER - r.h) / 2.0) { continue }
++        if in_box && !on_it && r.w >= FINGER && r.h >= FINGER { continue }
 +        let .Some(node) = d.find(ui.Id { bits: target.owner.key }) else { continue }
 +        let i = node.to_u64()
 +        if on_it {
 +            hit = .Some(i)
 +            break
 +        }
-+        let far = (dx * dx + dy * dy).sqrt()
++        let (px, py, far) = if r.shape == 0u32 { (ui.engine.within(x, r.x, r.w), ui.engine.within(y, r.y, r.h), (dx * dx + dy * dy).sqrt()) }
++            else { nearest_on(routes, r, x, y) ?? (x, y, FINGER) }
 +        if far < least && presses(d, i) {
 +            least = far
-+            near = .Some((i, ui.Rect.new(r.x, r.y, r.w, r.h)))
++            near = .Some((i, px, py))
 +        }
 +    }
 +    let f = Finger { x, y, taken: w.eph.drag is .Some(_) || w.eph.input_grip is .Some(_) }
 +    let at = hit
-+    if near is .Some((i, r)) {
++    if near is .Some((i, px, py)) {
 +        let free = match hit { .Some(h) => !presses(d, h) || (i > h && i < d.end[h].to_u64()), .None => true }
 +        if free {
 +            at = .Some(i)
-+            f.x = ui.engine.within(x, r.x, r.w)
-+            f.y = ui.engine.within(y, r.y, r.h)
++            f.x = px
++            f.y = py
 +        }
 +    }
 +    let .Some(from) = at else { return f }

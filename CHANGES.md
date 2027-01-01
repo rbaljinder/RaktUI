@@ -10,6 +10,8 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 - `v.glow(x, y, rx, ry, color, sigma)` paints light about a point of the box just opened, on the desktop, in a browser and in an SVG
   (`docs/toolkit.md`).
+- `v.shape(…)` and `v.shape_within(corners)` say that a control is an ellipse, part of a ring or what lies within corners, and the pointer,
+  the right button and the finger go by that and not by its box (`docs/toolkit.md`).
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 
