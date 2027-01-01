@@ -5897,11 +5897,12 @@ void ui_metal_set_overlay_layer(UiMetal *m, void *ca_metal_layer_or_null) {
     }
 }
 
-bool ui_metal_register_material(
+static bool ui_metal_register_material_impl(
     UiMetal *m, uint32_t slot,
     const char *msl_src, size_t msl_len,
     const char *fn_name, size_t fn_len,
-    char *err_buf, size_t err_cap
+    char *err_buf, size_t err_cap,
+    bool allow_standalone
 ) {
     if (err_buf && err_cap > 0) err_buf[0] = '\0';
     if (!m || !m->device || !m->pso_mu_init || slot == 0u || slot > UI_MAX_MATERIALS) {
@@ -5934,7 +5935,7 @@ bool ui_metal_register_material(
             copy_shader_diag("invalid UTF-8 material function name", err_buf, err_cap);
             return false;
         }
-        bool standalone = memmem(msl_src, msl_len, "struct QuadInst", 15) != NULL;
+        bool standalone = allow_standalone && memmem(msl_src, msl_len, "struct QuadInst", 15) != NULL;
         id<MTLLibrary> lib = nil;
         if (standalone) {
             lib = source_library(m->device, msl_src, msl_len, err_buf, err_cap);
@@ -5993,6 +5994,36 @@ bool ui_metal_register_material(
         pthread_mutex_unlock(&m->pso_mu);
         return true;
     }
+}
+
+bool ui_metal_register_material(
+    UiMetal *m, uint32_t slot,
+    const char *msl_src, size_t msl_len,
+    const char *fn_name, size_t fn_len,
+    char *err_buf, size_t err_cap
+) {
+    return ui_metal_register_material_impl(m, slot, msl_src, msl_len, fn_name, fn_len, err_buf, err_cap, true);
+}
+
+// RaktUI: the MSL in `src` has only the app's own part, `float4 material(Material m)`.
+bool ui_metal_material(UiMetal *m, uint32_t slot, const char *src, size_t len, char *err_buf, size_t err_cap) {
+    if (len == 0) return ui_metal_register_material_impl(m, slot, NULL, 0, NULL, 0, err_buf, err_cap, false);
+    static const char mark[] = "\n#line 1 \"material\"\n", entry[] = "material_fs";
+    size_t base = sizeof(ui_material_msl) - 1, between = sizeof(mark) - 1;
+    char *all = src && len <= (4u << 20) ? malloc(base + between + len) : NULL;
+    if (!all) {
+        (void)ui_metal_register_material_impl(m, slot, NULL, 0, NULL, 0, NULL, 0, false);
+        copy_shader_diag("too long a shader, or no memory for it", err_buf, err_cap);
+        return false;
+    }
+    memcpy(all, ui_material_msl, base);
+    memcpy(all + base, mark, between);
+    memcpy(all + base + between, src, len);
+    bool ok = ui_metal_register_material_impl(m, slot, all, base + between + len, entry, sizeof(entry) - 1, err_buf, err_cap, false);
+    free(all);
+    // What was there before is not left for what was meant to take its place.
+    if (!ok) (void)ui_metal_register_material_impl(m, slot, NULL, 0, NULL, 0, NULL, 0, false);
+    return ok;
 }
 
 static inline uint32_t quad_material_slot(uint32_t kind) {

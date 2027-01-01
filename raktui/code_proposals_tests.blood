@@ -1,0 +1,322 @@
+/// What a code editor proposes and marks: `raktui/code_proposals.blood` and `raktui/code_marks.blood`.
+namespace raktui.code_proposals_tests
+
+struct Desk { t: raktui.Theme, code: raktui.CodeState = raktui.CodeState {}, marks: Vec<raktui.CodeMark> = [], max_h: f32 = 0.0, read_only: bool = false, ran: u64 = 0 }
+
+enum Msg { Edit(raktui.CodeEdit), Run }
+
+fn schema() -> Vec<raktui.SqlTable> {
+    [
+        raktui.SqlTable { name: "drives", columns: [raktui.SqlColumn { name: "id", kind: "bigint" }, raktui.SqlColumn { name: "place", kind: "text" }, raktui.SqlColumn { name: "planned", kind: "date" }] }
+        raktui.SqlTable { name: "donors", columns: [raktui.SqlColumn { name: "Blood Group", kind: "text" }] }
+    ]
+}
+
+fn Desk.spec(a: Desk) -> raktui.CodeSpec {
+    raktui.CodeSpec {
+        language: "sql", marks: a.marks.clone(), max_h: a.max_h, min_h: if a.max_h > 0.0 { 60.0 } else { 180.0 }, read_only: a.read_only
+        proposals: .Some(if a.code.asks() { raktui.sql_proposals(a.code.draft.text, a.code.draft.caret, schema()) } else { [] })
+    }
+}
+
+fn draw(a: Desk, mut v: ui.View<Msg>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Hug, pad: ui.Insets.all(16.0) }) { v =>
+        raktui.code_editor(mut v, a.t, "ed", raktui.FieldFrame {}, a.code, a.spec(), { move e => .Edit(move e) }) { _ => }
+    }
+    v.key(.Enter, ui.Mods { ctrl: true }, .Run)
+}
+
+fn on(mut a: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Edit(.State(next)) => { a.code = move next }, .Edit(.Copy) => (), .Run => { a.ran += 1 } }
+    cmds
+}
+
+struct Seat { w: ui.Scene<Msg>, sh: ui.Window, a: Desk, at: u64 = 1_000_000_000 }
+
+fn sit(marked: str, marks: Vec<raktui.CodeMark> = [], max_h: f32 = 0.0, wide: f32 = 900.0) -> Seat needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let at = std.text.find_from(marked, "|", 0) catch { _ => marked.len() }
+    let text = if at < marked.len() { "${marked[0..at]}${marked[at + 1..marked.len()]}" } else { marked.clone() }
+    let a = Desk { t: raktui.Theme.load("assets", "lumen", "cobalt", .Light)?, code: raktui.CodeState { draft: raktui.Draft { text: move text, anchor: at, caret: at } }, marks: marks.clone(), max_h }
+    let w = ui.Scene.open<Msg>(1024u64, wide, 700.0)
+    w.prefer(.Instant)
+    let s = Seat { w: move w, sh: ui.Window.headless(.Light), a: move a }
+    s.settle()
+    s.does(.Focus { id: field() })
+    s
+}
+
+fn body() -> ui.Id { ui.key("page").child("ed").child("editor").child("in").child("body") }
+fn field() -> ui.Id { raktui.code_input(ui.key("page"), "ed", false) }
+fn text_box() -> ui.Id { body().child("side").child("edit").child("text") }
+
+fn Seat.settle(mut s: Seat) {
+    for _ in 0..5 {
+        s.w.invalidate()
+        let _ = s.w.step_with(s.a, mut s.sh, ui.OutlineText {}, draw)
+        let moved = s.a.t.follow(s.w)
+        if s.a.t.refocus(s.w) is .Some(id) { s.w.input_with(mut s.a, .Focus { id }, draw, on) } else if !moved { break }
+    }
+}
+
+fn Seat.does(mut s: Seat, ev: ui.Input) {
+    s.w.input_with(mut s.a, ev, draw, on)
+    s.settle()
+}
+
+fn Seat.key(mut s: Seat, move key: ui.KeyIn, mods: ui.Mods = ui.Mods {}) { s.does(.Key { key: move key, mods }) }
+
+/// Types `words` a letter at a time, as a keyboard does.
+fn Seat.types(mut s: Seat, words: str) {
+    for i in 0..words.len() {
+        match words.byte(i) { ' ' => s.key(.Space), '\n' => s.key(.Enter), _ => s.does(.Commit { text: words[i..i + 1].clone() }) }
+    }
+}
+
+fn Seat.text(s: Seat) -> str { "${s.a.code.draft.text[0..s.a.code.draft.caret]}|${s.a.code.draft.text[s.a.code.draft.caret..s.a.code.draft.text.len()]}" }
+
+fn said_at(bytes: [u8], at: u32, len: u32) -> str {
+    let out: Vec<u8> = []
+    for i in at..at + len { out.push(bytes[i.to_u64()]) }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// What a screen reader hears of the things that stand as `role`; the one the keyboard is on has a star.
+fn Seat.heard(s: Seat, role: ui.engine.Role) -> Vec<str> {
+    let names = s.w.a11y.curr.name_bytes()
+    [{ let said = said_at(names, n.value_at, n.value_len); if n.flags & ui.SELECTED != 0u8 { "*$said" } else { said } } for n in raktui.heard(s.w) if n.role == role]
+}
+
+fn Seat.list(s: Seat) -> str { std.text.join(s.heard(.Option), "; ") }
+
+test "typing opens the list, Enter takes what is lit, and one undo takes it back" {
+    provide { std.sys.Host } {
+        let s = sit("SELECT * |")?
+        assert s.list() == ""
+        s.types("from d")
+        assert s.list() == "*drives; donors" || s.list() == "*donors; drives"
+        s.types("r")
+        assert s.list() == "*drives; donors"
+        s.key(.Enter)
+        assert s.text() == "SELECT * from drives|" && s.list() == "" && !s.a.code.asks()
+        // And then Enter is a line of its own.
+        s.key(.Enter)
+        assert s.text() == "SELECT * from drives\n|"
+        s.key(.Char { ch: 'z' }, ui.Mods { cmd: true })
+        s.key(.Char { ch: 'z' }, ui.Mods { cmd: true })
+        assert s.text() == "SELECT * from dr|" && s.list() == ""
+        s.key(.Char { ch: 'z' }, ui.Mods { cmd: true, shift: true })
+        assert s.text() == "SELECT * from drives|"
+    }
+}
+
+test "it keeps out of the way of plain typing" {
+    provide { std.sys.Host } {
+        let s = sit("|")?
+        s.types("select id\nfrom drives d\nwhere d.id = 1 order by d.place\nlimit 5\n")
+        assert s.text() == "select id\nfrom drives d\nwhere d.id = 1 order by d.place\nlimit 5\n|"
+        // A word that is whole has no list, or one that Enter passes by.
+        s.types("select place")
+        assert s.list() == ""
+        // What goes with nothing has none either.
+        let q = sit("SELECT |")?
+        q.types("qqq")
+        assert q.list() == ""
+        q.key(.Enter)
+        assert q.text() == "SELECT qqq\n|"
+        // Control and Enter stay the app's.
+        let r = sit("SELECT * FROM |")?
+        r.types("d")
+        assert r.list() != ""
+        r.key(.Enter, ui.Mods { ctrl: true })
+        assert r.a.ran == 1 && r.text() == "SELECT * FROM d|"
+    }
+}
+
+test "the arrows, Tab and Escape are the list's while it is open" {
+    provide { std.sys.Host } {
+        let s = sit("SELECT d.| FROM drives d")?
+        assert s.list() == ""
+        s.key(.Space, ui.Mods { ctrl: true })
+        assert s.list() == "*id, bigint; place, text; planned, date"
+        s.key(.Down)
+        s.key(.Down)
+        assert s.list() == "id, bigint; place, text; *planned, date"
+        s.key(.Down)
+        s.key(.Up)
+        assert s.list() == "id, bigint; place, text; *planned, date"
+        s.key(.Tab)
+        assert s.text() == "SELECT d.planned| FROM drives d"
+        for _ in 0..3 { s.key(.Backspace) }
+        // Nothing opens as letters are taken away.
+        assert s.list() == ""
+        s.types("n")
+        assert s.list() == "*planned, date"
+        s.key(.Escape)
+        assert s.list() == "" && !s.a.code.leaving
+        // Sent away it stays away for this word, until it is asked for.
+        s.types("e")
+        assert s.list() == ""
+        s.key(.Space, ui.Mods { ctrl: true })
+        assert s.list() == "*planned, date"
+        // The caret leaves the word, and the list goes.
+        s.key(.Home)
+        assert s.list() == "" && s.text() == "|SELECT d.planne FROM drives d"
+    }
+}
+
+test "what is chosen takes the whole word's place, and brings its quotes" {
+    provide { std.sys.Host } {
+        let s = sit("SELECT pl|xx FROM drives")?
+        s.key(.Space, ui.Mods { ctrl: true })
+        s.key(.Enter)
+        assert s.text() == "SELECT place| FROM drives"
+        let q = sit("SELECT \"|\" FROM donors")?
+        q.types("B")
+        assert q.list() == "*Blood Group, text"
+        q.key(.Tab)
+        assert q.text() == "SELECT \"Blood Group\"| FROM donors"
+        let f = sit("SELECT |(1)")?
+        f.types("coales")
+        f.key(.Enter)
+        assert f.text() == "SELECT coalesce(|1)"
+    }
+}
+
+test "the pointer takes from the list, and a press elsewhere or leaving the field closes it" {
+    provide { std.sys.Host } {
+        let s = sit("SELECT d.| FROM drives d")?
+        s.key(.Space, ui.Mods { ctrl: true })
+        let row = list_row(1)
+        let r = s.w.rect_of(row) ?? ui.Rect.zero()
+        assert r.w > 100.0
+        // The list is under the line of the caret, at the start of the word.
+        let box = s.w.rect_of(text_box()) ?? ui.Rect.zero()
+        assert r.x > box.x + 20.0 && r.y > box.y + 15.0 && r.y < box.y + 90.0
+        s.does(.Move { x: r.x + 20.0, y: r.y + 5.0 })
+        assert s.list() == "id, bigint; *place, text; planned, date"
+        s.does(.Down { x: r.x + 20.0, y: r.y + 5.0 })
+        assert s.list() == "id, bigint; *place, text; planned, date"
+        s.does(.Up { x: r.x + 20.0, y: r.y + 5.0 })
+        assert s.text() == "SELECT d.place| FROM drives d" && s.list() == "" && s.w.focused() == field()
+        s.key(.Space, ui.Mods { ctrl: true })
+        s.key(.Backspace)
+        assert s.list() == "*place, text"
+        s.does(.Down { x: 890.0, y: 690.0 })
+        s.does(.Up { x: 890.0, y: 690.0 })
+        assert s.list() == ""
+        s.does(.Focus { id: field() })
+        s.key(.Space, ui.Mods { ctrl: true })
+        assert s.list() != ""
+        s.does(.Focus { id: ui.Id.none() })
+        assert s.list() == "" && !s.a.code.asks()
+        // What begins with the word comes in the app's order, what it is the whole of first.
+        let w = raktui.CodeState { draft: raktui.Draft { text: "on", anchor: 2, caret: 2 }, list: raktui.ListState { open: true } }
+        let spec = raktui.CodeSpec { proposals: .Some([raktui.CodeProposal { label: "button" }, raktui.CodeProposal { label: "only this" }, raktui.CodeProposal { label: "ONE" }, raktui.CodeProposal { label: "ON" }, raktui.CodeProposal { label: "count" }]) }
+        assert w.offers(spec).ixs == [3, 1, 2] && w.offers(spec).lit is .None
+        // It is not there again as the keyboard comes back.
+        s.does(.Focus { id: field() })
+        assert s.list() == "" && !s.a.code.asks()
+        // Who may not write is proposed nothing.
+        let q = sit("SELECT d.| FROM drives d")?
+        q.a.read_only = true
+        q.key(.Space, ui.Mods { ctrl: true })
+        assert !q.a.code.asks()
+    }
+}
+
+fn list_row(n: u64) -> ui.Id {
+    body().child("offers").child("proposals").child("list").child("across").child("down").child("window").child("at").child("panel").child("box").child("in")
+        .child("rows").child("slide").child("rows").index(n).child("row")
+}
+
+test "a word is said with what it stands after" {
+    let w = raktui.CodeState { draft: raktui.Draft { text: "a\nFROM x.\"My t\".na b", anchor: 18, caret: 18 } }.word()
+    assert w.text == "na" && w.owner == "My t" && w.before == "FROM x.\"My t\"." && w.from == 16
+    for at in 0..9 {
+        // A caret that is off is none to trap on.
+        let _ = raktui.CodeState { draft: raktui.Draft { text: "é.ü\".", anchor: at, caret: at } }.word()
+    }
+    assert raktui.CodeState.of("").word() == raktui.CodeWord {}
+}
+
+fn mark(from: u64, to: u64, said: str = "wrong") -> raktui.CodeMark { raktui.CodeMark { from, to, said: said.clone() } }
+
+fn line(row: u64) -> ui.Id { text_box().child("in").child("input").index(row) }
+
+/// Where the `nth` line under the text is, on row `row`, in the window.
+fn Seat.under(s: Seat, row: u64, nth: u64) -> ui.Rect { s.w.rect_of(line(row).child("under$nth").child("wave0")) ?? ui.Rect.zero() }
+
+/// The same from the corner of its row.
+fn Seat.wave(s: Seat, row: u64, nth: u64) -> ui.Rect {
+    let r = s.under(row, nth)
+    let c = s.w.rect_of(line(row)) ?? ui.Rect.zero()
+    if r.w > 0.0 { ui.Rect.new(r.x - c.x, r.y - c.y, r.w, r.h) } else { r }
+}
+
+test "a mark is under its letters, through tabs, wide letters and lines that wrap" {
+    provide { std.sys.Host } {
+        let text = "SELECT\n\té日本 wrong x\n"
+        let from = std.text.find_from(text, "wrong", 0)?
+        let s = sit("|$text", [mark(from, from + 5), mark(7, 8)])?
+        // The canvas is as wide as whole waves are.
+        let r = s.wave(1, 0)
+        assert r.w > 15.0 && r.x > 10.0
+        assert s.wave(0, 0).w == 0.0 && s.wave(1, 1).w > 0.0 && s.wave(1, 1).x == 0.0 && s.wave(1, 1).x + s.wave(1, 1).w < r.x
+        // Narrow, one mark over several rows is a piece on each.
+        let long = "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj kkkk llll mmmm nnnn oooo"
+        let n = sit("|$long", [mark(2, long.len())], 0.0, 260.0)?
+        assert n.wave(0, 0).x > 0.0 && n.wave(1, 1).x == 0.0 && n.wave(1, 1).w > 0.0 && n.wave(1, 1).y > n.wave(0, 0).y
+        // Scrolled away it is away.
+        let far = "${"x\n".repeat(40)}last"
+        let t = sit("|$far", [mark(0, 1), mark(far.len() - 4, far.len())], 80.0)?
+        assert t.wave(0, 0).w > 0.0
+        t.key(.End, ui.Mods { cmd: true })
+        assert t.wave(0, 0).w == 0.0 && t.wave(40, 0).w > 0.0
+    }
+}
+
+test "marks that are off the text do not trap" {
+    provide { std.sys.Host } {
+        for text in ["", "é", "\n", "a\té日\n\nb"] {
+            let all: Vec<raktui.CodeMark> = []
+            let ends: Vec<u64> = [0, 1, 2, 5, 900, 18446744073709551615]
+            for a in 0..12 { for b in ends { all.push(mark(a, b)) } }
+            all.push(mark(18446744073709551615, 18446744073709551615))
+            let s = sit("$text|", all)?
+            s.does(.Preedit { text: "に", cursor_start: 3, cursor_end: 3 })
+            s.does(.Commit { text: "に" })
+            s.types("a\n")
+        }
+    }
+}
+
+test "what a mark says is in the bar while the caret is in it, and beside the pointer" {
+    provide { std.sys.Host } {
+        let said = "There is no column named stage."
+        let s = sit("|SELECT stage FROM drives", [mark(7, 12, said)])?
+        assert s.heard(.Status) == Vec<str>.new()
+        let groups = s.heard(.Group)
+        assert groups.contains("Ln 1, Col 8: $said")
+        for _ in 0..8 { s.key(.Right) }
+        assert s.heard(.Status).len() == 1
+        let bar = s.w.rect_of(ui.key("page").child("ed").child("editor").child("in").child("foot")) ?? ui.Rect.zero()
+        assert bar.h > 0.0
+        // The pointer rests on it.
+        let r = s.under(0, 0)
+        s.does(.Move { x: r.x + 5.0, y: r.y - 5.0 })
+        assert s.a.code.over == .Some(0)
+        let tip = body().child("said")
+        assert s.w.rect_of(tip) is .None
+        for _ in 0..3 {
+            s.at += 300_000_000
+            s.does(.Tick { now_ns: s.at })
+        }
+        assert s.w.rect_of(tip) is .Some(_)
+        s.does(.Move { x: 890.0, y: 690.0 })
+        assert s.a.code.over is .None && s.w.rect_of(tip) is .None
+        // A press on a marked word goes to the text.
+        s.does(.Down { x: r.x + 1.0, y: r.y - 5.0 })
+        s.does(.Up { x: r.x + 1.0, y: r.y - 5.0 })
+        assert s.a.code.draft.caret == 7
+    }
+}

@@ -2651,6 +2651,13 @@ uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) {
 }
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
 int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
+// RaktUI.
+uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || s->dead || !s->gpu || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
+    said[0] = 0;
+    return ui_gpu_material(s->gpu, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
+}
 uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
     (void)host; (void)msl_src; (void)msl_len; return 0u;
 }
@@ -2805,6 +2812,14 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     if (s->kind == UI_SURFACE_WAYLAND) return wayland_clipboard_write(s, text, (size_t)len);
     if (s->kind == UI_SURFACE_XCB) return x11_clipboard_write(s, text, (size_t)len);
     return 0uLL;
+}
+
+// RaktUI.
+uint64_t blood_ui_warn(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host;
+    if (!text || len == 0uLL || len > 4096uLL) return 0uLL;
+    fprintf(stderr, "%.*s\n", (int)len, (const char *)text);
+    return 1uLL;
 }
 
 // RaktUI: `xdg-open` as a process of its own, begun by one that ends at once, so that none is left to wait for.
@@ -3063,6 +3078,9 @@ uint64_t blood_ui_panel_origin(uint64_t host, float *xy_out, uint64_t xy_cap) {
 uint64_t blood_ui_set_panel_origin(uint64_t host, float x, float y) { (void)host; (void)x; (void)y; return 0u; }
 uint64_t blood_ui_hide_to_app(uint64_t host, int32_t target_pid) { (void)host; (void)target_pid; return 0u; }
 int32_t  blood_ui_launch_prev_pid(uint64_t host) { (void)host; return 0; }
+uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
+    (void)host; (void)slot; (void)source; (void)source_len; (void)said; (void)said_cap; return 0uLL;
+}
 uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t msl_len) {
     (void)host; (void)msl_src; (void)msl_len; return 0u;
 }
@@ -3130,6 +3148,10 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
     (void)host; (void)text; (void)len;
     errno = ENOSYS;
+    return 0uLL;
+}
+uint64_t blood_ui_warn(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host; (void)text; (void)len;
     return 0uLL;
 }
 uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {

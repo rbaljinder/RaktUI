@@ -8,7 +8,7 @@
 The first time it makes `web/` in the app's folder. `web/app.blood` and `web/index.html` are yours from then on: what the page opens, and the
 page round it. `web/page.blood`, what a browser calls, is written anew each time from what `web/app.blood` has:
 
-    fn opened(t: raktui.Theme) -> my_app.Counter   the app as it opens, and which app it is
+    fn opened(t: raktui.Theme) -> my_app.Counter   the app as it opens, and which app it is; `mut t`, to give the theme pictures or materials
     const TITLE: str                               the window's title
     fn first() -> my_app.Msg                       the first message, for an app that loads its data (`raktui.LiveApp`)
     fn work(want: my_app.Want) -> Result<…, str>   does what such an app wants, in a worker of the page's
@@ -48,10 +48,10 @@ def has(text, name):
 
 def page(space, text, app):
     """`page.blood` for the `app.blood` in `text`."""
-    found = re.search(r"^(?:pub )?fn opened\(\w+: raktui\.Theme\) -> ((?:[\w.]+\.)?)(\w+)", text, re.M)
+    found = re.search(r"^(?:pub )?fn opened\((mut )?\w+: raktui\.Theme\) -> ((?:[\w.]+\.)?)(\w+)", text, re.M)
     if not found:
         sys.exit(f"{space}: app.blood has no `fn opened(t: raktui.Theme) -> …`.")
-    pre, name = found.groups()
+    own, pre, name = found.groups()
     if name not in app.kinds():
         sys.exit(f"{space}: {pre}{name} is no app: nothing says `impl raktui.App<…> for {name}`.")
     msg, want, got = app.kinds()[name]
@@ -79,7 +79,7 @@ namespace {space}
 @export("page_open")
 pub fn page_open(width: f32, height: f32, dark: bool, density: u32, still: bool, assets: [u8], look: [u8], palette: [u8], tables: [u8]) -> u64 {{
     let t = raktui.page.theme(assets, look, palette, dark, density, still, tables)
-    let app = opened(t)
+    let app = opened({own or ""}t)
     std.hot.box_new<{kind}>(provide {{ ui.WindowHost }} {{ {kind.split('<')[0]}.open(TITLE, width, height, move t, move app{first}) }})
 }}
 """

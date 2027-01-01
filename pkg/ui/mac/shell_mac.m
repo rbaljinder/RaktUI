@@ -4396,6 +4396,14 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
 }
 
 // RaktUI.
+uint64_t blood_ui_warn(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host;
+    if (!text || len == 0uLL || len > 4096uLL) return 0uLL;
+    fprintf(stderr, "%.*s\n", (int)len, (const char *)text);
+    return 1uLL;
+}
+
+// RaktUI.
 uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
     BORROW_SHELL(s, host);
     if (!s || !s->window || !address || len == 0uLL) return 0;
@@ -5065,6 +5073,14 @@ uint64_t blood_ui_reload_shaders(uint64_t host, const uint8_t *msl_src, uint64_t
         ok = ui_metal_reload_shaders_async(s->metal, msl_src, msl_len);
     }
     return ok ? 1u : 0u;
+}
+
+// RaktUI.
+uint64_t blood_ui_material(uint64_t host, uint64_t slot, const uint8_t *source, uint64_t source_len, uint8_t *said, uint64_t said_cap) {
+    BORROW_SHELL(s, host);
+    if (!s || !s->metal || slot > 255uLL || !said || said_cap == 0uLL) return 0uLL;
+    said[0] = 0;
+    return ui_metal_material(s->metal, (uint32_t)slot, (const char *)source, source ? (size_t)source_len : 0u, (char *)said, (size_t)said_cap) ? 1uLL : 0uLL;
 }
 
 uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {

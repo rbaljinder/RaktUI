@@ -87,6 +87,10 @@ static void on_device_lost(WGPUDevice const *d, WGPUDeviceLostReason reason, WGP
     if (dl) atomic_store_explicit(&dl->lost, true, memory_order_release);
 }
 
+// RaktUI: `QUAD_MATERIAL_BASE` and `MAX_MATERIALS` in gpu/abi.blood. A box of kind base + n has material n, from 1.
+#define QUAD_MATERIAL_BASE 64u
+#define MAX_MATERIALS      8u
+
 struct UiGpu {
     UiLinuxPostPass     post_next;
     void               *post_ctx;
@@ -122,6 +126,8 @@ struct UiGpu {
     WGPUBindGroup       frame_bg;
     // Frosted backdrops (QUAD_FROST): the page beside the window, and its blur at half the size, across and then down.
     WGPURenderPipeline  page_pso, blur_pso[2], frost_pso;
+    // RaktUI: what an app gave the boxes of each material, or none.
+    WGPURenderPipeline  material_pso[MAX_MATERIALS];
     Image               under[3];
     uint32_t            under_w, under_h;
     Image               images[MAX_IMAGES + UI_MAX_EXTERNAL];
@@ -279,19 +285,19 @@ static void on_map(WGPUMapAsyncStatus st, WGPUStringView msg, void *u1, void *u2
     map_wait_release(w);
 }
 
-static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend, WGPUTextureFormat into) {
+static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUShaderModule shader, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUBlendState blend, WGPUTextureFormat into) {
     WGPUColorTargetState target = WGPU_COLOR_TARGET_STATE_INIT;
     target.format = into;
     target.blend = &blend;
     target.writeMask = WGPUColorWriteMask_All;
     WGPUFragmentState frag = WGPU_FRAGMENT_STATE_INIT;
-    frag.module = g->shader;
+    frag.module = shader;
     frag.entryPoint = sv(fs);
     frag.targetCount = 1;
     frag.targets = &target;
     WGPURenderPipelineDescriptor desc = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
     desc.layout = pl;
-    desc.vertex.module = g->shader;
+    desc.vertex.module = shader;
     desc.vertex.entryPoint = sv(vs);
     desc.primitive.topology = WGPUPrimitiveTopology_TriangleList;
     desc.primitive.cullMode = WGPUCullMode_None;
@@ -302,12 +308,16 @@ static WGPURenderPipeline make_pso_with_blend(UiGpu *g, WGPUPipelineLayout pl, c
 }
 
 // Standard pipelines blend premultiplied source-over, as metal_mac.m's do.
-static WGPURenderPipeline make_pso_into(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat into) {
+static WGPURenderPipeline make_pso_from(UiGpu *g, WGPUShaderModule shader, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat into) {
     WGPUBlendState blend = {
         .color = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_One, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
     };
-    return make_pso_with_blend(g, pl, vs, fs, blend, into);
+    return make_pso_with_blend(g, shader, pl, vs, fs, blend, into);
+}
+
+static WGPURenderPipeline make_pso_into(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs, WGPUTextureFormat into) {
+    return make_pso_from(g, g->shader, pl, vs, fs, into);
 }
 
 static WGPURenderPipeline make_pso(UiGpu *g, WGPUPipelineLayout pl, const char *vs, const char *fs) {
@@ -421,6 +431,81 @@ static void pop_scopes(UiGpu *g, bool *failed) {
     wgpuDevicePopErrorScope(g->device, pop);
     wgpuDevicePopErrorScope(g->device, pop);
     if (is_device_lost(g)) *failed = true;
+}
+
+// RaktUI: what wgpu says of an app's shader, for the app.
+typedef struct {
+    UiGpu *g;
+    char  *said;
+    size_t cap;
+    bool   failed;
+} ShaderSays;
+
+static void on_shader_scope(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPUStringView msg, void *u1, void *u2) {
+    ShaderSays *w = (ShaderSays *)u1;
+    bool failed = w->failed;
+    on_scope(st, type, msg, &w->failed, u2);
+    if (failed || !w->failed) return;
+    size_t n = msg.data ? (msg.length == WGPU_STRLEN ? strlen(msg.data) : msg.length) : 0u;
+    if (n == 0u) { msg.data = "wgpu does not say why"; n = strlen(msg.data); }
+    if (w->said && w->cap > 0u) {
+        // A letter is not cut in two.
+        if (n >= w->cap) for (n = w->cap - 1u; n > 0u && ((unsigned char)msg.data[n] & 0xC0u) == 0x80u; n--) { }
+        memcpy(w->said, msg.data, n);
+        w->said[n] = '\0';
+    }
+}
+
+// Boxes of material `slot` are drawn with the WGSL in `src` from the next frame on, or as plain boxes where there is none or it is wrong,
+// and then `said` says how.
+bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap) {
+    if (!g || !g->device || is_device_lost(g) || slot == 0u || slot > MAX_MATERIALS) {
+        if (said && cap > 0u) snprintf(said, cap, "%s", "there is no such material, or nothing to draw it with");
+        return false;
+    }
+    WGPURenderPipeline *pso = &g->material_pso[slot - 1u];
+    if (*pso) wgpuRenderPipelineRelease(*pso);
+    *pso = NULL;
+    if (len == 0u) return true;
+    if (!src || len > (4u << 20)) {
+        if (said && cap > 0u) snprintf(said, cap, "%s", "too long a shader, or none given");
+        return false;
+    }
+    // The app's text is first, so that the lines in what is said are its own.
+    size_t base = sizeof(ui_shaders_wgsl) - 1, rest = sizeof(ui_material_wgsl) - 1;
+    char *all = malloc(len + 1u + base + rest);
+    if (!all) {
+        if (said && cap > 0u) snprintf(said, cap, "%s", "out of memory");
+        return false;
+    }
+    memcpy(all, src, len);
+    all[len] = '\n';
+    memcpy(all + len + 1u, ui_shaders_wgsl, base);
+    memcpy(all + len + 1u + base, ui_material_wgsl, rest);
+    WGPUShaderSourceWGSL wgsl = WGPU_SHADER_SOURCE_WGSL_INIT;
+    wgsl.code = (WGPUStringView){ .data = all, .length = len + 1u + base + rest };
+    WGPUShaderModuleDescriptor smd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    smd.nextInChain = &wgsl.chain;
+    ShaderSays says = { .g = g, .said = said, .cap = cap };
+    WGPUPopErrorScopeCallbackInfo pop = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+    pop.mode = WGPUCallbackMode_AllowSpontaneous;
+    pop.callback = on_shader_scope;
+    pop.userdata1 = &says;
+    pop.userdata2 = g;
+    push_scopes(g);
+    WGPUShaderModule shader = wgpuDeviceCreateShaderModule(g->device, &smd);
+    wgpuDevicePopErrorScope(g->device, pop);
+    wgpuDevicePopErrorScope(g->device, pop);
+    free(all);
+    if (shader && !says.failed) {
+        push_scopes(g);
+        *pso = make_pso_from(g, shader, g->frame_pl, "quad_vs", "material_fs", g->view_fmt);
+        wgpuDevicePopErrorScope(g->device, pop);
+        wgpuDevicePopErrorScope(g->device, pop);
+        if (says.failed && *pso) { wgpuRenderPipelineRelease(*pso); *pso = NULL; }
+    }
+    if (shader) wgpuShaderModuleRelease(shader);
+    return *pso != NULL;
 }
 
 // wgpu returns a non-null invalid encoder handle on OOM or device loss; check its error scopes
@@ -543,7 +628,7 @@ static bool make_pipelines(UiGpu *g) {
         .alpha = { .operation = WGPUBlendOperation_Add, .srcFactor = WGPUBlendFactor_Zero, .dstFactor = WGPUBlendFactor_OneMinusSrcAlpha },
     };
     g->quad_pso = make_pso(g, g->frame_pl, "quad_vs", "quad_fs");
-    g->vibrancy_pso = make_pso_with_blend(g, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend, g->view_fmt);
+    g->vibrancy_pso = make_pso_with_blend(g, g->shader, g->frame_pl, "quad_vs", "vibrancy_fs", vib_blend, g->view_fmt);
     g->glyph_pso = make_pso(g, g->frame_pl, "glyph_vs", "glyph_fs");
     g->tri_pso = make_pso(g, g->frame_pl, "tri_vs", "tri_fs");
     g->stroke_pso = make_pso(g, g->frame_pl, "stroke_vs", "stroke_fs");
@@ -1077,16 +1162,25 @@ static void draw(WGPURenderPassEncoder rp, WGPURenderPipeline pso, uint32_t firs
     wgpuRenderPassEncoderDraw(rp, 6, count, 0, first);
 }
 
-// Coalesces contiguous runs of regular quads vs QUAD_VIBRANCY (kind == 1) hole punches while
+// RaktUI: what a box is drawn with. A material nobody gave a shader for is a plain box.
+static WGPURenderPipeline quad_pso_of(const UiGpu *g, uint32_t kind) {
+    if (kind == 1u) return g->vibrancy_pso;
+    if (kind > QUAD_MATERIAL_BASE && kind <= QUAD_MATERIAL_BASE + MAX_MATERIALS && g->material_pso[kind - QUAD_MATERIAL_BASE - 1u]) {
+        return g->material_pso[kind - QUAD_MATERIAL_BASE - 1u];
+    }
+    return g->quad_pso;
+}
+
+// Coalesces contiguous runs of quads with one pipeline (regular, QUAD_VIBRANCY hole punches, each material) while
 // preserving exact painter's order.
 static void draw_quads(UiGpu *g, WGPURenderPassEncoder rp, uint32_t first, uint32_t count) {
     if (count == 0) return;
     uint32_t i = first, end = first + count;
     while (i < end) {
-        bool is_vib = g->quads[i].kind == 1u;
+        WGPURenderPipeline pso = quad_pso_of(g, g->quads[i].kind);
         uint32_t j = i + 1;
-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
-        wgpuRenderPassEncoderSetPipeline(rp, is_vib ? g->vibrancy_pso : g->quad_pso);
+        while (j < end && quad_pso_of(g, g->quads[j].kind) == pso) j++;
+        wgpuRenderPassEncoderSetPipeline(rp, pso);
         wgpuRenderPassEncoderDraw(rp, 6, j - i, 0, i);
         i = j;
     }
@@ -2090,6 +2184,7 @@ void ui_gpu_destroy(UiGpu *g) {
     for (uint32_t i = 0; i < 3u; i++) drop_image(&g->under[i]);
     WGPURenderPipeline frosts[4] = { g->page_pso, g->blur_pso[0], g->blur_pso[1], g->frost_pso };
     for (int i = 0; i < 4; i++) if (frosts[i]) wgpuRenderPipelineRelease(frosts[i]);
+    for (uint32_t i = 0; i < MAX_MATERIALS; i++) if (g->material_pso[i]) wgpuRenderPipelineRelease(g->material_pso[i]);
     free(g->tris);
     if (g->tri_buf) wgpuBufferRelease(g->tri_buf);
     if (g->target_px_buf) wgpuBufferRelease(g->target_px_buf);
@@ -2137,6 +2232,11 @@ uint32_t ui_gpu_max_dim(const UiGpu *g) {
 }
 
 void ui_gpu_enable_transparency(UiGpu *g) { (void)g; }
+
+bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap) {
+    (void)g; (void)slot; (void)src; (void)len; (void)said; (void)cap;
+    return false;
+}
 
 void ui_gpu_set_theme(UiGpu *g, bool light) { (void)g; (void)light; }
 

@@ -1,0 +1,230 @@
+/// What RaktUI's copy of the toolkit draws and hears for an app of its own, beside what the library uses: `docs/toolkit.md`.
+namespace raktui.drawing_tests
+
+const GROUND: ui.Color = ui.Color { r: 0.0, g: 0.0, b: 0.0, a: 1.0 }
+const LAMP: ui.Color = ui.Color { r: 1.0, g: 0.3, b: 0.0, a: 1.0 }
+
+/// `app` as the window shows it, a pixel to a point, 200 by 100.
+fn drawn<S: raktui.App<u64>>(folder: str, move app: S) -> raktui.Pixels needs { ui.WindowHost, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let t = raktui.Theme.load("assets", "lumen", "cobalt", .Light)?
+    t.density = .Compact
+    let file = "$folder/drawn.png"
+    assert raktui.picture(file, 200.0, 100.0, move t, move app, [], raktui.PictureSpec { twice: false }) is .Drawn
+    raktui.Pixels.read(std.sys.Fs.read(file)?)?
+}
+
+fn red(p: raktui.Pixels, x: u64, y: u64) -> u64 { p.rgba[(y * p.w + x) * 4].to_u64() }
+
+struct Lamps {}
+
+impl raktui.App<u64> for Lamps {
+    fn draw(_s: Lamps, _t: raktui.Theme, mut v: ui.View<u64>) {
+        v.stack("page", ui.Box { style: v.style(ui.Style { bg: .Some(GROUND) }), w: .Fill, h: .Fill }) { v =>
+            assert v.glow(50.0, 50.0, 40.0, 40.0, LAMP)
+            assert v.glow(150.0, 50.0, 40.0, 20.0, LAMP, 0.2)
+            // What is painted after it lies over it.
+            assert v.paint_rect(ui.PaintRect { at: ui.Rect.new(145.0, 45.0, 10.0, 10.0), fill: GROUND })
+        }
+    }
+    fn on(mut _s: Lamps, mut _t: raktui.Theme, _m: u64, mut _cmds: ui.Cmds<u64>) {}
+}
+
+test "a glow is brightest in its middle, and nothing of it is left at its edge" {
+    provide { std.sys.Host, ui.WindowHost } {
+        std.test.with_temp_dir("raktui-drawing") { folder =>
+            let p = drawn(folder, Lamps {})?
+            assert red(p, 50, 50) > 250
+            assert red(p, 70, 50) < red(p, 60, 50) && red(p, 60, 50) < red(p, 50, 50) && red(p, 70, 50) > 100
+            assert red(p, 91, 50) == 0 && red(p, 50, 9) == 0 && red(p, 20, 20) == 0
+            // A narrow one is dark where a wide one still shines, and half as high as it is wide.
+            assert red(p, 175, 50) < red(p, 75, 50) && red(p, 160, 50) > 100 && red(p, 150, 71) == 0
+            assert red(p, 150, 50) == 0
+        }?
+    }
+}
+
+test "a glow is painted on the group just opened, and one that is none is refused" {
+    let v = ui.View.new<u64>(8, 100.0, 100.0)
+    v.stack("group", ui.Box {}) { v =>
+        assert v.glow(1.0, 1.0, 5.0, 5.0, LAMP)
+        assert !v.glow(1.0, 1.0, -5.0, 5.0, LAMP)
+        assert !v.glow(1.0, 1.0, 5.0, 5.0, LAMP, 0.0)
+        v.text("words", "Words", v.style(ui.Style {}))
+        assert !v.glow(1.0, 1.0, 5.0, 5.0, LAMP)
+    }
+    assert v.decl.paints.len() == 1
+}
+
+test "a glow counts as light as the shaders count it" {
+    assert ui.engine.glow_at(0.0, 0.0, 0.45) == 1.0
+    assert ui.engine.glow_at(0.0, 0.0, 0.0) == 1.0
+    assert ui.engine.glow_at(1.0, 0.0, 0.45) == 0.0
+    assert ui.engine.glow_at(0.5, 0.0, 0.45) < ui.engine.glow_at(0.5, 0.0, 1.0)
+}
+
+const QUARTER: f32 = 1.5707964
+
+enum Press { Under, Slice { n: u64 }, Round, Kite }
+
+struct Pad { pressed: Vec<str> = [], leftward: bool = false, rev: u64 = 0, bare: bool = false }
+
+/// Four slices of a ring in one box at 50, 50, a round button of 40 by 40 in their middle, and a triangle and the same again in a row that is
+/// kept, all over a control that fills the page.
+fn draw_pad(s: Pad, mut v: ui.View<Press>) {
+    v.read_from_right(s.leftward)
+    v.stack("page", ui.Box { w: .Fill, h: .Fill }) { v =>
+        if !s.bare { v.stack("under", ui.Box { w: .Fill, h: .Fill }) { v => v.on_click(.Under) } }
+        v.stack("ring", ui.Box { w: .Fixed { pt: 200.0 }, h: .Fixed { pt: 200.0 }, pad: ui.Insets.all(50.0) }) { v =>
+            for n in 0..4 {
+                v.stack("slice$n", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 } }) { v =>
+                    v.on_click(.Slice { n })
+                    v.on_right_click(.Slice { n: n + 10 })
+                    v.shape(.Ring { at: ui.canvas.Pt.new(50.0, 50.0), inner: 20.0, outer: 50.0, from: n.to_f32() * QUARTER, to: (n + 1).to_f32() * QUARTER })
+                }
+            }
+            v.row("hub", ui.Box { w: .Fixed { pt: 100.0 }, h: .Fixed { pt: 100.0 }, align: .Center, justify: .Center }) { v =>
+                v.stack("round", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 } }) { v => v.on_click(.Round) }
+                v.shape(.Ellipse)
+            }
+        }
+        v.col("below", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: 0.0, top: 200.0, right: 0.0, bottom: 0.0 } }) { v =>
+            for key in ["first", "second"] {
+                v.row_rev(key, s.rev, ui.Box { w: .Hug, h: .Hug }) { v =>
+                    v.stack("kite", ui.Box { w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 40.0 } }) { v =>
+                        v.on_click(.Kite)
+                        v.shape_within([ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(40.0, 0.0), ui.canvas.Pt.new(0.0, 40.0)])
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn on_pad(mut s: Pad, move msg: Press, move cmds: ui.Cmds<Press>) -> ui.Cmds<Press> {
+    s.pressed.push(match msg { .Under => "under", .Slice { n } => "slice $n", .Round => "round", .Kite => "kite" })
+    cmds
+}
+
+struct PadBench { w: ui.Scene<Press>, sh: ui.Window, s: Pad }
+
+fn pad(leftward: bool) -> PadBench {
+    let w = ui.Scene.open<Press>(256u64, 300.0, 400.0)
+    w.prefer(.Instant)
+    let b = PadBench { w: move w, sh: ui.Window.headless(.Light), s: Pad { leftward } }
+    b.turns()
+    b
+}
+
+fn PadBench.turns(mut b: PadBench) {
+    b.w.invalidate()
+    for _ in 0..3 { let _ = b.w.step_with(b.s, mut b.sh, ui.OutlineText {}, draw_pad) }
+}
+
+/// What a press at a point comes to.
+fn PadBench.at(mut b: PadBench, x: f32, y: f32) -> str {
+    b.s.pressed.clear()
+    b.w.input_with(mut b.s, .Down { x, y }, draw_pad, on_pad)
+    b.w.input_with(mut b.s, .Up { x, y }, draw_pad, on_pad)
+    b.turns()
+    std.text.join(b.s.pressed, ", ")
+}
+
+fn slice(n: u64) -> ui.Id { ui.key("page").child("ring").child("slice$n") }
+
+test "a press goes to the slice it is on, and beside the ring to what lies under it" {
+    let b = pad(false)
+    // Nought is to the right, and they go round clockwise.
+    assert b.at(130.0, 110.0) == "slice 0" && b.at(90.0, 130.0) == "slice 1" && b.at(70.0, 90.0) == "slice 2" && b.at(110.0, 70.0) == "slice 3"
+    assert b.at(55.0, 55.0) == "under" && b.at(145.0, 145.0) == "under"
+    assert b.at(100.0, 100.0) == "round" && b.at(118.0, 102.0) == "round"
+    // Pressed on one and let go on another is neither.
+    b.s.pressed.clear()
+    b.w.input_with(mut b.s, .Down { x: 130.0, y: 110.0 }, draw_pad, on_pad)
+    b.w.input_with(mut b.s, .Up { x: 90.0, y: 130.0 }, draw_pad, on_pad)
+    assert b.s.pressed.len() == 0
+}
+
+test "what is under the pointer and under the right button goes by the shape too" {
+    let b = pad(false)
+    b.w.input_with(mut b.s, .Move { x: 70.0, y: 90.0 }, draw_pad, on_pad)
+    b.turns()
+    assert b.w.hovered() == slice(2)
+    b.w.input_with(mut b.s, .Move { x: 55.0, y: 55.0 }, draw_pad, on_pad)
+    b.turns()
+    assert b.w.hovered() == ui.key("page").child("under")
+    let rows = b.w.latch.routes().rows.len()
+    assert b.w.pick_right_button_below(70.0, 90.0, rows) is .Some(.Action { pick }) && pick.target.owner.key == slice(2).bits
+    assert b.w.pick_right_button_below(55.0, 55.0, rows) is .None
+}
+
+test "a control within corners is one in a row that is kept as well" {
+    let b = pad(false)
+    for (y, rev) in [(200.0f32, 0u64), (240.0, 0), (200.0, 1), (240.0, 1)] {
+        b.s.rev = rev
+        b.turns()
+        assert b.at(10.0, y + 10.0) == "kite" && b.at(30.0, y + 30.0) == "under" && b.at(35.0, y + 2.0) == "kite"
+    }
+}
+
+test "a shape is turned over with a page that is read from the right" {
+    let b = pad(true)
+    // The ring's box is at 150 to 250 now, and its first slice at the lower left.
+    assert b.at(170.0, 110.0) == "slice 0" && b.at(210.0, 130.0) == "slice 1" && b.at(230.0, 90.0) == "slice 2"
+    assert b.at(290.0, 210.0) == "kite" && b.at(270.0, 230.0) == "under"
+}
+
+test "a finger beside a small shape takes the shape, and not its box" {
+    let b = pad(false)
+    // Over another control it is that one's.
+    assert b.at(b.w.finger(28.0, 228.0).x, 228.0) == "under"
+    b.s.bare = true
+    b.turns()
+    // In the kite's box and not on it: the press goes to the nearest of it.
+    let f = b.w.finger(28.0, 228.0)
+    assert f.plain && b.at(f.x, f.y) == "kite" && (f.x - 28.0).abs() < 12.0 && (f.y - 228.0).abs() < 12.0
+    // A slice is large enough, and beside the ring is the page.
+    let g = b.w.finger(56.0, 56.0)
+    assert (g.x, g.y) == (56.0, 56.0) && b.at(g.x, g.y) == ""
+    let h = b.w.finger(130.0, 110.0)
+    assert (h.x, h.y) == (130.0, 110.0)
+}
+
+struct Lines { n: u64 }
+
+fn draw_lines(s: Lines, mut v: ui.View<u64>) {
+    v.stack("page", ui.Box { w: .Fill, h: .Fill }) { v =>
+        v.canvas("few", ui.Size { w: 100.0, h: 100.0 }) { c, _ => lines(mut c, 10) }
+        v.canvas("many", ui.Size { w: 100.0, h: 100.0 }) { c, _ => lines(mut c, s.n) }
+        v.row_rev("kept", 1, ui.Box {}) { v => v.canvas_static("still", ui.Size { w: 100.0, h: 100.0 }) { c => lines(mut c, 259) } }
+    }
+}
+
+fn lines(mut c: ui.canvas.Ctx, n: u64) {
+    for i in 0..n { c.line(ui.canvas.Pt.new(1.0, (i % 99).to_f32()), ui.canvas.Pt.new(99.0, (i % 99).to_f32()), ui.canvas.StrokeStyle { ink: LAMP, width: 1.0 }) }
+}
+
+test "a canvas that is too full says so once, and by its name" {
+    let w = ui.Scene.new<u64>(300.0, 300.0)
+    let sh = ui.Window.headless(.Light)
+    for n in [256u64, 300, 400] {
+        w.invalidate()
+        let _ = w.step_with(Lines { n }, mut sh, ui.OutlineText {}, draw_lines)
+    }
+    let said = sh.left_out()
+    assert said.len() == 2
+    assert (said[0].what.clone(), said[0].count) == ("still", 3) && (said[1].what.clone(), said[1].count) == ("many", 44)
+    assert said[1].line() == "ui: the canvas \"many\" holds 256 strokes and 128 triangles, and 44 more were not drawn: use several, or View.tris for triangles"
+}
+
+test "a window that the host cannot draw all of says so once" {
+    let w = ui.Scene.new<u64>(300.0, 300.0)
+    let sh = ui.Window.headless(.Light)
+    sh.core.most = 200
+    for _ in 0..2 {
+        w.invalidate()
+        let _ = w.step_with(Lines { n: 30 }, mut sh, ui.OutlineText {}, draw_lines)
+    }
+    let said = sh.left_out()
+    assert said.len() == 2 && said[0].what == "still"
+    assert said[1].id.is_none() && said[1].what == "strokes" && said[1].count == 10 + 30 + 256 - 200
+}

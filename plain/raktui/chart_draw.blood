@@ -21,6 +21,8 @@ enum ChartMark {
     Tri { a: ChartPt, b: ChartPt, c: ChartPt, ink: ui.Color }
     /// The run between two edges, in `ink` as strong as `veil` says at each height.
     Area { top: Vec<ChartPt>, foot: Vec<ChartPt>, veil: Veil }
+    /// A pattern over such a run.
+    Hatched { top: Vec<ChartPt>, foot: Vec<ChartPt>, spec: HatchSpec }
     /// A bar in rows of dots from the zero line on, a line at its far end.
     Dotted { at: ui.Rect, ink: ui.Color, tip: BarTip }
     /// The same on fire, or a bar with the corners of `top` and `foot`. `line` marks its height, over which it reaches where there is `loft`.
@@ -164,7 +166,7 @@ fn stroke_through(mut out: Vec<ChartMark>, pts: Vec<ChartPt>, smooth: bool, widt
 // Painting
 
 /// How a mark is painted: 0 boxes, 1 words, 2 triangles, 3 lines, 4 an area, 5 a fire.
-fn ChartMark.kind(m: ChartMark) -> u64 { match m { .Block { .. } => 0, .Words { .. } => 1, .Tri { .. } => 2, .Area { .. } => 4, .Fire { .. } | .Ring { .. } => 5, _ => 3 } }
+fn ChartMark.kind(m: ChartMark) -> u64 { match m { .Block { .. } => 0, .Words { .. } => 1, .Tri { .. } => 2, .Area { .. } | .Hatched { .. } => 4, .Fire { .. } | .Ring { .. } => 5, _ => 3 } }
 
 /// How many strokes a mark may take of a canvas's 256.
 fn ChartMark.cost(m: ChartMark) -> u64 { match m { .Curve { .. } => 16, _ => 1 } }
@@ -236,6 +238,8 @@ fn plot_in_dots<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, w: f32, h: f32, marks
                 .Arc { ink, .. } => ink
                 .Tri { ink, .. } => ink
                 .Area { veil, .. } => veil.ink
+                // Dots have no room for a pattern.
+                .Hatched { .. } => return
                 .Dotted { at, ink, tip } => return bar_in_dots(mut v, w, h, at, ink, tip, step)
                 .Fire { ink, .. } => ink
                 .Ring { ink, .. } => ink
@@ -455,8 +459,34 @@ fn burning_shape(top: Vec<ChartPt>, foot: Vec<ChartPt>, px: f32) -> Burning {
 
 /// An area as a mesh: its colour changes evenly from corner to corner, so each slice is cut into three to follow the fade.
 fn paint_area<Msg>(mut v: ui.View<Msg>, ix: u64, w: f32, h: f32, m: ChartMark) {
-    let .Area { top, foot, veil } = m else { return }
     let mesh: Vec<ui.engine.TriInst> = []
+    if m is .Hatched { top, foot, spec } {
+        // Normalize upper/lower envelopes (and split at crossings) so negative area regions hatch too.
+        let over: Vec<BandPt> = []
+        let under: Vec<BandPt> = []
+        for i in 0..std.num.min(top.len(), foot.len()) {
+            let (tx, ty, fy) = (top[i].x.to_f32(), top[i].y.to_f32(), foot[i].y.to_f32())
+            if i > 0 {
+                let (ptx, pty, pfy) = (top[i - 1].x.to_f32(), top[i - 1].y.to_f32(), foot[i - 1].y.to_f32())
+                let (d0, d1) = (pty - pfy, ty - fy)
+                if (d0 < 0.0 && d1 > 0.0) || (d0 > 0.0 && d1 < 0.0) {
+                    let u = d0 / (d0 - d1)
+                    let cx = ptx + (tx - ptx) * u
+                    let cy = pty + (ty - pty) * u
+                    over.push(BandPt { x: cx, y: cy })
+                    under.push(BandPt { x: cx, y: cy })
+                }
+            }
+            over.push(BandPt { x: tx, y: std.f32.min(ty, fy) })
+            under.push(BandPt { x: tx, y: std.f32.max(ty, fy) })
+        }
+        hatch(mut mesh, over, under, spec)
+        let g = v.open_stack_ix(ix, ui.Box.fixed(w, h))
+        v.tris(mesh[..])
+        v.end(move g)
+        return
+    }
+    let .Area { top, foot, veil } = m else { return }
     let steps: u64 = 3
     for i in 1..top.len() {
         for k in 0..steps {
