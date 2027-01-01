@@ -16,12 +16,16 @@ pub fn SceneView.spot(s: SceneView, x: f32, y: f32) -> (f32, f32) { (s.x + x * s
 pub fn SceneView.rect(s: SceneView, r: ui.Rect) -> ui.Rect { ui.Rect.new(s.x + r.x * s.zoom, s.y + r.y * s.zoom, r.w * s.zoom, r.h * s.zoom) }
 
 /// The place of the plane under a place in the box.
-pub fn SceneView.world(s: SceneView, x: f32, y: f32) -> (f32, f32) { ((x - s.x) / s.zoom, (y - s.y) / s.zoom) }
+pub fn SceneView.world(s: SceneView, x: f32, y: f32) -> (f32, f32) {
+    let z = std.f32.max(s.zoom, 0.0001)
+    ((x - s.x) / z, (y - s.y) / z)
+}
 
 /// `by` times as near, with what is under `x`, `y` of the box staying there.
 pub fn SceneView.nearer(s: SceneView, by: f32, x: f32, y: f32, least: f32, most: f32) -> SceneView {
-    let zoom = std.f32.max(least, std.f32.min(most, s.zoom * by))
-    SceneView { zoom, x: x - (x - s.x) * zoom / s.zoom, y: y - (y - s.y) * zoom / s.zoom }
+    let was = std.f32.max(s.zoom, 0.0001)
+    let zoom = std.f32.max(least, std.f32.min(most, was * by))
+    SceneView { zoom, x: x - (x - s.x) * zoom / was, y: y - (y - s.y) * zoom / was }
 }
 
 /// All of `r` in the middle of a box `w` wide and `h` high, with `gap` round it, and no nearer than `most`.
@@ -68,6 +72,7 @@ pub fn SceneState.take(mut s: SceneState, e: SceneEvent) {
     match e {
         .See { to, by_hand } => {
             if by_hand { s.jumps += 1 }
+            s.from = .None
             s.aim = .At(to)
         }
         .Drag { from, to } => {
@@ -85,12 +90,20 @@ pub fn SceneState.take(mut s: SceneState, e: SceneEvent) {
             s.scrubs = true
             s.aim = .At(to)
         }
-        .Fit => { s.aim = .All }
+        .Fit => {
+            s.from = .None
+            s.scrubs = false
+            s.aim = .All
+        }
     }
 }
 
 /// Goes to a part of the plane, sliding: to what was found, or what an app's own control names.
-pub fn SceneState.look(mut s: SceneState, part: ui.Rect) { s.aim = .Part(part) }
+pub fn SceneState.look(mut s: SceneState, part: ui.Rect) {
+    s.from = .None
+    s.scrubs = false
+    s.aim = .Part(part)
+}
 
 pub struct SceneSpec {
     pub label: str = "Scene"
@@ -134,7 +147,7 @@ pub fn placed<Msg>(mut v: ui.View<Msg>, key: str, at: ui.Rect, body: |mut ui.Vie
     // To the right and down it is padding that moves it. To the left and up it is the end of a box too small for it.
     let (right, down) = (at.x + at.w, at.y + at.h)
     if !(right > 0.0) || !(down > 0.0) || !(at.w > 0.0) || !(at.h > 0.0) { return }
-    v.row(key, ui.Box { w: .Fixed { pt: right }, h: .Fixed { pt: down }, justify: .End }) { v =>
+    v.row(key, ui.Box { style: v.style(ui.Style { direction: .LeftToRight }), w: .Fixed { pt: right }, h: .Fixed { pt: down }, justify: .End }) { v =>
         v.col("y", ui.Box { w: .Fixed { pt: at.w }, h: .Fixed { pt: down }, justify: .End }) { v =>
             v.stack("at", ui.Box.fixed(at.w, at.h)) { v => body(mut v) }
         }
@@ -154,40 +167,46 @@ pub fn scene<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, state: SceneSt
     let view = match state.aim {
         .All => SceneView.fitting(spec.world, w, h, spec.gap, least, std.f32.min(spec.fits, most))
         .Part(r) => SceneView.fitting(r, w, h, spec.gap, least, most)
-        .At(s) => SceneView { zoom: std.f32.max(least, std.f32.min(most, s.zoom)), ..s }
+        .At(s) => SceneView {
+            zoom: if std.f32.is_finite(s.zoom) { std.f32.max(least, std.f32.min(most, s.zoom)) } else { least }
+            x: if std.f32.is_finite(s.x) { s.x } else { 0.0 }
+            y: if std.f32.is_finite(s.y) { s.y } else { 0.0 }
+        }
     }
     // A scene that was never laid out has nowhere to slide from, and by another name a spring begins anew, where it is asked to be.
     let turn = if t.size_of(id) is .Some(_) { state.jumps + 1 } else { 0 }
     let now = SceneView { zoom: v.spring("$key-zoom/$turn", view.zoom, EASE_STEP), x: v.spring("$key-x/$turn", view.x, EASE_STEP), y: v.spring("$key-y/$turn", view.y, EASE_STEP) }
     let (left, top) = now.world(0.0, 0.0)
-    let seen = ui.Rect.new(left, top, w / now.zoom, h / now.zoom)
-    // A place is a place in every language.
-    let g = v.open_stack(key, ui.Box { style: v.style(ui.Style { clip_children: true, direction: .LeftToRight }), w: .Fill, h: if spec.height > 0.0 { .Fixed { pt: spec.height } } else { .Fill } })
+    let seen = ui.Rect.new(left, top, w / std.f32.max(now.zoom, 0.0001), h / std.f32.max(now.zoom, 0.0001))
+    // A place is a place in every language. Keep the outer box unclipped so the keyboard focus ring draws around it.
+    let g = v.open_stack(key, ui.Box { style: v.style(ui.Style { direction: .LeftToRight }), w: .Fill, h: if spec.height > 0.0 { .Fixed { pt: spec.height } } else { .Fill } })
     v.describe(0u8, t.say(spec.label))
-    body(mut v, SceneNow { view: now, w, h, seen })
-    if spec.marks.len() > 0 && w >= 420.0 && h >= 260.0 && (state.scrubs || minimap_visible(spec.world, seen)) {
-        v.col("map", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start, pad: ui.Insets.all(12.0) }) { v =>
-            let m = raktui.minimap_draw(mut v, t, "minimap", spec.marks, MinimapSpec { w: 168.0, h: 104.0, label: "Overview", world: spec.world, view: seen })
-            v.on_input { move e =>
-                let (x, y) = m.world_pt(e.x, e.y)
-                let to = SceneView { x: w / 2.0 - x * view.zoom, y: h / 2.0 - y * view.zoom, ..view }
-                match e.kind {
-                    .Down { .. } => .Send(send(SceneEvent.Scrub { to }))
-                    .Move if state.scrubs => .Send(send(SceneEvent.Scrub { to }))
-                    .Up { .. } | .Cancel if state.scrubs => .Send(send(SceneEvent.Drop { kept: true }))
-                    _ => .Pass
+    v.stack("plane", ui.Box { style: v.style(ui.Style { clip_children: true }), w: .Fill, h: .Fill }) { v =>
+        body(mut v, SceneNow { view: now, w, h, seen })
+        if spec.marks.len() > 0 && w >= 420.0 && h >= 260.0 && (state.scrubs || minimap_visible(spec.world, seen)) {
+            v.col("map", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .Start, pad: ui.Insets.all(12.0) }) { v =>
+                let m = raktui.minimap_draw(mut v, t, "minimap", spec.marks, MinimapSpec { w: 168.0, h: 104.0, label: "Overview", world: spec.world, view: seen })
+                v.on_input { move e =>
+                    let (x, y) = m.world_pt(e.x, e.y)
+                    let to = SceneView { x: w / 2.0 - x * view.zoom, y: h / 2.0 - y * view.zoom, ..view }
+                    match e.kind {
+                        .Down { button, .. } if button == .Left => .Send(send(SceneEvent.Scrub { to }))
+                        .Move if state.scrubs => .Send(send(SceneEvent.Scrub { to }))
+                        .Up { .. } | .Cancel if state.scrubs => .Send(send(SceneEvent.Drop { kept: true }))
+                        _ => .Pass
+                    }
                 }
+                raktui.grab(mut v, .Any)
             }
-            raktui.grab(mut v, .Any)
         }
-    }
-    if spec.buttons {
-        v.col("keys", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(12.0) }) { v =>
-            v.row("in", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.space(.S1) }) { v =>
-                let quiet = raktui.ButtonSpec { variant: .Secondary, size: .Sm }
-                raktui.icon_button(mut v, t, "out", t.say("Zoom out"), raktui.icons.MINUS, quiet, send(SceneEvent.See { to: view.nearer(1.0 / SCENE_STEP, w / 2.0, h / 2.0, least, most), by_hand: false }))
-                raktui.button(mut v, t, "all", "${(view.zoom * 100.0).round().to_u64()}%", quiet, send(SceneEvent.Fit))
-                raktui.icon_button(mut v, t, "in", t.say("Zoom in"), raktui.icons.PLUS, quiet, send(SceneEvent.See { to: view.nearer(SCENE_STEP, w / 2.0, h / 2.0, least, most), by_hand: false }))
+        if spec.buttons {
+            v.col("keys", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End, pad: ui.Insets.all(12.0) }) { v =>
+                v.row("in", ui.Box { w: .Hug, h: .Hug, align: .Center, gap: t.space(.S1) }) { v =>
+                    let quiet = raktui.ButtonSpec { variant: .Secondary, size: .Sm }
+                    raktui.icon_button(mut v, t, "out", t.say("Zoom out"), raktui.icons.MINUS, quiet, send(SceneEvent.See { to: view.nearer(1.0 / SCENE_STEP, w / 2.0, h / 2.0, least, most), by_hand: false }))
+                    raktui.button(mut v, t, "all", "${(view.zoom * 100.0).round().to_u64()}%", quiet, send(SceneEvent.Fit))
+                    raktui.icon_button(mut v, t, "in", t.say("Zoom in"), raktui.icons.PLUS, quiet, send(SceneEvent.See { to: view.nearer(SCENE_STEP, w / 2.0, h / 2.0, least, most), by_hand: false }))
+                }
             }
         }
     }
