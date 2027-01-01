@@ -20,8 +20,23 @@ test "a band begins and ends where it is told to, as wide as it is told to be" {
         if near(p.x, 110.0) { top1 = std.f32.min(top1, p.y); foot1 = std.f32.max(foot1, p.y) }
     } }
     assert near(top0, 15.0, 0.1) && near(foot0, 25.0, 0.1) && near(top1, 78.0, 0.1) && near(foot1, 82.0, 0.1)
-    // One of no length is no trap.
+    // One of no length is no trap, and AA fringes carry SOFT_SIDE so SVG skips them.
     raktui.band(mut mesh, raktui.BandPath.level(path.a, path.a), raktui.BandSpec { ink, steps: 0 })
+    let soft: Vec<ui.engine.TriInst> = []
+    raktui.band(mut soft, path, raktui.BandSpec { width: 8.0, ink, soft: 0.75, steps: 4 })
+    let fringes: u64 = 0
+    for m in soft { if std.simd.u32x4.to_array(m.meta)[1] & raktui.SOFT_SIDE != 0 { fringes += 1 } }
+    assert fringes == 16
+    let ring: Vec<ui.engine.TriInst> = []
+    raktui.ring_band(mut ring, raktui.BandPt { x: 50.0, y: 50.0 }, 20.0, 30.0, 0.0, 1.0, ink, ink)
+    let rfringes: u64 = 0
+    for m in ring { if std.simd.u32x4.to_array(m.meta)[1] & raktui.SOFT_SIDE != 0 { rfringes += 1 } }
+    assert rfringes > 0
+    // Degenerate rings (r1 <= r0 or empty arc) emit nothing.
+    let bad: Vec<ui.engine.TriInst> = []
+    raktui.ring_band(mut bad, raktui.BandPt { x: 50.0, y: 50.0 }, 30.0, 20.0, 0.0, 1.0, ink, ink)
+    raktui.ring_band(mut bad, raktui.BandPt { x: 50.0, y: 50.0 }, 20.0, 30.0, 1.0, 1.0, ink, ink)
+    assert bad.len() == 0
 }
 
 test "no stroke of a pattern stands out of its area" {
@@ -37,17 +52,21 @@ test "no stroke of a pattern stands out of its area" {
             let i = std.num.min((ui.nonneg_f32(p.x) / 20.0).floor().to_u64(), 9)
             let u = (p.x - top[i].x) / 20.0
             let (over, under) = (top[i].y + (top[i + 1].y - top[i].y) * u, foot[i].y + (foot[i + 1].y - foot[i].y) * u)
-            // The ends of an upright stroke are level, whatever the edge does over its width.
-            let less: f32 = if kind == .Bricks { 1.0 } else { 0.05 }
-            assert p.y >= over - less && p.y <= under + less
+            // Every stroke stays strictly inside the area.
+            assert p.y >= over - 0.05 && p.y <= under + 0.05
         } }
     }
     let none: Vec<ui.engine.TriInst> = []
     raktui.hatch(mut none, top, foot, raktui.HatchSpec { kind: .Plain, ink })
     raktui.hatch(mut none, [], [], raktui.HatchSpec { ink })
-    // An area turned over has nothing in it.
+    // An area turned over has nothing in it, and non-finite step/weight are skipped.
     raktui.hatch(mut none, foot, top, raktui.HatchSpec { ink })
+    raktui.hatch(mut none, top, foot, raktui.HatchSpec { ink, step: 1.0 / 0.0 })
     assert none.len() == 0
+    // A huge 4000x4000 area stays bounded instead of exploding triangles.
+    let huge: Vec<ui.engine.TriInst> = []
+    raktui.hatch(mut huge, [raktui.BandPt { x: 0.0, y: 0.0 }, raktui.BandPt { x: 10000.0, y: 0.0 }], [raktui.BandPt { x: 0.0, y: 10000.0 }, raktui.BandPt { x: 10000.0, y: 10000.0 }], raktui.HatchSpec { kind: .Waves, ink, step: 3.0 })
+    assert huge.len() > 0 && huge.len() < 200_000
 }
 
 test "a flow puts nodes one past what leads to them, as high as what goes through, and no two over each other" {
@@ -155,7 +174,7 @@ fn bench() -> Bench needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed 
     b
 }
 
-fn card() -> ui.Id { ui.key("s").child("card").child("y").child("at").child("it") }
+fn card() -> ui.Id { ui.key("s").child("plane").child("card").child("y").child("at").child("it") }
 
 test "a scene is pulled about, a card on it goes along past the edge, and is still pressed" {
     provide { std.sys.Host } {

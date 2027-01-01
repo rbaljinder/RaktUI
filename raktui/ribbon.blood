@@ -69,11 +69,11 @@ pub fn band(mut mesh: Vec<ui.engine.TriInst>, path: BandPath, spec: BandSpec) {
     for i in 1..n + 1 {
         let now = rung(path, spec.width, w1, spec.ink, end, i.to_f32() / n.to_f32())
         facet(mut mesh, was.left, now.left, now.right, was.right, was.ink, now.ink, now.ink, was.ink)
-        if spec.soft > 0.0 {
+        if spec.soft > 0.0 && (spec.width > 0.0 || w1 > 0.0) {
             for right in [false, true] {
                 let (a, b) = if right { (was.right, now.right) } else { (was.left, now.left) }
                 let (p, q) = (was.out(right, spec.soft), now.out(right, spec.soft))
-                facet(mut mesh, a, b, q, p, was.ink, now.ink, now.ink.with_alpha(0.0), was.ink.with_alpha(0.0))
+                facet(mut mesh, a, b, q, p, was.ink, now.ink, now.ink.with_alpha(0.0), was.ink.with_alpha(0.0), raktui.MEETS | raktui.SOFT_SIDE)
             }
         }
         was = now
@@ -100,14 +100,15 @@ fn ink_between(a: ui.Color, b: ui.Color, k: f32) -> ui.Color {
 }
 
 /// Four corners, one after the other round it, with a colour each.
-fn facet(mut mesh: Vec<ui.engine.TriInst>, a: BandPt, b: BandPt, c: BandPt, d: BandPt, ia: ui.Color, ib: ui.Color, ic: ui.Color, id: ui.Color) {
-    mesh.push(ui.engine.tri_inst(a.x, a.y, b.x, b.y, c.x, c.y, ia, ib, ic, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
-    mesh.push(ui.engine.tri_inst(a.x, a.y, c.x, c.y, d.x, d.y, ia, ic, id, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+fn facet(mut mesh: Vec<ui.engine.TriInst>, a: BandPt, b: BandPt, c: BandPt, d: BandPt, ia: ui.Color, ib: ui.Color, ic: ui.Color, id: ui.Color, flags: u32 = raktui.MEETS) {
+    mesh.push(ui.engine.tri_inst(a.x, a.y, b.x, b.y, c.x, c.y, ia, ib, ic, 1.0, ui.engine.NO_CLIP, flags))
+    mesh.push(ui.engine.tri_inst(a.x, a.y, c.x, c.y, d.x, d.y, ia, ic, id, 1.0, ui.engine.NO_CLIP, flags))
 }
 
 /// Adds a part of a ring from angle `from` to `to`, 0 at the top and the way a clock goes, in radians. `inner` and `outer` are its colours at its two
 /// edges, which fade out over less than a point beyond them.
 pub fn ring_band(mut mesh: Vec<ui.engine.TriInst>, o: BandPt, r0: f32, r1: f32, from: f32, to: f32, inner: ui.Color, outer: ui.Color) {
+    if !std.f32.is_finite(r0) || !std.f32.is_finite(r1) || !std.f32.is_finite(from) || !std.f32.is_finite(to) || !(r1 > r0) || from == to { return }
     // Seven points along the outer edge are too short to see that they are straight.
     let n = std.num.min(std.num.max((ui.nonneg_f32((to - from).abs() * r1) / 7.0).to_u64(), 2u64), 360u64)
     for i in 0..n {
@@ -115,7 +116,7 @@ pub fn ring_band(mut mesh: Vec<ui.engine.TriInst>, o: BandPt, r0: f32, r1: f32, 
         let q = from + (to - from) * (i + 1).to_f32() / n.to_f32()
         facet(mut mesh, ring_spot(o, r0, p), ring_spot(o, r1, p), ring_spot(o, r1, q), ring_spot(o, r0, q), inner, outer, outer, inner)
         for (at, off, ink) in [(r1, r1 + 0.75, outer), (r0, ui.nonneg_f32(r0 - 0.75), inner)] {
-            facet(mut mesh, ring_spot(o, at, p), ring_spot(o, at, q), ring_spot(o, off, q), ring_spot(o, off, p), ink, ink, ink.with_alpha(0.0), ink.with_alpha(0.0))
+            facet(mut mesh, ring_spot(o, at, p), ring_spot(o, at, q), ring_spot(o, off, q), ring_spot(o, off, p), ink, ink, ink.with_alpha(0.0), ink.with_alpha(0.0), raktui.MEETS | raktui.SOFT_SIDE)
         }
     }
 }
@@ -152,13 +153,22 @@ pub struct HatchSpec {
 /// Patterns begin at 0,0 of the drawing and not at the area, so those of two areas that meet go on into each other.
 pub fn hatch(mut mesh: Vec<ui.engine.TriInst>, top: Vec<BandPt>, foot: Vec<BandPt>, spec: HatchSpec) {
     if spec.kind == .Plain || top.len() < 2 || foot.len() != top.len() { return }
+    if !std.f32.is_finite(spec.step) || !std.f32.is_finite(spec.weight) { return }
     let step = std.f32.max(spec.step, 2.0)
     let weight = std.f32.max(spec.weight, 0.25)
     let (x0, x1) = (top[0].x, top[top.len() - 1].x)
     let (y0, y1) = (top[0].y, foot[0].y)
-    for p in top { y0 = std.f32.min(y0, p.y) }
-    for p in foot { y1 = std.f32.max(y1, p.y) }
+    for i in 0..top.len() {
+        let (p, q) = (top[i], foot[i])
+        if !std.f32.is_finite(p.x) || !std.f32.is_finite(p.y) || !std.f32.is_finite(q.x) || !std.f32.is_finite(q.y) { return }
+        y0 = std.f32.min(y0, p.y)
+        y1 = std.f32.max(y1, q.y)
+    }
     if !(x1 > x0) || !(y1 > y0) || (x1 - x0) / step > 4000.0 || (y1 - y0) / step > 4000.0 { return }
+    // Keep the 2D cell count bounded so a large area never explodes memory or triangles.
+    let cells = ((x1 - x0) / step) * ((y1 - y0) / step)
+    let budget: f32 = if spec.kind == .Waves { 12_000.0 } else { 40_000.0 }
+    if cells > budget { step = step * (cells / budget).sqrt() }
     let area = Between { top: top.clone(), foot: foot.clone(), x0, x1, ink: spec.ink }
     let first = (y0 / step).floor().to_i64()
     let rows = ((y1 / step).floor().to_i64() - first + 2).to_u64()
@@ -262,6 +272,8 @@ fn Between.stroke(a: Between, mut mesh: Vec<ui.engine.TriInst>, x0: f32, y0: f32
     if !(to > from) || !(x1 > x0) { return }
     let rise = (y1 - y0) / (x1 - x0)
     let half = weight / 2.0 * (1.0 + rise * rise).sqrt()
+    let has = false
+    let (ra, rb) = (BandPt { x: 0.0, y: 0.0 }, BandPt { x: 0.0, y: 0.0 })
     for i in a.past(from)..a.top.len() {
         let xa = std.f32.max(from, a.top[i - 1].x)
         let xb = std.f32.min(to, a.top[i].x)
@@ -272,10 +284,24 @@ fn Between.stroke(a: Between, mut mesh: Vec<ui.engine.TriInst>, x0: f32, y0: f32
         let (tb, fb) = a.edges(i, xb)
         // How far of the piece is inside of both lines.
         let (u0, u1) = kept_of(kept_of((0.0, 1.0), ya - ta - half, yb - tb - half), fa - ya - half, fb - yb - half)
-        if !(u1 > u0) { continue }
+        if !(u1 > u0) {
+            if has {
+                facet(mut mesh, BandPt { x: ra.x, y: ra.y - half }, BandPt { x: rb.x, y: rb.y - half }, BandPt { x: rb.x, y: rb.y + half }, BandPt { x: ra.x, y: ra.y + half }, a.ink, a.ink, a.ink, a.ink)
+                has = false
+            }
+            continue
+        }
         let (pa, pb) = (BandPt { x: xa + (xb - xa) * u0, y: ya + (yb - ya) * u0 }, BandPt { x: xa + (xb - xa) * u1, y: ya + (yb - ya) * u1 })
-        facet(mut mesh, BandPt { x: pa.x, y: pa.y - half }, BandPt { x: pb.x, y: pb.y - half }, BandPt { x: pb.x, y: pb.y + half }, BandPt { x: pa.x, y: pa.y + half }, a.ink, a.ink, a.ink, a.ink)
+        if has && (pa.x - rb.x).abs() <= 0.01 {
+            rb = pb
+        } else {
+            if has { facet(mut mesh, BandPt { x: ra.x, y: ra.y - half }, BandPt { x: rb.x, y: rb.y - half }, BandPt { x: rb.x, y: rb.y + half }, BandPt { x: ra.x, y: ra.y + half }, a.ink, a.ink, a.ink, a.ink) }
+            ra = pa
+            rb = pb
+            has = true
+        }
     }
+    if has { facet(mut mesh, BandPt { x: ra.x, y: ra.y - half }, BandPt { x: rb.x, y: rb.y - half }, BandPt { x: rb.x, y: rb.y + half }, BandPt { x: ra.x, y: ra.y + half }, a.ink, a.ink, a.ink, a.ink) }
 }
 
 /// The part of `at` where what goes evenly from `a` to `b` is not below 0.
@@ -289,8 +315,9 @@ fn kept_of(at: (f32, f32), a: f32, b: f32) -> (f32, f32) {
 fn Between.upright(a: Between, mut mesh: Vec<ui.engine.TriInst>, x: f32, y0: f32, y1: f32, weight: f32) {
     let half = weight / 2.0
     if x - half < a.x0 || x + half > a.x1 { return }
-    let (top, foot) = a.span(x)
-    let (from, to) = (std.f32.max(y0, top), std.f32.min(y1, foot))
+    let (t0, f0) = a.span(x - half)
+    let (t1, f1) = a.span(x + half)
+    let (from, to) = (std.f32.max(y0, std.f32.max(t0, t1)), std.f32.min(y1, std.f32.min(f0, f1)))
     if to > from { texel(mut mesh, ui.Rect.new(x - half, from, weight, to - from), a.ink) }
 }
 
