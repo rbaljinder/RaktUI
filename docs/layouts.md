@@ -21,6 +21,7 @@ blood build layouts.main -o .artifacts/layouts
 | a bar that stays at the page's foot | `with_foot` around `form_actions` |
 | a place as high as what is left of the window | `fill_page` |
 | panes with lines to drag | `resizable` |
+| lists at the sides of a page, each as wide as it is pulled, or shut | `side_panes` |
 | a list and what is chosen in it | `split_view` |
 | a readable width in the middle | `container` |
 | a box with a ground, a border and corners | `plate`; `card` has a title too |
@@ -39,6 +40,7 @@ is a `v.col` with one gap, `.Field`, between all its parts.
 - `split` draws only its main part in a window of 860 points or less. Put a `split_bar` over it that opens the side in a `drawer`, or
   say `stacks: true` to have the side over the main part.
 - `resizable` keeps its panes beside each other. Show one at a time where there is no room, as the workspace below does.
+- `side_panes` keeps `page_least` for the page: the last panes get narrower first, and are shut where there is no room for their least.
 
 `split`, `with_foot` and `fill_page` need to stand in something that scrolls: `app_shell` with `window: true`, or a `v.scroll`.
 
@@ -142,3 +144,11 @@ raktui.resizable(mut v, t, "panes", s.panes, raktui.PanesSpec {}, { act => .Drag
 ```
 
 Each pane draws what is in it in a `v.scroll`, so that it scrolls by itself.
+
+Where a page has lists at its sides that are to keep their width while the window changes, as in an explorer or an editor, `side_panes`
+fits better. Each pane is a `SidePane` with its width in points. Pulled nearly shut it is shut, to icons if `shut_to` leaves room for
+them, and a button does the same with `.Turn`.
+
+```blood
+raktui.side_panes(mut v, t, "page", s.panes, raktui.SidePanesSpec {}, { i, act => .Side { i, act } }, { v, i, w => pane(mut v, t, s, i, w) }) { v, w => rows(mut v, t, s, w) }
+```

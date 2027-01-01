@@ -1,0 +1,137 @@
+/// What the panes at the sides of a page do under a hand and under the keys.
+namespace raktui.side_panes_tests
+
+enum Msg { Act { i: u64, act: raktui.SidePaneAct }, Pressed(u64) }
+
+struct Desk { t: raktui.Theme, panes: Vec<raktui.SidePane>, presses: Vec<u64> = [] }
+
+fn on(mut s: Desk, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg { .Act { i, act } => s.panes[i].take(act), .Pressed(i) => s.presses.push(i) }
+    cmds
+}
+
+fn draw(s: Desk, mut v: ui.View<Msg>) {
+    raktui.side_panes(mut v, s.t, "it", s.panes, raktui.SidePanesSpec { page_least: 300.0 }, { i, act => .Act { i, act } }, { v, i, w => body(mut v, i, w) }) { v, w => body(mut v, 9, w) }
+}
+
+fn body(mut v: ui.View<Msg>, i: u64, w: f32) { v.stack("body$i", ui.Box { w: .Fixed { pt: w }, h: .Fill }) { v => v.on_click(.Pressed(i)) } }
+
+struct Stand { w: ui.Scene<Msg>, sh: ui.Window, s: Desk, now: u64 = 1_000_000_000 }
+
+fn stand(wide: f32) -> Stand needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let rail = raktui.SidePane.new("engines", 200.0, 150.0, 300.0)
+    rail.shut_to = 50.0
+    let list = raktui.SidePane.new("tables", 240.0, 160.0, 500.0)
+    let paper = raktui.SidePane.new("row", 300.0, 200.0, 600.0)
+    paper.after = true
+    let w = ui.Scene.open<Msg>(256u64, wide, 600.0)
+    w.prefer(.Instant)
+    let a = Stand { w: move w, sh: ui.Window.headless(.Light), s: Desk { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)?, panes: [move rail, move list, move paper] } }
+    a.settle()
+    a
+}
+
+fn Stand.settle(mut a: Stand) {
+    for _ in 0..6 {
+        a.w.invalidate()
+        let _ = a.w.step_with(a.s, mut a.sh, ui.OutlineText {}, draw)
+        let _ = a.s.t.follow(a.w)
+    }
+}
+
+fn Stand.give(mut a: Stand, x: ui.Input) {
+    a.w.input_with(mut a.s, x, draw, on)
+    a.settle()
+}
+
+fn Stand.pull(mut a: Stand, x: f32, to: [f32]) {
+    a.give(.Down { x, y: 300.0 })
+    for at in to { a.give(.Move { x: at, y: 300.0 }) }
+    a.give(.Up { x: to[to.len() - 1], y: 300.0 })
+}
+
+fn Stand.pane(a: Stand, i: u64) -> ui.Rect { a.w.rect_of(ui.key("it").child("all").child("slot$i").child("pane")) ?? ui.Rect.zero() }
+
+fn Stand.page(a: Stand) -> ui.Rect { a.w.rect_of(ui.key("it").child("all").child("page")) ?? ui.Rect.zero() }
+
+test "a pane is as wide as its edge is pulled, and the page has the rest" {
+    provide { std.sys.Host } {
+        let a = stand(1200.0)?
+        assert a.pane(0).w == 200.0 && a.pane(1).x == 201.0 && a.pane(1).w == 240.0
+        assert a.page().x == 442.0 && a.page().w == 457.0 && a.pane(2).x == 900.0
+        a.pull(441.0, [470.0, 501.0])
+        assert a.pane(1).w == 300.0 && a.page().w == 397.0
+        // The one after the page gets wider to the left.
+        a.pull(899.0, [849.0])
+        assert a.pane(2).w == 350.0 && a.pane(2).x == 850.0
+        // Not wider than it may be, and the page keeps its least.
+        a.pull(200.0, [700.0])
+        assert a.pane(0).w == 300.0 && a.page().w >= 300.0
+    }
+}
+
+test "a pane that is pulled nearly shut is shut, and opens as wide as it was" {
+    provide { std.sys.Host } {
+        let a = stand(1200.0)?
+        a.pull(200.0, [150.0, 60.0])
+        assert a.s.panes[0].shut && a.pane(0).w == 50.0
+        a.pull(50.0, [100.0, 210.0])
+        assert !a.s.panes[0].shut && a.pane(0).w == 210.0
+        a.pull(451.0, [300.0, 220.0])
+        assert a.s.panes[1].shut && a.pane(1).w == 0.0 && a.page().x == 211.0
+        a.s.panes[1].take(.Turn)
+        a.settle()
+        assert a.pane(1).w == 160.0 || a.pane(1).w == 240.0
+        assert a.s.presses.len() == 0
+    }
+}
+
+test "a pull that is called off leaves the pane as it was" {
+    let p = raktui.SidePane.new("tables", 240.0, 160.0, 500.0)
+    p.take(.Drag(60.0))
+    assert p.width == 300.0
+    p.take(.Drop { kept: false })
+    assert p.width == 240.0 && !p.shut
+    p.take(.Drag(-200.0))
+    assert p.shut
+    p.take(.Drop { kept: false })
+    assert p.width == 240.0 && !p.shut
+    p.take(.Turn)
+    p.take(.Drag(300.0))
+    p.take(.Drop { kept: false })
+    assert p.shut
+    p.take(.Reset)
+    assert p.now() == 240.0
+}
+
+test "an edge pressed twice shuts its pane, and once more opens it" {
+    provide { std.sys.Host } {
+        let a = stand(1200.0)?
+        for _ in 0..2 { a.give(.Down { x: 441.0, y: 300.0 }); a.give(.Up { x: 441.0, y: 300.0 }) }
+        assert a.s.panes[1].shut
+    }
+}
+
+test "the keys move an edge, and shut and open its pane" {
+    provide { std.sys.Host } {
+        let a = stand(1200.0)?
+        a.give(.Down { x: 441.0, y: 300.0 })
+        a.give(.Up { x: 441.0, y: 300.0 })
+        a.give(.Key { key: .Right, mods: ui.Mods {} })
+        assert a.pane(1).w == 250.0
+        a.give(.Key { key: .Left, mods: ui.Mods { shift: true } })
+        assert a.pane(1).w == 210.0
+        a.give(.Key { key: .Enter, mods: ui.Mods {} })
+        assert a.s.panes[1].shut
+        a.give(.Key { key: .Home, mods: ui.Mods {} })
+        assert a.pane(1).w == 240.0
+    }
+}
+
+test "where there is no room the last panes give way first" {
+    let panes: Vec<raktui.SidePane> = [raktui.SidePane { name: "a", width: 200.0, least: 150.0, shut_to: 50.0 }, raktui.SidePane { name: "b", width: 240.0, least: 160.0 }, raktui.SidePane { name: "c", width: 300.0, least: 200.0, after: true }]
+    assert raktui.side_widths(panes, 1200.0, 300.0) == [200.0, 240.0, 300.0]
+    assert raktui.side_widths(panes, 960.0, 300.0) == [200.0, 240.0, 220.0]
+    assert raktui.side_widths(panes, 900.0, 300.0) == [200.0, 240.0, 0.0]
+    assert raktui.side_widths(panes, 400.0, 300.0) == [50.0, 0.0, 0.0]
+}

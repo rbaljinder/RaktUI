@@ -50,6 +50,8 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `TableSpec.head_room` and `TablePiece.Head { col }`: room under the labels of a table's head that the app draws, such as how a column's values are spread. `TableColumn.least` is
   the width a column has at least.
 - `TableSpec.lights` and `lit`: cells that have just changed light up, and go out slowly.
+- `raktui.side_panes`: a page with panes at its sides, each a `SidePane` as wide in points as its reader pulls it. One that is pulled nearly shut is shut, to icons or to nothing; so does
+  a second press on its edge, Enter on it, or a button with `.Turn`.
 - `raktui.pager`: a way through rows whose pages nobody has counted, as a database gives them: to the start, a step back, a step on, and to the end if there is one.
 - Icons: `CARET_LINE_LEFT`, `CARET_LINE_RIGHT` and `MOON`.
 
