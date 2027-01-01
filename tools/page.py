@@ -34,7 +34,7 @@ class App:
         out = {}
         for of, name in re.findall(r"^impl raktui\.App<(\w+)> for (\w+)", self.text, re.M):
             out[name] = (of, None, None)
-        for of, want, got, name in re.findall(r"^impl raktui\.LiveApp<(\w+), (\w+), (\w+)> for (\w+)", self.text, re.M):
+        for of, want, got, name in re.findall(r"^impl raktui\.LiveApp<([\w.]+), ([\w.]+), ([\w.]+)> for (\w+)", self.text, re.M):
             out[name] = (of, want, got)
         return out
 
