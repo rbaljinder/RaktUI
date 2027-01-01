@@ -2593,7 +2593,7 @@ uint64_t blood_ui_set_ui_scale(uint64_t host, uint64_t scale_milli) {
     BORROW_SHELL(s, host);
     if (!s || s->dead || scale_milli == 0uLL) return 0u;
     if (scale_milli < 750uLL) scale_milli = 750uLL;
-    if (scale_milli > 1600uLL) scale_milli = 1600uLL;
+    if (scale_milli > 2000uLL) scale_milli = 2000uLL;
     float next_ui = (float)scale_milli / 1000.0f;
     if (fabsf(next_ui - ui_scale_of(s)) < 0.0005f) return 1u;
     s->ui_scale = next_ui;
