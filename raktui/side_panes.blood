@@ -1,0 +1,200 @@
+/// A page with panes at its sides, such as a list of things and what one of them holds. Each is as wide as its reader pulls it, and out of the
+/// way once it is pulled nearly shut. `resizable` is for panes that share the room instead.
+namespace raktui
+
+@derive(Copy, Eq, Show)
+pub enum SidePaneAct {
+    /// The edge was dragged by so many points since it was taken hold of: more is wider.
+    Drag(f32)
+    /// The drag ended; one that was not kept goes back to where it began.
+    Drop { kept: bool }
+    /// A key moved the edge: more is wider.
+    Step(f32)
+    /// Shut, or open again as wide as it was.
+    Turn
+    /// Open, and as wide as it usually is.
+    Reset
+}
+
+/// A pane, and how wide its reader likes it. The app keeps one for each and hands it each `SidePaneAct`.
+@derive(Eq)
+pub struct SidePane {
+    /// For its edge to say to assistive technology.
+    pub name: str
+    pub width: f32 = 240.0
+    pub usual: f32 = 240.0
+    pub least: f32 = 160.0
+    pub most: f32 = 480.0
+    /// How wide it is when it is shut: enough for icons, or nothing.
+    pub shut_to: f32 = 0.0
+    pub shut: bool = false
+    /// After the page, where the others are before it.
+    pub after: bool = false
+    from: Option<(f32, f32, bool)> = .None
+}
+
+/// A pane that is usually so wide, and may be from `least` to `most`.
+pub fn SidePane.new(name: str, width: f32, least: f32, most: f32) -> SidePane { SidePane { name: name.clone(), width, usual: width, least, most } }
+
+/// How wide it is now, where there is room for it.
+pub fn SidePane.now(p: SidePane) -> f32 { if p.shut { p.shut_to } else { p.width } }
+
+pub fn SidePane.take(mut p: SidePane, act: SidePaneAct) {
+    let shut_to = ui.nonneg_f32(p.shut_to)
+    let least = std.f32.max(ui.nonneg_f32(p.least), shut_to)
+    let most = std.f32.max(p.most, least)
+    match act {
+        .Drag(by) => {
+            let from = match p.from {
+                .Some(s) => s.0
+                .None => {
+                    let at = ui.nonneg_f32(p.now())
+                    p.from = .Some((at, p.width, p.shut))
+                    at
+                }
+            }
+            p.shut = from + by < (least + shut_to) / 2.0
+            if !p.shut { p.width = std.f32.clamp(from + by, least, most).round() }
+        }
+        .Drop { kept } => {
+            if !kept && p.from is .Some(s) {
+                p.width = s.1
+                p.shut = s.2
+            }
+            p.from = .None
+        }
+        .Step(by) => {
+            p.from = .None
+            if p.shut { if by > 0.0 { p.shut = false } } else if p.width + by < least { if p.width > least { p.width = least } else { p.shut = true } } else { p.width = std.f32.clamp(p.width + by, least, most) }
+        }
+        .Turn => {
+            p.from = .None
+            p.shut = !p.shut
+        }
+        .Reset => {
+            p.from = .None
+            p.shut = false
+            p.width = p.usual
+        }
+    }
+}
+
+/// How wide each is drawn in `room`: the page has its share first, and then the panes in their order. One with no room for its least is shut.
+pub fn side_widths(panes: [SidePane], room: f32, page_least: f32) -> Vec<f32> {
+    let left = ui.nonneg_f32(room - ui.nonneg_f32(page_least))
+    for p in panes { left = ui.nonneg_f32(left - ui.nonneg_f32(p.shut_to)) }
+    let out: Vec<f32> = []
+    for p in panes {
+        let shut_to = ui.nonneg_f32(p.shut_to)
+        let least = std.f32.max(ui.nonneg_f32(p.least), shut_to)
+        let width = std.f32.max(ui.nonneg_f32(p.width), shut_to)
+        let w = if p.shut { shut_to } else if width - shut_to <= left { width } else if least - shut_to <= left { shut_to + left } else { shut_to }
+        left = ui.nonneg_f32(left - (w - shut_to))
+        out.push(w)
+    }
+    out
+}
+
+@derive(Copy)
+pub struct SidePanesSpec {
+    /// The page keeps this much however wide the panes were pulled.
+    pub page_least: f32 = 320.0
+}
+
+/// While an edge is dragged it stays under the hand.
+const SIDE_AT_ONCE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.001, bounce: 0.0 }, exit: motion.Spring { duration: 0.001, bounce: 0.0 } }
+
+/// As high as its box. `pane` draws one of them and `page` what is between them, each told how wide it is: what a pane that is shut shows
+/// goes by that, and one that is shut to nothing is not asked for. An edge is dragged, pressed twice to shut or open
+/// its pane, or moved with the arrows by 10, or by 40 with Shift; Enter shuts it or opens it, and Home makes it as wide as usual.
+pub fn side_panes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, panes: [SidePane], spec: SidePanesSpec, on: |u64, SidePaneAct| -> Msg, pane: |mut ui.View<Msg>, u64, f32| -> (), page: |mut ui.View<Msg>, f32| -> ()) {
+    let size = t.size_of(v.scope_id().child(key))
+    let whole = match size { .Some(s) => s.0, .None => v.width() }
+    let line = t.part(raktui.parts.layout.PANES_BAR).w
+    let vis: u64 = 0
+    for p in panes { if p.now() > 0.5 { vis += 1 } }
+    let to = side_widths(panes, whole - line * vis.to_f32(), spec.page_least)
+    let vis2: u64 = 0
+    for w in to { if w > 0.5 { vis2 += 1 } }
+    if vis2 != vis { to = side_widths(panes, whole - line * vis2.to_f32(), spec.page_least) }
+    let clip = v.style(ui.Style { clip_children: true })
+    let d = v.open_stack(key, ui.Box { style: clip, w: .Fill, h: .Fill })
+    let at: Vec<f32> = []
+    for i in 0..panes.len() { at.push(v.spring("w$i", to[i], if panes[i].from is .Some(_) { SIDE_AT_ONCE } else { raktui.EASE_PANEL })) }
+    let before: f32 = 0.0
+    let beside: f32 = 0.0
+    for i in 0..panes.len() { let w = at[i] + (if at[i] > 0.5 { line } else { 0.0 }); beside += w; if !panes[i].after { before += w } }
+    v.row("all", ui.Box { w: .Fill, h: .Fill }) { v =>
+        for i in 0..panes.len() { if !panes[i].after { side_pane(mut v, clip, line, i, panes[i], at[i], to[i], pane) } }
+        let g = v.open_stack("page", ui.Box { style: clip, w: .Fill, h: .Fill })
+        page(mut v, ui.nonneg_f32(whole - beside))
+        v.end(move g)
+        for i in 0..panes.len() { if panes[i].after { side_pane(mut v, clip, line, i, panes[i], at[i], to[i], pane) } }
+    }
+    // The edges go over the panes, so what can be taken hold of is wider than what shows.
+    let x: f32 = 0.0
+    for i in 0..panes.len() {
+        if panes[i].after { continue }
+        if at[i] > 0.5 {
+            x += at[i]
+            side_edge(mut v, t, i, x, line, panes[i], to[i], on)
+            x += line
+        }
+    }
+    x = before + ui.nonneg_f32(whole - beside)
+    for i in 0..panes.len() {
+        if !panes[i].after { continue }
+        if at[i] > 0.5 {
+            side_edge(mut v, t, i, x, line, panes[i], to[i], on)
+            x += at[i] + line
+        }
+    }
+    v.end(move d)
+}
+
+/// One pane with the room for its edge. What is in it is laid out for where it goes, and does not get narrower on the way out.
+fn side_pane<Msg>(mut v: ui.View<Msg>, clip: ui.StyleId, line: f32, i: u64, p: SidePane, at: f32, to: f32, pane: |mut ui.View<Msg>, u64, f32| -> ()) {
+    if at <= 0.5 { return }
+    let w = if to > 0.0 { std.f32.max(at, to) } else { std.f32.max(at, p.width) }
+    let slot = v.open_row("slot$i", ui.Box { w: .Fixed { pt: at + line }, h: .Fill, pad: ui.Insets { left: if p.after { line } else { 0.0 }, top: 0.0, right: 0.0, bottom: 0.0 } })
+    let g = v.open_row("pane", ui.Box { style: clip, w: .Fixed { pt: at }, h: .Fill })
+    let inside = v.open_stack("in", ui.Box { w: .Fixed { pt: w }, h: .Fill })
+    pane(mut v, i, w)
+    v.end(move inside)
+    v.end(move g)
+    v.end(move slot)
+}
+
+const SIDE_REACH: f32 = 4.0
+
+/// The edge of a pane `x` points from the start, and the strip around it that can be taken hold of.
+fn side_edge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, x: f32, line: f32, p: SidePane, shown: f32, on: |u64, SidePaneAct| -> Msg) {
+    let way: f32 = if p.after { -1.0 } else { 1.0 }
+    let lead = ui.nonneg_f32(x - SIDE_REACH)
+    let reach = x - lead
+    v.stack("b$i", ui.Box { h: .Fill, pad: ui.Insets { left: lead, top: 0.0, right: 0.0, bottom: 0.0 } }) { v =>
+        let id = v.scope_id().child("hit")
+        let g = v.open_stack("hit", ui.Box { w: .Fixed { pt: reach + line + SIDE_REACH }, h: .Fill })
+        v.on_drag { ev =>
+            match ev.kind {
+                .Start => .None
+                .Move => .Some(on(i, .Drag(ev.dx * way)))
+                .End => .Some(on(i, .Drop { kept: true }))
+                .Cancel => .Some(on(i, .Drop { kept: false }))
+            }
+        }
+        raktui.grab(mut v, .Across)
+        v.describe(0u8, t.say_of("Resize {name}, {width}", [("name", "${p.name}"), ("width", "${ui.nonneg_f32(shown).round().to_u64()}")]))
+        for k in 0..2 {
+            let by = if k == 0 { 10.0 } else { 40.0 }
+            v.on_key(.Right, ui.Mods { shift: k == 1 }, on(i, .Step(by * way)))
+            v.on_key(.Left, ui.Mods { shift: k == 1 }, on(i, .Step(0.0 - by * way)))
+        }
+        v.on_key(.Enter, ui.Mods {}, on(i, .Turn))
+        v.on_key(.Home, ui.Mods {}, on(i, .Reset))
+        let skin = t.part_in(raktui.parts.layout.PANES_BAR, t.state(mut v, id))
+        v.col("line", ui.Box { h: .Fill, pad: ui.Insets { left: reach, top: 0.0, right: 0.0, bottom: 0.0 } }) { v => raktui.box(mut v, t, "r", skin, .Row, ui.Box { w: .Fixed { pt: line }, h: .Fill }) { _ => () } }
+        v.end(move g)
+        v.on_input { move e => match e.kind { .Down { button: .Left, clicks: 2 } => .Send(on(i, .Turn)), _ => .Pass } }
+    }
+}

@@ -8,7 +8,8 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 **Something else to write**
 
-- Nothing. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
+- An app that matches on a `raktui.TableCell` or a `raktui.TablePiece` has one more case of each: `.Quiet(said)`, and `.Head { col }` where it asks for it.
+- Nothing else. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
   showed `mod+k`. Any other text, such as `⌘K` or `/`, stays as it is.
 
 **New**
@@ -44,6 +45,15 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `Theme.face(family, weight)`: the face for words an app draws itself, such as a large figure, by its family and weight; `Theme.weight_of(face)`.
 - Icons: `GIT_BRANCH`, `GRAPH`, `VECTOR_THREE`, `QUEUE`, `BROADCAST`, `HARD_DRIVES`, `PLAY` and `PAUSE`.
 - A `data_table` whose state was never arranged says that, and no longer "No matching records".
+- `TableSpec.hugs`: columns as wide as what is in them, long words too where there is room, with the room they leave empty at the end, where a few short columns were spread over a wide window.
+- `TableCell.Quiet(said)`: words for a cell that has nothing, such as `NULL`, in the quieter ink. They are not what is edited.
+- `TableSpec.head_room` and `TablePiece.Head { col }`: room under the labels of a table's head that the app draws, such as how a column's values are spread. `TableColumn.least` is
+  the width a column has at least.
+- `TableSpec.lights` and `lit`: cells that have just changed light up, and go out slowly.
+- `raktui.side_panes`: a page with panes at its sides, each a `SidePane` as wide in points as its reader pulls it. One that is pulled nearly shut is shut, to icons or to nothing; so does
+  a second press on its edge, Enter on it, or a button with `.Turn`.
+- `raktui.pager`: a way through rows whose pages nobody has counted, as a database gives them: to the start, a step back, a step on, and to the end if there is one.
+- Icons: `CARET_LINE_LEFT`, `CARET_LINE_RIGHT` and `MOON`.
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 
