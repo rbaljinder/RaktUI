@@ -477,7 +477,7 @@ if got.why() is .Some(why) { std.sys.Stdio.eprintln(why) }
 ```
 
 `raktui.live.picture` does the same for an app that keeps its records elsewhere. It takes the first message and the `work` too, as `raktui.live.run` does, and has all
-that the app asks for answered before the first step and after each. So a step can press what the one before it had fetched:
+that the app asks for answered before the first step and after each (up to 1,000 answers per step; held-back reads skip waiting, while `cmds.after` timers still need `Did.Wait`). So a step can press what the one before it had fetched:
 
 ```blood
 let got = raktui.live.picture("order.png", 1360.0, 880.0, move t, List.new(), Msg.Start, [.Press { on: "Milk" }]) { want => work(want) }
