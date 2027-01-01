@@ -476,6 +476,13 @@ let got = raktui.picture("orders.png", 1360.0, 880.0, move t, move app, [
 if got.why() is .Some(why) { std.sys.Stdio.eprintln(why) }
 ```
 
+`raktui.live.picture` does the same for an app that keeps its records elsewhere. It takes the first message and the `work` too, as `raktui.live.run` does, and has all
+that the app asks for answered before the first step and after each. So a step can press what the one before it had fetched:
+
+```blood
+let got = raktui.live.picture("order.png", 1360.0, 880.0, move t, List.new(), Msg.Start, [.Press { on: "Milk" }]) { want => work(want) }
+```
+
 `Press` finds a button, a switch or a field by the name a screen reader says, so a step goes on working in another look; where nothing
 has that name, the answer lists the names there are. A list that is one stop of the Tab key has one name, and its rows none: for those,
 and for a drag, `Click`, `Down`, `Move` and `Up` take a point of the picture. `raktui.Did.read` makes a step of words such as

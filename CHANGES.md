@@ -4,6 +4,13 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. The first tag is `v0.0.1`; a section from before it is named
 by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
+## Next, after `v0.0.3`
+
+**New**
+
+- `raktui.live.picture`: `raktui.picture` for an app of `raktui.live`, with what it asks for worked on and answered before the first step and after each. A tool with a loop
+  of its own has `Opened.unseen`, `Opened.step` and `Opened.keep`.
+
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 
 Upgrades the workspace to **Blood 0.0.28** and introduces **`raktui.ssr`** — an opt-in server-rendered HTML5, Static Site Generation (SSG), and bidirectional **HTML ↔ RaktUI GPU WASM island** package sharing RaktUI's 24 looks and `.rakt` screen markup. `package.blood` can pin `tag: "v0.0.3"`.
