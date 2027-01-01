@@ -31,6 +31,16 @@
 #include "../ui_clips.h"
 #include "shaders_dxil.inc"
 
+// RaktUI: an app's own shaders are compiled with the toolkit's at run time. An edit of shaders.hlsl edits shaders_dxil.inc too, which
+// has Blood build this again. A clang before 19 cannot hold them, and then there are no materials.
+static const char ui_shaders_hlsl[] = {
+#ifdef __has_embed
+#embed "shaders.hlsl" suffix(,)
+#embed "material.hlsl.inc" suffix(,)
+#endif
+    0
+};
+
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -50,6 +60,10 @@ static const GUID UI_IID_IDXGIFactory6 = {
 #define SWAPCHAIN_MAX_LATENCY 1u
 #define FRAME_LATENCY_WAIT_MS  100u
 #define FENCE_WAIT_TIMEOUT_MS  5000u
+// RaktUI: `QUAD_MATERIAL_BASE` and `MAX_MATERIALS` in gpu/abi.blood. A box of kind base + n has material n, from 1.
+#define QUAD_MATERIAL_BASE 64u
+#define MAX_MATERIALS      8u
+// `WINDOWS_MOST` in window/left_out.blood says how many of these and of strokes there are (RaktUI).
 #define MAX_QUADS          16384u
 #define MAX_GLYPHS         32768u
 #define MAX_CLIPS          16384u
@@ -941,6 +955,11 @@ struct UiGpu {
     char                        shader_reload_msg[512];
     ID3D12PipelineState        *override_psos[UI_PSO_COUNT];
     UiShaderBlobs               override_blobs;
+    // RaktUI: what an app gave the boxes of each material, and what it is made of again after the device was lost. The window's own
+    // thread makes, draws with and drops them.
+    ID3D12PipelineState        *material_pso[MAX_MATERIALS];
+    ID3DBlob                   *material_vs[MAX_MATERIALS];
+    ID3DBlob                   *material_fs[MAX_MATERIALS];
     void                      (*shader_ready_cb)(void *);
     void                       *shader_ready_ctx;
 
@@ -1108,6 +1127,27 @@ static bool shader_blobs_any(const UiShaderBlobs *sb) {
         if (sb->b[i]) return true;
     }
     return false;
+}
+
+static void material_blobs_release(UiGpu *g) {
+    for (uint32_t i = 0u; i < MAX_MATERIALS; i++) {
+        COM_RELEASE(g->material_vs[i]);
+        COM_RELEASE(g->material_fs[i]);
+    }
+}
+
+static ID3D12PipelineState *make_material_pso(UiGpu *g, ID3DBlob *vs, ID3DBlob *fs, HRESULT *hr) {
+    return make_pso_ex(
+        g->shared->device, g->shared->root_sig,
+        (const uint8_t *)ID3D10Blob_GetBufferPointer(vs), (size_t)ID3D10Blob_GetBufferSize(vs),
+        (const uint8_t *)ID3D10Blob_GetBufferPointer(fs), (size_t)ID3D10Blob_GetBufferSize(fs),
+        DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, UI_BLEND_PREMUL, false, hr
+    );
+}
+
+static ID3D12PipelineState *material_of(const UiGpu *g, uint32_t kind) {
+    if (kind <= QUAD_MATERIAL_BASE || kind > QUAD_MATERIAL_BASE + MAX_MATERIALS) return NULL;
+    return g->material_pso[kind - QUAD_MATERIAL_BASE - 1u];
 }
 
 static void acquire_frame_psos(UiGpu *g, UiPsoSet *out, uint64_t *out_gen) {
@@ -1910,6 +1950,8 @@ static bool release_gpu_objects(UiGpu *g, bool skip_wait, bool keep_retained) {
     ReleaseSRWLockExclusive(&g->pso_mu);
     for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) COM_RELEASE(old_ov[i]);
     shader_blobs_release(&old_blobs);
+    for (uint32_t i = 0u; i < MAX_MATERIALS; i++) COM_RELEASE(g->material_pso[i]);
+    if (!keep_retained) material_blobs_release(g);
 
     g->upload_batch_id = 0uLL;
     // Drop upload command list and allocators before releasing queued/unsubmitted resources.
@@ -2304,6 +2346,7 @@ void ui_gpu_destroy(UiGpu *g) {
         // D3D12 COM references (and the shared queue) alive rather than risking GPU UAF.
         for (uint32_t i = 0u; i < MAX_IMAGES; i++) free(g->images[i].shadow);
         shader_blobs_release(&g->override_blobs);
+        material_blobs_release(g);
         free(g->retired_res);
         if (g->frame_waitable) CloseHandle(g->frame_waitable);
     }
@@ -2504,6 +2547,12 @@ bool ui_gpu_recover_device_removed(UiGpu *g) {
             ReleaseSRWLockExclusive(&g->pso_mu);
             for (uint32_t i = 0u; i < UI_PSO_COUNT; i++) COM_RELEASE(drop_psos[i]);
         }
+    }
+
+    for (uint32_t i = 0u; i < MAX_MATERIALS; i++) {
+        if (!g->material_vs[i] || !g->material_fs[i]) continue;
+        HRESULT hr = S_OK;
+        g->material_pso[i] = make_material_pso(g, g->material_vs[i], g->material_fs[i], &hr);
     }
 
     // Keep recover_backoff_us armed until RECOVER_HEALTHY_PRESENTS consecutive frames present
@@ -2952,6 +3001,61 @@ static DWORD WINAPI shader_worker_proc(LPVOID param) {
     }
 }
 
+bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap) {
+    if (!g || slot == 0u || slot > MAX_MATERIALS || (len > 0u && !src) || len > MAX_SHADER_SRC_BYTES) {
+        copy_shader_diag("there is no such material, or too much of it", said, cap);
+        return false;
+    }
+    ID3D12PipelineState *pso = NULL;
+    ID3DBlob *vs = NULL;
+    ID3DBlob *fs = NULL;
+    bool ok = len == 0u;
+    if (len > 0u) {
+        // Lines in what the compiler says are the app's own.
+        static const char mark[] = "\n#line 1 \"material\"\n";
+        size_t base = sizeof(ui_shaders_hlsl) - 1u, between = sizeof(mark) - 1u;
+        UiPfnD3DCompile compile_fn = load_d3dcompile();
+        char *all = compile_fn ? malloc(base + between + len) : NULL;
+        if (base == 0u) {
+            copy_shader_diag("built with a clang before 19, which leaves materials out", said, cap);
+        } else if (!compile_fn) {
+            copy_shader_diag("d3dcompiler_47.dll unavailable", said, cap);
+        } else if (!all) {
+            copy_shader_diag("out of memory", said, cap);
+        } else if (!g->shared || !g->shared->device || !g->shared->root_sig) {
+            copy_shader_diag("renderer device unavailable", said, cap);
+        } else {
+            memcpy(all, ui_shaders_hlsl, base);
+            memcpy(all + base, mark, between);
+            memcpy(all + base + between, src, len);
+            HRESULT hr = S_OK;
+            ok = compile_hlsl_entry(compile_fn, all, base + between + len, "quad_vs", "vs_5_1", &vs, said, cap) == UI_COMPILE_OK
+                && compile_hlsl_entry(compile_fn, all, base + between + len, "material_fs", "ps_5_1", &fs, said, cap) == UI_COMPILE_OK;
+            if (ok) {
+                pso = make_material_pso(g, vs, fs, &hr);
+                ok = pso != NULL;
+                if (!ok && said && cap > 0u) snprintf(said, cap, "CreateGraphicsPipelineState failed (0x%08lx)", (unsigned long)hr);
+            }
+        }
+        free(all);
+    }
+    if (!ok) {
+        COM_RELEASE(vs);
+        COM_RELEASE(fs);
+    }
+    // A frame on its way may still draw with what was there. Where waiting for it fails the device is gone, and then it is never let go.
+    uint32_t i = slot - 1u;
+    if (g->material_pso[i] && !wait_gpu_idle(g)) g->material_pso[i] = NULL;
+    COM_RELEASE(g->material_pso[i]);
+    COM_RELEASE(g->material_vs[i]);
+    COM_RELEASE(g->material_fs[i]);
+    g->material_pso[i] = pso;
+    g->material_vs[i] = vs;
+    g->material_fs[i] = fs;
+    g->last_frame.valid = false;
+    return ok;
+}
+
 void ui_gpu_set_shader_ready_cb(UiGpu *g, void (*cb)(void *), void *ctx) {
     if (!g) return;
     AcquireSRWLockExclusive(&g->pso_mu);
@@ -3040,9 +3144,10 @@ static void draw_quads(
     uint32_t i = first, end = first + count;
     while (i < end) {
         bool is_vib = (g->quads[i].kind == 1u);
+        ID3D12PipelineState *own = material_of(g, g->quads[i].kind);
         uint32_t j = i + 1u;
-        while (j < end && (g->quads[j].kind == 1u) == is_vib) j++;
-        ID3D12GraphicsCommandList_SetPipelineState(cmd, is_vib ? psos->pso[UI_PSO_VIBRANCY] : psos->pso[UI_PSO_QUAD]);
+        while (j < end && (g->quads[j].kind == 1u) == is_vib && material_of(g, g->quads[j].kind) == own) j++;
+        ID3D12GraphicsCommandList_SetPipelineState(cmd, own ? own : is_vib ? psos->pso[UI_PSO_VIBRANCY] : psos->pso[UI_PSO_QUAD]);
         set_draw_cb(cmd, i, clip_cnt, 0u, 0u);
         ID3D12GraphicsCommandList_DrawInstanced(cmd, 6u, j - i, 0u, i);
         i = j;
@@ -3945,6 +4050,11 @@ uint64_t ui_gpu_render(
     if (qn > 0u) ui_band_mask_set(base_mask, 0u);
     uint32_t base_q = qn + part_base_q;
     qn = base_q + ov_q;
+    // RaktUI: a material nobody gave a shader for is a plain box. The shader for those leaves out every kind that it does not know.
+    for (uint32_t i = 0u; i < qn; i++) {
+        uint32_t kind = g->quads[i].kind;
+        if (kind > QUAD_MATERIAL_BASE && kind <= QUAD_MATERIAL_BASE + MAX_MATERIALS && !material_of(g, kind)) g->quads[i].kind = 0u;
+    }
 
     // 2. Partition images (base then overlay, band-sorted).
     UiInstSpec img_spec = image_inst_spec(g);

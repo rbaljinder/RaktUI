@@ -13,6 +13,18 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 **New**
 
+- `v.glow(x, y, rx, ry, color, sigma)` paints light about a point of the box just opened, on the desktop, in a browser and in an SVG
+  (`docs/toolkit.md`).
+- `v.shape(…)` and `v.shape_within(corners)` say that a control is an ellipse, part of a ring or what lies within corners, and the pointer,
+  the right button and the finger go by that and not by its box (`docs/toolkit.md`).
+- A canvas that is given more than its 256 strokes and 128 triangles says so once on the standard error, or in a browser's console, with its key
+  and how many were not drawn. So does a window with more than the 16384 boxes or strokes that Windows draws. `window.left_out()` has them for
+  a test.
+- `t.keep_material(1, raktui.Material { wgsl: …, glsl: …, hlsl: …, msl: … })` gives an app shaders of its own for the boxes it paints with
+  `ui.PaintRect { material: 1 }`, and `numbers: [a, b, c, d]` beside it are for the shader to read. Where a system has none, or it does not
+  compile, the box is a plain one, `t.material_fault(1)` has what the compiler said, and so has the log. `window.material` is the same for
+  a window without `raktui.run` (`docs/toolkit.md`).
+- In `web/app.blood`, `fn opened(mut t: raktui.Theme)` may change the theme, such as to give it pictures and materials. Run `tools/page.py` after that.
 - `flow_chart` (a Sankey diagram) and `chord_chart`: what goes from many to many, from the same `LinkNode`s and `NodeLink`s.
 - `ChartSeries.hatch` gives an area of `area_chart` a pattern besides its colour. `raktui.hatch` fills any area between two lines.
 - `raktui.band` and `raktui.ring_band` make bands that bend, for `View.tris`; `BandPath` is the curve they follow.

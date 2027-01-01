@@ -1,0 +1,79 @@
+/// A control of another shape than its box (RaktUI): a slice of a round menu, a pin on a map, a button of a game's pad.
+///
+/// The box stays what is laid out, painted and told to a screen reader, and what the keyboard goes to. The pointer and the finger go by the
+/// shape: hover, a press and letting go of it, the right button, a drag and what `View.on_input` hears. Beside the shape they are on
+/// whatever lies under the box, so that slices of one ring can have one box between them.
+namespace ui
+
+/// In the control's own points, from its corner at the top left, as `View.paint_rect` and a canvas in the box have them.
+@derive(Copy)
+pub enum Shape {
+    /// The ellipse that fills the box.
+    Ellipse
+    /// The part of a ring about `at` from `inner` to `outer`, between two angles as `Ctx.arc` has them: in radians, nought to the right and
+    /// clockwise from there. With an `inner` of nought it is a slice, and a whole turn or more is all of the ring.
+    Ring { at: ui.canvas.Pt, inner: f32, outer: f32, from: f32 = 0.0, to: f32 = 6.2831855 }
+}
+
+/// Says what shape the control has that `View.on_click` or the like was said of: the box just opened, or else the one just closed. One
+/// said twice counts as the last said it.
+pub fn View.shape<Msg>(mut v: ui.View<Msg>, shape: Shape) {
+    let outline: ui.authority.Outline = match shape {
+        .Ellipse => .Ellipse
+        .Ring { at, inner, outer, from, to } => .Ring { x: at.x, y: at.y, inner: ui.nonneg_f32(inner), outer: ui.nonneg_f32(outer), from: std.f32.min(from, to), sweep: (to - from).abs() }
+    }
+    ui.engine.outline_last(mut v, outline)
+}
+
+/// The same for what lies within these corners, which go round it one after another. Where its edges cross, every other part is outside.
+/// Fewer than three corners are no shape, and the control stays its box.
+pub fn View.shape_within<Msg>(mut v: ui.View<Msg>, corners: [ui.canvas.Pt]) {
+    if corners.len < 3 || last_scoped_node(v) is .None { return }
+    let at = v.decl.corners.len().to_u32()
+    for c in corners { v.decl.corners.push(ui.authority.Corner { x: c.x, y: c.y }) }
+    ui.engine.outline_last(mut v, .Within { at, len: corners.len.to_u32() })
+}
+
+namespace ui.engine
+
+@derive(Copy)
+pub struct OutlineAt { node: u32, outline: ui.authority.Outline }
+
+fn outline_last<Msg>(mut v: ui.View<Msg>, outline: ui.authority.Outline) {
+    let .Some(node) = ui.last_scoped_node(v) else { return }
+    v.memo_edit(node.to_u64())
+    let said = OutlineAt { node, outline }
+    v.decl.outlines.push(said)
+    // They stand in the order of their nodes, and what is in a box that was closed may have one already.
+    let k = v.decl.outlines.len() - 1
+    while k > 0 && v.decl.outlines[k - 1].node > node {
+        v.decl.outlines[k] = v.decl.outlines[k - 1]
+        k -= 1
+    }
+    v.decl.outlines[k] = said
+    v.edit_gen = v.edit_gen.wrapping_add(1u64)
+}
+
+/// The shape of node `i`, if it has one.
+@budget(max_heap_allocs: 0)
+fn Decl.outline_of(d: Decl, i: u64) -> Option<ui.authority.Outline> {
+    let (lo, hi) = (0u64, d.outlines.len())
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if d.outlines[mid].node.to_u64() <= i { lo = mid + 1 } else { hi = mid }
+    }
+    if lo > 0 && d.outlines[lo - 1].node.to_u64() == i { .Some(d.outlines[lo - 1].outline) } else { .None }
+}
+
+/// `area` with the shape of node `i`, where that has one.
+fn shaped_region(mut f: ui.authority.RouteTable, d: Decl, shown: Shown, i: u64, area: ui.authority.Region) -> ui.authority.Region {
+    if d.outlines.len() == 0 || i >= shown.presented.len() { return area }
+    let .Some(outline) = d.outline_of(i) else { return area }
+    if outline is .Within { .. } && f.corners.len() == 0 { f.corners.append_copy(d.corners) }
+    let box = shown.presented[i]
+    f.shaped.push(ui.authority.Shaped {
+        outline, x: box.x, y: box.y, w: box.w, h: box.h
+        scale_x: shown.scale_at(i), scale_y: shown.scale_y_at(i), turned: shown.turns_at(i)
+    })
+    ui.authority.Region { shape: f.shaped.len().to_u32(), ..area }
+}
