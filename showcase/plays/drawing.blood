@@ -18,6 +18,9 @@ pub struct State {
     graph: raktui.NodeGraphState = sample_node_graph()
     /// Interactive procedural surface texture studio state.
     textures: raktui.TextureStudioState = raktui.TextureStudioState {}
+    scene: raktui.SceneState = raktui.SceneState {}
+    /// The town on the scene that was pressed last.
+    town: Option<u64> = .None
 }
 
 fn sample_node_graph() -> raktui.NodeGraphState {
@@ -106,6 +109,8 @@ pub enum Msg {
     Diagram(raktui.DiagramAct)
     NodeGraph(raktui.NodeGraphEvent)
     Texture(raktui.TextureStudioMsg)
+    Scene(raktui.SceneEvent)
+    Town(u64)
     More
     Again
     /// Copies the whiteboard (or its selected shapes) as Mermaid flowchart syntax.
@@ -118,7 +123,7 @@ pub enum Msg {
     ApplyBoard
 }
 
-pub fn stories() -> Vec<bloodpanel.Story> { [board_story(), told_story(), slides_story(), ready_story(), node_graph_story(), texture_story(), markdown_story(), stream_story(), diagram_story()] }
+pub fn stories() -> Vec<bloodpanel.Story> { [board_story(), told_story(), slides_story(), ready_story(), node_graph_story(), scene_story(), texture_story(), markdown_story(), stream_story(), diagram_story()] }
 
 const PLAN: str = "words 1 \"How a bag gets there\" at 0,-90\nbox 2 \"${showcase.CENTRE}\" at 0,0 size 170x90 red filled\noval 3 \"Van\" at 280,0 size 150x90 orange hatched\ndiamond 4 \"Cold enough?\" at 520,-20 size 190x130 blue\nbox 5 \"Hospital\" at 830,0 size 170x90 green filled\nnote 6 \"Ask about the freezer before Friday\" at 240,190 size 170x170 yellow turned 356\nnote 7 \"Biscuits!\" at 440,210 size 130x130 violet turned 5\nbox 8 \"Back home\" at 720,230 size 170x80 dashed\narrow 9 2 -> 3 \"twice a day\"\narrow 10 3 -> 4 curved\narrow 11 4 -> 5 \"yes\" thick teal\narrow 12 4 -> 8 \"no\" elbow red\nline 13 6 -> 3 dashed\nsticker 14 \"drop\" at -56,-52 size 84x84 turned 348\nsticker 15 \"biscuit\" at 548,284 size 84x84 turned 12"
 const ADDED: str = "note 90 \"The freezer is fine. I asked.\" at 1040,190 size 170x170 teal\narrow 91 90 -> 5 curved dashed"
@@ -172,6 +177,8 @@ pub fn on(mut s: State, mut t: raktui.Theme, mut _now: bloodpanel.Values, msg: M
         }
         .Diagram(act) => s.diagram.take(mut t, act.clone())
         .NodeGraph(ev) => s.graph.take(ev.clone())
+        .Scene(ev) => s.scene.take(ev)
+        .Town(i) => { s.town = .Some(i) }
         .Texture(ev) => {
             s.textures.take(ev.clone())
             if ev is .CopyBlood || ev is .CopyPrompt { t.clip(s.textures.last_copied.clone()) }
@@ -240,6 +247,7 @@ pub fn draw(s: State, t: raktui.Theme, now: bloodpanel.Values, mut v: ui.View<Ms
             let stage_w = std.f32.max(360.0, std.f32.min(620.0, v.width() - 378.0))
             raktui.texture_studio(mut v, t, "tex-studio", s.textures, { ev => .Texture(ev.clone()) }, stage_w, 492.0)
         }
+        "drawing/scene" => scene_drawn(s, t, mut v, now)
         "drawing/node-graph" => v.col("page", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.all(16.0) }) { v =>
             raktui.node_graph_with(mut v, t, "ng", s.graph, raktui.NodeGraphSpec { minimap: now.on("minimap"), show_toolbar: now.on("toolbar"), show_grid: now.on("grid") }, { move ev => .NodeGraph(move ev) }) { v, move nid =>
                 if nid == "llm" {
@@ -479,6 +487,73 @@ fn node_graph_story() -> bloodpanel.Story {
             }
             """
         notes: "Drag node headers to move (snapped to grid), click an output port then a compatible input port to wire nodes, or press Auto-layout to arrange layers."
+    }
+}
+
+/// A town on the scene: its name, where it is, how many gave there, and how many of them went to the one it sends its bags to.
+struct Town { name: str, x: f32, y: f32, gifts: u64, to: u64 }
+
+fn towns() -> Vec<Town> {
+    [
+        Town { name: "Harbour", x: 0.0, y: 0.0, gifts: 1240, to: 0 }
+        Town { name: "Tern Bay", x: 420.0, y: -190.0, gifts: 610, to: 0 }
+        Town { name: "Hill End", x: 480.0, y: 90.0, gifts: 380, to: 0 }
+        Town { name: "Mill Lane", x: -430.0, y: -150.0, gifts: 720, to: 0 }
+        Town { name: "Airport", x: -400.0, y: 170.0, gifts: 290, to: 0 }
+        Town { name: "Old Town", x: 860.0, y: -60.0, gifts: 210, to: 2 }
+    ]
+}
+
+const TOWN_W: f32 = 168.0
+const TOWN_H: f32 = 64.0
+
+fn scene_drawn(s: State, t: raktui.Theme, mut v: ui.View<Msg>, now: bloodpanel.Values) {
+    let all = towns()
+    let marks: Vec<raktui.MinimapMark> = [raktui.MinimapMark { x: c.x - TOWN_W / 2.0, y: c.y - TOWN_H / 2.0, w: TOWN_W, h: TOWN_H, color: t.accent() } for c in all]
+    let spec = raktui.SceneSpec { label: "Where the bags come from", world: ui.Rect.new(-560.0, -280.0, 1560.0, 560.0), buttons: now.on("buttons"), marks: if now.on("overview") { marks } else { [] } }
+    raktui.scene(mut v, t, "scene", s.scene, spec, { move e => .Scene(move e) }) { v, move at =>
+        let mesh: Vec<ui.engine.TriInst> = []
+        for i in 0..all.len() {
+            let (from, to) = (all[i].clone(), all[all[i].to].clone())
+            if all[i].to == i { continue }
+            let (a, b) = (at.view.spot(from.x, from.y), at.view.spot(to.x, to.y))
+            raktui.band(mut mesh, raktui.BandPath.level(raktui.BandPt { x: a.0, y: a.1 }, raktui.BandPt { x: b.0, y: b.1 }), raktui.BandSpec {
+                width: from.gifts.to_f32() / 40.0 * at.view.zoom, ink: t.series(i % 6).with_alpha(0.55), to_ink: .Some(t.series(0).with_alpha(0.35))
+            })
+        }
+        v.stack("bands", ui.Box.fill()) { v => v.tris(mesh[..]) }
+        for i in 0..all.len() {
+            let c = all[i]
+            let spot = at.view.spot(c.x, c.y)
+            let at_ = ui.Rect.new(spot.0 - TOWN_W / 2.0, spot.1 - TOWN_H / 2.0, TOWN_W, TOWN_H)
+            raktui.placed(mut v, "town-$i", at_) { v =>
+                let skin = v.style(ui.Style { bg: .Some(t.surface()), border_w: if s.town == .Some(i) { 2.0 } else { 1.0 }, border: .Some(if s.town == .Some(i) { t.accent() } else { t.line_strong() }), radius: 10.0 })
+                v.col("card", ui.Box { style: skin, w: .Fill, h: .Fill, justify: .Center, pad: ui.Insets.xy(14.0, 8.0), gap: 2.0 }) { v =>
+                    raktui.words(mut v, t, "name", c.name, raktui.WordsSpec { size: .Sm, weight: .Semibold })
+                    raktui.words(mut v, t, "gifts", showcase.gifts(c.gifts), raktui.WordsSpec { size: .Xs, ink: .Muted })
+                }
+                v.describe(if s.town == .Some(i) { ui.SELECTED } else { 0u8 }, c.name)
+                v.on_click(.Town(i))
+            }
+        }
+    }
+}
+
+fn scene_story() -> bloodpanel.Story {
+    bloodpanel.Story {
+        id: "drawing/scene"
+        title: "Scene"
+        about: "Things at places of a plane, to be pulled about and looked at closely."
+        w: 1040.0
+        h: 560.0
+        controls: [bloodpanel.toggle("buttons", true), bloodpanel.toggle("overview", true)]
+        source: """
+            let spec = raktui.SceneSpec { world: ui.Rect.new(-560.0, -280.0, 1560.0, 560.0), buttons: {buttons} }
+            raktui.scene(mut v, t, "scene", s.scene, spec, { move e => .Scene(move e) }) { v, move now =>
+                raktui.placed(mut v, "harbour", now.view.rect(ui.Rect.new(-84.0, -32.0, 168.0, 64.0))) { v => card(mut v, t) }
+            }
+            """
+        notes: "A drag beside the cards moves it, as two fingers and the arrows do. The wheel of a mouse, a pinch and a double press go nearer where the pointer is, plus and minus in the middle, 1 shows it in its own size and 0 all of it. `s.scene.look(part)` slides to a part, for a search or a list beside it. What stands on it is yours: `now.view` says where a place is, and `now.seen` what need not be drawn."
     }
 }
 

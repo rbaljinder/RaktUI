@@ -1,0 +1,534 @@
+/// What goes from many to many: in columns with a band for each amount, or round a ring.
+namespace raktui
+
+/// One of the things a chart of links is about.
+pub struct LinkNode {
+    pub label: str
+    /// In `flow_chart` the column it stands in, 0 at the left. Unset, one after the last that leads to it.
+    pub column: Option<u64> = .None
+    /// Unset, the look's next series colour.
+    pub tone: Option<raktui.Tone> = .None
+    pub color: Option<ui.Color> = .None
+}
+
+/// How much goes from one node to another, both by their place among the nodes. One that is not over nought, that leads to where it starts or to no
+/// node is not drawn.
+@derive(Copy)
+pub struct NodeLink {
+    pub from: u64
+    pub to: u64
+    pub value: f64
+    /// Unset, it goes from the colour of the one to the colour of the other.
+    pub color: Option<ui.Color> = .None
+}
+
+pub struct LinkSpec {
+    /// How high `flow_chart` is, and how high and wide `chord_chart`.
+    pub height: f32 = 300.0
+    /// Unset, as wide as its place.
+    pub width: f32 = 0.0
+    /// How thick the nodes are.
+    pub thick: f32 = 10.0
+    /// Between two nodes of a column; round a ring, along it.
+    pub gap: f32 = 14.0
+    /// How strong the bands are.
+    pub fill: f32 = 0.42
+    /// Whether how much there is stands under each label.
+    pub figures: bool = true
+    pub format: fn(f64) -> str = raktui.chart_words()
+    pub unit: str = ""
+    pub decimals: Option<u64> = .None
+    pub empty: str = "No data"
+    pub base: Option<ui.Color> = .None
+}
+
+/// What of a chart of links `ChartState.hover` and `ChartEvent.Pick` say.
+@derive(Copy, Eq, Show)
+pub enum LinkPart { Node(u64), Link(u64) }
+
+/// The nodes are counted first, and the links after them.
+pub fn link_part(nodes: u64, i: u64) -> LinkPart { if i < nodes { .Node(i) } else { .Link(i - nodes) } }
+
+fn LinkSpec.say(s: LinkSpec, t: raktui.Theme, x: f64) -> str { if s.unit.len() > 0 || s.decimals is .Some(_) { in_unit(t, x, s.unit, s.decimals) } else { charted(t, s.format, x) } }
+
+fn NodeLink.stands(l: NodeLink, n: u64) -> bool { l.value > 0.0 && std.f64.is_finite(l.value) && l.from != l.to && l.from < n && l.to < n }
+
+fn node_ink(t: raktui.Theme, i: u64, n: LinkNode) -> ui.Color {
+    if n.color is .Some(c) { return c }
+    if n.tone is .Some(tone) { return chart_tone(t, tone) }
+    chart_ink(t, i, .None)
+}
+
+/// Whether what is read says something of node `i`.
+fn node_lit(i: u64, links: Vec<NodeLink>, n: u64, hover: Option<u64>) -> bool {
+    let .Some(h) = hover else { return true }
+    match link_part(n, h) {
+        .Node(k) => if k == i { true } else {
+            for l in links { if l.stands(n) && ((l.from == k && l.to == i) || (l.to == k && l.from == i)) { return true } }
+            false
+        }
+        .Link(k) => k < links.len() && (links[k].from == i || links[k].to == i)
+    }
+}
+
+fn link_lit(k: u64, l: NodeLink, n: u64, hover: Option<u64>) -> bool {
+    let .Some(h) = hover else { return true }
+    match link_part(n, h) { .Node(i) => l.from == i || l.to == i, .Link(j) => j == k }
+}
+
+/// What a chart of links tells assistive technology in place of its drawing.
+fn links_said(t: raktui.Theme, name: str, nodes: Vec<LinkNode>, links: Vec<NodeLink>, spec: LinkSpec) -> str {
+    let out = name.clone()
+    let some = false
+    for l in links {
+        if !l.stands(nodes.len()) { continue }
+        some = true
+        out = "$out. ${nodes[l.from].label} → ${nodes[l.to].label}: ${spec.say(t, l.value)}"
+    }
+    if some { out } else { "$out. ${t.say(spec.empty)}" }
+}
+
+/// What is said of the part being read.
+fn links_tip<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, nodes: Vec<LinkNode>, links: Vec<NodeLink>, hover: u64, at: BandPt, w: f32, spec: LinkSpec) {
+    let n = nodes.len()
+    let lines: Vec<TipLine> = []
+    let title = ""
+    match link_part(n, hover) {
+        .Node(i) => {
+            title = nodes[i].label.clone()
+            let (came, went): (f64, f64) = (0.0, 0.0)
+            for l in links {
+                if !l.stands(n) { continue }
+                if l.to == i { came += l.value }
+                if l.from == i { went += l.value }
+            }
+            if came > 0.0 { lines.push(TipLine { ink: .None, name: t.say("In"), figure: spec.say(t, came) }) }
+            if went > 0.0 { lines.push(TipLine { ink: .None, name: t.say("Out"), figure: spec.say(t, went) }) }
+        }
+        .Link(k) => {
+            if k >= links.len() || !links[k].stands(n) { return }
+            let l = links[k]
+            title = "${nodes[l.from].label} → ${nodes[l.to].label}"
+            lines.push(TipLine { ink: .Some(l.color ?? node_ink(t, l.from, nodes[l.from])), name: t.say("Amount"), figure: spec.say(t, l.value) })
+        }
+    }
+    let span: f32 = 190.0
+    chart_tip(mut v, t, TipAt { x: tip_left(at.x.to_f64(), w.to_f64(), span.to_f64()).to_f32(), y: std.f32.max(8.0, at.y) }, span, title, lines, .None, false)
+}
+
+// In columns
+
+/// Where the nodes of a flow stand, and where its bands leave and arrive.
+struct FlowPlan {
+    boxes: Vec<ui.Rect>
+    columns: Vec<u64>
+    last: u64
+    /// For each link the middle of its band at both ends; the same place twice for one that is not drawn.
+    ends: Vec<(BandPt, BandPt)>
+    /// How wide each band is.
+    wide: Vec<f32>
+}
+
+/// The column of each node: where it says, or one past the last that leads to it. Where links go round in a circle, no further than there are nodes.
+fn flow_columns(nodes: Vec<LinkNode>, links: Vec<NodeLink>) -> Vec<u64> {
+    let n = nodes.len()
+    let out: Vec<u64> = [std.num.min(c.column ?? 0, 63) for c in nodes]
+    for _ in 0..n {
+        let moved = false
+        for l in links {
+            if !l.stands(n) || nodes[l.to].column is .Some(_) { continue }
+            let next = out[l.from] + 1
+            if out[l.to] < next && next < n {
+                out[l.to] = next
+                moved = true
+            }
+        }
+        if !moved { break }
+    }
+    out
+}
+
+fn flow_plan(nodes: Vec<LinkNode>, links: Vec<NodeLink>, area: ui.Rect, spec: LinkSpec) -> FlowPlan {
+    let n = nodes.len()
+    let columns = flow_columns(nodes, links)
+    let last: u64 = 0
+    for c in columns { last = std.num.max(last, c) }
+    let came: Vec<f64> = [0.0 for _ in 0..n]
+    let went: Vec<f64> = [0.0 for _ in 0..n]
+    for l in links {
+        if !l.stands(n) { continue }
+        went[l.from] += l.value
+        came[l.to] += l.value
+    }
+    let worth: Vec<f64> = [std.f64.max(came[i], went[i]) for i in 0..n]
+    // One scale for all the columns, which the fullest of them sets. Gaps never take more than half of it.
+    let scale: f64 = 0.0
+    let gap = spec.gap.to_f64()
+    for c in 0..last + 1 {
+        let (sum, count): (f64, u64) = (0.0, 0)
+        for i in 0..n { if columns[i] == c && worth[i] > 0.0 { sum += worth[i]; count += 1 } }
+        if count == 0 { continue }
+        let between = std.f64.min(gap, area.h.to_f64() / 2.0 / count.to_f64())
+        if between < gap { gap = between }
+    }
+    for c in 0..last + 1 {
+        let (sum, count): (f64, u64) = (0.0, 0)
+        for i in 0..n { if columns[i] == c && worth[i] > 0.0 { sum += worth[i]; count += 1 } }
+        if count == 0 { continue }
+        let fits = (area.h.to_f64() - gap * (count - 1).to_f64()) / sum
+        if scale == 0.0 || fits < scale { scale = fits }
+    }
+    let high: Vec<f64> = [if worth[i] > 0.0 { std.f64.max(worth[i] * scale, 1.0) } else { 0.0 } for i in 0..n]
+    let y: Vec<f64> = [0.0 for _ in 0..n]
+    for c in 0..last + 1 { flow_stack(mut y, columns, high, c, gap, area.h.to_f64(), false) }
+    // Each column goes to where its bands pull it, back and forth a few times: that undoes most crossings.
+    for round in 0..8 {
+        for step in 0..last + 1 {
+            let c = if round % 2 == 0 { step } else { last - step }
+            for i in 0..n {
+                if columns[i] != c || worth[i] <= 0.0 { continue }
+                let (pull, weight): (f64, f64) = (0.0, 0.0)
+                for l in links {
+                    if !l.stands(n) { continue }
+                    let other = if round % 2 == 0 && l.to == i { l.from } else if round % 2 == 1 && l.from == i { l.to } else { continue }
+                    pull += (y[other] + high[other] / 2.0) * l.value
+                    weight += l.value
+                }
+                if weight > 0.0 { y[i] = pull / weight - high[i] / 2.0 }
+            }
+            flow_stack(mut y, columns, high, c, gap, area.h.to_f64(), true)
+        }
+    }
+    let across = if last > 0 { (area.w - spec.thick) / last.to_f32() } else { 0.0 }
+    let boxes: Vec<ui.Rect> = [ui.Rect.new(area.x + columns[i].to_f32() * across, area.y + y[i].to_f32(), spec.thick, high[i].to_f32()) for i in 0..n]
+    let ends: Vec<(BandPt, BandPt)> = [(BandPt { x: 0.0, y: 0.0 }, BandPt { x: 0.0, y: 0.0 }) for _ in links]
+    let wide: Vec<f32> = [if l.stands(n) { (l.value * scale).to_f32() } else { 0.0 } for l in links]
+    for i in 0..n {
+        // Bands leave and arrive in the order of where they go and come from, so that none crosses another beside a node.
+        for out in [true, false] {
+            let here: Vec<u64> = []
+            for k in 0..links.len() { if links[k].stands(n) && (if out { links[k].from == i } else { links[k].to == i }) { here.push(k) } }
+            here.sort_by_key { k => (boxes[if out { links[k].to } else { links[k].from }].y * 16.0).to_i64() }
+            let at = boxes[i].y
+            for k in here {
+                let mid = at + wide[k] / 2.0
+                at += wide[k]
+                if out { ends[k] = (BandPt { x: boxes[i].x + boxes[i].w, y: mid }, ends[k].1) } else { ends[k] = (ends[k].0, BandPt { x: boxes[i].x, y: mid }) }
+            }
+        }
+    }
+    FlowPlan { boxes, columns, last, ends, wide }
+}
+
+/// Puts the nodes of column `c` one under another in the order of their `y`, apart from each other and within `room`.
+fn flow_stack(mut y: Vec<f64>, columns: Vec<u64>, high: Vec<f64>, c: u64, gap: f64, room: f64, placed: bool) {
+    let here: Vec<u64> = []
+    for i in 0..y.len() { if columns[i] == c && high[i] > 0.0 { here.push(i) } }
+    if here.len() == 0 { return }
+    if placed {
+        let was = y.clone()
+        let tall = high.clone()
+        here.sort_by_key { i => ((was[i] + tall[i] / 2.0) * 16.0).to_i64() }
+    }
+    let sum = gap * (here.len() - 1).to_f64()
+    for i in here { sum += high[i] }
+    let at: f64 = if placed { 0.0 } else { std.f64.max(0.0, (room - sum) / 2.0) }
+    for i in here {
+        y[i] = if placed { std.f64.max(y[i], at) } else { at }
+        at = y[i] + high[i] + gap
+    }
+    // What stands out at the foot pushes the ones above it up.
+    let floor = room
+    for k in 0..here.len() {
+        let i = here[here.len() - 1 - k]
+        if y[i] + high[i] > floor { y[i] = std.f64.max(0.0, floor - high[i]) }
+        floor = y[i] - gap
+    }
+}
+
+fn flow_path(p: FlowPlan, k: u64) -> BandPath { BandPath.level(p.ends[k].0, p.ends[k].1) }
+
+/// The node or link under a place: a node by its box and the words beside it, a link by how near its band is.
+fn flow_hit(p: FlowPlan, links: Vec<NodeLink>, x: f32, y: f32) -> Option<u64> {
+    let n = p.boxes.len()
+    for i in 0..n {
+        let r = p.boxes[i]
+        if r.h > 0.0 && x >= r.x - 3.0 && x <= r.x + r.w + 3.0 && y >= r.y - 2.0 && y <= r.y + r.h + 2.0 { return .Some(i) }
+    }
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for k in 0..links.len() {
+        if !links[k].stands(n) { continue }
+        let (a, b) = p.ends[k]
+        if (b.x - a.x).abs() < 1.0 || (x - a.x) * (x - b.x) > 0.0 { continue }
+        // The curve goes evenly enough across that a few halvings find its height at `x`.
+        let path = flow_path(p, k)
+        let (lo, hi): (f32, f32) = (0.0, 1.0)
+        for _ in 0..12 {
+            let mid = (lo + hi) / 2.0
+            if (path.at(mid).x < x) == (b.x > a.x) { lo = mid } else { hi = mid }
+        }
+        let off = (path.at(lo).y - y).abs() - p.wide[k] / 2.0
+        if off < 3.0 && (best is .None || off < least) {
+            best = .Some(n + k)
+            least = off
+        }
+    }
+    best
+}
+
+/// A flow, as a Sankey diagram: `nodes` in columns and a band for each of `links`, as wide as what it stands for. `state.hover` is the node or link
+/// being read, see `link_part`.
+pub fn flow_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, nodes: Vec<LinkNode>, links: Vec<NodeLink>, state: raktui.ChartState, spec: LinkSpec, send: |raktui.ChartEvent| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let h = spec.height
+    let n = nodes.len()
+    let base = spec.base ?? t.ground()
+    let small = t.text(.Xs, .Medium)
+    let quiet = t.text(.Xs, .Regular)
+    // The words of the last column stand left of it, the others right of theirs.
+    let plan = flow_plan(nodes, links, ui.Rect.new(0.0, 6.0, w, ui.nonneg_f32(h - 12.0)), spec)
+    let sides = raktui.upright(mut v)
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill }, h: .Hug }) { v =>
+        let id = v.scope_id().child("plot")
+        let plot = v.open_stack("plot", ui.Box { style: sides, ..ui.Box.fixed(w, h) })
+        v.describe(0u8, links_said(t, name, nodes, links, spec))
+        let mesh: Vec<ui.engine.TriInst> = []
+        for lit in [false, true] {
+            for k in 0..links.len() {
+                let l = links[k]
+                if !l.stands(n) || link_lit(k, l, n, state.hover) != lit { continue }
+                let fill = if !lit { spec.fill * 0.3 } else if state.hover is .Some(_) { std.f32.min(spec.fill * 1.5, 0.9) } else { spec.fill }
+                let (a, b) = match l.color { .Some(c) => (c, c), .None => (node_ink(t, l.from, nodes[l.from]), node_ink(t, l.to, nodes[l.to])) }
+                band(mut mesh, flow_path(plan, k), BandSpec { width: std.f32.max(plan.wide[k], 1.0), ink: a.with_alpha(a.a * fill), to_ink: .Some(b.with_alpha(b.a * fill)) })
+            }
+        }
+        v.stack("bands", ui.Box.fixed(w, h)) { v =>
+            v.decorative()
+            v.tris(mesh[..])
+        }
+        v.stack("nodes", ui.Box.fixed(w, h)) { v =>
+            v.decorative()
+            for i in 0..n {
+                let r = plan.boxes[i]
+                if r.h <= 0.0 { continue }
+                let ink = chart_dim(node_ink(t, i, nodes[i]), !node_lit(i, links, n, state.hover), 0.35, base)
+                let _ = v.paint_rect(ui.PaintRect { at: r, fill: ink, radius: if t.manner.bar_round > 0.0 { std.f32.min(3.0, r.h / 2.0) } else { 0.0 } })
+                let near = plan.columns[i] == plan.last && plan.last > 0
+                let room = std.f32.max(40.0, if plan.last > 0 { (w - spec.thick) / plan.last.to_f32() - spec.thick - 20.0 } else { w - spec.thick - 12.0 })
+                let x = if near { r.x - 8.0 - room } else { r.x + r.w + 8.0 }
+                let align: ui.TextAlign = if near { .Right } else { .Left }
+                let two = spec.figures && r.h >= 26.0
+                let mid = r.y + r.h / 2.0
+                let words = if node_lit(i, links, n, state.hover) { t.ink() } else { t.ink_muted() }
+                let line = small.h
+                let _ = v.paint_text(nodes[i].label, ui.PaintText { at: ui.Rect.new(x, if two { mid - line } else { mid - line / 2.0 }, room, line), color: words, font: ui.Font.aligned(small.size, small.face, align) })
+                if two {
+                    let worth: f64 = 0.0
+                    let other: f64 = 0.0
+                    for l in links { if l.stands(n) { if l.from == i { worth += l.value } else if l.to == i { other += l.value } } }
+                    let _ = v.paint_text(spec.say(t, std.f64.max(worth, other)), ui.PaintText { at: ui.Rect.new(x, mid, room, line), color: t.ink_muted(), font: ui.Font.aligned(quiet.size, quiet.face, align) })
+                }
+            }
+        }
+        if mesh.len() == 0 { raktui.words(mut v, t, "none", t.say(spec.empty), raktui.WordsSpec { size: .Sm, ink: .Muted }) }
+        plot_ring(mut v, t, id, w, h)
+        if state.hover is .Some(i) && i < n + links.len() {
+            let at = match link_part(n, i) { .Node(k) => BandPt { x: plan.boxes[k].x + plan.boxes[k].w, y: plan.boxes[k].y }, .Link(k) => flow_path(plan, k).at(0.5) }
+            links_tip(mut v, t, nodes, links, i, at, w, spec)
+        }
+        v.end(move plot)
+        marks_input(mut v, n + links.len(), state.hover, { x, y => flow_hit(plan, links, x.to_f32(), y.to_f32()) }) { e => send(e) }
+    }
+}
+
+// Round a ring
+
+/// Where each node's part of the ring begins and ends, and where each link's ends lie on it, as angles.
+struct ChordPlan {
+    o: BandPt
+    r: f32
+    parts: Vec<(f32, f32)>
+    from: Vec<(f32, f32)>
+    to: Vec<(f32, f32)>
+}
+
+fn chord_plan(nodes: Vec<LinkNode>, links: Vec<NodeLink>, o: BandPt, r: f32, gap: f32) -> ChordPlan {
+    let n = nodes.len()
+    let worth: Vec<f64> = [0.0 for _ in 0..n]
+    let all: f64 = 0.0
+    for l in links {
+        if !l.stands(n) { continue }
+        worth[l.from] += l.value
+        worth[l.to] += l.value
+        all += l.value * 2.0
+    }
+    let some: u64 = 0
+    for x in worth { if x > 0.0 { some += 1 } }
+    let parts: Vec<(f32, f32)> = [(0.0f32, 0.0f32) for _ in 0..n]
+    let from: Vec<(f32, f32)> = [(0.0f32, 0.0f32) for _ in links]
+    let to: Vec<(f32, f32)> = [(0.0f32, 0.0f32) for _ in links]
+    if some == 0 || all <= 0.0 { return ChordPlan { o, r, parts, from, to } }
+    // Gaps never take more than a third of the ring.
+    let between = if some > 1 { std.f64.min(gap.to_f64() / std.f64.max(r.to_f64(), 1.0), TURN / 3.0 / some.to_f64()) } else { 0.0 }
+    let turn = (TURN - between * some.to_f64()) / all
+    let at: f64 = between / 2.0
+    for i in 0..n {
+        if worth[i] <= 0.0 { continue }
+        let begin = at
+        // The links of a part lie in the order of how far round the other end is, the furthest first, so that few of them cross.
+        let here: Vec<(u64, u64)> = []
+        for k in 0..links.len() {
+            if !links[k].stands(n) { continue }
+            if links[k].from == i { here.push(((links[k].to + n - i) % n, k)) }
+            if links[k].to == i { here.push(((links[k].from + n - i) % n, k)) }
+        }
+        here.sort_by_key { one => 0 - (one.0 * (links.len() + 1) + one.1).to_i64() }
+        for one in here {
+            let long = links[one.1].value * turn
+            let span = (at.to_f32(), (at + long).to_f32())
+            if links[one.1].from == i { from[one.1] = span } else { to[one.1] = span }
+            at += long
+        }
+        parts[i] = (begin.to_f32(), at.to_f32())
+        at += between
+    }
+    ChordPlan { o, r, parts, from, to }
+}
+
+/// The curve between two places of the ring, through near its middle.
+fn ChordPlan.path(p: ChordPlan, a: f32, b: f32) -> BandPath {
+    BandPath { a: ring_spot(p.o, p.r, a), c: ring_spot(p.o, p.r * 0.18, a), d: ring_spot(p.o, p.r * 0.18, b), b: ring_spot(p.o, p.r, b) }
+}
+
+/// The band of link `k`: between the curve from its one edge and that from its other, so that it lies along the ring where it leaves it.
+fn chord_band(mut mesh: Vec<ui.engine.TriInst>, p: ChordPlan, k: u64, a: ui.Color, b: ui.Color) {
+    let (one, two) = (p.path(p.from[k].0, p.to[k].1), p.path(p.from[k].1, p.to[k].0))
+    let n: u64 = 32
+    for i in 0..n {
+        let (u, w) = (i.to_f32() / n.to_f32(), (i + 1).to_f32() / n.to_f32())
+        let (c, d) = (ink_between(a, b, u), ink_between(a, b, w))
+        let (p0, p1, q0, q1) = (one.at(u), one.at(w), two.at(u), two.at(w))
+        facet(mut mesh, p0, p1, q1, q0, c, d, d, c)
+        // Each edge fades out over less than a point, away from the other one.
+        soft_edge(mut mesh, p0, p1, q0, q1, c, d)
+        soft_edge(mut mesh, q0, q1, p0, p1, c, d)
+    }
+    // The edge of the ring is round where the band begins as well.
+    for (span, ink) in [(p.from[k], a), (p.to[k], b)] {
+        let m = std.num.min(std.num.max(((span.1 - span.0).abs() * p.r / 7.0).to_u64(), 1u64), 90u64)
+        let s = ring_spot(p.o, p.r, span.0)
+        for i in 1..m {
+            let (q, z) = (ring_spot(p.o, p.r, span.0 + (span.1 - span.0) * i.to_f32() / m.to_f32()), ring_spot(p.o, p.r, span.0 + (span.1 - span.0) * (i + 1).to_f32() / m.to_f32()))
+            mesh.push(ui.engine.tri_inst(s.x, s.y, q.x, q.y, z.x, z.y, ink, ink, ink, 1.0, ui.engine.NO_CLIP, raktui.MEETS))
+        }
+    }
+}
+
+/// A fade beyond the edge from `a` to `b` of a band whose other edge goes from `c` to `d`.
+fn soft_edge(mut mesh: Vec<ui.engine.TriInst>, a: BandPt, b: BandPt, c: BandPt, d: BandPt, ia: ui.Color, ib: ui.Color) {
+    let (dx, dy) = (b.x - a.x, b.y - a.y)
+    let long = (dx * dx + dy * dy).sqrt()
+    if long < 0.01 { return }
+    let side: f32 = if ((c.x + d.x) / 2.0 - a.x) * (0.0 - dy) + ((c.y + d.y) / 2.0 - a.y) * dx > 0.0 { -0.75 } else { 0.75 }
+    let (x, y) = ((0.0 - dy) / long * side, dx / long * side)
+    facet(mut mesh, a, b, BandPt { x: b.x + x, y: b.y + y }, BandPt { x: a.x + x, y: a.y + y }, ia, ib, ib.with_alpha(0.0), ia.with_alpha(0.0))
+}
+
+fn chord_hit(p: ChordPlan, links: Vec<NodeLink>, thick: f32, x: f32, y: f32) -> Option<u64> {
+    let n = p.parts.len()
+    let (dx, dy) = (x - p.o.x, y - p.o.y)
+    let far = (dx * dx + dy * dy).sqrt()
+    if far > p.r {
+        if far > p.r + thick + 8.0 { return .None }
+        let angle = std.f64.rem_euclid(std.f64.atan2(dx.to_f64(), 0.0 - dy.to_f64()), TURN).to_f32()
+        for i in 0..n { if angle >= p.parts[i].0 && angle <= p.parts[i].1 && p.parts[i].1 > p.parts[i].0 { return .Some(i) } }
+        return .None
+    }
+    let best: Option<u64> = .None
+    let least: f32 = 0.0
+    for k in 0..links.len() {
+        if !links[k].stands(n) { continue }
+        let (one, two) = (p.path(p.from[k].0, p.to[k].1), p.path(p.from[k].1, p.to[k].0))
+        for i in 0..33 {
+            let u = i.to_f32() / 32.0
+            let (a, b) = (one.at(u), two.at(u))
+            let (mx, my) = ((a.x + b.x) / 2.0 - x, (a.y + b.y) / 2.0 - y)
+            let half = ((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)).sqrt() / 2.0
+            let off = (mx * mx + my * my).sqrt() - std.f32.max(half, 3.0)
+            if off <= 1.5 && (best is .None || off < least) {
+                best = .Some(n + k)
+                least = off
+            }
+        }
+    }
+    best
+}
+
+/// A chord diagram: `nodes` round a ring, each as long as all that leaves it and comes to it, and a band across for each of `links`. `state.hover` is
+/// the node or link being read, see `link_part`.
+pub fn chord_chart<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, nodes: Vec<LinkNode>, links: Vec<NodeLink>, state: raktui.ChartState, spec: LinkSpec, send: |raktui.ChartEvent| -> Msg) {
+    let w = chart_width(t, v.scope_id().child(key), spec.width)
+    let h = spec.height
+    let n = nodes.len()
+    let base = spec.base ?? t.ground()
+    let small = t.text(.Xs, .Medium)
+    let side = std.f32.min(widest(mut v, small, [c.label.clone() for c in nodes]) + 14.0, w * 0.3)
+    let r = std.f32.max(24.0, std.f32.min(h / 2.0 - small.h - 6.0, w / 2.0 - side) - spec.thick)
+    let plan = chord_plan(nodes, links, BandPt { x: w / 2.0, y: h / 2.0 }, r, spec.gap)
+    let sides = raktui.upright(mut v)
+    v.stack(key, ui.Box { w: if spec.width > 0.0 { .Fixed { pt: w } } else { .Fill }, h: .Hug }) { v =>
+        let id = v.scope_id().child("plot")
+        let plot = v.open_stack("plot", ui.Box { style: sides, ..ui.Box.fixed(w, h) })
+        v.describe(0u8, links_said(t, name, nodes, links, spec))
+        let mesh: Vec<ui.engine.TriInst> = []
+        for lit in [false, true] {
+            for k in 0..links.len() {
+                let l = links[k]
+                if !l.stands(n) || link_lit(k, l, n, state.hover) != lit { continue }
+                let fill = if !lit { spec.fill * 0.3 } else if state.hover is .Some(_) { std.f32.min(spec.fill * 1.5, 0.9) } else { spec.fill }
+                let (a, b) = match l.color { .Some(c) => (c, c), .None => (node_ink(t, l.from, nodes[l.from]), node_ink(t, l.to, nodes[l.to])) }
+                chord_band(mut mesh, plan, k, a.with_alpha(a.a * fill), b.with_alpha(b.a * fill))
+            }
+        }
+        let none = mesh.len() == 0
+        for i in 0..n {
+            let (a, b) = plan.parts[i]
+            if b <= a { continue }
+            let ink = chart_dim(node_ink(t, i, nodes[i]), !node_lit(i, links, n, state.hover), 0.35, base)
+            ring_band(mut mesh, plan.o, r + 2.0, r + 2.0 + spec.thick, a, b, ink, ink)
+        }
+        v.stack("bands", ui.Box.fixed(w, h)) { v =>
+            v.decorative()
+            v.tris(mesh[..])
+        }
+        v.stack("words", ui.Box.fixed(w, h)) { v =>
+            v.decorative()
+            for i in 0..n {
+                let (a, b) = plan.parts[i]
+                if b <= a { continue }
+                let mid = (a + b) / 2.0
+                let p = ring_spot(plan.o, r + spec.thick + 9.0, mid)
+                let lean = mid.sin()
+                // Beside the ring at its sides, over and under it in the middle.
+                let align: ui.TextAlign = if lean > 0.3 { .Left } else if lean < -0.3 { .Right } else { .Center }
+                let room = if align == .Center { side * 2.0 + 40.0 } else { side }
+                let x = match align { .Left => p.x, .Right => p.x - room, .Center => p.x - room / 2.0 }
+                let words = if node_lit(i, links, n, state.hover) { t.ink() } else { t.ink_muted() }
+                let _ = v.paint_text(nodes[i].label, ui.PaintText { at: ui.Rect.new(x, p.y - small.h / 2.0 - mid.cos() * small.h / 2.0 * (if align == .Center { 1.0 } else { 0.0 }), room, small.h), color: words, font: ui.Font.aligned(small.size, small.face, align) })
+            }
+        }
+        if none { raktui.words(mut v, t, "none", t.say(spec.empty), raktui.WordsSpec { size: .Sm, ink: .Muted }) }
+        plot_ring(mut v, t, id, w, h)
+        if state.hover is .Some(i) && i < n + links.len() {
+            let at = match link_part(n, i) {
+                .Node(k) => ring_spot(plan.o, r, (plan.parts[k].0 + plan.parts[k].1) / 2.0)
+                .Link(k) => plan.path((plan.from[k].0 + plan.from[k].1) / 2.0, (plan.to[k].0 + plan.to[k].1) / 2.0).at(0.5)
+            }
+            links_tip(mut v, t, nodes, links, i, at, w, spec)
+        }
+        v.end(move plot)
+        let thick = spec.thick
+        marks_input(mut v, n + links.len(), state.hover, { x, y => chord_hit(plan, links, thick, x.to_f32(), y.to_f32()) }) { e => send(e) }
+    }
+}
