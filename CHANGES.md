@@ -13,6 +13,11 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 **New**
 
+- `flow_chart` (a Sankey diagram) and `chord_chart`: what goes from many to many, from the same `LinkNode`s and `NodeLink`s.
+- `ChartSeries.hatch` gives an area of `area_chart` a pattern besides its colour. `raktui.hatch` fills any area between two lines.
+- `raktui.band` and `raktui.ring_band` make bands that bend, for `View.tris`; `BandPath` is the curve they follow.
+- `scene`: a plane that the reader pulls about and zooms, with what the app puts on it. `placed` puts a box at a place of the box around it, also one that
+  stands out at its left or its top.
 - `raktui.code_editor` proposes what can come next. The app gives `CodeSpec.proposals`, a `CodeProposal` each with a label, a detail, an icon and
   what it puts there, and best only while `CodeState.asks()`. The list opens at the caret as a word is typed, after a name's dot and for Control and
   Space, best match first; the arrows, Enter, Tab, Escape and the pointer are its own while it is open. `CodeState.word()` says the word before
