@@ -1,7 +1,7 @@
 /// A table sorts, ticks, folds, turns its pages and is edited cell by cell; the bar over it narrows what it shows.
 namespace raktui.tables_tests
 
-enum Msg { Got { ev: raktui.TableEvent } }
+enum Msg { Got { ev: raktui.TableEvent }, Under { col: u64 } }
 
 struct Page {
     t: raktui.Theme
@@ -13,6 +13,8 @@ struct Page {
     wide: f32 = 900.0
     /// Says for the lead that there is none.
     nobody: bool = false
+    /// Columns whose head was pressed under its label.
+    under: Vec<u64> = []
 }
 
 fn columns() -> Vec<raktui.TableColumn> {
@@ -29,7 +31,9 @@ fn draw(s: Page, mut v: ui.View<Msg>) {
     // The outermost box is as large as the window whatever it says, and what the page leaves of it is padding.
     let pad = if s.room > 0.0 { ui.Insets { left: 20.0, top: 20.0, right: 1020.0 - s.wide, bottom: 920.0 - s.room } } else { ui.Insets.all(20.0) }
     v.col("page", ui.Box { w: .Fixed { pt: 900.0 }, h: if s.room > 0.0 { .Fill } else { .Hug }, pad }) { v =>
-        raktui.data_table(mut v, s.t, "it", columns(), s.state, s.spec, { row, col => if s.nobody && col == 2 { .Quiet("Nobody") } else { .Text(value(s, row, col)) } }, { move ev => .Got { ev: move ev } }) { _v, move _piece => }
+        raktui.data_table(mut v, s.t, "it", columns(), s.state, s.spec, { row, col => if s.nobody && col == 2 { .Quiet("Nobody") } else { .Text(value(s, row, col)) } }, { move ev => .Got { ev: move ev } }) { v, move piece =>
+            if piece is .Head { col } { v.row("chart", ui.Box { h: .Fixed { pt: 20.0 } }) { v => v.on_click(.Under { col }) } }
+        }
         raktui.button(mut v, s.t, "after", "After", raktui.ButtonSpec {}, .Got { ev: .LetGo })
     }
 }
@@ -41,6 +45,7 @@ fn Page.arrange(mut s: Page) {
 
 fn on(mut s: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match move msg {
+        .Under { col } => s.under.push(col)
         .Got { ev } => { if s.state.take(columns(), s.spec, move ev) is .Edit { row, col, said } && col == 1 { s.names[row] = move said } }
     }
     s.arrange()
@@ -486,5 +491,36 @@ test "a cell that has nothing says so, and is edited from nothing" {
         b.settle()
         let got = raktui.table_edit(columns(), 0, 2, grid(), b.page.state) { _, col => if col == 2 { .Quiet("Nobody") } else { .Text("x") } }
         assert got is .Some(.Edit { said, .. }) && said == ""
+    }
+}
+
+test "what an app draws under the labels of a head is as wide as the column, and is pressed without sorting" {
+    provide { std.sys.Host } {
+        let b = bench(3, raktui.TableSpec { head_room: 30.0 })?
+        let head = b.w.rect_of(grid().child("all").child("head")) ?? ui.Rect.zero()
+        let chart = b.w.rect_of(grid().child("all").child("head").child("cell").index(1).child("in").child("own").child("chart")) ?? ui.Rect.zero()
+        let row = b.w.rect_of(grid().child("all").child("row").index(0)) ?? ui.Rect.zero()
+        assert chart.h == 20.0 && chart.w > 100.0
+        assert chart.y > head.y + 20.0 && chart.y + chart.h <= row.y
+        b.w.input_with(mut b.page, .Down { x: chart.x + 9.0, y: chart.y + 9.0 }, draw, on)
+        b.w.input_with(mut b.page, .Up { x: chart.x + 9.0, y: chart.y + 9.0 }, draw, on)
+        b.settle()
+        assert b.page.under == [1] && b.page.state.sort is .None
+    }
+}
+
+test "a cell that changed is lit, and goes out once it is not named" {
+    provide { std.sys.Host } {
+        let b = bench(3, raktui.TableSpec { lights: true })?
+        let at = grid().child("all").child("row").index(1).child("cell").index(1).child("in").child("lit-bg")
+        assert b.w.rect_of(at) is .None
+        b.page.spec.lit = [(1, 1)]
+        b.w.invalidate()
+        b.settle()
+        assert b.w.rect_of(at) is .Some(_)
+        b.page.spec.lit = []
+        b.w.invalidate()
+        b.settle()
+        assert b.w.rect_of(at) is .None
     }
 }

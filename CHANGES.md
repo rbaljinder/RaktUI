@@ -8,7 +8,7 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 **Something else to write**
 
-- An app that matches on a `raktui.TableCell` has one more case: `.Quiet(said)`. Few do.
+- An app that matches on a `raktui.TableCell` or a `raktui.TablePiece` has one more case of each: `.Quiet(said)`, and `.Head { col }` where it asks for it.
 - Nothing else. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
   showed `mod+k`. Any other text, such as `⌘K` or `/`, stays as it is.
 
@@ -47,6 +47,9 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - A `data_table` whose state was never arranged says that, and no longer "No matching records".
 - `TableSpec.hugs`: columns as wide as what is in them, long words too where there is room, with the room they leave empty at the end, where a few short columns were spread over a wide window.
 - `TableCell.Quiet(said)`: words for a cell that has nothing, such as `NULL`, in the quieter ink. They are not what is edited.
+- `TableSpec.head_room` and `TablePiece.Head { col }`: room under the labels of a table's head that the app draws, such as how a column's values are spread. `TableColumn.least` is
+  the width a column has at least.
+- `TableSpec.lights` and `lit`: cells that have just changed light up, and go out slowly.
 - `raktui.pager`: a way through rows whose pages nobody has counted, as a database gives them: to the start, a step back, a step on, and to the end if there is one.
 - Icons: `CARET_LINE_LEFT`, `CARET_LINE_RIGHT` and `MOON`.
 

@@ -19,12 +19,17 @@ pub enum TableCell {
 pub enum TablePiece {
     Tools
     Cell { row: u64, col: u64 }
+    /// What stands under the label of a column, in a table with `TableSpec.head_room`.
+    Head { col: u64 }
     /// What an open row shows under itself.
     Extra { row: u64 }
 }
 
 /// A cell with no width of its own is no wider than this, its padding included, unless it ends its column.
 const TABLE_CELL_MOST: f32 = 224.0
+
+/// A cell that changed is lit at once, and goes out within about a second.
+const TABLE_LIT: motion.Token = motion.Token { enter: motion.Spring { duration: 0.06, bounce: 0.0 }, exit: motion.Spring { duration: 0.9, bounce: 0.0 } }
 
 /// How many rows are measured to tell how wide a column is.
 const TABLE_SAMPLE: u64 = 60
@@ -152,7 +157,7 @@ fn table_geo<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, columns: V
         }
         let whole = most
         if col.align != .Right && most > TABLE_CELL_MOST { most = TABLE_CELL_MOST }
-        let head = table_head_width(mut v, t, columns, state, spec, c)
+        let head = std.num.max<f32>(table_head_width(mut v, t, columns, state, spec, c), col.least)
         if head > most { most = head }
         cut.push(ui.nonneg_f32(whole - most))
         let fits = state.fits(c)
@@ -329,13 +334,14 @@ fn table_label_off(t: raktui.Theme, of: raktui.PartId) -> f32 {
 
 fn table_head<Msg: std.Storable>(
     mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, g: TableGeo, mut spot: ui.Id, send: |move TableEvent| -> Msg,
+    own: |mut ui.View<Msg>, move TablePiece| -> (),
 ) {
     let head = t.part(raktui.parts.tables.HEAD)
     let p = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix()))
     let from = (t.place_of(v.scope_id().child("head")) ?? ui.Rect.zero()).x
-    v.stack("head", ui.Box { style: v.style(ui.Style { bg: head.bg, clip_children: true }), h: .Fixed { pt: p.h } }) { v =>
+    v.stack("head", ui.Box { style: v.style(ui.Style { bg: head.bg, clip_children: true }), h: .Fixed { pt: p.h + spec.head_room } }) { v =>
         let stay: Option<ui.Color> = if t.part(raktui.parts.tables.TH_ACTS_COMFORTABLE).bg is .Some(c) { .Some(c) } else { head.bg }
-        table_run(mut v, t, columns, g, stay, ui.Insets.zero(), { v => table_head_lead(mut v, t, state, g, send) }, { v, i => table_head_cell(mut v, t, columns, state, spec, g, i, from, mut spot, send) }, { _v => })
+        table_run(mut v, t, columns, g, stay, ui.Insets.zero(), { v => table_head_lead(mut v, t, state, g, send) }, { v, i => table_head_cell(mut v, t, columns, state, spec, g, i, from, mut spot, send, own) }, { _v => })
         table_head_rules(mut v, head)
         for i in 0..g.cols.len() { table_edge(mut v, t, g.cols[i], i, g.at(columns, i), g.w[i], from, g, state.grip, send) }
         if state.carry is .Some(c) { table_carried(mut v, t, columns, spec, g, c) }
@@ -384,6 +390,7 @@ fn table_tick_all<Msg: std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, touch
 
 fn table_head_cell<Msg: std.Storable>(
     mut v: ui.View<Msg>, t: raktui.Theme, columns: Vec<TableColumn>, state: TableState, spec: TableSpec, g: TableGeo, i: u64, from: f32, mut spot: ui.Id, send: |move TableEvent| -> Msg,
+    own: |mut ui.View<Msg>, move TablePiece| -> (),
 ) {
     let col = g.cols[i]
     let c = columns[col]
@@ -394,7 +401,7 @@ fn table_head_cell<Msg: std.Storable>(
     let right = c.align == .Right
     let sort = t.part(raktui.parts.tables.SORT).insets()
     let pad = ui.Insets { left: p.pad.left - (if c.sortable && !right { sort.left } else { 0.0 }), top: 0.0, right: p.pad.right - (if c.sortable && right { sort.right } else { 0.0 }), bottom: 0.0 }
-    v.row("line", ui.Box { h: .Fill, align: .Center, justify: table_justify(c.align), gap: t.part(raktui.parts.tables.TH_LINE).gap, pad }) { v =>
+    v.row("line", ui.Box { h: if spec.head_room > 0.0 { .Fixed { pt: p.h } } else { .Fill }, align: .Center, justify: table_justify(c.align), gap: t.part(raktui.parts.tables.TH_LINE).gap, pad }) { v =>
         for k in 0..2 {
             if (k == 0) != right {
                 if c.sortable { table_sort(mut v, t, touch, columns, col, table_sorts(state, col), state, g, from, send) } else {
@@ -418,6 +425,7 @@ fn table_head_cell<Msg: std.Storable>(
     v.on_input { move e => table_reply(e.kind is .Move, table_head_held(e, touch, id, .LetGo, columns, col, state, g, from), send) }
     raktui.tab_skip(mut v)
     if touch.lit && !c.sortable { table_lit(mut v, t) }
+    if spec.head_room > 0.0 { v.col("own", ui.Box { h: .Fill, pad: ui.Insets { left: p.pad.left, top: p.h, right: p.pad.right, bottom: 0.0 } }) { v => own(mut v, .Head { col }) } }
 }
 
 /// The keys stand here: the ring mistri puts on what has the keyboard, inside the cell.
@@ -767,6 +775,14 @@ fn table_cell<Msg: std.Storable>(
         let wash = v.style(ui.Style { bg: .Some(t.accent().with_alpha(0.12)) })
         v.rect("rng-bg", ui.Box { style: wash, w: .Fill, h: .Fill })
         v.decorative()
+    }
+    if spec.lights {
+        let on = spec.lit.any { at => at.0 == row && at.1 == col }
+        let at = v.spring("lit", if on { 1.0 } else { 0.0 }, TABLE_LIT)
+        if at > 0.01 {
+            v.rect("lit-bg", ui.Box { style: v.style(ui.Style { bg: .Some(t.accent().with_alpha(0.26 * at)) }), w: .Fill, h: .Fill })
+            v.decorative()
+        }
     }
     let cell_id = v.scope_id()
     let overflow_text: Option<str> = if !c.editable && (said is .Text(words) | .Quiet(words)) && words.len() > 0 {
@@ -1419,7 +1435,7 @@ struct TableSight { off: i64 = 0, view: i64 = 0 }
 fn table_sight(t: raktui.Theme, state: TableState, spec: TableSpec, home: ui.Id, grouped_head: bool) -> TableSight {
     if !spec.fills { return if state.list.len() > 0 { TableSight { off: state.list[0].offset(), view: state.list[0].view } } else { TableSight {} } }
     let d = spec.density.ix()
-    let kept = t.part(raktui.parts.tables.TH_COMPACT.plus(d)).h + (if grouped_head { TABLE_GROUP_HEAD_H } else { 0.0 }) + (if spec.summary.len() > 0 { t.part(raktui.parts.tables.TR_COMPACT.plus(d)).h } else { 0.0 })
+    let kept = t.part(raktui.parts.tables.TH_COMPACT.plus(d)).h + spec.head_room + (if grouped_head { TABLE_GROUP_HEAD_H } else { 0.0 }) + (if spec.summary.len() > 0 { t.part(raktui.parts.tables.TR_COMPACT.plus(d)).h } else { 0.0 })
     let view = ui.engine.units(match t.size_of(home) { .Some(s) => std.num.max<f32>(s.1 - kept, 1.0), .None => table_guess(t, spec) })
     if state.list.len() == 0 { return TableSight { view } }
     let most = std.num.max(state.list[0].rows.total() - view, 0)
@@ -1455,14 +1471,14 @@ fn table_grid<Msg: std.Storable>(
     }
     // A look at one state of the controls is not one at the table's keys.
     if t.live.pose is .None && t.live.focus == home { g.lit = .Some(here) }
-    let head_h = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix())).h + (if grouped_head { TABLE_GROUP_HEAD_H } else { 0.0 })
+    let head_h = t.part(raktui.parts.tables.TH_COMPACT.plus(spec.density.ix())).h + spec.head_room + (if grouped_head { TABLE_GROUP_HEAD_H } else { 0.0 })
     let high = table_high(spec)
     let outer = v.open_stack("grid", ui.Box { h: high })
     v.on_click(send(.LetGo))
     v.describe(0u8, table_told(t, columns, state, spec, here, cell))
     v.col("all", ui.Box { h: high }) { v =>
         if grouped_head { table_group_header(mut v, t, columns, g) }
-        table_head(mut v, t, columns, state, spec, g, mut spot, send)
+        table_head(mut v, t, columns, state, spec, g, mut spot, send, own)
         if state.lines.len() == 0 && spec.loading { v.col("rows", ui.Box { style: v.style(ui.Style { clip_children: spec.fills }), h: high }) { v => table_waiting(mut v, t, columns, spec, g) } }
         else if state.lines.len() == 0 { v.col("rows", ui.Box { h: high }) { v => table_none(mut v, t, state, spec) } }
         else if state.list.len() > 0 {
