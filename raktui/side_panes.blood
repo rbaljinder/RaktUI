@@ -30,7 +30,7 @@ pub struct SidePane {
     pub shut: bool = false
     /// After the page, where the others are before it.
     pub after: bool = false
-    from: Option<f32> = .None
+    from: Option<(f32, f32, bool)> = .None
 }
 
 /// A pane that is usually so wide, and may be from `least` to `most`.
@@ -40,22 +40,39 @@ pub fn SidePane.new(name: str, width: f32, least: f32, most: f32) -> SidePane { 
 pub fn SidePane.now(p: SidePane) -> f32 { if p.shut { p.shut_to } else { p.width } }
 
 pub fn SidePane.take(mut p: SidePane, act: SidePaneAct) {
+    let shut_to = ui.nonneg_f32(p.shut_to)
+    let least = std.f32.max(ui.nonneg_f32(p.least), shut_to)
+    let most = std.f32.max(p.most, least)
     match act {
         .Drag(by) => {
-            let from = p.from ?? p.now()
-            p.from = .Some(from)
-            p.shut = from + by < (p.least + p.shut_to) / 2.0
-            if !p.shut { p.width = std.f32.clamp(from + by, p.least, p.most).round() }
+            let from = match p.from {
+                .Some(s) => s.0
+                .None => {
+                    let at = ui.nonneg_f32(p.now())
+                    p.from = .Some((at, p.width, p.shut))
+                    at
+                }
+            }
+            p.shut = from + by < (least + shut_to) / 2.0
+            if !p.shut { p.width = std.f32.clamp(from + by, least, most).round() }
         }
         .Drop { kept } => {
-            if !kept && p.from is .Some(w) { if w == p.shut_to { p.shut = true } else { p.shut = false; p.width = w } }
+            if !kept && p.from is .Some(s) {
+                p.width = s.1
+                p.shut = s.2
+            }
             p.from = .None
         }
         .Step(by) => {
-            if p.shut { if by > 0.0 { p.shut = false } } else if p.width + by < p.least { if p.width > p.least { p.width = p.least } else { p.shut = true } } else { p.width = std.f32.min(p.width + by, p.most) }
+            p.from = .None
+            if p.shut { if by > 0.0 { p.shut = false } } else if p.width + by < least { if p.width > least { p.width = least } else { p.shut = true } } else { p.width = std.f32.clamp(p.width + by, least, most) }
         }
-        .Turn => p.shut = !p.shut
+        .Turn => {
+            p.from = .None
+            p.shut = !p.shut
+        }
         .Reset => {
+            p.from = .None
             p.shut = false
             p.width = p.usual
         }
@@ -64,12 +81,15 @@ pub fn SidePane.take(mut p: SidePane, act: SidePaneAct) {
 
 /// How wide each is drawn in `room`: the page has its share first, and then the panes in their order. One with no room for its least is shut.
 pub fn side_widths(panes: [SidePane], room: f32, page_least: f32) -> Vec<f32> {
-    let left = ui.nonneg_f32(room - page_least)
-    for p in panes { left = ui.nonneg_f32(left - p.shut_to) }
+    let left = ui.nonneg_f32(room - ui.nonneg_f32(page_least))
+    for p in panes { left = ui.nonneg_f32(left - ui.nonneg_f32(p.shut_to)) }
     let out: Vec<f32> = []
     for p in panes {
-        let w = if p.shut { p.shut_to } else if p.width - p.shut_to <= left { p.width } else if p.least - p.shut_to <= left { p.shut_to + left } else { p.shut_to }
-        left = ui.nonneg_f32(left - (w - p.shut_to))
+        let shut_to = ui.nonneg_f32(p.shut_to)
+        let least = std.f32.max(ui.nonneg_f32(p.least), shut_to)
+        let width = std.f32.max(ui.nonneg_f32(p.width), shut_to)
+        let w = if p.shut { shut_to } else if width - shut_to <= left { width } else if least - shut_to <= left { shut_to + left } else { shut_to }
+        left = ui.nonneg_f32(left - (w - shut_to))
         out.push(w)
     }
     out
@@ -91,7 +111,12 @@ pub fn side_panes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, panes: [S
     let size = t.size_of(v.scope_id().child(key))
     let whole = match size { .Some(s) => s.0, .None => v.width() }
     let line = t.part(raktui.parts.layout.PANES_BAR).w
-    let to = side_widths(panes, whole - line * panes.len().to_f32(), spec.page_least)
+    let vis: u64 = 0
+    for p in panes { if p.now() > 0.5 { vis += 1 } }
+    let to = side_widths(panes, whole - line * vis.to_f32(), spec.page_least)
+    let vis2: u64 = 0
+    for w in to { if w > 0.5 { vis2 += 1 } }
+    if vis2 != vis { to = side_widths(panes, whole - line * vis2.to_f32(), spec.page_least) }
     let clip = v.style(ui.Style { clip_children: true })
     let d = v.open_stack(key, ui.Box { style: clip, w: .Fill, h: .Fill })
     let at: Vec<f32> = []
@@ -110,15 +135,19 @@ pub fn side_panes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, panes: [S
     let x: f32 = 0.0
     for i in 0..panes.len() {
         if panes[i].after { continue }
-        x += at[i]
-        side_edge(mut v, t, i, x, line, panes[i], on)
-        if at[i] > 0.5 { x += line }
+        if at[i] > 0.5 {
+            x += at[i]
+            side_edge(mut v, t, i, x, line, panes[i], to[i], on)
+            x += line
+        }
     }
     x = before + ui.nonneg_f32(whole - beside)
     for i in 0..panes.len() {
         if !panes[i].after { continue }
-        side_edge(mut v, t, i, x, line, panes[i], on)
-        x += at[i] + (if at[i] > 0.5 { line } else { 0.0 })
+        if at[i] > 0.5 {
+            side_edge(mut v, t, i, x, line, panes[i], to[i], on)
+            x += at[i] + line
+        }
     }
     v.end(move d)
 }
@@ -139,7 +168,7 @@ fn side_pane<Msg>(mut v: ui.View<Msg>, clip: ui.StyleId, line: f32, i: u64, p: S
 const SIDE_REACH: f32 = 4.0
 
 /// The edge of a pane `x` points from the start, and the strip around it that can be taken hold of.
-fn side_edge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, x: f32, line: f32, p: SidePane, on: |u64, SidePaneAct| -> Msg) {
+fn side_edge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, x: f32, line: f32, p: SidePane, shown: f32, on: |u64, SidePaneAct| -> Msg) {
     let way: f32 = if p.after { -1.0 } else { 1.0 }
     let lead = ui.nonneg_f32(x - SIDE_REACH)
     let reach = x - lead
@@ -155,7 +184,7 @@ fn side_edge<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, i: u64, x: f32, line: f3
             }
         }
         raktui.grab(mut v, .Across)
-        v.describe(0u8, t.say_of("Resize {name}, {width}", [("name", "${p.name}"), ("width", "${p.now().round().to_u64()}")]))
+        v.describe(0u8, t.say_of("Resize {name}, {width}", [("name", "${p.name}"), ("width", "${ui.nonneg_f32(shown).round().to_u64()}")]))
         for k in 0..2 {
             let by = if k == 0 { 10.0 } else { 40.0 }
             v.on_key(.Right, ui.Mods { shift: k == 1 }, on(i, .Step(by * way)))
