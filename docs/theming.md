@@ -236,6 +236,10 @@ and were measured in a browser once; `node tools/extract.mjs --roots --look parl
 area's parts change, its roots are measured again (`--roots --look lumen fields`); `blood test looks` says where. `looks/vein.blood`,
 `looks/ichor.blood`, `looks/brimstone.blood` and the four above are whole looks made this way.
 
+**Letters for words of your own.** A part brings its face along. For words an app draws itself, such as a figure three times the size of any title,
+`t.face("bricolage", 700)` gives the face that is nearest to that family and weight, for `ui.Font.aligned(76.0, face, .Center)`, or `.None` where
+`assets` has none of the family. Ask before the window opens, and again after another look is put on, which brings faces of its own.
+
 ## Make it look like what you have
 
 An app that has controls of its own can move to RaktUI without anybody noticing. `parts` sets every part by name, and `raktui.matches`
