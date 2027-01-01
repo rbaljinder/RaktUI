@@ -1,0 +1,261 @@
+/// What a code editor proposes while somebody types: a list at the caret of what can come next. The app says what there is, because
+/// the editor knows no language; the editor picks what goes with the word before the caret, best first, and puts what is chosen in
+/// the word's place.
+///
+/// Whether the list is wanted is kept in `CodeState.list` and what is in it is worked out as it is drawn. So an app has to ask its
+/// schema only while `CodeState.asks` says so, and a letter typed is answered with the proposals for the text that has it.
+namespace raktui
+
+/// One thing that can come next.
+pub struct CodeProposal {
+    pub label: str = ""
+    /// A softer word at the end of the row, such as a type.
+    pub detail: str = ""
+    /// From `raktui.icons`; empty for none.
+    pub icon: str = ""
+    /// What goes into the text; empty for the label.
+    pub insert: str = ""
+    /// The byte where what it replaces begins, where that is not the word before the caret: the quote before a name with spaces.
+    pub from: Option<u64> = .None
+}
+
+/// The word before the caret and what it stands after, for an app to say what it proposes there.
+@derive(Eq, Show)
+pub struct CodeWord {
+    /// The byte where the word begins; the caret's own where there is none.
+    pub from: u64 = 0
+    /// Letters, digits and `_` up to the caret.
+    pub text: str = ""
+    /// The name before the dot that the word stands after: `d` in `d.na`.
+    pub owner: str = ""
+    /// The line up to the word, its owner and the dot with it.
+    pub before: str = ""
+}
+
+/// The word before the caret, and what it stands after.
+pub fn CodeState.word(s: CodeState) -> CodeWord { draft_word(s.draft) }
+
+fn draft_word(d: raktui.Draft) -> CodeWord {
+    let text = d.text
+    let at = letter_edge(text, d.caret)
+    let from = word_start(text, at)
+    let owner = ""
+    if from > 1 && text.byte(from - 1) == '.' {
+        let end = from - 1
+        if text.byte(end - 1) == '"' {
+            let open = end - 1
+            while open > 0 && text.byte(open - 1) != '"' && text.byte(open - 1) != '\n' { open -= 1 }
+            if open > 0 && text.byte(open - 1) == '"' { owner = text[open..end - 1].clone() }
+        } else { owner = text[word_start(text, end)..end].clone() }
+    }
+    let line = from
+    while line > 0 && text.byte(line - 1) != '\n' { line -= 1 }
+    CodeWord { from, text: text[from..at].clone(), owner, before: text[line..from].clone() }
+}
+
+/// Whether the editor wants to know what it can propose now, for an app to work it out only then.
+pub fn CodeState.asks(s: CodeState) -> bool { s.list.open }
+
+/// `at`, or the edge of a letter before it that is in the text.
+fn letter_edge(text: str, at: u64) -> u64 {
+    let to = if at < text.len() { at } else { text.len() }
+    while !text.is_char_boundary(to) { to -= 1 }
+    to
+}
+
+fn word_start(text: str, at: u64) -> u64 {
+    let from = at
+    while from > 0 && code_part(text.byte(from - 1)) { from -= 1 }
+    from
+}
+
+/// Whether `b` is in a word: a letter or a digit.
+fn code_part(b: u8) -> bool { code_letter(b) || code_digit(b) }
+
+/// A figure is no word that anything could be proposed for.
+fn CodeWord.names(w: CodeWord) -> bool { w.text.len() > 0 && !code_digit(w.text.byte(0)) }
+
+fn CodeWord.owned(w: CodeWord) -> bool { w.owner.len() > 0 && !code_digit(w.owner.byte(0)) }
+
+/// The state once the text or its caret is `d`. The list comes as a word is typed, stays while the caret is in that word, and goes
+/// with everything else: a press elsewhere, a paste, something undone. `proposing` is off where the app proposes nothing.
+fn CodeState.after(s: CodeState, move d: Draft, proposing: bool) -> CodeState {
+    let same = d.text == s.draft.text
+    let over: Option<u64> = if same { s.over } else { .None }
+    if !proposing { return CodeState { draft: move d, over, ..s.clone() } }
+    let still = same && d.caret == s.draft.caret && d.anchor == s.draft.anchor && d.marked == s.draft.marked
+    let w = draft_word(d)
+    let away: Option<u64> = if s.away == .Some(w.from) && (w.names() || w.owned()) { s.away } else { .None }
+    let open = if still { s.list.open && d.top == s.draft.top }
+        else if d.anchor != d.caret || d.marked.len() > 0 || away is .Some(_) { false }
+        else if !same && d.past.run == .Typing { w.names() || (w.text.len() == 0 && w.owned()) }
+        else if same || d.past.run == .Back { s.list.open && draft_word(s.draft).from == w.from && (w.names() || w.owned()) }
+        else { false }
+    let list = if !open { s.list.shut() } else if same { s.list.clone() } else { ListState { lit: .None, top: 0.0, ..s.list.lighting(.None) } }
+    CodeState { draft: move d, list: move list, away, over, ..s.clone() }
+}
+
+/// The proposals that go with the word, best first, and the one the keyboard is on.
+struct CodeOffers { ixs: Vec<u64> = [], lit: Option<u64> = .None, word: str = "", from: u64 = 0 }
+
+/// The most the list holds: whoever does not see it among so many types on.
+const OFFERS: u64 = 100
+
+fn CodeState.offers(s: CodeState, spec: CodeSpec) -> CodeOffers {
+    let .Some(all) = spec.proposals else { return CodeOffers {} }
+    let d = s.draft
+    if !s.list.open || spec.read_only || spec.disabled || d.anchor != d.caret || d.marked.len() > 0 { return CodeOffers {} }
+    let w = draft_word(d)
+    let found: Vec<(f32, u64)> = []
+    let whole = false
+    for i in 0..all.len() {
+        if all[i].words().len() == 0 { continue }
+        let word = d.text[all[i].starts(d.text, w)..w.from + w.text.len()]
+        let score = code_score(all[i].label, word)
+        let own = if all[i].insert.len() > 0 { code_score(all[i].insert, word) } else { 0.0 }
+        if own > score { score = own }
+        if score <= 0.0 { continue }
+        if word.len() > 0 && all[i].words().lower() == word.lower() { whole = true }
+        found.push((score, i))
+    }
+    // A word that is whole as it stands needs no list but of those that go on with it.
+    if whole {
+        found = [f for f in found if all[f.1].goes_on(d.text, w)]
+        if found.len() == 1 { return CodeOffers {} }
+    }
+    found.sort_by { a, b => if a.0 == b.0 { a.1.cmp(b.1) } else if a.0 > b.0 { .Less } else { .Greater } }
+    let ixs: Vec<u64> = []
+    for f in found { if ixs.len() < OFFERS { ixs.push(f.1) } }
+    // Enter takes the first only where that goes on with the word: after a whole word, or one that is merely somewhere in what is
+    // listed, it is a new line until the arrows say otherwise.
+    let on = !whole && ixs.len() > 0 && all[ixs[0]].goes_on(d.text, w)
+    let lit: Option<u64> = match s.list.lit { .Some(n) if n < ixs.len() => .Some(n), _ => if on { .Some(0) } else { .None } }
+    CodeOffers { ixs: move ixs, lit, word: w.text.clone(), from: w.from }
+}
+
+/// What a proposal puts into the text.
+fn CodeProposal.words(p: CodeProposal) -> view str { if p.insert.len() > 0 { p.insert } else { p.label } }
+
+/// The byte where what `p` replaces begins.
+fn CodeProposal.starts(p: CodeProposal, text: str, w: CodeWord) -> u64 {
+    match p.from { .Some(at) if at < w.from && text.is_char_boundary(at) => at, _ => w.from }
+}
+
+/// Whether the letters before the caret are the first of `p`, or of its name after a dot.
+fn CodeProposal.goes_on(p: CodeProposal, text: str, w: CodeWord) -> bool {
+    let word = text[p.starts(text, w)..w.from + w.text.len()].lower()
+    for said in [p.label.lower(), p.insert.lower()] { if said.starts_with(word) || said.contains(".$word") { return true } }
+    false
+}
+
+/// How well `word` names `label`, 0 for not at all. What begins with it comes first, in the app's own order, and what it is the whole of
+/// before those. Letters apart from each other count only from the start of a word on, or a
+/// short word would find nearly everything.
+fn code_score(label: str, word: str) -> f32 {
+    let score = fuzzy_score(label, word)
+    if score <= 0.0 || word.len() == 0 { return score }
+    if label.lower().starts_with(word.lower()) { return if label.len() == word.len() { 3.0 } else { 2.0 } }
+    let hits = match_hits(label, word)
+    if hits.len() > 1 && !match_word_start(label, hits[0].start) { 0.0 } else { score }
+}
+
+/// The state once the `nth` offer is taken: it stands where the word was, and is undone in one step.
+fn CodeState.take(s: CodeState, spec: CodeSpec, offers: CodeOffers, nth: u64) -> CodeState {
+    let .Some(all) = spec.proposals else { return s.clone() }
+    let text = s.draft.text
+    let p = all[offers.ixs[nth]]
+    let words = p.words().to_owned()
+    let from = p.starts(text, CodeWord { from: offers.from })
+    let to = offers.from + offers.word.len()
+    if to > from {
+        // The caret was in the word: what is left of it goes too, and a sign after it that the proposal brings itself.
+        while to < text.len() && code_part(text.byte(to)) { to += 1 }
+        let last = words.byte(words.len() - 1)
+        if to < text.len() && text.byte(to) == last && !code_part(last) { to += 1 }
+    }
+    // After a name that ends in a dot comes what is in it.
+    let on = words.ends_with(".")
+    CodeState { draft: s.draft.splice(from, to, words, .Once, 0), list: if on { s.list.lighting(.None) } else { s.list.shut() }, away: .None, left: false, over: .None, ..s.clone() }
+}
+
+/// The open list's answer to a key, before the text has it; none when the key is the text's.
+fn CodeState.picks(s: CodeState, spec: CodeSpec, offers: CodeOffers, e: ui.InputEvent) -> Option<CodeState> {
+    let .Key { key, repeat: _ } = e.kind else { return .None }
+    if offers.ixs.len() == 0 || e.mods.shift || e.mods.cmd || e.mods.ctrl || e.mods.opt { return .None }
+    let order: Vec<u64> = [n for n in 0..offers.ixs.len()]
+    match key {
+        .Down | .Up => .Some(CodeState { list: s.list.lighting(list_next(order, offers.lit, key == .Up)), ..s.clone() })
+        .PageDown | .PageUp => .Some(CodeState { list: s.list.lighting(list_page(order, offers.lit, key == .PageUp)), ..s.clone() })
+        .Enter => if offers.lit is .Some(n) { .Some(s.take(spec, offers, n)) } else { .None }
+        .Tab => .Some(s.take(spec, offers, offers.lit ?? 0))
+        .Escape => .Some(CodeState { list: s.list.shut(), away: .Some(offers.from), ..s.clone() })
+        _ => .None
+    }
+}
+
+/// The width of the list, and the height at which it scrolls.
+const OFFER_MIN_W: f32 = 220.0
+const OFFER_MAX_W: f32 = 440.0
+const OFFER_TALL: f32 = 264.0
+const OFFER_ICON: f32 = 14.0
+
+/// The list, under the word at `at` in the window. A press outside it and the text `hole` closes it.
+fn code_offers(mut v: ui.View<CodeState>, t: raktui.Theme, state: CodeState, spec: CodeSpec, offers: CodeOffers, at: ui.Rect, hole: ui.Id, letters: raktui.Part) {
+    let .Some(all) = spec.proposals else { return }
+    let p = t.part(raktui.parts.pickers.NOTE_PANEL)
+    let list = t.part(raktui.parts.pickers.NOTE_LIST)
+    let item = t.part(raktui.parts.pickers.NOTE_ITEM)
+    let small = t.text(.Xs)
+    let gap = t.space(.S2)
+    let pieces: Vec<ListPiece> = [ListPiece { label: all[ix].label.clone(), h: item.h } for ix in offers.ixs]
+    let plan = list_plan(pieces, ListMeasure { gap: list.row_gap, before: list.insets().top, after: list.insets().bottom })
+    v.scope("proposals", { move a: Picked =>
+        if a.pick is .Option { ix } { return state.take(spec, offers, ix) }
+        CodeState { list: a.state.clone(), away: if a.state.open { .None } else { .Some(offers.from) }, ..state.clone() }
+    }) { v =>
+        let now = list_settled(t, list_window(v, "list").child("rows"), plan, state.list, offers.lit)
+        let l = list_layer_at(mut v, t, "list", at, hole, raktui.AnchorSpec { gap: 4.0 }, now) { move a => a }
+        let sides = item.insets().left + item.insets().right + list.insets().left + list.insets().right
+        let wide = OFFER_MIN_W
+        let icons = false
+        // The bar is over the end of the rows where the list scrolls.
+        let bar: f32 = if plan.tall > OFFER_TALL { 6.0 } else { 0.0 }
+        for ix in offers.ixs {
+            let o = all[ix]
+            if o.icon.len() > 0 { icons = true }
+            let w = sides + OFFER_ICON + gap + v.measure_text(o.label, letters.font()) + (if o.detail.len() > 0 { gap * 2.0 + v.measure_text(o.detail, small.font()) } else { 0.0 }) + 8.0 + bar
+            if w > wide { wide = w.ceil() }
+        }
+        let wide = std.num.min<f32>(std.num.min<f32>(wide, OFFER_MAX_W), l.room.max_w)
+        let panel = raktui.open(mut v, t, "box", p, .Col, ui.Box { w: .Fixed { pt: wide }, h: .Hug, max_h: l.room.max_h }, raktui.Wear { clip: true })
+        v.describe(0u8, t.say("Proposals"))
+        raktui.stands_as(mut v, .ListBox)
+        let left = l.room.max_h - p.insets().top - p.insets().bottom
+        let rows = list_rows(mut v, "rows", plan, if left < OFFER_TALL { left } else { OFFER_TALL }, list.insets().left, now)
+        for i in 0..plan.rows.len() {
+            let n = plan.rows[i].ix
+            let o = all[offers.ixs[n]]
+            let place = list_place(mut v, plan, i)
+            let lit = offers.lit == .Some(n)
+            let q = t.part(if lit { raktui.parts.pickers.NOTE_ITEM_LIT } else { raktui.parts.pickers.NOTE_ITEM })
+            let said = if o.detail.len() > 0 { "${o.label}, ${o.detail}" } else { o.label.clone() }
+            list_row(mut v, t, q, item.h, said, lit, .Some(Picked { state: now.shut(), pick: .Option { ix: n } })) { v =>
+                v.row("in", ui.Box { w: .Fill, h: .Fill, align: .Center, gap, pad: ui.Insets { left: 0.0, top: 0.0, right: bar, bottom: 0.0 } }) { v =>
+                    if o.icon.len() > 0 { raktui.icon(mut v, "icon", o.icon, OFFER_ICON, if lit { q.fg } else { t.ink_muted() }) }
+                    else if icons { v.rect("icon", ui.Box { w: .Fixed { pt: OFFER_ICON }, h: .Fixed { pt: 0.0 } }) }
+                    let words = raktui.Part { fg: q.fg, ..letters.clone() }
+                    let hits = if offers.word.len() > 0 { match_hits(o.label, offers.word) } else { [] }
+                    v.row("label", ui.Box { w: .Fill, h: .Hug }) { v => list_marked(mut v, "words", words, offer_mark(t, words, lit), o.label, hits) }
+                    if o.detail.len() > 0 { raktui.text_in(mut v, "detail", small, o.detail, .Hug, if lit { q.fg } else { t.ink_muted() }) }
+                }
+            }
+            list_place_close(mut v, move place, rows, plan, i, true, now) { move a => a }
+        }
+        list_rows_close(mut v, t, move rows)
+        raktui.close(mut v, move panel, p, raktui.Wear { clip: true })
+        list_layer_close(mut v, move l)
+    }
+}
+
+/// The letters of a proposal that were typed: in the accent, but not on the row that is lit, whose ground may be that itself.
+fn offer_mark(t: raktui.Theme, words: raktui.Part, lit: bool) -> raktui.Part { raktui.Part { fg: if lit { words.fg } else { t.accent_ink() }, face: words.face } }

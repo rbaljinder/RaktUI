@@ -1,0 +1,150 @@
+/// What is proposed in SQL: `raktui/code_sql.blood`. A `|` in a text is where the caret is.
+namespace raktui.code_sql_tests
+
+fn schema() -> Vec<raktui.SqlTable> {
+    [
+        raktui.SqlTable { name: "drives", columns: [raktui.SqlColumn { name: "id", kind: "bigint" }, raktui.SqlColumn { name: "place", kind: "text" }, raktui.SqlColumn { name: "day", kind: "date" }] }
+        raktui.SqlTable { name: "gifts", columns: [raktui.SqlColumn { name: "id", kind: "bigint" }, raktui.SqlColumn { name: "drive_id", kind: "bigint" }, raktui.SqlColumn { name: "Blood Group", kind: "text" }] }
+        raktui.SqlTable { name: "Order Items", columns: [raktui.SqlColumn { name: "order", kind: "integer" }] }
+        raktui.SqlTable { name: "log", schema: "audit", columns: [raktui.SqlColumn { name: "said", kind: "text" }] }
+    ]
+}
+
+fn cut(marked: str) -> (str, u64) {
+    let at = std.text.find_from(marked, "|", 0) catch { _ => marked.len() }
+    ("${marked[0..at]}${if at < marked.len() { marked[at + 1..marked.len()] } else { "" }}", at)
+}
+
+fn got(marked: str) -> Vec<raktui.CodeProposal> {
+    let (text, at) = cut(marked)
+    raktui.sql_proposals(text, at, schema())
+}
+
+/// The labels of the tables and the columns proposed.
+fn names(marked: str) -> str {
+    let out: Vec<str> = [o.label.clone() for o in got(marked) if o.icon == raktui.icons.TABLE || o.icon == raktui.icons.COLUMNS]
+    std.text.join(out, " ")
+}
+
+fn has(marked: str, label: str) -> bool { got(marked).any({ o => o.label == label }) }
+
+fn puts(marked: str, label: str) -> str {
+    for o in got(marked) { if o.label == label { return if o.insert.len() > 0 { o.insert.clone() } else { o.label.clone() } } }
+    "nothing"
+}
+
+/// What of the text stands in the statement at the caret.
+fn stated(marked: str) -> str {
+    let (text, at) = cut(marked)
+    let (from, to) = raktui.statement_at(text, at)
+    text[from..to].clone()
+}
+
+const TABLES: str = "drives gifts Order Items audit.log"
+
+test "tables come where a statement names one" {
+    let wrong: Vec<str> = []
+    for s in ["SELECT * FROM |", "select * from dr|", "SELECT * FROM drives JOIN |", "SELECT * FROM drives d LEFT JOIN g|", "SELECT * FROM drives, |", "INSERT INTO |", "UPDATE |", "ALTER TABLE |", "DROP TABLE IF EXISTS |", "TRUNCATE |"
+        "DELETE FROM drives USING |", "SELECT * FROM (SELECT * FROM |) x", "DELETE FROM ONLY |", "CREATE INDEX ON |", "CREATE TABLE a (b bigint REFERENCES |", "MERGE INTO |"] {
+        if names(s) != TABLES { wrong.push("$s: ${names(s)}") }
+    }
+    for s in ["CREATE TABLE |", "SELECT * FROM drives FOR UPDATE |", "SELECT extract(year FROM |", "SELECT 1 IS DISTINCT FROM |", "INSERT INTO drives (id) VALUES (1) ON CONFLICT (id) DO UPDATE |"] {
+        if names(s).contains("Order Items") { wrong.push("$s: ${names(s)}") }
+    }
+    assert wrong == Vec<str>.new()
+    assert puts("SELECT * FROM |", "Order Items") == "\"Order Items\"" && puts("SELECT * FROM |", "audit.log") == "audit.log"
+    assert names("SELECT * FROM audit.|") == "log" && names("SELECT * FROM public.|") == "drives gifts Order Items"
+    assert names("WITH busy AS (SELECT 1), idle (n) AS (SELECT 2) SELECT * FROM |") == "busy idle $TABLES"
+}
+
+test "after a name and a dot come the columns of its table" {
+    assert names("SELECT d.| FROM drives d") == "id place day"
+    assert names("SELECT d.pl| FROM drives AS d JOIN gifts g ON true") == "id place day"
+    assert names("SELECT * FROM drives d JOIN gifts g ON g.|") == "id drive_id Blood Group"
+    assert names("SELECT drives.|") == "id place day" && names("SELECT \"Order Items\".|") == "order"
+    assert names("SELECT audit.log.|") == "said" && names("SELECT * FROM public.gifts x WHERE x.|") == "id drive_id Blood Group"
+    assert names("UPDATE drives d SET place = d.|") == "id place day" && names("SELECT nobody.| FROM drives") == ""
+    assert puts("SELECT g.| FROM gifts g", "Blood Group") == "\"Blood Group\"" && puts("SELECT x.| FROM \"Order Items\" x", "order") == "\"order\""
+    // An alias hides a table of its name, and one in brackets is the brackets' own.
+    assert names("SELECT gifts.| FROM drives gifts") == "id place day"
+    assert names("SELECT d.| FROM drives d WHERE EXISTS (SELECT 1 FROM gifts d)") == "id place day"
+    assert names("SELECT 1 FROM drives d WHERE EXISTS (SELECT 1 FROM gifts d WHERE d.|)") == "id drive_id Blood Group"
+}
+
+test "elsewhere it is the columns in sight, functions and words" {
+    assert names("SELECT | FROM drives") == "id place day drives"
+    assert has("SELECT | FROM drives", "count") && has("SELECT | FROM drives", "CASE") && puts("SELECT |", "now") == "now()"
+    assert names("SELECT | FROM drives d JOIN gifts g ON true") == "d.id place day g.id drive_id Blood Group d g"
+    assert names("SELECT id FROM drives WHERE |") == "id place day drives" && names("UPDATE drives SET |") == "id place day"
+    assert names("INSERT INTO gifts (id, |") == "id drive_id Blood Group" && names("INSERT INTO gifts (id) VALUES (1) ON CONFLICT (|") == "id drive_id Blood Group"
+    assert names("CREATE INDEX ON gifts (|") == "id drive_id Blood Group" && names("ALTER TABLE drives DROP COLUMN |") == "id place day" && names("ALTER TABLE drives ADD COLUMN |") == ""
+    assert names("DELETE FROM drives WHERE id = 1 AND |") == "id place day drives" && names("UPDATE drives SET id = |") == "id place day drives"
+    assert names("SELECT id FROM drives ORDER BY |") == "id place day drives"
+    // A table in brackets is not seen outside them.
+    assert names("SELECT | FROM (SELECT * FROM drives) x") == "" && names("SELECT 1 FROM drives WHERE id IN (SELECT | FROM gifts)").contains("drive_id")
+    // Words as they are written.
+    assert has("sel|", "select") && has("SEL|", "SELECT") && has("|", "INSERT INTO") && !has("|", "WHERE")
+    assert has("SELECT id FROM drives wh|", "where") && names("SELECT id FROM drives wh|") == ""
+    // A short name for a table, and one somebody gives.
+    assert got("SELECT id FROM drives d|").len() == 0 && got("SELECT id AS d|").len() == 0
+    assert has("SELECT id::|", "timestamptz") && has("SELECT CAST(id AS t|", "text")
+}
+
+test "nothing comes in a string, a remark or a number" {
+    let wrong: Vec<str> = []
+    for s in ["SELECT 'FROM |", "SELECT 'FROM |' FROM drives", "SELECT 1 -- FROM |", "SELECT 1 -- FROM |\n", "SELECT /* FROM | */ 1", "SELECT /* /* */ | */ 1", "SELECT /* FROM |", "SELECT $$$$ FROM | $$$$", "SELECT $$a$$ FROM $$$$ |", "SELECT 12|", "SELECT E'\\' FROM |'"] {
+        if got(s).len() > 0 { wrong.push(s.clone()) }
+    }
+    assert wrong == Vec<str>.new()
+    assert names("SELECT '''' FROM |") == TABLES && names("SELECT '\\' FROM |") == TABLES && names("SELECT $$1 FROM |") == TABLES
+    assert names("/* a */ SELECT 1 -- b\nFROM |") == TABLES
+}
+
+test "in an open quote there are names alone, and they bring both their quotes" {
+    let all = got("SELECT * FROM \"Ord|")
+    assert all.len() == 4 - 1 && all[0].from == .Some(14) && all[0].insert == "\"drives\"" && all[2].insert == "\"Order Items\""
+    assert puts("SELECT g.\"Blood G|\" FROM gifts g", "Blood Group") == "\"Blood Group\""
+}
+
+test "the statement at the caret ends at its own semicolons" {
+    assert stated("SELECT 1; SEL|ECT 2; SELECT 3") == "SELECT 2" && stated("SELECT 1;| SELECT 2") == "SELECT 1" && stated("SELECT 1; |SELECT 2") == "SELECT 2"
+    assert stated("SELECT ';'; -- a; b\nSELECT \";\" /* ; */, $$x$$ ; $$x$$|;") == "SELECT \";\" /* ; */, $$x$$ ; $$x$$"
+    assert stated("  \n-- first\nSELECT 1 |\n") == "SELECT 1" && stated("SELECT 1;\n|") == "" && stated("|") == "" && stated(";|;") == ""
+    let body = "CREATE FUNCTION f() RETURNS int BEGIN ATOMIC SELECT 1; SELECT CASE WHEN true THEN 2 END; END"
+    assert stated("$body|; SELECT 3") == body && stated("$body; SELE|CT 3") == "SELECT 3"
+    assert stated("BEGIN; UP|DATE drives SET id = 1; COMMIT") == "UPDATE drives SET id = 1"
+    // What is asked about is the caret's statement alone.
+    assert names("SELECT * FROM gifts; SELECT | FROM drives; SELECT * FROM gifts") == "id place day drives"
+    assert raktui.statement_at("SELECT 1", 900) == (0, 8)
+}
+
+test "a name has quotes where it needs them" {
+    assert raktui.sql_name("drives") == "drives" && raktui.sql_name("a_1") == "a_1"
+    for s in ["Drives", "two words", "order", "1st", "", "é"] { assert raktui.sql_name(s) == "\"$s\"" }
+    assert raktui.sql_name("a\"b") == "\"a\"\"b\""
+}
+
+test "PostgreSQL's position becomes a mark under the word" {
+    let text = "SELECT 'é', stage FROM drives"
+    let m = raktui.sql_mark(text, 13, "column \"stage\" does not exist")
+    assert text[m.from..m.to] == "stage" && m.said.len() > 0
+    let two = "SELECT 1; SELECT stage"
+    let n = raktui.sql_mark(two, 8, "", 10)
+    assert two[n.from..n.to] == "stage"
+    assert raktui.sql_mark("SELECT", 99, "").from == 6 && raktui.sql_mark("", 0, "").to == 0
+}
+
+test "no text and no caret trap it" {
+    let texts = ["", ";", "'", "\"", "$$", "$$$$", "$$a", "$$a$$", "--", "-", "/*", "/", "(((", ")))", ".", "..", "a.", ".a", "\"\".", "\"", "E'\\", "é.ü", "SELECT * FROM a.b.c.", "FROM", "ON", "EXISTS", "AS", ",", "SELECT a FROM b,,", "*", "::", "WITH", "WITH a", "cast(", "END END", "CASE ; END", "case when BEGIN ATOMIC case"]
+    for a in texts {
+        for b in texts {
+            let text = "$a$b"
+            for at in 0..text.len() + 2 {
+                let _ = raktui.sql_proposals(text, at, schema())
+                let (from, to) = raktui.statement_at(text, at)
+                let _ = text[from..to]
+                let _ = raktui.sql_mark(text, at, "")
+            }
+        }
+    }
+}
