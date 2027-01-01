@@ -12,6 +12,9 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
   (`docs/toolkit.md`).
 - `v.shape(…)` and `v.shape_within(corners)` say that a control is an ellipse, part of a ring or what lies within corners, and the pointer,
   the right button and the finger go by that and not by its box (`docs/toolkit.md`).
+- A canvas that is given more than its 256 strokes and 128 triangles says so once on the standard error, or in a browser's console, with its key
+  and how many were not drawn. So does a window with more than the 16384 boxes or strokes that Windows draws. `window.left_out()` has them for
+  a test.
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 

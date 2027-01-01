@@ -119,3 +119,12 @@ own, from its corner at the top left, and the angles are those of a canvas's `ar
 press and letting go of it, a drag, the right button and a finger go by the shape; beside it they are on what lies under the box, so the
 slices can share one. Layout, a screen reader and the keyboard have the box. In a browser a link with a shape is opened by it, but the
 browser's own menu and a new tab are for all of its box.
+
+**A canvas that is full** draws the first 256 strokes and 128 triangles of what it is given, and nothing of the rest. The first time that it
+happens, a line on the standard error, or in the browser's console, has the canvas's key and how many were left out. Windows draws 16384
+boxes and as many strokes of one window, and there a window says the same of itself. In a test, `window.left_out()` is what was said so far:
+
+```blood
+let _ = scene.step(app, mut window, ui.OutlineText {})
+assert window.left_out().len() == 0
+```

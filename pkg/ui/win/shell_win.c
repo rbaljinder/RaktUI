@@ -6218,6 +6218,14 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     return ui_win_clipboard_set_utf8(host, text, len) ? 1 : 0;
 }
 
+// RaktUI.
+uint64_t blood_ui_warn(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host;
+    if (!text || len == 0uLL || len > 4096uLL) return 0uLL;
+    fprintf(stderr, "%.*s\n", (int)len, (const char *)text);
+    return 1uLL;
+}
+
 // RaktUI: shell32 is loaded when it is first asked for, as nothing else here needs it.
 uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
     (void)host;

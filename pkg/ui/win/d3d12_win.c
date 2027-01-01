@@ -50,6 +50,7 @@ static const GUID UI_IID_IDXGIFactory6 = {
 #define SWAPCHAIN_MAX_LATENCY 1u
 #define FRAME_LATENCY_WAIT_MS  100u
 #define FENCE_WAIT_TIMEOUT_MS  5000u
+// `WINDOWS_MOST` in window/left_out.blood says how many of these and of strokes there are (RaktUI).
 #define MAX_QUADS          16384u
 #define MAX_GLYPHS         32768u
 #define MAX_CLIPS          16384u

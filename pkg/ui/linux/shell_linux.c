@@ -2807,6 +2807,14 @@ uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t l
     return 0uLL;
 }
 
+// RaktUI.
+uint64_t blood_ui_warn(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host;
+    if (!text || len == 0uLL || len > 4096uLL) return 0uLL;
+    fprintf(stderr, "%.*s\n", (int)len, (const char *)text);
+    return 1uLL;
+}
+
 // RaktUI: `xdg-open` as a process of its own, begun by one that ends at once, so that none is left to wait for.
 uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {
     BORROW_SHELL(s, host);
@@ -3130,6 +3138,10 @@ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
 uint64_t blood_ui_clipboard_write(uint64_t host, const uint8_t *text, uint64_t len) {
     (void)host; (void)text; (void)len;
     errno = ENOSYS;
+    return 0uLL;
+}
+uint64_t blood_ui_warn(uint64_t host, const uint8_t *text, uint64_t len) {
+    (void)host; (void)text; (void)len;
     return 0uLL;
 }
 uint64_t blood_ui_open_address(uint64_t host, const uint8_t *address, uint64_t len) {

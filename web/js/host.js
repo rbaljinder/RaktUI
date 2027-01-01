@@ -211,6 +211,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       setTimeout(() => URL.revokeObjectURL(link.href), 60000)
       return 1n
     },
+    warn(_, at, n) { console.warn(said(at, n)); return 1n },
     open_address(_, at, n) { globalThis.open(said(at, n), '_blank', 'noopener'); return 1n },
     set_ime_cursor(handle, at, n) {
       const d = new DataView(memory.buffer, at >>> 0, 32), win = of(handle), f = o => d.getFloat32(o, true) * win.ui

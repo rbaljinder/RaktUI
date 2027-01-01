@@ -118,6 +118,9 @@ upstream.
   lies within corners. Its route carries the shape (`ui.authority.Outline`), and every pick asks it after the box: hover, press, release,
   drag, the right button and `Scene.finger`. A route without one is a comparison slower. The box is still what is laid out, painted and told
   to a screen reader.
+- **What a frame has no room for is said** (`pkg/ui/window/left_out.blood`, `Window.left_out`): a canvas that got more strokes or triangles than
+  it holds, and on Windows a window of more boxes or strokes than the host draws. Each is a line in the log the first time, through a
+  call of the host's (`WindowHost.warn`): the standard error, or a page's console.
 
 The macOS part is compiled by the checks on GitHub, and the Windows one is compiled there, opened as a window and tested. Windows' prebuilt shaders are made
 again with `win/build-dxil.sh` whenever `win/shaders.hlsl` changes; the script's `--check` says whether they were.
