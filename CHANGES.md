@@ -13,6 +13,8 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 **New**
 
+- `raktui.live.picture`: `raktui.picture` for an app of `raktui.live`, with what it asks for worked on and answered before the first step and after each. A tool with a loop
+  of its own has `Opened.unseen`, `Opened.step` and `Opened.keep`.
 - `Theme.face(family, weight)`: the face for words an app draws itself, such as a large figure, by its family and weight; `Theme.weight_of(face)`.
 - Icons: `GIT_BRANCH`, `GRAPH`, `VECTOR_THREE`, `QUEUE`, `BROADCAST`, `HARD_DRIVES`, `PLAY` and `PAUSE`.
 - A `data_table` whose state was never arranged says that, and no longer "No matching records".
