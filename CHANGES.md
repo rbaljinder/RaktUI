@@ -8,7 +8,8 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 
 **Something else to write**
 
-- Nothing. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
+- An app that matches on a `raktui.TableCell` has one more case: `.Quiet(said)`. Few do.
+- Nothing else. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
   showed `mod+k`. Any other text, such as `⌘K` or `/`, stays as it is.
 
 **New**
@@ -46,6 +47,10 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
   compile, the box is a plain one, `t.material_fault(1)` has what the compiler said, and so has the log. `window.material` is the same for
   a window without `raktui.run` (`docs/toolkit.md`).
 - In `web/app.blood`, `fn opened(mut t: raktui.Theme)` may change the theme, such as to give it pictures and materials. Run `tools/page.py` after that.
+- `TableSpec.hugs`: columns as wide as what is in them, with the room they leave empty at the end, where a few short columns were spread over a wide window.
+- `TableCell.Quiet(said)`: words for a cell that has nothing, such as `NULL`, in the quieter ink. They are not what is edited.
+- `raktui.pager`: a way through rows whose pages nobody has counted, as a database gives them: to the start, a step back, a step on, and to the end if there is one.
+- Icons: `CARET_LINE_LEFT`, `CARET_LINE_RIGHT` and `MOON`.
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 
