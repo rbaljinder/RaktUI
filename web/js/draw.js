@@ -179,6 +179,7 @@ void main() {
     float d = sdf(p, half_size, max(p.y > 0.0 ? side.y : side.x, 0.0), (info.y & 1u) != 0u);
     float fill_cov = clamp(0.5 - d / (2.0 * aa), 0.0, 1.0);
     if (max(max(radii.x, radii.y), max(radii.z, radii.w)) <= 0.01) fill_cov = abs(p.x) <= half_size.x && abs(p.y) <= half_size.y ? 1.0 : 0.0;
+    if (clip_cov <= 0.0005 || fill_cov <= 0.0005) discard;
     vec4 line = vec4(0.0);
     if (border.x > 0.01 && ink.a > 0.001) line = ink * clamp(fill_cov - clamp(0.5 - (d + border.x) / (2.0 * aa), 0.0, 1.0), 0.0, 1.0);
     vec4 c = (line + own * max(fill_cov - line.a, 0.0)) * clip_cov;
@@ -570,15 +571,23 @@ export function painter(canvas) {
   }
   const program = (vs, fs) => {
     const p = gl.createProgram(), parts = [shader(gl.VERTEX_SHADER, vs), shader(gl.FRAGMENT_SHADER, fs)]
-    for (const s of parts) gl.attachShader(p, s)
-    gl.linkProgram(p)
-    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw Error(parts.map(s => gl.getShaderInfoLog(s)).join('') || gl.getProgramInfoLog(p) || 'no reason given')
-    const at = {}
-    for (let i = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) {
-      const { name } = gl.getActiveUniform(p, i)
-      at[name] = gl.getUniformLocation(p, name)
+    try {
+      for (const s of parts) gl.attachShader(p, s)
+      gl.linkProgram(p)
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        const msg = parts.map(s => gl.getShaderInfoLog(s)).join('') || gl.getProgramInfoLog(p) || 'no reason given'
+        gl.deleteProgram(p)
+        throw Error(msg)
+      }
+      const at = {}
+      for (let i = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) - 1; i >= 0; i--) {
+        const { name } = gl.getActiveUniform(p, i)
+        at[name] = gl.getUniformLocation(p, name)
+      }
+      return { p, at }
+    } finally {
+      for (const s of parts) gl.deleteShader(s)
     }
-    return { p, at }
   }
   const sources = { quad: [QUAD_VS, QUAD_FS], tri: [TRI_VS, TRI_FS], image: [IMAGE_VS, IMAGE_FS], stroke: [STROKE_VS, STROKE_FS], text: [TEXT_VS, TEXT_FS] }
   const texture = (wrap, filter) => {
@@ -737,9 +746,10 @@ export function painter(canvas) {
     // Fills the boxes of material `slot` with what the GLSL in `text` draws, in every window, and plainly where it is empty or wrong: then it
     // says what is.
     material(slot, text) {
-      gl.deleteProgram(materials.get(slot)?.made.p ?? null)
+      gl.deleteProgram(materials.get(slot)?.made?.p ?? null)
       materials.delete(slot)
       if (!text) return ''
+      if (gl.isContextLost()) { materials.set(slot, { text, made: null }); return '' }
       try { materials.set(slot, { text, made: program(QUAD_VS, MATERIAL_FS + text) }) } catch (e) { return e.message }
       return ''
     },
@@ -849,7 +859,7 @@ export function painter(canvas) {
         if (k.at.picture) gl.uniform1i(k.at.picture, 2)
       }
       for (const k of Object.values(kinds)) uniforms(k)
-      for (const { made } of materials.values()) uniforms(made)
+      for (const { made } of materials.values()) if (made) uniforms(made)
       gl.activeTexture(gl.TEXTURE1)
       gl.bindTexture(gl.TEXTURE_2D, atlas)
       let under = frosted(f.quads)

@@ -3052,6 +3052,7 @@ bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char 
     g->material_pso[i] = pso;
     g->material_vs[i] = vs;
     g->material_fs[i] = fs;
+    g->last_frame.valid = false;
     return ok;
 }
 

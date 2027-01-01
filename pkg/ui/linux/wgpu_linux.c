@@ -448,7 +448,7 @@ static void on_shader_scope(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPU
     if (failed || !w->failed) return;
     size_t n = msg.data ? (msg.length == WGPU_STRLEN ? strlen(msg.data) : msg.length) : 0u;
     if (n == 0u) { msg.data = "wgpu does not say why"; n = strlen(msg.data); }
-    if (w->cap > 0u) {
+    if (w->said && w->cap > 0u) {
         // A letter is not cut in two.
         if (n >= w->cap) for (n = w->cap - 1u; n > 0u && ((unsigned char)msg.data[n] & 0xC0u) == 0x80u; n--) { }
         memcpy(w->said, msg.data, n);
@@ -460,18 +460,22 @@ static void on_shader_scope(WGPUPopErrorScopeStatus st, WGPUErrorType type, WGPU
 // and then `said` says how.
 bool ui_gpu_material(UiGpu *g, uint32_t slot, const char *src, size_t len, char *said, size_t cap) {
     if (!g || !g->device || is_device_lost(g) || slot == 0u || slot > MAX_MATERIALS) {
-        if (cap > 0u) snprintf(said, cap, "%s", "there is no such material, or nothing to draw it with");
+        if (said && cap > 0u) snprintf(said, cap, "%s", "there is no such material, or nothing to draw it with");
         return false;
     }
     WGPURenderPipeline *pso = &g->material_pso[slot - 1u];
     if (*pso) wgpuRenderPipelineRelease(*pso);
     *pso = NULL;
     if (len == 0u) return true;
+    if (!src || len > (4u << 20)) {
+        if (said && cap > 0u) snprintf(said, cap, "%s", "too long a shader, or none given");
+        return false;
+    }
     // The app's text is first, so that the lines in what is said are its own.
     size_t base = sizeof(ui_shaders_wgsl) - 1, rest = sizeof(ui_material_wgsl) - 1;
     char *all = malloc(len + 1u + base + rest);
     if (!all) {
-        if (cap > 0u) snprintf(said, cap, "%s", "out of memory");
+        if (said && cap > 0u) snprintf(said, cap, "%s", "out of memory");
         return false;
     }
     memcpy(all, src, len);

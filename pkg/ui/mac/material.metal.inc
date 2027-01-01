@@ -44,6 +44,7 @@ fragment QuadFOut material_fs(
     if (max_rad <= 0.01f) {
         fill_cov = (pt.x >= q.rect.x && pt.x < q.rect.x + q.rect.z && pt.y >= q.rect.y && pt.y < q.rect.y + q.rect.w) ? 1.0f : 0.0f;
     }
+    if (clip_cov <= 0.0005f || fill_cov <= 0.0005f) discard_fragment();
     float4 line = float4(0.0f);
     float bw = float(q.border.x);
     if (bw > 0.01f && float(q.second_ink.w) > 0.001f) {
