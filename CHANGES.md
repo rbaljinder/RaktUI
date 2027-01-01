@@ -4,7 +4,12 @@ Newest first, for an app that takes RaktUI at a commit or a tag and wants to go 
 something else and what to write instead, what looks different, and what is new. The first tag is `v0.0.1`; a section from before it is named
 by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs between two commits.
 
-## Not tagged yet, after `v0.0.3`
+## Next, after `v0.0.3`
+
+**Something else to write**
+
+- Nothing. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
+  showed `mod+k`. Any other text, such as `⌘K` or `/`, stays as it is.
 
 **New**
 
@@ -17,6 +22,11 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `raktui.sql_proposals` says what can come next in PostgreSQL's SQL, of the app's `SqlTable`s: tables after FROM, a table's columns after
   its name or alias and a dot, functions and words. `raktui.statement_at` says which of several statements the caret is in, `raktui.sql_mark` makes
   a mark of the place that PostgreSQL gives with an error, and `raktui.sql_name` puts a name in quotes where it needs them.
+- `raktui.live.picture`: `raktui.picture` for an app of `raktui.live`, with what it asks for worked on and answered before the first step and after each. A tool with a loop
+  of its own has `Opened.unseen`, `Opened.step` and `Opened.keep`.
+- `Theme.face(family, weight)`: the face for words an app draws itself, such as a large figure, by its family and weight; `Theme.weight_of(face)`.
+- Icons: `GIT_BRANCH`, `GRAPH`, `VECTOR_THREE`, `QUEUE`, `BROADCAST`, `HARD_DRIVES`, `PLAY` and `PAUSE`.
+- A `data_table` whose state was never arranged says that, and no longer "No matching records".
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 
