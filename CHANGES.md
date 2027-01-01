@@ -16,6 +16,11 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `Theme.face(family, weight)`: the face for words an app draws itself, such as a large figure, by its family and weight; `Theme.weight_of(face)`.
 - Icons: `GIT_BRANCH`, `GRAPH`, `VECTOR_THREE`, `QUEUE`, `BROADCAST`, `HARD_DRIVES`, `PLAY` and `PAUSE`.
 - A `data_table` whose state was never arranged says that, and no longer "No matching records".
+- `flow_chart` (a Sankey diagram) and `chord_chart`: what goes from many to many, from the same `LinkNode`s and `NodeLink`s.
+- `ChartSeries.hatch` gives an area of `area_chart` a pattern besides its colour. `raktui.hatch` fills any area between two lines.
+- `raktui.band` and `raktui.ring_band` make bands that bend, for `View.tris`; `BandPath` is the curve they follow.
+- `scene`: a plane that the reader pulls about and zooms, with what the app puts on it. `placed` puts a box at a place of the box around it, also one that
+  stands out at its left or its top.
 
 ## `v0.0.3`, 30 December 2026, after `v0.0.2`
 

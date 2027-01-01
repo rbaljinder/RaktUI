@@ -1,0 +1,187 @@
+/// Bands, patterns, flows, chords and scenes: where things stand, and what a reader's hands do.
+namespace raktui.scene_tests
+
+fn near(a: f32, b: f32, by: f32 = 0.05) -> bool { (a - b).abs() <= by }
+
+fn corners(m: ui.engine.TriInst) -> Vec<raktui.BandPt> { [raktui.BandPt { x: p.0, y: p.1 } for p in raktui.corners_of(m)] }
+
+fn node(label: str) -> raktui.LinkNode { raktui.LinkNode { label: label.clone() } }
+fn link(from: u64, to: u64, value: f64) -> raktui.NodeLink { raktui.NodeLink { from, to, value } }
+
+test "a band begins and ends where it is told to, as wide as it is told to be" {
+    let ink = ui.Color.from_rgb(0xff0000, 1.0)
+    let path = raktui.BandPath.level(raktui.BandPt { x: 10.0, y: 20.0 }, raktui.BandPt { x: 110.0, y: 80.0 })
+    let mesh: Vec<ui.engine.TriInst> = []
+    raktui.band(mut mesh, path, raktui.BandSpec { width: 10.0, to_width: 4.0, ink, soft: 0.0 })
+    assert mesh.len() == 72
+    let (top0, foot0, top1, foot1): (f32, f32, f32, f32) = (999.0, -999.0, 999.0, -999.0)
+    for m in mesh { for p in corners(m) {
+        if near(p.x, 10.0) { top0 = std.f32.min(top0, p.y); foot0 = std.f32.max(foot0, p.y) }
+        if near(p.x, 110.0) { top1 = std.f32.min(top1, p.y); foot1 = std.f32.max(foot1, p.y) }
+    } }
+    assert near(top0, 15.0, 0.1) && near(foot0, 25.0, 0.1) && near(top1, 78.0, 0.1) && near(foot1, 82.0, 0.1)
+    // One of no length is no trap.
+    raktui.band(mut mesh, raktui.BandPath.level(path.a, path.a), raktui.BandSpec { ink, steps: 0 })
+}
+
+test "no stroke of a pattern stands out of its area" {
+    let ink = ui.Color.from_rgb(0x000000, 1.0)
+    let top: Vec<raktui.BandPt> = [raktui.BandPt { x: i.to_f32() * 20.0, y: 40.0 + (i.to_f32() * 0.9).sin() * 25.0 } for i in 0..11]
+    let foot: Vec<raktui.BandPt> = [raktui.BandPt { x: p.x, y: p.y + 30.0 + p.x * 0.1 } for p in top]
+    for kind in [raktui.Hatch.Dots, .Dashes, .Slants, .Bricks, .Waves] {
+        let mesh: Vec<ui.engine.TriInst> = []
+        raktui.hatch(mut mesh, top, foot, raktui.HatchSpec { kind, ink, step: 7.0 })
+        assert mesh.len() > 20
+        for m in mesh { for p in corners(m) {
+            assert p.x >= -0.1 && p.x <= 200.1
+            let i = std.num.min((ui.nonneg_f32(p.x) / 20.0).floor().to_u64(), 9)
+            let u = (p.x - top[i].x) / 20.0
+            let (over, under) = (top[i].y + (top[i + 1].y - top[i].y) * u, foot[i].y + (foot[i + 1].y - foot[i].y) * u)
+            // The ends of an upright stroke are level, whatever the edge does over its width.
+            let less: f32 = if kind == .Bricks { 1.0 } else { 0.05 }
+            assert p.y >= over - less && p.y <= under + less
+        } }
+    }
+    let none: Vec<ui.engine.TriInst> = []
+    raktui.hatch(mut none, top, foot, raktui.HatchSpec { kind: .Plain, ink })
+    raktui.hatch(mut none, [], [], raktui.HatchSpec { ink })
+    // An area turned over has nothing in it.
+    raktui.hatch(mut none, foot, top, raktui.HatchSpec { ink })
+    assert none.len() == 0
+}
+
+test "a flow puts nodes one past what leads to them, as high as what goes through, and no two over each other" {
+    let nodes: Vec<raktui.LinkNode> = [node("a"), node("b"), node("c"), node("d"), node("e")]
+    let links: Vec<raktui.NodeLink> = [link(0, 2, 30.0), link(1, 2, 10.0), link(2, 3, 25.0), link(2, 4, 15.0), link(3, 3, 9.0), link(9, 1, 4.0), link(0, 1, 0.0 - 5.0)]
+    assert raktui.flow_columns(nodes, links) == [0u64, 0, 1, 2, 2]
+    let p = raktui.flow_plan(nodes, links, ui.Rect.new(0.0, 0.0, 400.0, 200.0), raktui.LinkSpec { gap: 20.0 })
+    assert near(p.boxes[2].h, p.boxes[0].h + p.boxes[1].h, 0.2) && near(p.boxes[0].h, p.boxes[1].h * 3.0, 0.2)
+    assert near(p.boxes[0].h + p.boxes[1].h + 20.0, 200.0, 0.2)
+    assert p.boxes[0].y + p.boxes[0].h + 19.9 <= p.boxes[1].y && p.boxes[3].y + p.boxes[3].h + 19.9 <= p.boxes[4].y
+    for r in p.boxes { assert r.y >= -0.1 && r.y + r.h <= 200.1 }
+    // What leaves a node leaves it along its height, and what is not drawn has no width.
+    assert near(p.ends[2].0.y - p.wide[2] / 2.0, p.boxes[2].y) && near(p.ends[3].0.y + p.wide[3] / 2.0, p.boxes[2].y + p.boxes[2].h, 0.2)
+    assert p.wide[4] == 0.0 && p.wide[5] == 0.0 && p.wide[6] == 0.0
+    // The pointer finds both.
+    assert raktui.flow_hit(p, links, 2.0, p.boxes[0].y + 3.0) == .Some(0)
+    let mid = raktui.flow_path(p, 2).at(0.5)
+    assert raktui.flow_hit(p, links, mid.x, mid.y) == .Some(5 + 2) && raktui.link_part(5, 7) == .Link(2)
+}
+
+test "links that go round in a circle still end, and so do none at all" {
+    let nodes: Vec<raktui.LinkNode> = [node("a"), node("b"), node("c")]
+    let round: Vec<raktui.NodeLink> = [link(0, 1, 1.0), link(1, 2, 1.0), link(2, 0, 1.0)]
+    for c in raktui.flow_columns(nodes, round) { assert c < 3 }
+    let _ = raktui.flow_plan(nodes, round, ui.Rect.new(0.0, 0.0, 100.0, 100.0), raktui.LinkSpec {})
+    let none = raktui.flow_plan([], [], ui.Rect.new(0.0, 0.0, 100.0, 100.0), raktui.LinkSpec {})
+    assert none.boxes.len() == 0
+    let many: Vec<raktui.LinkNode> = [node("${i}") for i in 0..300]
+    let p = raktui.flow_plan(many, [link(i, 299, 1.0) for i in 0..299], ui.Rect.new(0.0, 0.0, 100.0, 100.0), raktui.LinkSpec {})
+    for r in p.boxes { assert std.f32.is_finite(r.y) && r.h >= 0.0 }
+}
+
+test "a chord diagram shares the ring out by what comes and goes" {
+    let nodes: Vec<raktui.LinkNode> = [node("a"), node("b"), node("c")]
+    let links: Vec<raktui.NodeLink> = [link(0, 1, 2.0), link(1, 2, 1.0), link(2, 0, 1.0)]
+    let p = raktui.chord_plan(nodes, links, raktui.BandPt { x: 100.0, y: 100.0 }, 80.0, 8.0)
+    let long = [x.1 - x.0 for x in p.parts]
+    assert near(long[0], long[1], 0.001) && near(long[0], long[2] * 1.5, 0.001)
+    assert near(long[0] + long[1] + long[2] + 0.3, 6.2831855, 0.001)
+    // Each end of a link lies within the part it belongs to, and is as long there as at its other end.
+    for k in 0..3 {
+        let (f, g) = (p.from[k], p.to[k])
+        assert f.0 >= p.parts[links[k].from].0 - 0.001 && f.1 <= p.parts[links[k].from].1 + 0.001
+        assert g.0 >= p.parts[links[k].to].0 - 0.001 && g.1 <= p.parts[links[k].to].1 + 0.001
+        assert near(f.1 - f.0, g.1 - g.0, 0.001)
+    }
+    let edge = raktui.ring_spot(p.o, 84.0, (p.parts[1].0 + p.parts[1].1) / 2.0)
+    assert raktui.chord_hit(p, links, 10.0, edge.x, edge.y) == .Some(1)
+    let in_ = p.path((p.from[0].0 + p.from[0].1) / 2.0, (p.to[0].0 + p.to[0].1) / 2.0).at(0.05)
+    assert raktui.chord_hit(p, links, 10.0, in_.x, in_.y) == .Some(3)
+    assert raktui.chord_hit(p, links, 10.0, 300.0, 300.0) is .None
+}
+
+test "what is under the pointer stays there as a scene comes nearer, and all of it fits" {
+    let s = raktui.SceneView.fitting(ui.Rect.new(-50.0, 10.0, 200.0, 100.0), 440.0, 240.0, 20.0, 0.1, 8.0)
+    assert near(s.zoom, 2.0) && s.spot(-50.0, 10.0) == (20.0, 20.0)
+    let was = s.world(300.0, 90.0)
+    let near_ = s.nearer(1.7, 300.0, 90.0, 0.1, 8.0)
+    let now = near_.world(300.0, 90.0)
+    assert near(was.0, now.0) && near(was.1, now.1) && near(near_.zoom, 3.4)
+    assert s.nearer(100.0, 0.0, 0.0, 0.1, 8.0).zoom == 8.0
+}
+
+@derive(Copy)
+enum Msg { Scene(raktui.SceneEvent), Card }
+
+struct Page { t: raktui.Theme, scene: raktui.SceneState = raktui.SceneState {}, pressed: u64 = 0 }
+
+const CARD: ui.Rect = ui.Rect { x: 100.0, y: 50.0, w: 80.0, h: 40.0 }
+
+fn draw(s: Page, mut v: ui.View<Msg>) {
+    raktui.scene(mut v, s.t, "s", s.scene, raktui.SceneSpec { world: ui.Rect.new(0.0, 0.0, 400.0, 300.0), gap: 0.0 }, { move e => Msg.Scene(move e) }) { v, move now =>
+        raktui.placed(mut v, "card", now.view.rect(CARD)) { v =>
+            v.stack("it", ui.Box.fill()) { _v => }
+            v.on_click(Msg.Card)
+        }
+    }
+}
+
+fn on(mut s: Page, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match move msg { .Scene(e) => s.scene.take(e), .Card => { s.pressed += 1 } }
+    cmds
+}
+
+struct Bench { w: ui.Scene<Msg>, sh: ui.Window, page: Page }
+
+fn Bench.settle(mut b: Bench) {
+    for _ in 0..4 {
+        b.w.invalidate()
+        let _ = b.w.step_with(b.page, mut b.sh, ui.OutlineText {}, draw)
+        let _ = b.page.t.follow(b.w)
+    }
+}
+
+fn Bench.give(mut b: Bench, move e: ui.Input) {
+    b.w.input_with(mut b.page, e, draw, on)
+    b.settle()
+}
+
+fn bench() -> Bench needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let w = ui.Scene.open<Msg>(256u64, 400.0, 300.0)
+    w.prefer(.Instant)
+    let b = Bench { w: move w, sh: ui.Window.headless(.Light), page: Page { t: raktui.Theme.load("assets", "workshop", "cobalt", .Light)? } }
+    b.settle()
+    b
+}
+
+fn card() -> ui.Id { ui.key("s").child("card").child("y").child("at").child("it") }
+
+test "a scene is pulled about, a card on it goes along past the edge, and is still pressed" {
+    provide { std.sys.Host } {
+        let b = bench()?
+        assert b.w.rect_of(card()) == .Some(CARD)
+        // A drag beside the card.
+        b.give(.Down { x: 300.0, y: 200.0 })
+        b.give(.Move { x: 150.0, y: 130.0 })
+        b.give(.Up { x: 150.0, y: 130.0 })
+        let .Some(at) = b.w.rect_of(card()) else { assert false; return }
+        assert near(at.x, -50.0, 1.0) && near(at.y, -20.0, 1.0) && at.w == 80.0 && at.h == 40.0
+        assert b.page.pressed == 0
+        b.give(.Down { x: 10.0, y: 10.0 })
+        b.give(.Up { x: 10.0, y: 10.0 })
+        assert b.page.pressed == 1
+        // Zero shows all of it again.
+        b.give(.Focus { id: ui.key("s") })
+        b.give(.Key { key: .Char { ch: '0' }, mods: ui.Mods {} })
+        assert b.page.scene.aim == .All && b.w.rect_of(card()) == .Some(CARD)
+        // The wheel of a mouse goes nearer where the pointer is.
+        b.give(.Wheel { x: 100.0, y: 50.0, dy: -50.0 })
+        let .Some(large) = b.w.rect_of(card()) else { assert false; return }
+        assert large.w > 90.0 && near(large.x, 100.0, 1.0) && near(large.y, 50.0, 1.0)
+        // What is wholly outside is not there.
+        b.page.scene.look(ui.Rect.new(300.0, 200.0, 20.0, 20.0))
+        b.settle()
+        assert b.w.rect_of(card()) is .None
+    }
+}
