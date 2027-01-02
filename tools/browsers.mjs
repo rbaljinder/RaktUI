@@ -490,6 +490,25 @@ async function phone(device) {
   await expect(note('the keyboard leaves the field in sight'), true, async () => { const y = await stands('Last'); return y > 0 && y < tall - lost })
   await over(0)
   await expect(note('and gives the page back'), tall, () => page.evaluate(() => Math.round(document.querySelector('canvas').getBoundingClientRect().height)))
+  // What comes from below leaves its field alone until that is pressed, and a finger pulls it down.
+  const sheet = () => page.evaluate(() => document.querySelector('[role=dialog]') ? 'open' : 'shut'), edge = async () => { await still(); return page.evaluate(() => { const at = document.querySelector('[role=dialog]')?.getBoundingClientRect(); return at && [at.x + at.width / 2, at.y + 11] }) }
+  const typing = () => page.evaluate(() => document.activeElement?.tagName === 'TEXTAREA' && document.activeElement.inputMode !== 'none')
+  await show('Tables')
+  await tap(await where('Tables'))
+  await expect(note('a sheet comes from below'), 'open', sheet)
+  await still()
+  await expect(note('with no keyboard over it'), false, typing)
+  await tap(await where('Find a table'))
+  await expect(note('until its field is pressed'), true, typing)
+  await drag(await edge(), [0, 20], { linger: 60 })
+  await expect(note('a short pull leaves it'), 'open', sheet)
+  await drag(await edge(), [0, 120], { linger: 60 })
+  await expect(note('a longer one puts it away'), 'shut', sheet)
+  await tap(await where('Tables'))
+  await expect(note('it comes again'), 'open', sheet)
+  await tap(await edge())
+  await expect(note('and goes by a press on its grip'), 'shut', sheet)
+  await still()
   // Words that are only read are taken by a finger that rests on them.
   if (real && page.viewportSize().height > 500) {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])

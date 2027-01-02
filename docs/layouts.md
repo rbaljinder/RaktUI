@@ -41,6 +41,10 @@ is a `v.col` with one gap, `.Field`, between all its parts.
   say `stacks: true` to have the side over the main part.
 - `resizable` keeps its panes beside each other. Show one at a time where there is no room, as the workspace below does.
 - `side_panes` keeps `page_least` for the page: the last panes get narrower first, and are shut where there is no room for their least.
+  A pane with `below: true` then comes from below, over the page, when `.Show` asks for it. `side_fits` says whether one has its room, for a
+  button to send `.Turn` or `.Show`.
+- A `drawer` with `side: .Bottom` comes from below, which is where a phone has what was pressed.
+- What a finger opens leaves its first field alone until that is pressed, or a phone's keyboard would be over it. The command palette does not.
 
 `split`, `with_foot` and `fill_page` need to stand in something that scrolls: `app_shell` with `window: true`, or a `v.scroll`.
 
