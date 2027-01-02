@@ -9,7 +9,9 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 **Something else to write**
 
 - An app that matches on a `raktui.TableCell` or a `raktui.TablePiece` has one more case of each: `.Quiet(said)`, and `.Head { col }` where it asks for it.
-- Nothing else. `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
+- An app that matches on a `raktui.DrawerSide` has `.Bottom` too, and one that matches on a `raktui.SidePaneAct` `.Show` and `.Hide`. `raktui.side_panes` needs messages
+  that can be cloned (`std.Clone`), as `drawer` does.
+- `InputSpec.shortcut` and `ButtonSpec.shortcut` are now written as the keyboard has them, as a menu's are: `"mod+k"` shows ⌘K or Ctrl+K, where it
   showed `mod+k`. Any other text, such as `⌘K` or `/`, stays as it is.
 
 **New**
@@ -52,6 +54,10 @@ by its commit. `python3 tools/changes.py OLD NEW` lists every name that differs 
 - `TableSpec.lights` and `lit`: cells that have just changed light up, and go out slowly.
 - `raktui.side_panes`: a page with panes at its sides, each a `SidePane` as wide in points as its reader pulls it. One that is pulled nearly shut is shut, to icons or to nothing; so does
   a second press on its edge, Enter on it, or a button with `.Turn`.
+- `DrawerSide.Bottom`: a `drawer` that comes from below, with a grip that a finger pulls down. `DrawerSpec.high` says how high it is, and `bare` gives its body all of it.
+- `SidePane.below`: a pane of `side_panes` that has no room comes from below, over the page, once `SidePaneAct.Show` asks for it, and `.Hide` says that it was put away. `raktui.side_fits`
+  tells whether a pane has its room.
+- `raktui.icon_menu`: a `dropdown_menu` on a button that has only an icon.
 - `raktui.pager`: a way through rows whose pages nobody has counted, as a database gives them: to the start, a step back, a step on, and to the end if there is one.
 - Icons: `CARET_LINE_LEFT`, `CARET_LINE_RIGHT` and `MOON`.
 

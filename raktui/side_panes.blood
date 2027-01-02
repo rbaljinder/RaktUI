@@ -14,6 +14,10 @@ pub enum SidePaneAct {
     Turn
     /// Open, and as wide as it usually is.
     Reset
+    /// To be seen in any case: open where there is room, and from below where there is none and it is `below`.
+    Show
+    /// What came from below was put away.
+    Hide
 }
 
 /// A pane, and how wide its reader likes it. The app keeps one for each and hands it each `SidePaneAct`.
@@ -30,6 +34,10 @@ pub struct SidePane {
     pub shut: bool = false
     /// After the page, where the others are before it.
     pub after: bool = false
+    /// Where it has no room it comes from below, over the page, once `.Show` asks for it.
+    pub below: bool = false
+    /// It was asked for, and is there as soon as it has no room.
+    low: bool = false
     from: Option<(f32, f32, bool)> = .None
 }
 
@@ -70,12 +78,19 @@ pub fn SidePane.take(mut p: SidePane, act: SidePaneAct) {
         .Turn => {
             p.from = .None
             p.shut = !p.shut
+            if p.shut { p.low = false }
         }
         .Reset => {
             p.from = .None
             p.shut = false
             p.width = p.usual
         }
+        .Show => {
+            p.from = .None
+            p.shut = false
+            p.low = true
+        }
+        .Hide => p.low = false
     }
 }
 
@@ -101,22 +116,36 @@ pub struct SidePanesSpec {
     pub page_least: f32 = 320.0
 }
 
+/// How wide each pane is in `whole`, with the lines between them.
+fn side_laid(t: raktui.Theme, panes: [SidePane], whole: f32, page_least: f32) -> Vec<f32> {
+    let line = t.part(raktui.parts.layout.PANES_BAR).w
+    let vis: u64 = 0
+    for p in panes { if p.now() > 0.5 { vis += 1 } }
+    let to = side_widths(panes, whole - line * vis.to_f32(), page_least)
+    let vis2: u64 = 0
+    for w in to { if w > 0.5 { vis2 += 1 } }
+    if vis2 == vis { to } else { side_widths(panes, whole - line * vis2.to_f32(), page_least) }
+}
+
+/// Whether pane `i` would have its room in a page of `whole` points if it were open: a button that turns it does nothing where it has none, and
+/// one with `.Show` is right there.
+pub fn side_fits(t: raktui.Theme, panes: [SidePane], i: u64, whole: f32, spec: SidePanesSpec) -> bool {
+    let open = panes.to_vec()
+    open[i].shut = false
+    side_laid(t, open, whole, spec.page_least)[i] > ui.nonneg_f32(panes[i].shut_to) + 0.5
+}
+
 /// While an edge is dragged it stays under the hand.
 const SIDE_AT_ONCE: motion.Token = motion.Token { enter: motion.Spring { duration: 0.001, bounce: 0.0 }, exit: motion.Spring { duration: 0.001, bounce: 0.0 } }
 
 /// As high as its box. `pane` draws one of them and `page` what is between them, each told how wide it is: what a pane that is shut shows
 /// goes by that, and one that is shut to nothing is not asked for. An edge is dragged, pressed twice to shut or open
 /// its pane, or moved with the arrows by 10, or by 40 with Shift; Enter shuts it or opens it, and Home makes it as wide as usual.
-pub fn side_panes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, panes: [SidePane], spec: SidePanesSpec, on: |u64, SidePaneAct| -> Msg, pane: |mut ui.View<Msg>, u64, f32| -> (), page: |mut ui.View<Msg>, f32| -> ()) {
+pub fn side_panes<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, panes: [SidePane], spec: SidePanesSpec, on: |u64, SidePaneAct| -> Msg, pane: |mut ui.View<Msg>, u64, f32| -> (), page: |mut ui.View<Msg>, f32| -> ()) {
     let size = t.size_of(v.scope_id().child(key))
     let whole = match size { .Some(s) => s.0, .None => v.width() }
     let line = t.part(raktui.parts.layout.PANES_BAR).w
-    let vis: u64 = 0
-    for p in panes { if p.now() > 0.5 { vis += 1 } }
-    let to = side_widths(panes, whole - line * vis.to_f32(), spec.page_least)
-    let vis2: u64 = 0
-    for w in to { if w > 0.5 { vis2 += 1 } }
-    if vis2 != vis { to = side_widths(panes, whole - line * vis2.to_f32(), spec.page_least) }
+    let to = side_laid(t, panes, whole, spec.page_least)
     let clip = v.style(ui.Style { clip_children: true })
     let d = v.open_stack(key, ui.Box { style: clip, w: .Fill, h: .Fill })
     let at: Vec<f32> = []
@@ -149,7 +178,26 @@ pub fn side_panes<Msg>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, panes: [S
             x += at[i] + line
         }
     }
+    // One at a time: the one after the page is about what was pressed in the one before.
+    for k in 0..panes.len() {
+        let i = panes.len() - 1 - k
+        if !panes[i].below || !panes[i].low || side_fits(t, panes, i, whole, spec) { continue }
+        side_sheet(mut v, t, "low$i", panes[i].name, i, on, pane)
+        break
+    }
     v.end(move d)
+}
+
+/// A pane that has no room beside the page, over it.
+fn side_sheet<Msg: std.Clone + std.Storable>(mut v: ui.View<Msg>, t: raktui.Theme, key: str, name: str, i: u64, on: |u64, SidePaneAct| -> Msg, pane: |mut ui.View<Msg>, u64, f32| -> ()) {
+    let layer = raktui.open_layer(mut v, t, key, true)
+    let spec = raktui.DrawerSpec { side: .Bottom, headless: true, bare: true }
+    let p = t.part(raktui.parts.overlays.DRAWER)
+    let w = raktui.sheet_width(mut v, t, spec)
+    let held = raktui.open_sheet(mut v, t, name, spec, p, on(i, .Hide))
+    v.stack("in", ui.Box { w: .Fill, h: .Fill }) { v => pane(mut v, i, w) }
+    raktui.close_sheet(mut v, p, move held)
+    raktui.close_layer(mut v, move layer)
 }
 
 /// One pane with the room for its edge. What is in it is laid out for where it goes, and does not get narrower on the way out.
