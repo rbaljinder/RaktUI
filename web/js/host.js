@@ -32,9 +32,11 @@ const CAPS = 1n | 128n | 8192n | 16384n
 const HIDDEN = 256n, ONE_DOT = 8192n
 const MAC = /Mac|iP(hone|ad|od)/.test(navigator.platform)
 const PRECISE = 1 << 22
+// For so many milliseconds the wheel is an app's after something in it was moved by it.
+const REST = 250
 
-// `embedded` is for an app that shares its page: the wheel is the page's until the app has the keyboard, and Escape, then
-// Tab, moves on out of it.
+// `embedded` is for an app that shares its page: the wheel is the page's until the app has the keyboard, and again where nothing
+// under the pointer goes any further. Escape, then Tab, moves on out of it.
 export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '', hands = null, disk = null }) {
   const paint = painter(canvas)
   let memory = null, dpr = 1, cssW = 0, cssH = 0, queue = [], again = false, pictures = 1, lately = 0
@@ -353,7 +355,7 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
     into.append(field)
     aim()
     tree = reader(into, field, (id, what) => push(EV.action, what, Number(id & 0xffffffffn), Number(id >> 32n)))
-    let composing = false, held = null, leaving = false
+    let composing = false, held = null, leaving = false, rolled = -REST
     const place = (x, y) => [sixteenths(x / main.ui), sixteenths(y / main.ui)]
     const board = () => canvas.style.touchAction = tree.style.touchAction = embedded && document.activeElement !== field ? 'pan-y pinch-zoom' : 'pinch-zoom'
     // The links of the hidden tree lie over the canvas, and what happens on them happens on it.
@@ -419,12 +421,19 @@ export function host(canvas, { wake, quit = () => {}, embedded = false, keys = '
       if (ours(e) && !(e.relatedTarget && ours({ target: e.relatedTarget })) && held === null && e.pointerType !== 'touch') push(EV.move, 0, -16, -16)
     })
     on('wheel', e => {
-      if (embedded && document.activeElement !== field) return
+      // In a frame the field stays the active element when the page round it is pressed.
+      if (embedded && (document.activeElement !== field || !document.hasFocus())) return
       // Trackpad pinch arrives as ctrl+wheel: let a zoomable canvas take it, and leave page zoom to the browser elsewhere.
       if (e.ctrlKey && app.finger?.(...inside(e).map(at => at / main.ui))?.grab !== 'any') return
-      e.preventDefault()
       const by = e.deltaMode === 1 ? 24 : e.deltaMode === 2 ? cssH : 1
       const [dx, dy] = e.shiftKey && !e.deltaX ? [e.deltaY, 0] : [e.deltaX, e.deltaY]
+      if (embedded && !e.ctrlKey && app.flick) {
+        // What is at its end keeps the rest of the turn that brought it there, and leaves the next to the page.
+        if (app.flick(...inside(e).map(at => at / main.ui), dx * by / main.ui, dy * by / main.ui)) rolled = e.timeStamp
+        if (e.timeStamp - rolled < REST) e.preventDefault()
+        return
+      }
+      e.preventDefault()
       push(EV.scroll, mods(e) | (e.ctrlKey ? MOD.control | PRECISE : 0), sixteenths(-dx * by / main.ui), sixteenths(-dy * by / main.ui))
     }, { passive: false })
     const struck = e => {

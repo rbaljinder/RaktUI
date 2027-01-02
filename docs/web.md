@@ -50,7 +50,8 @@ A page of your own opens the app so:
     app.dress({ palette: '#2d4fd6' })
 
 `js/embed.js` does it within a page of other things: it starts when the page is idle and the app near, leaves a picture standing
-until the first frame, and for good where the app cannot run. What reads files, a database or a server runs in a worker: see
+until the first frame, and for good where the app cannot run. The wheel is the page's until the app has been
+pressed, and again where what is under the pointer goes no further; the same holds for an app in a frame, opened with `embedded: true`. What reads files, a database or a server runs in a worker: see
 `docs/state.md`.
 
 An app of many places keeps the page's address, and the browser's Back and Forward walk through them. Its `page_link` says where it
