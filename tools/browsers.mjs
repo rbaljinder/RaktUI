@@ -303,6 +303,41 @@ await well()
 if (process.argv[3]) await page.screenshot({ path: process.argv[3] })
 await page.close()
 
+// An app in a frame of a page that is longer than the window: whose the wheel is. A phone that is played has no wheel in WebKit.
+{
+  page = await (await browser.newContext({ viewport: { width: 700, height: 600 } })).newPage()
+  page.on('pageerror', e => wrong.push(String(e.stack)))
+  const html = (at, body) => page.route(at, to => to.fulfill({ contentType: 'text/html', body: `<!doctype html>${body}` }))
+  await html('**/round.html', '<body style="margin:0;height:3000px"><iframe src="framed.html" style="position:absolute;top:80px;left:100px;width:400px;height:480px;border:0"></iframe>')
+  await html('**/framed.html', `<style>html,body{margin:0;height:100%;overflow:hidden}canvas{width:100%;height:100%}</style><canvas></canvas><script type="module">
+    import { open } from './js/page.js'
+    window.app = await open(document.querySelector('canvas'), { wasm: 'fingers.wasm', assets: 'assets', look: 'lumen', palette: 'crimson', embedded: true })</script>`)
+  await page.goto(`http://127.0.0.1:${server.address().port}/round.html`)
+  const inner = page.frames()[1]
+  await inner.waitForFunction(() => window.app && document.querySelectorAll('[data-id]').length > 5)
+  const top = () => page.evaluate(() => Math.round(scrollY))
+  // Which of them went on: the page, what is in the frame, or neither.
+  const turn = async by => {
+    const row = () => inner.evaluate(() => Math.round(document.querySelector('[role=button][aria-label^="Taps "]')?.getBoundingClientRect().y ?? -9999))
+    await page.waitForTimeout(400)
+    const [was, at] = [await top(), await row()]
+    await page.mouse.move(300, 300)
+    await page.mouse.wheel(0, by)
+    await page.waitForTimeout(500)
+    return `${await top() !== was ? 'page' : ''}${await row() !== at ? 'app' : ''}`
+  }
+  await expect('the wheel is the page’s until the app in it is pressed', 'page', () => turn(60))
+  await page.evaluate(() => scrollTo(0, 0))
+  await page.mouse.click(108, 90)
+  await expect('then it is the app’s', 'app', () => turn(60))
+  await expect('as far as that goes', 'app', () => turn(9000))
+  await expect('and at its end the page’s', 'page', () => turn(60))
+  await page.evaluate(() => scrollTo(0, 0))
+  await page.mouse.click(20, 300)
+  await expect('and once the page round it is pressed', 'page', () => turn(60))
+  await page.close()
+}
+
 // A phone, as far as Chromium plays one: touches, its size and its scale, but not its keyboard or its notch.
 for (const device of (process.env.PHONES ?? 'iPhone 14,Pixel 7,iPhone 14 landscape').split(',')) {
   try { await phone(device) } catch (e) {
